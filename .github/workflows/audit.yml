@@ -8,11 +8,10 @@
 # edited the schedule below).
 #
 # It also runs when the dependencies themselves change. On main that fails as
-# the daily run does. A PR fails only for what it brings in: an audit that
-# fails on the PR is run again on its base, and if the base fails it too the
-# advisory is main's and the PR only reports it. That comparison is pass/fail,
-# not advisory by advisory, so while main has an open advisory a PR adding
-# another one is not stopped here; the daily run and the merge still are.
+# the daily run does. A PR fails only for what it brings in: when an audit
+# fails on the PR, scripts/new-advisories.sh reads the advisory ids from the
+# PR and from its base, and the PR fails if it has one the base does not. An
+# advisory main already has only earns the PR a warning.
 name: Security audit
 
 on:
@@ -27,6 +26,7 @@ on:
       - 'src-tauri/Cargo.toml'
       - 'src-tauri/Cargo.lock'
       - 'src-tauri/deny.toml'
+      - 'scripts/new-advisories.sh'
       - '.github/workflows/audit.yml'
   pull_request:
     paths: *dependency-files
@@ -53,6 +53,15 @@ jobs:
         with:
           bun-version: 1.3.3
 
+      # cargo-deny as a binary rather than its action, so the comparison
+      # script can run the same version and read its JSON. It asks cargo for
+      # the dependency graph, hence the toolchain.
+      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny@0.22.2
+
       # PRODUCTION dependencies only: those are what ship in the app bundle
       # (Tauri packages the Rust binary + the built frontend; dev tooling like
       # the wdio E2E stack never enters the shipped artifact). On a PR the
@@ -70,18 +79,13 @@ jobs:
         run: bun audit --audit-level=high
 
       # RustSec advisories. The documented exceptions live in
-      # src-tauri/deny.toml (found next to the target manifest).
+      # src-tauri/deny.toml (found next to the manifest).
       - name: cargo-deny (advisories)
         id: deny
         continue-on-error: ${{ github.event_name == 'pull_request' }}
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        with:
-          manifest-path: src-tauri/Cargo.toml
-          arguments: ''
-          command: check advisories
+        run: cargo deny --manifest-path src-tauri/Cargo.toml check advisories
 
-      # The base of a PR whose audit failed, audited the same way (with its own
-      # deny.toml) to tell an advisory the PR brings in from one main has.
+      # The base is audited with its own lockfiles and its own deny.toml.
       - name: Check out the PR's base
         if: >-
           github.event_name == 'pull_request' &&
@@ -92,44 +96,8 @@ jobs:
           path: base
           persist-credentials: false
 
-      - name: bun audit (production deps) on the base
-        id: base-bun
-        if: github.event_name == 'pull_request' && steps.bun.outcome == 'failure'
-        continue-on-error: true
-        working-directory: base
-        run: bun audit --audit-level=high --production
-
-      - name: cargo-deny (advisories) on the base
-        id: base-deny
-        if: github.event_name == 'pull_request' && steps.deny.outcome == 'failure'
-        continue-on-error: true
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        with:
-          manifest-path: base/src-tauri/Cargo.toml
-          arguments: ''
-          command: check advisories
-
       - name: Fail on an advisory the PR brings in
-        if: github.event_name == 'pull_request'
-        env:
-          BUN: ${{ steps.bun.outcome }}
-          BASE_BUN: ${{ steps.base-bun.outcome }}
-          DENY: ${{ steps.deny.outcome }}
-          BASE_DENY: ${{ steps.base-deny.outcome }}
-        run: |
-          status=0
-          # verdict <audit> <outcome on the PR> <outcome on its base>
-          verdict() {
-            if [ "$2" != failure ]; then
-              return
-            fi
-            if [ "$3" = failure ]; then
-              echo "::warning::$1 fails on the base as well: the advisory is main's, and the daily audit tracks it."
-            else
-              echo "::error::$1 fails here and passes on the base: this PR brings the advisory in."
-              status=1
-            fi
-          }
-          verdict 'bun audit' "$BUN" "$BASE_BUN"
-          verdict 'cargo-deny' "$DENY" "$BASE_DENY"
-          exit "$status"
+        if: >-
+          github.event_name == 'pull_request' &&
+          (steps.bun.outcome == 'failure' || steps.deny.outcome == 'failure')
+        run: scripts/new-advisories.sh base
