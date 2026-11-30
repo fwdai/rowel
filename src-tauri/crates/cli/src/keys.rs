@@ -259,8 +259,11 @@ impl Keys {
         self.role
     }
 
-    /// The store's account for this record: its file's stem.
-    fn account(&self) -> String {
+    /// What this record goes by — `sidecar`, `agent-claude-code`, `agent`:
+    /// its file's stem. Messages name the record by it, and the secure store
+    /// files the record under it as the item's account. A label, never the
+    /// key or anything of the user's.
+    fn record_name(&self) -> String {
         self.file
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -285,10 +288,10 @@ impl Keys {
         let Some(store) = self.store() else {
             return load_file(&self.file);
         };
-        let account = self.account();
-        match store.read(&account) {
+        let name = self.record_name();
+        match store.read(&name) {
             Ok(Some(raw)) => {
-                let key = parse(&raw, &format!("the {account} key in {}", store.name()))?;
+                let key = parse(&raw, &format!("the {name} key in {}", store.name()))?;
                 // The note is how the record is found without the store's
                 // answer (`agent_platforms`, a store that will not read):
                 // one that went missing, or never wrote, is put back.
@@ -304,7 +307,7 @@ impl Keys {
                 let Some(key) = load_file(&self.file)? else {
                     return Ok(None);
                 };
-                match store.write(&account, &serde_json::to_vec_pretty(&key)?) {
+                match store.write(&name, &serde_json::to_vec_pretty(&key)?) {
                     Ok(()) => self.leave_store_note(store),
                     Err(error) => self.fall_back(error),
                 }
@@ -313,7 +316,7 @@ impl Keys {
             // The file says the record is in the store, which cannot be read
             // now: there is one, so minting another would orphan it.
             Err(error) if is_store_note(&self.file) => Err(io::Error::other(format!(
-                "the {account} key is kept in {}, which could not be read ({error}); unlock it and try again",
+                "the {name} key is kept in {}, which could not be read ({error}); unlock it and try again",
                 store.name()
             ))),
             Err(error) => {
@@ -397,7 +400,7 @@ impl Keys {
     pub fn save(&self, key: &ClientKey) -> io::Result<()> {
         let raw = serde_json::to_vec_pretty(key)?;
         if let Some(store) = self.store() {
-            match store.write(&self.account(), &raw) {
+            match store.write(&self.record_name(), &raw) {
                 Ok(()) => {
                     self.leave_store_note(store);
                     return Ok(());
@@ -416,7 +419,7 @@ impl Keys {
         if let Err(error) = save_file(&self.file, note.as_bytes()) {
             eprintln!(
                 "rowel-cli: the {} key is in {} but {} could not be updated: {error}",
-                self.account(),
+                self.record_name(),
                 store.name(),
                 self.file.display()
             );
@@ -439,7 +442,7 @@ impl Keys {
         let name = self.store.as_ref().map_or("the secure store", |s| s.name());
         eprintln!(
             "rowel-cli: {name} could not be used for the {} key ({error}); using {} for now",
-            self.account(),
+            self.record_name(),
             self.file.display()
         );
     }
