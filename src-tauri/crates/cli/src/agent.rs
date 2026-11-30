@@ -257,7 +257,9 @@ impl Budget {
 
     /// The request is taken up: whether there is anyone to do it for — it
     /// was not called off, and its time did not run out while it waited its
-    /// turn. One that begins is its doer's to answer from here on.
+    /// turn. One that begins is its doer's to answer from here on; one out
+    /// of time is [`Budget::lapses`]'s to answer, whichever of the two saw
+    /// the deadline pass first.
     pub fn begin(&self) -> bool {
         let mut state = self.state();
         if state.called_off || state.lapsed || self.remaining().is_zero() {
@@ -268,13 +270,16 @@ impl Budget {
         true
     }
 
-    /// Block until the request is begun, called off or over, or its time
-    /// runs out with none of those: whether it lapsed, waiting its turn.
-    /// True once at most — for whoever then answers that nobody was asked.
+    /// Block until the request is begun or called off, or its time runs
+    /// out with neither: whether it lapsed, waiting its turn. True once at
+    /// most — for whoever then answers that nobody was asked. That the
+    /// request has ended does not settle it: one passed by for being out of
+    /// time ([`Budget::begin`]) has ended with no answer, and is answered
+    /// from here.
     pub fn lapses(&self) -> bool {
         let mut state = self.state();
         loop {
-            if state.begun || state.called_off || state.ended || state.lapsed {
+            if state.begun || state.called_off || state.lapsed {
                 return false;
             }
             let left = self.remaining();
@@ -938,6 +943,17 @@ mod tests {
         let result = decided(&mut broker, &login_ask(), &budget).unwrap();
         assert_eq!(result["state"], "pending");
         assert_eq!(broker.asked, 1);
+    }
+
+    // A request passed by for being out of time has ended with no answer:
+    // its lapse is still there to report, once, whoever looked first.
+    #[test]
+    fn a_request_passed_by_out_of_time_still_lapses_once() {
+        let budget = Budget::new(Duration::ZERO);
+        assert!(!budget.begin());
+        budget.end();
+        assert!(budget.lapses());
+        assert!(!budget.lapses());
     }
 
     #[test]

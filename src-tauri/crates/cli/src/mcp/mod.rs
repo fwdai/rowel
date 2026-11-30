@@ -17,7 +17,10 @@
 //! (`agent::Withdraw`), so no dialog stays up for nobody. Each call has
 //! [`CALL_BUDGET`] from the moment it is read: past it a busy slot is asked
 //! no more, a dialog still up is withdrawn the same way, and the agent is
-//! told how things stand rather than hearing its client's timeout.
+//! told how things stand rather than hearing its client's timeout. A call
+//! still waiting its turn then is answered by a third thread ([`lapse`]), so
+//! the server runs on three threads and one more while a call is made,
+//! however many calls are queued.
 
 pub mod rpc;
 pub mod tools;
@@ -101,6 +104,9 @@ struct Queued {
     budget: Arc<Budget>,
 }
 
+/// A queued call as the thread that times the queue knows it.
+type Waiting = (Value, Arc<Budget>);
+
 /// [`serve`], with `budget` for each call.
 fn serve_within<B: Broker + Send>(
     reader: impl BufRead,
@@ -113,29 +119,31 @@ fn serve_within<B: Broker + Send>(
     let calls: Mutex<HashMap<String, Arc<Budget>>> = Mutex::new(HashMap::new());
     let client: Mutex<Option<String>> = Mutex::new(None);
     let (queue, queued) = mpsc::channel::<Queued>();
-    // The queue's sender goes when `read` returns: the worker finishes what
-    // was read and stops, and the scope waits for it.
+    let (wait, waiting) = mpsc::channel::<Waiting>();
+    // The senders go when `read` returns: the worker finishes what was read
+    // and stops, the queue's timer sees the last call begun or out of time,
+    // and the scope waits for both.
     let reading = {
         let (out, calls, client) = (&out, &calls, &client);
         thread::scope(|scope| {
             scope.spawn(move || work(queued, out, calls, client, agent_for));
-            read(scope, reader, out, calls, client, queue, budget)
+            scope.spawn(move || lapse(waiting, out));
+            read(reader, out, calls, client, (queue, wait), budget)
         })
     };
     reading.and(out.result())
 }
 
 /// The reading side: every line, answered at once or queued for the worker.
-/// A queued call has a thread of its own on `scope` until the worker takes
-/// it up, which answers it should its time run out first ([`lapse`]): a call
+/// A queued call is also handed to the queue's timer, which answers it
+/// should its time run out before the worker takes it up ([`lapse`]): a call
 /// is answered within its budget whatever the calls before it are doing.
-fn read<'scope, W: Write + Send>(
-    scope: &'scope thread::Scope<'scope, '_>,
+fn read(
     reader: impl BufRead,
-    out: &'scope Output<W>,
+    out: &Output<impl Write>,
     calls: &Mutex<HashMap<String, Arc<Budget>>>,
     client: &Mutex<Option<String>>,
-    queue: mpsc::Sender<Queued>,
+    (queue, wait): (mpsc::Sender<Queued>, mpsc::Sender<Waiting>),
     budget: Duration,
 ) -> io::Result<()> {
     for line in reader.lines() {
@@ -158,8 +166,7 @@ fn read<'scope, W: Write + Send>(
             (Some(id), "tools/call") => {
                 let budget = Arc::new(Budget::new(budget));
                 lock(calls).insert(id.to_string(), budget.clone());
-                let (waiting, asked) = (budget.clone(), id.clone());
-                scope.spawn(move || lapse(&waiting, asked, out));
+                let _ = wait.send((id.clone(), budget.clone()));
                 let _ = queue.send(Queued { id, params, budget });
             }
             (Some(id), "initialize") => {
@@ -195,11 +202,17 @@ fn cancel(params: &Value, calls: &Mutex<HashMap<String, Arc<Budget>>>) {
     }
 }
 
-/// A queued call's wait for its turn: if its time runs out first, it is
-/// answered here — nobody was asked — and the worker passes it by.
-fn lapse(budget: &Budget, id: Value, out: &Output<impl Write>) {
-    if budget.lapses() {
-        out.send(&rpc::result(id, tools::out_of_time()));
+/// The queue's timer: each call's wait for its turn, in the order read. One
+/// whose time runs out first is answered here — nobody was asked — and the
+/// worker passes it by. One thread does for every call because the calls
+/// have one budget and are begun in the order read: no call's time runs out
+/// before that of a call read before it, so waiting on the oldest call not
+/// yet begun is waiting on the next deadline there is.
+fn lapse(waiting: mpsc::Receiver<Waiting>, out: &Output<impl Write>) {
+    for (id, budget) in waiting {
+        if budget.lapses() {
+            out.send(&rpc::result(id, tools::out_of_time()));
+        }
     }
 }
 
@@ -1033,6 +1046,38 @@ mod tests {
         });
         assert_eq!(written.replies().iter().filter(|r| r["id"] == 2).count(), 1);
         assert_eq!(harness.host().host().grant_requests.borrow().len(), 1);
+    }
+
+    // Every call read is answered, and once: one whose time is already up
+    // when the worker reaches it is passed by there and answered by the
+    // queue's timer, however many wait behind one another.
+    #[test]
+    fn calls_out_of_time_are_each_answered_once_and_never_made() {
+        const CALLS: u64 = 200;
+        let mut harness = known_agent(GrantAnswer::Active("gh".into()));
+        let input: String = (1..=CALLS)
+            .map(|id| {
+                let call = call_as(id, tools::REQUEST_LOGIN, json!({ "site": "github.com" }));
+                format!("{call}\n")
+            })
+            .collect();
+        let written = Written::default();
+        let agent = &mut harness.agent;
+        serve_within(
+            Cursor::new(input),
+            written.clone(),
+            move |_: Option<&str>| agent,
+            Duration::ZERO,
+        )
+        .unwrap();
+        let replies = written.replies();
+        assert_eq!(replies.len() as u64, CALLS);
+        for id in 1..=CALLS {
+            let (result, is_error) = tool_result(by_id(&replies, json!(id)));
+            assert!(is_error);
+            assert_eq!(result["error"], "GrantUnanswered");
+        }
+        assert!(harness.host().host().grant_requests.borrow().is_empty());
     }
 
     // Past its budget a call stops waiting: the dialog still up is withdrawn
