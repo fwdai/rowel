@@ -1,48 +1,30 @@
 //! The host of an HTTP target, by one rule. A grant names a host, a resolve
 //! names a host, the proxy addresses a host; if any of them wrote it
-//! differently — one with the port, one without, one in capitals — a grant
-//! for `localhost:3000` would never match the request it was asked for.
+//! differently — one with the port, one without, one in capitals, one in
+//! Unicode and one in punycode — a grant for `localhost:3000` or
+//! `bücher.example` would never match the request it was asked for.
 //! Everything that writes the host of an HTTP target goes through here.
 
-/// `authority` as the host of a target for `scheme`: lower case, the port
-/// kept when it is not the scheme's default (443 for `https`, 80 for
-/// `http`) and dropped when it is, an IPv6 literal's brackets kept.
+/// `authority` as the host of a target for `scheme`, read the way the
+/// proxy's upstream client reads the host it connects to (a URL parse): lower
+/// case, percent-decoded and in its ASCII form, the port kept when it is not
+/// the scheme's default (443 for `https`, 80 for `http`) and dropped when it
+/// is, an IPv6 literal's brackets kept. The `*.` of a host pattern stays in
+/// front of its parent, which is read the same way. What does not read as a
+/// host is only lower-cased: it names none, and matches none.
 pub fn authority(scheme: &str, authority: &str) -> String {
-    let authority = authority.to_ascii_lowercase();
-    let default_port = match scheme {
-        "https" => "443",
-        "http" => "80",
-        _ => "",
+    let (wildcard, name) = match authority.strip_prefix("*.") {
+        Some(parent) => ("*.", parent),
+        None => ("", authority),
     };
-    let (host, port) = split_port(&authority);
-    match port {
-        Some(port) if port == default_port => host.to_string(),
-        _ => authority,
-    }
-}
-
-/// `host` and its port when it has one: after the last colon, unless the
-/// host is a bare IPv6 literal (more than one colon, no brackets) or the
-/// bracketed literal has no port after the bracket.
-fn split_port(authority: &str) -> (&str, Option<&str>) {
-    if authority.starts_with('[') {
-        return match authority.split_once(']') {
-            Some((host, rest)) => (
-                &authority[..=host.len()],
-                rest.strip_prefix(':').filter(|p| !p.is_empty()),
-            ),
-            None => (authority, None),
-        };
-    }
-    match authority.rsplit_once(':') {
-        Some((host, port))
-            if !host.contains(':')
-                && !port.is_empty()
-                && port.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            (host, Some(port))
-        }
-        _ => (authority, None),
+    let parsed = reqwest::Url::parse(&format!("{scheme}://{name}/")).ok();
+    match parsed
+        .as_ref()
+        .and_then(|url| Some((url.host_str()?, url.port())))
+    {
+        Some((host, Some(port))) => format!("{wildcard}{host}:{port}"),
+        Some((host, None)) => format!("{wildcard}{host}"),
+        None => authority.to_ascii_lowercase(),
     }
 }
 
@@ -70,9 +52,32 @@ mod tests {
     }
 
     #[test]
-    fn what_is_not_a_port_stays_part_of_the_host() {
-        assert_eq!(authority("https", "host:"), "host:");
-        assert_eq!(authority("https", "host:abc"), "host:abc");
+    fn what_does_not_read_as_a_host_is_only_lower_cased() {
+        assert_eq!(authority("https", "Host:abc"), "host:abc");
         assert_eq!(authority("https", "::1"), "::1");
+        assert_eq!(authority("https", ""), "");
+    }
+
+    // One spelling for a name however it was written, so a grant asked for
+    // in Unicode covers the request the proxy sends in punycode.
+    #[test]
+    fn a_name_is_read_in_its_ascii_form_and_a_pattern_keeps_its_wildcard() {
+        assert_eq!(
+            authority("https", "bücher.example"),
+            "xn--bcher-kva.example"
+        );
+        assert_eq!(
+            authority("https", "b%C3%BCcher.example"),
+            "xn--bcher-kva.example"
+        );
+        assert_eq!(
+            authority("https", "xn--bcher-kva.example"),
+            "xn--bcher-kva.example"
+        );
+        assert_eq!(
+            authority("https", "*.Bücher.example:8443"),
+            "*.xn--bcher-kva.example:8443"
+        );
+        assert_eq!(authority("https", "*.Example.com:443"), "*.example.com");
     }
 }

@@ -162,14 +162,20 @@ export interface GrantCandidate {
   username?: string | null
 }
 
-/** How a secret is put to use without being handed over. */
-export type GrantMode = 'fill' | 'passkey' | 'header' | 'token' | 'env'
+/**
+ * How a secret is put to use without being handed over. `header` and `body`
+ * are two places in an HTTP request, and a grant for one never covers the
+ * other: an API reads a header as the caller's credential, and takes a body
+ * as data it may keep or pass on.
+ */
+export type GrantMode = 'fill' | 'passkey' | 'header' | 'body' | 'token' | 'env'
 
 /**
  * Where a grant would let the item be used, as the dialog names it: the site
  * for a fill (its origin, never the page's path), the request pattern the
- * agent wrote for a header (`methods` empty is any), the full command line
- * for `env` — shown verbatim, since it is the one process the value goes to.
+ * agent wrote for a header or a body (`methods` empty is any), the full
+ * command line for `env` — shown verbatim, since it is the one process the
+ * value goes to.
  */
 export type AskTarget =
   | { kind: 'origin'; origin: string }
@@ -179,7 +185,7 @@ export type AskTarget =
 /**
  * A client asking to use an item somewhere: the extension in agent mode, an
  * agent that wants the extension to log it in, or an agent or sidecar that
- * wants a secret in a request header or a command's environment.
+ * wants a secret in a request's header or body or a command's environment.
  * `clientName` is what the user called it (or its key's two ends),
  * `clientKind` what it is, `targets` where (the request's own), `mode` how,
  * `candidates` the items the policy admits — the dialog picks one. An agent
@@ -257,8 +263,9 @@ export const browserPasskeyRespond = (
  * Answer the `agent:grant` ask `id`: the pick, or null to refuse. For a
  * step-up ask Rust verifies the person before the yes counts — the biometric
  * prompt, or `password` where the device has none — and a verification that
- * fails rejects here and refuses the ask. Rust honours the answer only for
- * the ask up under that id.
+ * fails rejects here and leaves the ask up, for the dialog to say so and the
+ * person to try again. Rust honours the answer only for the ask up under
+ * that id.
  */
 export const agentGrantRespond = (
   id: string,

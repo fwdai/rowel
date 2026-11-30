@@ -23,7 +23,8 @@ the terminal they would otherwise type at (spec `10` Q9). A step-up ask
 fall back on: `rowel approve` asks for the master password and sends it over
 that socket only; the broker derives it through the lockbox's own KDF
 sidecar and compares the key material in constant time, exactly as the app
-proves a password. A mismatch refuses the ask.
+proves a password. A mismatch refuses that yes and leaves the ask waiting:
+run `rowel approve` again, or deny it.
 
 **What unattended means.** A standing rule with `approval: auto` serves the
 agents it names while the broker is unlocked, with no one in the loop; that
@@ -32,8 +33,12 @@ process on that box can get by speaking as the agent. The key file is the
 vault's key: whoever reads it opens the lockbox. Keep it outside the data
 directory, readable by the service user alone — under systemd, as a
 credential the unit loads (below). Nothing is served from a sealed lockbox;
-`SIGTERM`, `rowel admin lock` and the idle lock seal it, and every grant
-goes with the seal.
+`SIGTERM`, `rowel admin lock`, a client's lock (the extension's lock button)
+and the idle lock seal it, and every grant goes with the seal. Only the idle
+lock's seal is lifted with no one there, by the next request in key-file
+mode; a lock someone asked for stays until the operator opens the lockbox
+the way it was opened at start, the password at the terminal or a restart
+that reads the key file again ([Unlock modes](#unlock-modes)).
 
 **One broker per data directory.** The app and `rowel serve` take the same
 exclusive lock, `broker.lock` in the data directory: the app when it binds
@@ -121,18 +126,24 @@ Every archive also has a build provenance attestation:
 ## Unlock modes
 
 - **Password** (default): asked for on the terminal without echo, or read
-  as one line from stdin when that is not a terminal. After an idle lock the
-  terminal is asked again.
+  as one line from stdin when that is not a terminal. After every seal but
+  the stop (the idle lock, `rowel admin lock`, a client's lock) the terminal
+  is asked again; three wrong passwords, or no line to read, leave the
+  lockbox sealed until the broker is restarted.
 - **`--key-file <path>`**: the vault's key material, written once by
   `rowel admin key-file <path>` from the master password (`0600`, raw bytes).
   Read again at every open, so an idle lock in this mode is lifted by the
-  next request — the broker runs unattended. This is the mode for a systemd
-  credential, which is a file under `$CREDENTIALS_DIRECTORY`.
+  next request — the broker runs unattended. A lock someone asked for is
+  not: after `rowel admin lock` or a client's lock the broker stays up,
+  sealed, refusing every request, until it is restarted (`systemctl restart`),
+  which reads the file again. This is the mode for a systemd credential,
+  which is a file under `$CREDENTIALS_DIRECTORY`.
 - **`--key-fd <n>`**: the same material on an open file descriptor, read
   once at start — for a wrapper that redirects the file onto one
   (`rowel serve --key-fd 3 3< /run/secrets/vault.key`) or a supervisor that
   passes secrets as descriptors. The material is gone after the first seal,
-  so an idle lock is refused in this mode.
+  so an idle lock is refused in this mode, and after `rowel admin lock` or a
+  client's lock the broker stays sealed until it is restarted.
 
 A lockbox whose password change was interrupted (its `vault.db.rekey-backup`
 is still beside the database) is refused: the app's next unlock rolls it
@@ -179,8 +190,15 @@ broker.
   `"any"`, `{ "ids": [client keys] }`; `items` is `"lockbox"`, `{ "ids":
   [...] }`, `{ "tag": "…" }` or `{ "kind": "…" }`; `targets` are `{ "origin":
   … }` for `fill`/`passkey`, `{ "http": { host, path, methods } }` for
-  `header`, `{ "command": "<full line>" }` for `env`; `approval` is `auto`,
-  `ask` or `step_up`. The floors of spec `03` hold whatever the rule says:
+  `header` and `body`, `{ "command": "<full line>" }` for `env`; `approval` is
+  `auto`, `ask` or `step_up`. `header` is a value in a request header and
+  `body` one in a request's JSON or form body, which the API takes as data it
+  may keep or pass on: a rule covers only the modes it lists, so a rule
+  written for `header` never serves a body, and one that should has to say
+  `body`. A `*.` host matches the subdomains of one registrable domain and
+  nothing past a public suffix (`*.github.io` matches nothing, `*.amazonaws.com`
+  no bucket under `s3.amazonaws.com`), whatever the file says. The floors of
+  spec `03` hold whatever the rule says:
   cards and identities are stepped up, passkeys always ask, and `env` asks
   unless the rule names the full command line. Every rule here is the
   operator's: `createdBy` reads as `{ "admin": "config" }` whatever the file
@@ -223,7 +241,9 @@ rowel approve <id> --deny
 ```
 
 A grant ask marked stepped up prompts for the master password. `--days N`
-writes a standing rule into the lockbox, as the app's "for N days" does.
+writes a standing rule into the lockbox, as the app's "for N days" does; an
+ask in `body` mode is announced as data the API may keep or pass on and is
+never kept as a rule, so `--days` is not offered for it and is refused.
 `--run` is the app's "for this run", offered (`[--days N | --run]`) only when
 the request named a run: further requests the agent marks as the same run are
 served under the grant for at most 8 hours.
@@ -236,15 +256,16 @@ value a sidecar is served.
 ```
 rowel admin rules list [--config <path>]
 rowel admin rules add --agent <client key|any> --items <lockbox|id,id|tag:<t>|kind:<k>>
-                      --mode <fill|passkey|header|env> --target <origin | "[METHODS ]host/path" | command line>
+                      --mode <fill|passkey|header|body|env> --target <origin | "[METHODS ]host/path" | command line>
                       [--approval auto|ask|step_up] [--ttl <minutes>] [--max-uses N] [--days N]
 rowel admin rules remove <id>
 rowel admin agents on|off [--lockbox <id>]      # the registry's flag; a running broker revokes on off
 rowel admin key-file <path>                      # derive the key file from the master password
-rowel admin lock                                 # seal a running broker
+rowel admin lock                                 # seal a running broker until its operator opens it
 ```
 
-All take `--data-dir <path>`. `rules add` prints the new rule's id; `rules
+All take `--data-dir <path>`. `rules add` prints the new rule's id, and
+refuses a `*.` host over a public suffix (`*.com`, `*.github.io`); `rules
 list` prints each rule in words. The client key an `--agent` names is the
 one `rowel status` reports for the agent or the sidecar on the box that will
 connect, or the key an association ask announced.

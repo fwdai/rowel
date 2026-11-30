@@ -15,15 +15,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::protocol::Code;
 use rowel_core::crypto::random_hex_id;
-use rowel_core::host::site_matches;
+use rowel_core::host::{is_public_suffix, site_matches};
 
-/// How a secret is put to use without being handed over (`spec/05`).
+/// How a secret is put to use without being handed over (`spec/05`). Where
+/// in an HTTP request the value goes is part of how: `header` puts it in a
+/// request header, which an API reads as the caller's credential; `body`
+/// puts it in the request's JSON or form body, which an API takes as data
+/// it may store or pass on — the one way an endpoint can hand the value to
+/// someone else — so a grant for one never covers the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Fill,
     Passkey,
     Header,
+    Body,
     Token,
     Env,
 }
@@ -35,17 +41,27 @@ impl Mode {
             Mode::Fill => "fill",
             Mode::Passkey => "passkey",
             Mode::Header => "header",
+            Mode::Body => "body",
             Mode::Token => "token",
             Mode::Env => "env",
         }
     }
 
-    /// Whether this is a secret mode — `header`, `env` — rather than a
-    /// site's. A secret request names items that are all needed at once and
-    /// is covered whole or not at all; a site request offers a page's logins
-    /// for one to be picked.
+    /// Whether this is a secret mode — `header`, `body`, `env` — rather than
+    /// a site's. A secret request names items that are all needed at once
+    /// and is covered whole or not at all; a site request offers a page's
+    /// logins for one to be picked.
     pub fn is_secret(self) -> bool {
-        matches!(self, Mode::Header | Mode::Env)
+        matches!(self, Mode::Header | Mode::Body | Mode::Env)
+    }
+
+    /// Whether a yes in this mode may be kept as a standing rule ("for N
+    /// days"): every mode but `body`. What an endpoint does with data it is
+    /// sent is the endpoint's, and a rule would let an agent's later request
+    /// put the value there with nobody looking, so each `body` grant is
+    /// asked for.
+    pub fn may_stand(self) -> bool {
+        self != Mode::Body
     }
 }
 
@@ -79,9 +95,10 @@ pub enum Target {
     /// matched to a page (`rowel_core::host::site_matches`): the host or a
     /// parent of it, the scheme when one was written, the port when one was.
     Origin(String),
-    /// `header` / `token`: a host — exact, or `*.` for the subdomains of one —
-    /// a path glob (`*` runs over any characters, `/` included) and the
-    /// methods allowed, none meaning any.
+    /// `header` / `body` / `token`: a host — exact, or `*.` for the
+    /// subdomains of one, never reaching past one registrable domain
+    /// ([`host_pattern_matches`]) — a path glob (`*` runs over any
+    /// characters, `/` included) and the methods allowed, none meaning any.
     Http {
         host: String,
         path: String,
@@ -131,6 +148,27 @@ impl Target {
         }
     }
 
+    /// Whether a request may name this target in `mode`: the target is the
+    /// kind of place the mode is performed at, and is written so that it
+    /// covers what a dialog shows and no more. An origin for `fill` and
+    /// `passkey`; an HTTP pattern for `header` and `body` whose host stays
+    /// inside one registrable domain, and which for `body` is one endpoint
+    /// ([`http_target_fits`]); a command line for `env` with no bare `*`, so
+    /// it covers the line as written and no other ([`command_is_literal`]).
+    /// A `token` mode fits nothing, since nothing serves it yet. The one
+    /// pairing for every ask put to a person, a client's or one a Rowel
+    /// Server routes.
+    pub fn fits(&self, mode: Mode) -> bool {
+        match (self, mode) {
+            (Target::Origin(_), Mode::Fill | Mode::Passkey) => true,
+            (Target::Http { host, path, .. }, Mode::Header | Mode::Body) => {
+                http_target_fits(host, path, mode)
+            }
+            (Target::Command(line), Mode::Env) => command_is_literal(line),
+            _ => false,
+        }
+    }
+
     /// The concrete places a *request's* target stands for when policy is
     /// evaluated: an origin is itself; an HTTP target is one probe per method
     /// it names, or one with method `*` when it names none, so a rule that
@@ -162,12 +200,21 @@ impl Target {
 }
 
 /// Where a sidecar is about to use the value it resolves: the one request or
-/// the one command line, concrete, never a pattern. Its kind says the mode:
-/// an HTTP target is `header`, a command is `env`.
+/// the one command line, concrete, never a pattern, and where in the request.
+/// Its kind says the mode: `http` is a header of the request (`header`),
+/// `body` its JSON or form body (`body`), a command is `env` — so a grant
+/// asked for a header is refused a value bound for a body, and the other way
+/// round. A sidecar from before `body` says `http` for both, and is read as
+/// putting the value in a header.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ResolveTarget {
     Http {
+        host: String,
+        path: String,
+        method: String,
+    },
+    Body {
         host: String,
         path: String,
         method: String,
@@ -178,7 +225,8 @@ pub enum ResolveTarget {
 impl ResolveTarget {
     pub fn probe(&self) -> Probe<'_> {
         match self {
-            ResolveTarget::Http { host, path, method } => Probe::Http { host, path, method },
+            ResolveTarget::Http { host, path, method }
+            | ResolveTarget::Body { host, path, method } => Probe::Http { host, path, method },
             ResolveTarget::Command(line) => Probe::Command(line),
         }
     }
@@ -186,6 +234,7 @@ impl ResolveTarget {
     pub fn mode(&self) -> Mode {
         match self {
             ResolveTarget::Http { .. } => Mode::Header,
+            ResolveTarget::Body { .. } => Mode::Body,
             ResolveTarget::Command(_) => Mode::Env,
         }
     }
@@ -200,17 +249,124 @@ pub struct ResolveContext {
 }
 
 /// `*.example.com` is the subdomains of `example.com`, not the apex: a rule
-/// that wants both names both. Hosts compare case-insensitively.
+/// that wants both names both. Hosts compare case-insensitively. A `*.`
+/// pattern matches only inside one registrable domain ([`within_one_domain`]),
+/// whoever wrote it and whenever — a request, a rule a dialog wrote, an
+/// operator's config — so `*.github.io` matches nothing and `*.amazonaws.com`
+/// no bucket under `s3.amazonaws.com`.
+///
+/// `host` is a concrete host — where a sidecar is about to send a value — or
+/// a request's own pattern, which [`Target::probes`] passes on as written so
+/// that a grant held or a rule saved for `*.example.com` answers the same
+/// request again. A requested pattern is covered by the same pattern, when
+/// that one is bounded ([`host_pattern_is_bounded`]), and by a pattern over a
+/// name above its parent in the same domain: `*.example.com` covers a
+/// request for `*.api.example.com`, and never the other way round.
 fn host_pattern_matches(pattern: &str, host: &str) -> bool {
-    match pattern.strip_prefix("*.") {
-        Some(parent) => {
-            let (host, parent) = (host.as_bytes(), parent.as_bytes());
-            host.len() > parent.len() + 1
-                && host[host.len() - parent.len() - 1] == b'.'
-                && host[host.len() - parent.len()..].eq_ignore_ascii_case(parent)
+    let Some(parent) = pattern.strip_prefix("*.") else {
+        return pattern.eq_ignore_ascii_case(host);
+    };
+    match host.strip_prefix("*.") {
+        Some(asked) => {
+            (pattern.eq_ignore_ascii_case(host) && host_pattern_is_bounded(pattern))
+                || is_under(asked, parent)
         }
-        None => pattern.eq_ignore_ascii_case(host),
+        None => is_under(host, parent),
     }
+}
+
+/// Whether the name `host` is a subdomain of `parent`, as written (so a port
+/// on one is a port on both), inside one registrable domain.
+fn is_under(host: &str, parent: &str) -> bool {
+    let (name, tail) = (host.as_bytes(), parent.as_bytes());
+    name.len() > tail.len() + 1
+        && name[name.len() - tail.len() - 1] == b'.'
+        && name[name.len() - tail.len()..].eq_ignore_ascii_case(tail)
+        && within_one_domain(host, parent)
+}
+
+/// Whether `host`, a subdomain of `parent`, lies inside one registrable
+/// domain with it: neither `host` nor any name above it up to `parent`,
+/// `parent` included, is a public suffix (`rowel_core::host::is_public_suffix`,
+/// whose list carries its private section — `github.io`, `s3.amazonaws.com`,
+/// `workers.dev` — beside `com` and `co.uk`). A suffix on the way means the
+/// names under it are anyone's to register, and a host that is one itself
+/// (`ec2-….compute-1.amazonaws.com`) is handed to whoever rents it. Both are
+/// read as [`domain_name`] reads them, so a port, a trailing dot, upper case,
+/// percent-encoding or an internationalised spelling moves no boundary, and
+/// an address is in no domain at all.
+fn within_one_domain(host: &str, parent: &str) -> bool {
+    let (Some(host), Some(parent)) = (domain_name(host), domain_name(parent)) else {
+        return false;
+    };
+    let mut name = host.as_str();
+    loop {
+        if is_public_suffix(name) {
+            return false;
+        }
+        if name == parent {
+            return true;
+        }
+        match name.split_once('.') {
+            Some((_, above)) => name = above,
+            None => return false,
+        }
+    }
+}
+
+/// `authority` — a host, with a port or not — as the domain name a URL parser
+/// reads in it, the way the proxy's upstream client reads the host it
+/// connects to: the port and one trailing dot taken off, then lower case,
+/// percent-decoded and in its ASCII form. `None` for an IP address, for what
+/// does not read as a host, and for a name with an empty label or a `*` in
+/// one: none of those has subdomains a pattern could stand for.
+fn domain_name(authority: &str) -> Option<String> {
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => authority,
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    match url::Host::parse(host).ok()? {
+        url::Host::Domain(name)
+            if !name
+                .split('.')
+                .any(|label| label.is_empty() || label.contains('*')) =>
+        {
+            Some(name)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `pattern` is a host a request's HTTP target may name: one host —
+/// a name or an address, with its port or not, and no `*` in it — or `*.`
+/// and a parent that is a domain name and no public suffix. The dialog shows
+/// the pattern, so it must not read as more than it covers: `*.com`,
+/// `*.github.io` and `*.s3.amazonaws.com` stand for hosts anyone can
+/// register, a bare `*` or `*.` for any host at all, `*.0.1` for addresses.
+/// A rule's pattern is not held to this and need not be: every match stays
+/// inside one registrable domain whatever the pattern
+/// ([`host_pattern_matches`]).
+pub fn host_pattern_is_bounded(pattern: &str) -> bool {
+    match pattern.strip_prefix("*.") {
+        Some(parent) => domain_name(parent).is_some_and(|parent| !is_public_suffix(&parent)),
+        None => !pattern.is_empty() && !pattern.contains('*'),
+    }
+}
+
+/// Whether a request may name an HTTP target with this host and path
+/// pattern in `mode`, as the dialog will show it: its host bounded
+/// ([`host_pattern_is_bounded`]) — and, for `body`, one host and one path
+/// with no `*` in either, the one endpoint that receives the value as data,
+/// since only of a named endpoint can a person say whether it keeps or
+/// passes on what it is sent. No other mode is performed at an HTTP target.
+pub fn http_target_fits(host: &str, path: &str, mode: Mode) -> bool {
+    host_pattern_is_bounded(host)
+        && match mode {
+            Mode::Header => true,
+            Mode::Body => !host.contains('*') && !path.contains('*'),
+            _ => false,
+        }
 }
 
 /// Whether `text` is one of the strings `pattern` names, `*` standing for any
@@ -640,6 +796,161 @@ mod tests {
         assert!(!any_method.matches(&probe("api.example.com.evil.io", "/", "GET")));
     }
 
+    // A `*.` pattern names the subdomains of one registrable domain and no
+    // more, whoever wrote it: over a public suffix — the list's private
+    // section too, where anyone can register a name — it matches nothing,
+    // and under a parent that has suffixes inside it, nothing past them.
+    // No spelling of a host (port, trailing dot, case, percent-encoding,
+    // an address) moves the boundary.
+    #[test]
+    fn a_wildcard_host_never_reaches_past_one_registrable_domain() {
+        let matches = |pattern: &str, host: &str| {
+            Target::Http {
+                host: pattern.into(),
+                path: "/*".into(),
+                methods: vec![],
+            }
+            .matches(&Probe::Http {
+                host,
+                path: "/x",
+                method: "POST",
+            })
+        };
+        for (pattern, host) in [
+            ("*.example.com", "api.example.com"),
+            ("*.example.com", "a.b.example.com"),
+            ("*.Example.COM", "API.example.com"),
+            ("*.bank.co.uk", "online.bank.co.uk"),
+            ("*.amazonaws.com", "sts.amazonaws.com"),
+            ("*.example.com:8443", "api.example.com:8443"),
+            ("*.example.com.", "api.example.com."),
+            ("*.xn--bcher-kva.example", "shop.xn--bcher-kva.example"),
+        ] {
+            assert!(matches(pattern, host), "{pattern} should match {host}");
+        }
+        for (pattern, host) in [
+            ("*.com", "evil.com"),
+            ("*.co.uk", "evil.co.uk"),
+            ("*.github.io", "attacker.github.io"),
+            ("*.herokuapp.com", "attacker.herokuapp.com"),
+            ("*.workers.dev", "attacker.workers.dev"),
+            ("*.amazonaws.com", "attacker.s3.amazonaws.com"),
+            ("*.amazonaws.com", "abc.execute-api.us-east-1.amazonaws.com"),
+            ("*.amazonaws.com", "ec2-1-2-3-4.compute-1.amazonaws.com"),
+            // `us-east-1.amazonaws.com` is a suffix too: a regional
+            // endpoint under it is named exactly, not by the wildcard.
+            ("*.amazonaws.com", "sqs.us-east-1.amazonaws.com"),
+            ("*.amazonaws.com", "evil%ef%bc%8es3.amazonaws.com"),
+            ("*.GitHub.IO", "attacker.github.io"),
+            ("*.github.io.", "attacker.github.io."),
+            ("*.github.io:8443", "attacker.github.io:8443"),
+            ("*.", "evil.com."),
+            ("*.0.1", "127.0.0.1"),
+            ("*.0.0.1", "10.0.0.1"),
+            ("*..com", "evil..com"),
+            ("*", "evil.com"),
+            ("**.example.com", "api.example.com"),
+            ("*.example.com", "api.example.com:8443"),
+        ] {
+            assert!(!matches(pattern, host), "{pattern} must not match {host}");
+        }
+    }
+
+    // A request's own pattern reaches the matcher as written, so the grant
+    // or the rule a yes to it left answers the same request again; a pattern
+    // covers a narrower one in the same domain, never a wider one, a
+    // sibling, another port, or one that is itself unbounded.
+    #[test]
+    fn a_wildcard_host_covers_a_request_for_the_same_pattern_or_a_narrower_one() {
+        let covers = |pattern: &str, asked: &str| {
+            let rule = Target::Http {
+                host: pattern.into(),
+                path: "/v1/*".into(),
+                methods: vec![],
+            };
+            let request = Target::Http {
+                host: asked.into(),
+                path: "/v1/*".into(),
+                methods: vec![],
+            };
+            request.probes().iter().all(|probe| rule.matches(probe))
+        };
+        for (pattern, asked) in [
+            ("*.stripe.com", "*.stripe.com"),
+            ("*.Stripe.com", "*.stripe.COM"),
+            ("*.stripe.com", "*.api.stripe.com"),
+            ("*.stripe.com", "api.stripe.com"),
+            ("*.example.com:8443", "*.example.com:8443"),
+        ] {
+            assert!(covers(pattern, asked), "{pattern} should cover {asked}");
+        }
+        for (pattern, asked) in [
+            ("*.api.stripe.com", "*.stripe.com"),
+            ("*.stripe.com", "*.stripe.net"),
+            ("api.stripe.com", "*.stripe.com"),
+            ("*.example.com:8443", "*.example.com"),
+            ("*.example.com", "*.example.com:8443"),
+            ("*.github.io", "*.github.io"),
+            ("*.com", "*.com"),
+            ("*.amazonaws.com", "*.s3.amazonaws.com"),
+        ] {
+            assert!(!covers(pattern, asked), "{pattern} must not cover {asked}");
+        }
+    }
+
+    // What a request may name is what the dialog can show honestly: one
+    // host, or `*.` above one registrable domain — and for `body`, one
+    // endpoint.
+    #[test]
+    fn a_requests_host_pattern_is_bounded_and_a_body_names_one_endpoint() {
+        for host in [
+            "api.stripe.com",
+            "localhost:3000",
+            "127.0.0.1:8443",
+            "[::1]:8080",
+            "*.stripe.com",
+            "*.bank.co.uk",
+            "*.amazonaws.com",
+            "*.example.com:8443",
+        ] {
+            assert!(host_pattern_is_bounded(host), "{host}");
+        }
+        for host in [
+            "",
+            "*",
+            "*.",
+            "*.com",
+            "*.co.uk",
+            "*.github.io",
+            "*.s3.amazonaws.com",
+            "*.herokuapp.com",
+            "*.workers.dev",
+            "*.com.",
+            "*.github.io:8443",
+            "*.GitHub.IO",
+            "**.example.com",
+            "*.*.example.com",
+            "api.*.example.com",
+            "*.0.1",
+            "*.[::1]",
+            "*..com",
+            "*.localhost",
+        ] {
+            assert!(!host_pattern_is_bounded(host), "{host}");
+        }
+
+        assert!(http_target_fits("*.stripe.com", "/v1/*", Mode::Header));
+        assert!(!http_target_fits("*.github.io", "/", Mode::Header));
+        assert!(http_target_fits(
+            "oauth2.googleapis.com",
+            "/token",
+            Mode::Body
+        ));
+        assert!(!http_target_fits("*.googleapis.com", "/token", Mode::Body));
+        assert!(!http_target_fits("api.sendgrid.com", "/v3/*", Mode::Body));
+        assert!(!http_target_fits("api.stripe.com", "/v1/x", Mode::Env));
+    }
+
     #[test]
     fn a_command_target_is_a_glob_over_the_whole_line() {
         let deploy = Target::Command("node deploy.js*".into());
@@ -766,9 +1077,64 @@ mod tests {
             }
         );
         assert_eq!(http.mode(), Mode::Header);
+        let body = ResolveTarget::Body {
+            host: "oauth2.googleapis.com".into(),
+            path: "/token".into(),
+            method: "POST".into(),
+        };
+        assert_eq!(
+            body.probe(),
+            Probe::Http {
+                host: "oauth2.googleapis.com",
+                path: "/token",
+                method: "POST",
+            }
+        );
+        assert_eq!(body.mode(), Mode::Body);
         let command = ResolveTarget::Command("stripe balance retrieve".into());
         assert_eq!(command.probe(), Probe::Command("stripe balance retrieve"));
         assert_eq!(command.mode(), Mode::Env);
+    }
+
+    // The same request is two places to a grant: its headers and its body.
+    // A grant asked for in one mode covers a value bound for the other at
+    // no target, and only `body` is never kept as a standing rule.
+    #[test]
+    fn a_header_grant_covers_no_body_and_a_body_grant_no_header() {
+        let key = item("stripe", "apikey", &[]);
+        let grant = |mode| Grant {
+            items: ItemSelector::Ids(vec!["stripe".into()]),
+            targets: vec![Target::Http {
+                host: "api.sendgrid.com".into(),
+                path: "/v3/mail/send".into(),
+                methods: vec!["POST".into()],
+            }],
+            modes: vec![mode],
+            ..active(0, 1_000, None)
+        };
+        let send = |body: bool| {
+            let (host, path, method) = ("api.sendgrid.com", "/v3/mail/send", "POST");
+            let (host, path, method) = (host.into(), path.into(), method.into());
+            if body {
+                ResolveTarget::Body { host, path, method }
+            } else {
+                ResolveTarget::Http { host, path, method }
+            }
+        };
+        let covers = |grant: &Grant, place: &ResolveTarget| {
+            grant.covers(&key, &place.probe(), place.mode(), 10)
+        };
+        let (header, body) = (grant(Mode::Header), grant(Mode::Body));
+        assert!(covers(&header, &send(false)));
+        assert!(!covers(&header, &send(true)), "the body is not a header");
+        assert!(covers(&body, &send(true)));
+        assert!(!covers(&body, &send(false)), "a header is not the body");
+
+        assert!(!Mode::Body.may_stand());
+        for mode in [Mode::Fill, Mode::Passkey, Mode::Header, Mode::Env] {
+            assert!(mode.may_stand(), "{mode:?}");
+        }
+        assert!(Mode::Body.is_secret());
     }
 
     #[test]
@@ -982,6 +1348,7 @@ mod tests {
             Mode::Fill,
             Mode::Passkey,
             Mode::Header,
+            Mode::Body,
             Mode::Token,
             Mode::Env,
         ] {
@@ -1018,11 +1385,19 @@ mod tests {
                 },
             },
             ResolveContext {
+                target: ResolveTarget::Body {
+                    host: "oauth2.googleapis.com".into(),
+                    path: "/token".into(),
+                    method: "POST".into(),
+                },
+            },
+            ResolveContext {
                 target: ResolveTarget::Command("stripe balance retrieve".into()),
             },
         ];
         let wire = serde_json::json!([
             { "target": { "http": { "host": "api.stripe.com", "path": "/v1/balance", "method": "GET" } } },
+            { "target": { "body": { "host": "oauth2.googleapis.com", "path": "/token", "method": "POST" } } },
             { "target": { "command": "stripe balance retrieve" } },
         ]);
         assert_eq!(serde_json::to_value(&contexts).unwrap(), wire);
@@ -1030,6 +1405,15 @@ mod tests {
             serde_json::from_value::<Vec<ResolveContext>>(wire).unwrap(),
             contexts
         );
+        // A request in `body` mode is the wire's `"body"`, at an HTTP target
+        // of the same shape as a header's.
+        let request: GrantRequest = serde_json::from_value(serde_json::json!({
+            "clientKey": "k", "agentId": null, "actingFor": null, "items": { "ids": ["i"] },
+            "targets": [{ "http": { "host": "oauth2.googleapis.com", "path": "/token", "methods": ["POST"] } }],
+            "modes": ["body"], "runId": null, "reason": null,
+        }))
+        .unwrap();
+        assert_eq!(request.modes, vec![Mode::Body]);
         assert_eq!(
             serde_json::to_value(ItemSelector::Lockbox).unwrap(),
             serde_json::json!("lockbox")

@@ -438,19 +438,26 @@ pub mod defaults {
     /// The Tier 1 baseline the app prepends to a lockbox's own rules when its
     /// agent-access switch is on: any client may *ask* to fill or sign in
     /// with any item of the lockbox, anywhere, for the grant's window — and,
-    /// since I3, to use one in a header or a child's environment, where the
-    /// floors keep `env` at least an ask and this rule keeps `header` one.
-    /// Deny-by-default stays the evaluator's rule; this is what makes the
-    /// first ever fill, or the first `rowel run`, ask instead of fail.
-    /// `token` is not here: nothing serves it yet, and a baseline that let
-    /// an agent ask for it would teach the agent to keep asking.
+    /// since I3, to use one in a request's header or body or a child's
+    /// environment, where the floors keep `env` at least an ask and this
+    /// rule keeps `header` and `body` one. Deny-by-default stays the
+    /// evaluator's rule; this is what makes the first ever fill, or the
+    /// first `rowel run`, ask instead of fail. `token` is not here: nothing
+    /// serves it yet, and a baseline that let an agent ask for it would
+    /// teach the agent to keep asking.
     pub fn personal() -> Vec<Rule> {
         vec![Rule {
             id: PERSONAL_FILL_RULE.into(),
             agents: AgentSelector::Any,
             items: ItemSelector::Lockbox,
             targets: vec![],
-            modes: vec![Mode::Fill, Mode::Passkey, Mode::Header, Mode::Env],
+            modes: vec![
+                Mode::Fill,
+                Mode::Passkey,
+                Mode::Header,
+                Mode::Body,
+                Mode::Env,
+            ],
             approval: Approval::Ask,
             ttl_ms: PERSONAL_TTL_MS,
             // Not single-use: the fill is followed by the TOTP step under the
@@ -480,10 +487,12 @@ pub mod defaults {
         )
     }
 
-    /// The dialog's "for N days" answer for any mode: one client, one item,
-    /// this one target, this one mode, without asking, for `days` from
-    /// `now_ms`. The target is the request's own, so a standing `env` rule
-    /// names the full command line and lifts the floor for that line alone.
+    /// The dialog's "for N days" answer for any mode that may stand
+    /// (`Mode::may_stand`): one client, one item, this one target, this one
+    /// mode, without asking, for `days` from `now_ms`. The target is the
+    /// request's own, so a standing `env` rule names the full command line
+    /// and lifts the floor for that line alone, and the mode is too, so a
+    /// standing `header` rule says nothing about a request's body.
     pub fn standing_for(
         client_key: &str,
         item_id: &str,
@@ -657,9 +666,9 @@ mod tests {
             &Floors::default(),
         );
         assert_eq!(approval_of(&elsewhere), Some(Approval::Ask));
-        // A header or an env use may be asked for too; a token may not.
+        // A header, body or env use may be asked for too; a token may not.
         let mode_request = |mode| request(ItemSelector::Ids(vec!["gh".into()]), vec![], vec![mode]);
-        for mode in [Mode::Header, Mode::Env] {
+        for mode in [Mode::Header, Mode::Body, Mode::Env] {
             let decision = evaluate(
                 &defaults::personal(),
                 &mode_request(mode),
@@ -1309,6 +1318,74 @@ mod tests {
             &Floors::default(),
         );
         assert_eq!(approval_of(&decision), Some(Approval::Ask));
+    }
+
+    // A rule for header use — one "for N days" wrote, one an operator wrote
+    // or one stored before `body` existed, all of which name their modes —
+    // does not answer a request to put the value in the body at the very
+    // same place: over the baseline that asks, and alone it is no rule.
+    #[test]
+    fn a_header_rule_says_nothing_about_a_requests_body() {
+        let now = 1_700_000_000_000;
+        let key = [item("sendgrid", "apikey", &[])];
+        let send = Target::Http {
+            host: "api.sendgrid.com".into(),
+            path: "/v3/mail/send".into(),
+            methods: vec!["POST".into()],
+        };
+        let standing =
+            defaults::standing_for("ext-key", "sendgrid", send.clone(), Mode::Header, 7, now);
+        let stored: Rule = serde_json::from_value(serde_json::json!({
+            "id": "ops", "agents": "any", "items": "lockbox",
+            "targets": [{ "http": { "host": "api.sendgrid.com", "path": "/v3/*", "methods": [] } }],
+            "modes": ["header"], "approval": "auto", "ttlMs": 900000, "maxUses": null,
+            "reasonRequired": false, "approvers": null, "sidecarFor": null,
+            "createdAtMs": 0, "createdBy": { "admin": "config" }, "expiresAtMs": null,
+        }))
+        .unwrap();
+        let in_mode = |mode| {
+            request(
+                ItemSelector::Ids(vec!["sendgrid".into()]),
+                vec![send.clone()],
+                vec![mode],
+            )
+        };
+        let probes = send.probes();
+        for rule in [standing, stored] {
+            let header = evaluate(
+                std::slice::from_ref(&rule),
+                &in_mode(Mode::Header),
+                &key,
+                &probes,
+                &Floors::default(),
+            );
+            assert_eq!(approval_of(&header), Some(Approval::Auto), "{}", rule.id);
+            assert_eq!(
+                evaluate(
+                    std::slice::from_ref(&rule),
+                    &in_mode(Mode::Body),
+                    &key,
+                    &probes,
+                    &Floors::default()
+                ),
+                Decision::Denied(DenyReason::NoRule),
+                "{}",
+                rule.id
+            );
+            let mut rules = defaults::personal();
+            rules.push(rule);
+            let body = evaluate(
+                &rules,
+                &in_mode(Mode::Body),
+                &key,
+                &probes,
+                &Floors::default(),
+            );
+            assert_eq!(
+                (approval_of(&body), rule_of(&body)),
+                (Some(Approval::Ask), Some(defaults::PERSONAL_FILL_RULE))
+            );
+        }
     }
 
     #[test]

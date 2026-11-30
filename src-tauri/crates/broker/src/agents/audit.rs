@@ -187,10 +187,13 @@ pub fn target_text(target: &Target) -> String {
 
 /// Where a sidecar used a value, as the log holds it: `host/path` of the
 /// one request, never its query — a sidecar's path could carry one — or the
-/// one command line, clamped.
+/// one command line, clamped. Whether it went in a header or the body is the
+/// row's mode.
 pub fn resolve_target_text(target: &ResolveTarget) -> String {
     match target {
-        ResolveTarget::Http { host, path, .. } => host_path(host, &audit_target(path)),
+        ResolveTarget::Http { host, path, .. } | ResolveTarget::Body { host, path, .. } => {
+            host_path(host, &audit_target(path))
+        }
         ResolveTarget::Command(line) => clamped_line(line),
     }
 }

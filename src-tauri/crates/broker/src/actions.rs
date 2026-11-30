@@ -46,7 +46,7 @@ pub enum ClientKind {
     Extension,
     /// A coding agent, an MCP server, a hook: asks for grants, never a value.
     Agent,
-    /// The CLI or proxy that performs `header` and `env` modes under a grant.
+    /// The CLI or proxy that performs `header`, `body` and `env` modes under a grant.
     Sidecar,
 }
 

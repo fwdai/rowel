@@ -88,8 +88,17 @@ const writeMap = function(key, map) {
 };
 
 //--------------------------------------------------------------------------
-// Grant map: origin → { grantId, expiresAt }
+// Grant map: origin → { grantId, expiresAt, agent, served }
 //--------------------------------------------------------------------------
+
+// `served` is this profile's sign-in at the origin: a login was served here
+// under the grant the entry names, so the end of that grant owes this
+// profile a sign-out there. It is kept until that sign-out has run
+// (grants.signOut, from onGrantEnded or clearAll), whatever arrives first: a
+// re-signal of the same grant or a newer grant for the origin takes it over
+// with the entry, since the session at the origin is then the newer grant's
+// to end; an entry past its window, or one the host refused, is passed over
+// by grantFor but kept for its grant's end. Nothing else removes it.
 
 // A grant from get-logins is given the host's window from now; a signalled one
 // comes with the host's own expiry (expiresAt, absolute ms).
@@ -102,14 +111,19 @@ grants.rememberGrant = async function(origin, grantId, expiresAt = grants.now() 
     }
 
     const map = await readMap(GRANTS_KEY);
+    const served = map[origin]?.served;
     map[origin] = { grantId: grantId, expiresAt: expiresAt };
     if (agent) {
         map[origin].agent = true;
     }
+    if (served) {
+        map[origin].served = true;
+    }
     await writeMap(GRANTS_KEY, map);
 };
 
-// The live grant for an origin, or undefined. An expired one is dropped on the way.
+// The live grant for an origin, or undefined. An expired one is dropped on the
+// way, unless a login was served under it here: that one waits for its end.
 grants.grantFor = async function(origin) {
     if (!origin) {
         return undefined;
@@ -122,8 +136,10 @@ grants.grantFor = async function(origin) {
     }
 
     if (grant.expiresAt <= grants.now()) {
-        delete map[origin];
-        await writeMap(GRANTS_KEY, map);
+        if (!grant.served) {
+            delete map[origin];
+            await writeMap(GRANTS_KEY, map);
+        }
         return undefined;
     }
 
@@ -148,7 +164,8 @@ grants.markServed = async function(origin, grantId) {
 
 // Commit a successful get-logins response in the same critical section as
 // terminal events. The grant must still be the one the request used (or, for
-// a new ask, no different grant may have arrived while the dialog was up).
+// a new ask, no different live grant may have arrived while the dialog was
+// up; an entry past its window is taken over, its sign-out with it).
 // Remembering and marking served is one write, so session-end cannot observe
 // the half-state and decide this profile has nothing to sign out of.
 grants.commitServed = async function(origin, requestedGrantId, responseGrantId, epoch) {
@@ -171,13 +188,14 @@ grants.commitServed = async function(origin, requestedGrantId, responseGrantId, 
         }
         current.served = true;
     } else {
-        if (current && current.grantId !== grantId) {
+        const live = current && current.expiresAt > grants.now();
+        if (live && current.grantId !== grantId) {
             return false;
         }
         map[origin] = {
-            ...current,
+            ...(live ? current : {}),
             grantId: grantId,
-            expiresAt: current?.expiresAt ?? grants.now() + grants.GRANT_TTL_MS,
+            expiresAt: live ? current.expiresAt : grants.now() + grants.GRANT_TTL_MS,
             served: true
         };
     }
@@ -185,18 +203,40 @@ grants.commitServed = async function(origin, requestedGrantId, responseGrantId, 
     return true;
 };
 
+// The grant at the origin is not to be presented again (the host refused it).
+// An entry served here stays, past its window, for the sign-out its grant's
+// end owes; any other goes.
 grants.forgetGrant = async function(origin, grantId) {
     const map = await readMap(GRANTS_KEY);
-    if (origin in map && (!grantId || map[origin].grantId === grantId)) {
+    const entry = map[origin];
+    if (!entry || (grantId && entry.grantId !== grantId)) {
+        return;
+    }
+    if (entry.served) {
+        entry.expiresAt = 0;
+    } else {
         delete map[origin];
-        await writeMap(GRANTS_KEY, map);
+    }
+    await writeMap(GRANTS_KEY, map);
+};
+
+// The one sign-out: every cookie of each origin this profile was served at
+// (grants.clearCookies), and one notification saying so. A grant's end
+// (onGrantEnded, which an exposure goes through too) and a lock (clearAll)
+// both end here.
+grants.signOut = async function(origins) {
+    for (const origin of origins) {
+        await grants.clearCookies(origin);
+    }
+    if (origins.length > 0) {
+        showNotification(tr('agentModeGrantEndedNotification'));
     }
 };
 
 // On database-locked (and any other host reset): nothing is served from a locked
 // vault, and every grant died with it — the host writes no row and sends no
 // grant-ended for a lock, so the sign-out every grant's end owes happens here,
-// for every origin a grant was held for. Agent mode turned on by one of them
+// for every origin a grant was served at. Agent mode turned on by one of them
 // goes off too. A reset the host did not announce (the worker starting afresh
 // with the port down) signs out as well: a grant the host can no longer be
 // asked about is not one to keep a session open on.
@@ -206,12 +246,7 @@ grants.clearAll = async function() {
     const held = await readMap(GRANTS_KEY);
     const signedIn = Object.keys(held).filter(origin => held[origin].served);
     await grants.area().remove([ GRANTS_KEY, FILLED_KEY, AGENT_GRANTS_KEY, AGENT_MODE_BY_GRANT_KEY ]);
-    for (const origin of signedIn) {
-        await grants.clearCookies(origin);
-    }
-    if (signedIn.length > 0) {
-        showNotification(tr('agentModeGrantEndedNotification'));
-    }
+    await grants.signOut(signedIn);
     if (byGrant) {
         await grants.setAgentMode(false);
     }
@@ -373,7 +408,11 @@ grants.reportExposure = async function(tab, args = []) {
 // The clear `rowel-signal` arrived (client.js), or the port just came back
 // (keepass.reconnect): fetch what the host queued for this client and act on
 // each. Nothing to fetch from a host we are not connected to; the signal
-// waits in its queue for the reconnect.
+// waits in its queue for the reconnect. A host that is there and does not
+// confirm this client — its vault locked, or the client forgotten in Rowel,
+// which ends its grants with no grant-ended it could fetch — is a reset
+// like a lock: nothing held here can be asked about any more, so it all
+// ends here (clearAll), sign-outs included.
 grants.onSignal = function() {
     return exclusive(async () => {
         if (!keepass.isConnected) {
@@ -382,6 +421,7 @@ grants.onSignal = function() {
 
         const taResponse = await keepass.testAssociation(null, [ false ]);
         if (!taResponse) {
+            await grants.clearAll();
             return;
         }
 
@@ -489,43 +529,42 @@ grants.wakeTab = async function(origin) {
     await browser.tabs.sendMessage(tab.id, { action: 'redetect_fields' }).catch(() => {});
 };
 
-// grant-ended { grantId, origins }: session end. The login the grant enabled is
-// signed out of by deleting the sites' cookies, the grant is forgotten, and
-// agent mode goes back off if this grant (or an earlier one) turned it on and
-// no agent grant is left. An origin a newer grant holds is left whole: its
-// session is that grant's to end, and ending it now would cut that grant
-// off while the host still counts it active.
+// grant-ended { grantId, origins }: session end, and the one way a grant held
+// here ends — an exposure seen in this profile ends its grant through here
+// too (onExposure). The login the grant enabled is signed out of by deleting
+// the sites' cookies, the grant is forgotten, and agent mode goes back off if
+// this grant (or an earlier one) turned it on and no agent grant is left. An
+// origin a newer grant holds is left whole: its session is that grant's to
+// end, and ending it now would cut that grant off while the host still counts
+// it active. A grant already ended here finds nothing left to do.
 grants.onGrantEnded = async function({ grantId, origins = [] }) {
     grantEpoch += 1;
     const agentGrants = await readMap(AGENT_GRANTS_KEY);
     // The entries as stored, expiry not applied: the host's end of a grant
-    // arrives at its expiry, and a look that dropped the expired entry on
-    // the way would lose whether this profile was signed in under it.
+    // arrives at its expiry, and a look that passed over the expired entry
+    // would lose whether this profile was signed in under it.
     const held = await readMap(GRANTS_KEY);
-    let signedOut = 0;
+    // Signed out where it was signed in: only the profile a login was
+    // served to under this grant holds a session to end.
+    const signedIn = [];
     for (const origin of origins) {
         const entry = held[origin];
         if (entry && entry.grantId !== grantId && entry.expiresAt > grants.now()) {
             continue;
         }
-        // Signed out where it was signed in: only the profile a login was
-        // served to under this grant holds a session to end.
-        if (entry?.grantId === grantId && entry.served) {
-            await grants.clearCookies(origin);
-            signedOut += 1;
-        }
         if (entry?.grantId === grantId) {
-            await grants.forgetGrant(origin, grantId);
+            if (entry.served) {
+                signedIn.push(origin);
+            }
+            delete held[origin];
         }
         if (agentGrants[origin] === grantId) {
             delete agentGrants[origin];
         }
     }
+    await grants.signOut(signedIn);
+    await writeMap(GRANTS_KEY, held);
     await writeMap(AGENT_GRANTS_KEY, agentGrants);
-
-    if (signedOut > 0) {
-        showNotification(tr('agentModeGrantEndedNotification'));
-    }
 
     if (Object.keys(agentGrants).length === 0 && await grants.agentModeByGrant()) {
         await grants.area().remove(AGENT_MODE_BY_GRANT_KEY);
@@ -613,18 +652,21 @@ grants.cookiesOf = async function(domain) {
 // Messages from content/agent-mode.js
 //--------------------------------------------------------------------------
 
-// The content script found a filled secret showing in the page. Tell the
-// person, end the grant, and never reuse it, whatever the host answered.
+// The content script found a filled secret showing in the page, filled at
+// `origin`. Tell the person, report the grant held there, and end it here as
+// its grant-ended would — signed out of the origin, never reused — whatever
+// the host answered. The entry as stored, expiry not applied, as at a
+// grant-ended: a grant past its window still owes the sign-out.
 grants.onExposure = function(tab, args = []) {
     return exclusive(async () => {
         grantEpoch += 1;
         const [ origin ] = args;
         showNotification(tr('agentModeExposedNotification'));
 
-        const grantId = await grants.grantFor(origin);
+        const grantId = origin ? (await readMap(GRANTS_KEY))[origin]?.grantId : undefined;
         if (grantId) {
             await grants.reportExposure(tab, [ grantId ]);
-            await grants.forgetGrant(origin, grantId);
+            await grants.onGrantEnded({ grantId: grantId, origins: [ origin ] });
         }
     });
 };

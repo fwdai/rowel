@@ -212,17 +212,22 @@ the sidecar.
 | tool | asks for | returns |
 | --- | --- | --- |
 | `rowel_request_login { site, reason? }` | to sign in to `site` with one of the user's logins (`site` is an origin or a URL; only its origin is sent); the call waits for the user's answer | the grant: `grantId`, `state` (`active`, `pending`, `denied`), `expiresAtMs`, `retryAfterMs` when pending, `items` as `{ id, title, username }` |
-| `rowel_request_secret { ref, mode, target, reason? }` | to use the secret `ref` names (a placeholder) in `mode` `env` — `target` is the full command line, exactly as it will run — or `header` — `target` is `[METHOD[,METHOD] ]https://host/path-glob`, e.g. `GET,POST https://api.stripe.com/v1/*`, never a query string; the call waits for the user's answer | the grant as above, plus `use`: the one line that uses it — for env, `rowel run --grant <id> --env NAME=<ref> -- <command>`; for header, the `X-Rowel-Grant: <id>` header and the placeholder to send through `rowel proxy` |
+| `rowel_request_secret { ref, mode, target, reason? }` | to use the secret `ref` names (a placeholder) in `mode` `env` — `target` is the full command line, exactly as it will run — or `header` — `target` is `[METHOD[,METHOD] ]https://host/path-glob`, e.g. `GET,POST https://api.stripe.com/v1/*`, never a query string, and a host may start with `*.` only above one registrable domain (`*.stripe.com`, never `*.com` or `*.github.io`) — or `body` — `target` is the one endpoint that takes the secret as data, `[METHOD ]https://host/path` with no `*`, e.g. `POST https://oauth2.googleapis.com/token`; the call waits for the user's answer | the grant as above, plus `use`: the one line that uses it — for env, `rowel run --grant <id> --env NAME=<ref> -- <command>`; for header and body, the `X-Rowel-Grant: <id>` header and the placeholder to send through `rowel proxy`, and where in the request it goes |
 | `rowel_wait { grant_id }` | the state of a grant left `pending` without a `retryAfterMs` (an approval routed to someone else); the desktop app answers at once, a server holds the call while the approval is routed; call again while it is still pending | the grant as it stands |
 | `rowel_list_visible {}` | what the user has made visible to this agent | `items` as `{ ref, title, kind, fields }` |
 | `rowel_end { grant_id }` | to end a grant; a sign-in grant also signs the browser out of the site | `{ ok: true }` |
 
-`rowel_request_secret` is the agent's half of `env` and `header` mode. The
-request names the placeholder's item and the one target the agent will use it
-at; the grant is bound to that target, so a command line other than the one
-asked for, or a request to another host, path or method, resolves nothing.
+`rowel_request_secret` is the agent's half of `env`, `header` and `body`
+mode. The request names the placeholder's item and the one target the agent
+will use it at; the grant is bound to that target and that mode, so a command
+line other than the one asked for, a request to another host, path or method,
+or a place in the request the grant was not asked for — the body under a
+`header` grant, a header under a `body` grant — resolves nothing. Ask for
+`body` only for an API that takes the secret itself as data in a JSON or form
+body, such as an OAuth token exchange: the dialog tells the user the API may
+keep or pass on what it receives there, and never offers "for N days" for it.
 The agent gets the grant id and the line to run; the value goes to the sidecar
-that runs it — `rowel run` for env, `rowel proxy` for header.
+that runs it — `rowel run` for env, `rowel proxy` for header and body.
 
 A `pending` *with* `retryAfterMs` means Rowel's one consent dialog was busy
 with something else (another extension's ask, a passkey) and the request was
@@ -298,13 +303,13 @@ or a child a signal ended, otherwise the child's.
 rowel proxy [--listen 127.0.0.1:7400] [--allow-http]
 ```
 
-`header` mode: a local HTTP proxy that puts a secret into one request. The
-agent calls an API through it with a placeholder where the key would go and
-the grant's id in a header; the proxy resolves the placeholder under that
-grant, swaps it into the outgoing request, sends it straight to that host over
-TLS (plain HTTP only to this machine, with `--allow-http`) and redacts the
-value from what comes back. The agent's process, transcript and environment
-never contain the key.
+`header` and `body` mode: a local HTTP proxy that puts a secret into one
+request. The agent calls an API through it with a placeholder where the key
+would go and the grant's id in a header; the proxy resolves the placeholder
+under that grant for where in the request it goes, swaps it into the outgoing
+request, sends it straight to that host over TLS (plain HTTP only to this
+machine, with `--allow-http`) and redacts the value from what comes back. The
+agent's process, transcript and environment never contain the key.
 
 Run `rowel proxy` (it keeps running; the first request creates and lets in
 the sidecar key, as `rowel run` does), then point the SDK's base URL at it:
@@ -329,19 +334,37 @@ X-Rowel-Grant: <grant id from rowel_request_secret>
   in a request header value, and in the body when `Content-Type` is
   `application/json` or `application/x-www-form-urlencoded` (there also in
   its percent-encoded form, `rowel%3A%2F%2F…`), is resolved under that grant
-  for this host, path (without the query) and method — each distinct
-  placeholder once per request, every request a use — and replaced in place.
-  A placeholder anywhere in the URL is refused: URLs land in logs upstream.
-  A request with no placeholder to put in is refused too (`no_placeholder`),
-  never forwarded: the resolve is what checks the grant covers the host,
-  path and method, so the proxy forwards only what a live grant covers.
-  Call an API that needs no secret directly.
+  for this host, path (without the query) and method, and for where it is —
+  each distinct placeholder once per place per request, every request a use
+  — and replaced in place. A placeholder anywhere in the URL is refused:
+  URLs land in logs upstream. A request with no placeholder to put in is
+  refused too (`no_placeholder`), never forwarded: the resolve is what checks
+  the grant covers the host, path, method and place, so the proxy forwards
+  only what a live grant covers. Call an API that needs no secret directly.
+- **Where in the request**: a placeholder in a header is resolved for a
+  header, which a `header` grant covers; one in the body for the body, which
+  only a `body` grant covers. A `header` grant's value never goes into a
+  body, where an API takes it as data it may store or pass on (a mail's
+  content, a gist, a comment, a webhook's payload); a `body` grant's never
+  into a header. The app makes the check at every resolve, so a request
+  carrying a placeholder where its grant does not reach is refused (`403`,
+  naming the placeholder and the place) and nothing is sent. A header grant
+  covers any request header, not one header by name. A `rowel proxy` from
+  before `body` resolves every placeholder as a header's.
 - **The host**, everywhere an HTTP target names one (the grant
   `rowel_request_secret` asks for, every resolve, `rowel redact --http`): lower
   case, with the port when it is not the scheme's default (`localhost:3000`
   stays, `api.example.com:443` is `api.example.com` under https), IPv6
   brackets kept. One rule, so a grant for a dev server on a port matches the
-  requests it was asked for.
+  requests it was asked for. A grant's host may be `*.` and a parent, for
+  the parent's subdomains (not the parent itself), and never reaches past one
+  registrable domain, by the public suffix list with its private section: a
+  request for `*.com`, `*.co.uk`, `*.github.io`, `*.herokuapp.com` or
+  `*.s3.amazonaws.com` — where anyone can register a name — is refused before
+  anyone is asked, as is a bare `*`; and a `*.` match stops at a suffix inside
+  its parent, so `*.amazonaws.com` never matches `bucket.s3.amazonaws.com` or
+  an EC2 host. Name such a host exactly. An IP address has no subdomains.
+  A `body` grant names one host and one path, with no `*` in either.
 - **How a value is written** depends on where it lands, decided once per
   request from the content type: as is in a header; JSON-escaped in a JSON
   body (a placeholder in a JSON document is always inside a string, and the
@@ -396,7 +419,7 @@ placeholder when one is at fault and never a value:
 | 400 | `no_placeholder` | nothing in the headers or the JSON or form body to put a value in |
 | 400 | `bad_header` | a resolved value that cannot be sent as a header |
 | 403 | `no_grant` | no `X-Rowel-Grant` |
-| 403 | the broker's code name (`GrantDenied`, `GrantExpired`, …) or `unreachable` | a placeholder the grant does not cover, or the app not running |
+| 403 | the broker's code name (`GrantDenied`, `GrantExpired`, …) or `unreachable` | a placeholder the grant does not cover — another host, path or method, or a place in the request the grant was not asked for — or the app not running |
 | 503 | `AuditUnavailable` | the app could not write the `used` row, so it released nothing |
 | 413 | `body_too_large` | a body over 32 MiB |
 | 429 | `rate_limited` (with `Retry-After`) | the bucket is empty |
@@ -411,7 +434,8 @@ rowel redact [--grant <id> --ref <rowel://…>… (--command <line> | --http <ME
 The redactor as a filter: stdin to stdout. Its values come the only
 legitimate way, by resolving each `--ref` under the grant at the place the
 grant names (`--command` for an env grant, `--http GET api.stripe.com/v1/balance`
-for a header grant). With no `--ref` it copies.
+for a header grant; `--http` resolves for a request header, so a body grant
+releases nothing to it). With no `--ref` it copies.
 
 The redactor replaces every occurrence of a released value with its
 placeholder, in the value's exact bytes and in the forms a program commonly

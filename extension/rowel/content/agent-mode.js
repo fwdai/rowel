@@ -28,10 +28,12 @@
 const kpxcAgentMode = {};
 kpxcAgentMode.RESCAN_DELAY_MS = 1000;
 
-// A fill, from start to end: the combinations it types into, the secrets it
-// typed, the one field the code went into (the one field holding the code
-// that is no exposure), and its re-scan timer. A fill is start → scan →
-// re-scan → end, and the next one starts only once it has ended: `begin`
+// A fill, from start to end: the combinations it types into, the origin it
+// was served at (where its grant is held, whichever page later shows the
+// secret), the secrets it typed, the one field the code went into (the one
+// field holding the code that is no exposure), and its re-scan timer. A fill
+// is start → scan → re-scan → end, and the next one starts only once it has
+// ended: `begin`
 // first finalises the fill in flight — its timer cancelled, its final scan
 // run now with its own secrets and its own ignore field — then drops it and
 // makes the new state. So no two fills ever share a state object or a
@@ -43,6 +45,7 @@ kpxcAgentMode.RESCAN_DELAY_MS = 1000;
 // fill's, and lives apart (`filledOnPage`).
 const freshFill = (combinations) => ({
     combinations: new Set(combinations),
+    origin: document.location.origin,
     password: '',
     totp: '',
     totpField: null,
@@ -92,6 +95,14 @@ const fillFor = async function(combination) {
     return begin(combination ? [ combination ] : []);
 };
 
+const originOf = function(url) {
+    try {
+        return new URL(url).origin;
+    } catch (_e) {
+        return undefined;
+    }
+};
+
 const combinationOf = (field) => kpxc.combinations.find(c => c.username === field
     || c.password === field
     || c.totp === field
@@ -120,7 +131,7 @@ const exposed = async function(fill, fields) {
     kpxcAgentMode.clear(fields);
     end(fill);
     await sendMessage('agent_mode_take_filled'); // Drop the handoff as well
-    await sendMessage('report_exposure', [ document.location.origin ]);
+    await sendMessage('report_exposure', [ fill.origin ]);
 };
 
 const scanOnce = async function(fill) {
@@ -229,8 +240,10 @@ kpxcAgentMode.onPageLoad = async function() {
         kpxcAgentMode.clear(kpxcAgentMode.fieldsWithValue(record.password));
     }
 
-    // The previous page's fill, carried over: a fill of its own here.
+    // The previous page's fill, carried over: a fill of its own here, at the
+    // origin it was served at — a submit may have redirected to another.
     const fill = await begin([]);
+    fill.origin = originOf(record.url) ?? fill.origin;
     fill.password = record.password ?? '';
     fill.totp = record.totp ?? '';
     await kpxcAgentMode.check(fill);

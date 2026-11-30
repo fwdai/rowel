@@ -1,18 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  ASSOCIATE_TIMEOUT_MS,
-  agentGrantRespond,
-  type AgentGrantAsk,
-  type GrantAnswer
-} from '@/api/browser'
-import { closeConsentAsk } from '@/store'
+import { agentGrantRespond, type AgentGrantAsk, type GrantAnswer } from '@/api/browser'
+import { isTooManyAttempts } from '@/api/errors'
+import { useRetryAfter } from '@/hooks/useRetryAfter'
 import Frame from '@/components/elements/Frame'
+import { useConsentAnswer } from '../useConsentAnswer'
 import ItemPicker from './ItemPicker'
 import Choices from './Choices'
 import StepUp from './StepUp'
 import Target from './Target'
 import { targetText } from './targetText'
+import { grantTitle } from './title'
 import { clampDays } from './days'
 
 const TITLE_ID = 'agent-grant-title'
@@ -20,35 +18,45 @@ const TITLE_ID = 'agent-grant-title'
 /**
  * A client wants to use an item somewhere: the extension in agent mode or an
  * agent that wants the extension to log it in (a fill), or an agent that
- * wants a secret sent in requests to an API (a header) or given to one
- * command (env). The dialog names who asks and where — and, for an agent,
- * its own reason as text and, for a fill, the sign-out that follows when it
- * is done — offers the items when the policy admits more than one (the first
- * picked), and takes one of its answers: once, for this run — offered only
- * when the request named one — for N days, which writes a standing rule, or
- * no. As with the other two consent dialogs the answer
- * goes straight back to Rust, which is holding the client's request open for
- * it; Escape, the backdrop and the window's close count as a refusal; nothing
- * is awaited, and the dialog leaves on Rust's own clock. A step-up ask adds
- * the verification Rust runs before the yes counts: the biometric prompt, or
- * the master password typed here and sent with the answer.
+ * wants a secret sent in requests to an API — in a header, or as data in the
+ * body — or given to one command (env). The dialog names who asks and where
+ * — and, for an agent, its own reason as text and, for a fill, the sign-out
+ * that follows when it is done — offers the items when the policy admits
+ * more than one (the first picked), and takes one of its answers: once, for
+ * this run — offered only when the request named one — for N days, which
+ * writes a standing rule and is offered for every mode but the body, or
+ * no. Escape, the backdrop and the window's close count as a refusal, and
+ * the answer goes back to Rust the one way every consent dialog's does
+ * (`useConsentAnswer`). A step-up ask adds the verification Rust runs before
+ * the yes counts: the biometric prompt, or the master password typed here and
+ * sent with the answer — and emptied as it is sent, as a wrong one is retyped.
+ * A check that does not pass is Rust's refusal of the yes, not of the ask:
+ * the dialog stays up and says why, and the person may try again until the
+ * ask's minute runs out, each wrong password counted against the lock
+ * screen's backoff, whose countdown holds the yes back here as it does there.
  */
 export default function GrantDialog({ ask }: { ask: AgentGrantAsk }) {
   const { t } = useTranslation()
   const [itemId, setItemId] = useState(ask.candidates[0]?.id ?? '')
   const [days, setDays] = useState(() => clampDays(ask.defaultStandingDays, 7))
   const [password, setPassword] = useState('')
-
-  useEffect(() => {
-    const expiry = setTimeout(closeConsentAsk, ASSOCIATE_TIMEOUT_MS)
-    return () => clearTimeout(expiry)
-  }, [ask.id])
+  const [retryAfter, setRetryAfter] = useRetryAfter()
 
   const needsPassword = ask.stepUp && ask.verify === 'password'
-  const answer = (reply: GrantAnswer | null) => {
-    closeConsentAsk()
-    const secret = reply && needsPassword ? password : undefined
-    agentGrantRespond(ask.id, reply, secret).catch(() => {})
+  const { answer, busy, error, clearError } = useConsentAnswer(
+    ask.id,
+    (reply: GrantAnswer | null) => {
+      const secret = reply && needsPassword ? password : undefined
+      if (secret !== undefined) setPassword('')
+      return agentGrantRespond(ask.id, reply, secret).catch((err: unknown) => {
+        if (isTooManyAttempts(err)) setRetryAfter(err.retryAfterSecs)
+        throw err
+      })
+    }
+  )
+  const typePassword = (typed: string) => {
+    clearError()
+    setPassword(typed)
   }
   const once = () => answer({ itemId, standingDays: null, forRun: false })
   const forRun = () => answer({ itemId, standingDays: null, forRun: true })
@@ -60,26 +68,10 @@ export default function GrantDialog({ ask }: { ask: AgentGrantAsk }) {
     })
   const deny = () => answer(null)
   const picked = ask.candidates.find(candidate => candidate.id === itemId)
-  const canAllow = !!picked && (!needsPassword || password.length > 0)
-  const secret = ask.mode === 'header' || ask.mode === 'env'
+  const canAllow = !!picked && retryAfter <= 0 && (!needsPassword || password.length > 0)
+  const secret = ask.mode === 'header' || ask.mode === 'body' || ask.mode === 'env'
   const target = targetText(ask.targets[0])
-  const title =
-    ask.mode === 'env'
-      ? t('{{client}} wants to give a secret to a command', { client: ask.clientName })
-      : ask.mode === 'header'
-        ? t('{{client}} wants to send a secret in requests to {{target}}', {
-            client: ask.clientName,
-            target
-          })
-        : ask.clientKind !== 'extension'
-          ? t('{{client}} wants to log into {{origin}}', {
-              client: ask.clientName,
-              origin: target
-            })
-          : t('{{client}} wants to use a login on {{origin}}', {
-              client: ask.clientName,
-              origin: target
-            })
+  const title = grantTitle(t, ask, target)
 
   return (
     <Frame
@@ -144,7 +136,14 @@ export default function GrantDialog({ ask }: { ask: AgentGrantAsk }) {
         )}
 
         {ask.stepUp && (
-          <StepUp verify={ask.verify ?? 'password'} password={password} onPassword={setPassword} />
+          <StepUp
+            verify={ask.verify ?? 'password'}
+            password={password}
+            onPassword={typePassword}
+            error={error}
+            retryAfter={retryAfter}
+            disabled={busy || retryAfter > 0}
+          />
         )}
 
         <Choices
@@ -153,6 +152,7 @@ export default function GrantDialog({ ask }: { ask: AgentGrantAsk }) {
           days={days}
           onDays={setDays}
           disabled={!canAllow}
+          busy={busy}
           runHours={ask.runHours}
           onOnce={once}
           onRun={forRun}

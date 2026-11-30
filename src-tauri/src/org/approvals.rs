@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use rowel_broker::actions::ClientKind;
 use rowel_broker::agents::{now_ms, Verdict};
+use rowel_broker::grant::Target;
 use tauri::async_runtime::block_on;
 use tauri::{AppHandle, Manager};
 
@@ -234,6 +235,15 @@ fn attempt(
                     );
                     continue;
                 }
+                // Nor a place the app's own engine would not ask about: a
+                // yes to `*.github.io` would let the server's grant reach
+                // hosts anyone can register, whatever the dialog said.
+                if !shows_honestly(&approval) {
+                    log::warn!(
+                        "org approvals: an approval from {url} names a place no grant here may cover, and is not shown"
+                    );
+                    continue;
+                }
                 if let Verdict::Answered(answer) = ask(&approval) {
                     let posted = block_on(resolver.as_member(url, |client| {
                         let id = approval.id.clone();
@@ -253,6 +263,38 @@ fn attempt(
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
+    }
+}
+
+/// Whether the dialog may put `approval`'s place to the person as it is:
+/// each target held to what a request here must be for its mode
+/// (`grant::Target::fits`) — the kind of place the mode is performed at, an
+/// HTTP host inside one registrable domain, for `body` one endpoint, a
+/// command line with no wildcard — so the dialog never draws a mode's words
+/// around another kind of place and a yes never covers more than it showed.
+/// The server's grant is matched by the server; this is the one place the
+/// app can hold the line for it.
+fn shows_honestly(approval: &Approval) -> bool {
+    approval
+        .targets
+        .iter()
+        .all(|target| target_of(target).fits(approval.mode))
+}
+
+/// A target the server sent for the dialog, as the engine's own type.
+fn target_of(target: &events::AskTarget) -> Target {
+    match target {
+        events::AskTarget::Origin { origin } => Target::Origin(origin.clone()),
+        events::AskTarget::Http {
+            host,
+            path,
+            methods,
+        } => Target::Http {
+            host: host.clone(),
+            path: path.clone(),
+            methods: methods.clone(),
+        },
+        events::AskTarget::Command { line } => Target::Command(line.clone()),
     }
 }
 

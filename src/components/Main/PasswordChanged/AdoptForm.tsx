@@ -9,7 +9,7 @@ import Field from '@/components/elements/Field'
 import Note from '@/components/elements/Note'
 import { inputClass } from '@/components/elements/formStyles'
 import { verbatimInput } from '@/components/elements/inputProps'
-import { useRetryAfter } from './useRetryAfter'
+import { useRetryAfter } from '@/hooks/useRetryAfter'
 
 /**
  * The new password, checked by the backend against the account's pack. The

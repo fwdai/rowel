@@ -6,7 +6,6 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -17,12 +16,12 @@ use rowel_broker::{server, socket};
 use rowel_core::workspace::Registry;
 
 use crate::config::{self, Config};
-use crate::host::{HeadlessHost, Overrides};
+use crate::host::{HeadlessHost, Overrides, Seal};
 use crate::unlock::{self, Unlock, UnlockError};
 use crate::{control, listen};
 
 /// Asks the person at the terminal for the master password: what the CLI
-/// supplies, and what is asked again after an idle lock in password mode.
+/// supplies, and what is asked again after every seal in password mode.
 /// `Sync` because the second ask runs on a thread of its own, so a stop
 /// signal is still heard while it waits for the terminal.
 pub type PasswordPrompt = Box<dyn Fn() -> io::Result<Zeroizing<String>> + Send + Sync>;
@@ -196,59 +195,52 @@ fn serve(options: ServeOptions) -> Result<(), Exit> {
     }
 
     // One thread ticking every second: expiry, the idle lock, the files
-    // watched. An idle lock in password mode is reported to the main thread,
-    // which owns the terminal.
-    let (resealed, idle) = std::sync::mpsc::channel::<()>();
+    // watched.
     let ticking = host.clone();
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(1));
-        if ticking.tick() && resealed.send(()).is_err() {
-            break;
-        }
+        ticking.tick();
     });
 
     runtime.block_on(until_stopped(
         &host,
         &root,
         &lockbox,
-        password_mode,
-        prompt,
-        idle,
+        prompt.filter(|_| password_mode),
     ));
-    host.seal();
+    host.seal(Seal::Lock);
     eprintln!("rowel serve: sealed, exiting");
     Ok(())
 }
 
-/// Wait for SIGTERM or SIGINT, prompting for the password again after an
-/// idle lock when that is the mode. The signal future lives across the whole
-/// wait, and the prompt runs on a thread of its own, so `systemctl stop` or
-/// Ctrl-C at the password prompt still seals and exits instead of waiting
-/// for a line that is not coming.
-async fn until_stopped(
+/// Wait for SIGTERM or SIGINT. In password mode (`prompt` given) the person
+/// at the terminal is who opens the lockbox, after every seal as at start:
+/// the idle lock, `rowel admin lock` and a client's lock each have the
+/// terminal ask for the password again. With no prompt — a key file or a
+/// descriptor — nothing here opens it: an idle seal is lifted by the next
+/// request (`HeadlessHost`), any other stays until a restart. The signal
+/// future lives across the whole wait, and the prompt runs on a thread of
+/// its own, so `systemctl stop` or Ctrl-C at the password prompt still seals
+/// and exits instead of waiting for a line that is not coming.
+pub(crate) async fn until_stopped(
     host: &HeadlessHost,
     root: &Path,
     lockbox: &str,
-    password_mode: bool,
     prompt: Option<PasswordPrompt>,
-    idle: Receiver<()>,
 ) {
     let stop = stop_signal();
     tokio::pin!(stop);
-    let mut prompt = prompt.filter(|_| password_mode).map(Arc::new);
+    let Some(ask) = prompt.map(Arc::new) else {
+        stop.await;
+        return;
+    };
     loop {
         tokio::select! {
             _ = &mut stop => return,
-            sealed = idle_sealed(&idle) => {
-                if !sealed {
-                    // The ticker is gone, so nothing more will arrive here;
-                    // only the signal can end the wait now.
-                    stop.await;
-                    return;
-                }
-                let Some(ask) = prompt.clone() else { continue };
+            () = sealed(host) => {
                 let (done, reopened) = tokio::sync::oneshot::channel();
-                let (asked_root, asked_lockbox) = (root.to_path_buf(), lockbox.to_string());
+                let (asked_root, asked_lockbox, ask) =
+                    (root.to_path_buf(), lockbox.to_string(), ask.clone());
                 thread::spawn(move || {
                     let _ = done.send(prompt_and_open(&asked_root, &asked_lockbox, &ask));
                 });
@@ -261,9 +253,13 @@ async fn until_stopped(
                         }
                         Ok(Err(Exit::Usage(message)) | Err(Exit::Failed(message))) => {
                             eprintln!("rowel serve: {message}; the lockbox stays sealed");
-                            prompt = None;
+                            stop.await;
+                            return;
                         }
-                        Err(_) => prompt = None,
+                        Err(_) => {
+                            stop.await;
+                            return;
+                        }
                     }
                 }
             }
@@ -271,16 +267,12 @@ async fn until_stopped(
     }
 }
 
-/// Whether the ticker reported an idle seal: `true` on one, `false` once the
-/// ticker is gone. Polled rather than awaited, because the ticker is a std
-/// thread.
-async fn idle_sealed(idle: &Receiver<()>) -> bool {
-    loop {
-        match idle.try_recv() {
-            Ok(()) => return true,
-            Err(TryRecvError::Disconnected) => return false,
-            Err(TryRecvError::Empty) => tokio::time::sleep(Duration::from_millis(250)).await,
-        }
+/// Once the lockbox is sealed, whatever sealed it. Polled rather than
+/// awaited: a seal is a call on any thread — the ticker's, the control
+/// socket's, a client's connection.
+async fn sealed(host: &HeadlessHost) {
+    while host.is_unlocked() {
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 

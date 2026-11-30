@@ -143,9 +143,11 @@ pub fn browser_passkey_respond(id: String, allow: bool, account: Option<usize>) 
 /// step-up ask a yes counts only once the person is verified: the biometric
 /// prompt where the device has one, else the master `password`, checked
 /// against the key the open lockbox is unlocked with. A verification that
-/// fails is the refusal, delivered to the waiting request at once; the
-/// extension may ask again, which is a new dialog. As with the other two,
-/// nothing happens when no ask is up under `id`.
+/// fails is this command's error, for the dialog to show, and answers
+/// nothing: the ask stays up and the request waits on, so the person may try
+/// again until the ask's minute runs out — each wrong password counted
+/// against the lock screen's backoff — or say no.
+/// As with the other two, nothing happens when no ask is up under `id`.
 #[tauri::command]
 pub async fn agent_grant_respond(
     id: String,
@@ -155,10 +157,7 @@ pub async fn agent_grant_respond(
     state: State<'_, AppState>,
 ) -> Result<()> {
     if answer.is_some() && browser::grant_ask_needs_step_up(&id) {
-        if let Err(e) = verify_person(&app, &state, password).await {
-            browser::respond_grant(&id, None);
-            return Err(e);
-        }
+        verify_person(&app, &state, password).await?;
     }
     browser::respond_grant(&id, answer);
     Ok(())

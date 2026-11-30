@@ -12,8 +12,8 @@ use rowel_core::store::{EntryMeta, SqliteStore, VaultStore};
 use crate::actions::{self, Client, ClientKind, VisibleRef};
 use crate::audit::{Draft, Event};
 use crate::grant::{
-    command_is_literal, Approval, CandidateItem, Grant, GrantReply, GrantRequest, ItemSelector,
-    Mode, Probe, ResolveContext, State, Target, VisibleItem,
+    Approval, CandidateItem, Grant, GrantReply, GrantRequest, ItemSelector, Mode, Probe,
+    ResolveContext, State, Target, VisibleItem,
 };
 use crate::lockbox::{clients_in, field_value, item_by_name, live_rules, write_rules_in};
 use crate::policy::{self, defaults, AgentSelector, Decision, Floors, Limits};
@@ -145,8 +145,8 @@ impl Lockbox {
 ///
 /// Two classes of request come through here. A *site* request (`fill`,
 /// `passkey`) names a page and is answered with the login itself, so its
-/// activation is a use. A *secret* request (`header`, `env`) names where a
-/// sidecar will use a value and is answered with nothing but the grant's id:
+/// activation is a use. A *secret* request (`header`, `body`, `env`) names
+/// where a sidecar will use a value and is answered with nothing but the grant's id:
 /// the value leaves only through `resolve`, which is where its uses are
 /// counted and its `used` rows written. The two never mix in one request,
 /// and `token` is nobody's yet.
@@ -154,6 +154,11 @@ impl Lockbox {
 /// `extra` are rules the host holds outside the lockbox — a headless
 /// broker's config file — evaluated after the baseline and before the
 /// lockbox's own; the app has none and passes `&[]`.
+///
+/// Only a client the lockbox lists is decided for ([`let_in`]): the
+/// connection proved its association before these locks were taken, and a
+/// forget in between took it back (`forget_client_in`). That one hears
+/// `AssociationFailed`, as it will from its next request.
 pub fn decide(
     ctx: Locked<'_>,
     lockbox: &str,
@@ -169,6 +174,9 @@ pub fn decide(
     } = ctx;
     let client_key = client.key.as_str();
     let clients = clients_in(store);
+    if !let_in(&clients, client_key) {
+        return Err(Code::AssociationFailed);
+    }
     let client_name = client_label(&clients, client_key);
     let row = |event: Event| draft(event, client_key, &clients);
     // A refusal before there is a grant to be about: the place and the
@@ -453,6 +461,14 @@ fn use_grant(
     Ok(())
 }
 
+/// Whether the lockbox still lists the client holding `key` among `clients`,
+/// read under the locks a grant is decided and settled under. A forget
+/// removes it there, under the same locks (`forget_client_in`), so a request
+/// or an answer on either side of one sees it whole.
+fn let_in(clients: &[Client], key: &str) -> bool {
+    clients.iter().any(|client| client.key == key)
+}
+
 /// Whether `selector` admits every one of `candidates`, there being at least
 /// one: what a secret request needs of a held grant, as `policy::evaluate`
 /// needs it of a rule, since a command runs with every item it named or not
@@ -469,24 +485,15 @@ fn is_secret(modes: &[Mode]) -> bool {
 }
 
 /// Whether `req` names exactly one target and one mode, the target being the
-/// kind of place the mode is performed at: an origin for `fill` and
-/// `passkey`, an HTTP pattern for `header`, a command line for `env` — one
-/// with no bare `*`, so it covers the line as written and no other
-/// ([`command_is_literal`]). The dialog, Settings and the log name one place
+/// kind of place the mode is performed at, written to cover no more than it
+/// shows ([`Target::fits`]). The dialog, Settings and the log name one place
 /// and one mode, and a grant is never wider than its request, so every grant
 /// and every rule an answer writes covers exactly what the person was shown.
-/// A `token` mode fits nothing, since nothing serves it yet.
 fn well_targeted(req: &GrantRequest) -> bool {
     let ([target], [mode]) = (req.targets.as_slice(), req.modes.as_slice()) else {
         return false;
     };
-    match (target, mode) {
-        (Target::Origin(_), Mode::Fill | Mode::Passkey) | (Target::Http { .. }, Mode::Header) => {
-            true
-        }
-        (Target::Command(line), Mode::Env) => command_is_literal(line),
-        _ => false,
-    }
+    target.fits(*mode)
 }
 
 /// The user has answered (or not): the grant becomes active for the one
@@ -494,7 +501,9 @@ fn well_targeted(req: &GrantRequest) -> bool {
 /// lasts until the run's cap — or denied. The
 /// switches come first, under the same locks as the release, and the epoch
 /// the request was decided under: a yes given while a switch moved is no
-/// yes, and the row names the switch.
+/// yes, and the row names the switch. Nor is a yes for a client forgotten
+/// while its ask was waiting ([`let_in`]): it activates nothing and writes
+/// no rule, and the row says `client`.
 pub fn settle(
     ctx: Locked<'_>,
     client: &Client,
@@ -528,12 +537,16 @@ pub fn settle(
 
     // A yes for the run is only for a request that named one: the dialog
     // offers it for no other, and a grant for a run of none would serve
-    // nothing again anyway ([`Grant::serves_run`]).
+    // nothing again anyway ([`Grant::serves_run`]). A yes for days is only
+    // for a mode whose yes may stand (`Mode::may_stand`): the dialog offers
+    // none for `body`, so an answer that brings one anyway is no answer it gave.
     let settled = held
         .access_since(access_epoch)
+        .and_then(|()| let_in(&clients, client_key).then_some(()).ok_or("client"))
         .and_then(|()| outcome(&verdict, &candidates))
         .and_then(|(picked, lasting)| match lasting {
             Lasting::Run if grant.run_id.is_none() => Err("run"),
+            Lasting::Days(_) if !grant.modes.iter().all(|mode| mode.may_stand()) => Err("answer"),
             _ => Ok((picked, lasting)),
         });
     // A site request's yes is for the one login picked; a secret request's
@@ -826,7 +839,9 @@ pub fn client_covered(
 /// the placeholder must name too, by id or by the registry name's slug. The
 /// item is found by id or by the unique slug of its title; the field must be
 /// one the item's kind has; the grant must cover the item at the target in
-/// the mode the target implies. Only then is the payload unsealed and the
+/// the mode the target implies — `header` for a value the sidecar puts in a
+/// request header, `body` for one it puts in the body, which a grant asked
+/// for in the other covers nowhere. Only then is the payload unsealed and the
 /// field read, and a field that is absent or empty is a refusal — there is
 /// nothing to serve. A yes is a use, counted and written as a `used` row
 /// that names the sidecar, the field and the one place the value went, and

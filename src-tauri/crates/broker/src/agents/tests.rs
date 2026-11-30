@@ -4,7 +4,7 @@ use crate::audit::ActorKind;
 use crate::grant::{
     Approval, CreatedBy, GrantRequest, ItemSelector, Mode, ResolveTarget, Target, Terms,
 };
-use crate::lockbox::CLIENTS_META;
+use crate::lockbox::{write_clients, CLIENTS_META};
 use crate::policy::defaults;
 use rowel_core::store::VaultStore;
 
@@ -542,6 +542,202 @@ fn an_exposure_ends_a_grant_once_and_only_for_its_holder_or_server() {
     assert_eq!(store.audit_rows("dev").unwrap().len(), 2);
 }
 
+// --- forgetting a client ------------------------------------------------------------
+
+/// A store with two extensions and an agent let in, a standing rule for the
+/// agent and one for the second extension, and the switches on.
+fn forget_setup() -> (tempfile::TempDir, SqliteStore, AgentState) {
+    let (dir, store, _cipher) = crate::testing::vault();
+    write_clients(
+        &store,
+        &[
+            client("Work Chrome", "ext", ClientKind::Extension),
+            client("Home Firefox", "ext2", ClientKind::Extension),
+            client("Claude Code", "agent", ClientKind::Agent),
+        ],
+    )
+    .unwrap();
+    write_rules(
+        &store,
+        &[
+            defaults::standing("agent", "gh", "https://github.com", 7, 0),
+            defaults::standing("ext2", "gh", "https://github.com", 7, 0),
+        ],
+    )
+    .unwrap();
+    let mut held = AgentState::default();
+    held.initialise(AccessState {
+        enabled: true,
+        lockbox_on: true,
+    });
+    (dir, store, held)
+}
+
+fn forget(store: &SqliteStore, held: &mut AgentState, key: &str) -> Result<()> {
+    forget_client_in(
+        Locked {
+            store,
+            held,
+            writer: "dev",
+            now: 5,
+        },
+        key,
+    )
+}
+
+// Forgetting an agent takes back everything that names it: its grant ends
+// once, on the log as the agent's, and every extension left signs out of
+// the site — so the extension that claimed it is served nothing more under
+// its id; its standing rule goes, on the log, so letting the same key in
+// again lets in nothing it had; and it leaves the list. Nothing of anyone
+// else's moves.
+#[test]
+fn forgetting_an_agent_ends_its_grants_and_removes_its_rules() {
+    let (_dir, store, mut held) = forget_setup();
+    held.grants.push(Grant {
+        client_key: "agent".into(),
+        served_to: Some("ext".into()),
+        ..active("g1", 0, 1_000)
+    });
+    held.grants.push(Grant {
+        client_key: "ext2".into(),
+        ..active("g2", 0, 1_000)
+    });
+
+    forget(&store, &mut held, "agent").unwrap();
+
+    assert_eq!(held.find_mut("g1").unwrap().state, State::Revoked);
+    assert_eq!(held.find_mut("g2").unwrap().state, State::Active);
+    let rows = store.audit_rows("dev").unwrap();
+    let events: Vec<&str> = rows.iter().map(|r| r.event.as_str()).collect();
+    assert_eq!(events, ["revoked", "rule_removed", "revoked_client"]);
+    assert_eq!(rows[0].grant_id.as_deref(), Some("g1"));
+    assert_eq!(rows[0].actor_kind, "agent", "named while still listed");
+    assert_eq!(rows[0].detail.as_deref(), Some(r#"{"reason":"forgotten"}"#));
+    assert_eq!(rows[1].actor_kind, "agent");
+    assert!(rows[1]
+        .detail
+        .as_deref()
+        .is_some_and(|d| d.contains(r#""reason":"forgotten""#)));
+    assert_eq!(rows[2].actor_name.as_deref(), Some("Claude Code"));
+    let ended = Signal::GrantEnded {
+        grant_id: "g1".into(),
+        origins: vec!["https://github.com".into()],
+    };
+    assert_eq!(held.signals.get("ext"), Some(&vec![ended.clone()]));
+    assert_eq!(held.signals.get("ext2"), Some(&vec![ended]));
+    let check = covered(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 10,
+        },
+        "ext",
+        "g1",
+        "gh",
+        Mode::Fill,
+    );
+    assert_eq!(check, Ok(false), "nothing more is served under it");
+
+    let rules = rules_in(&store);
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rule_client(&rules[0]).as_deref(), Some("ext2"));
+    let keys: Vec<String> = clients_in(&store).into_iter().map(|c| c.key).collect();
+    assert_eq!(keys, ["ext", "ext2"]);
+
+    // Forgotten twice: nothing is left to take back, and nothing is written.
+    forget(&store, &mut held, "agent").unwrap();
+    assert_eq!(store.audit_rows("dev").unwrap().len(), 3);
+}
+
+// Forgetting the extension an agent's grant was served to ends that grant
+// too, since nobody else may be served under it: the extensions left sign
+// out, and what was queued for the one forgotten goes, as it can no longer
+// ask for it. The agent keeps its place and its rule.
+#[test]
+fn forgetting_an_extension_ends_the_grant_it_claimed_and_drops_its_signals() {
+    let (_dir, store, mut held) = forget_setup();
+    held.grants.push(Grant {
+        client_key: "agent".into(),
+        served_to: Some("ext".into()),
+        ..active("g1", 0, 1_000)
+    });
+
+    forget(&store, &mut held, "ext").unwrap();
+
+    assert_eq!(held.find_mut("g1").unwrap().state, State::Revoked);
+    assert!(!held.signals.contains_key("ext"));
+    assert_eq!(held.signals.get("ext2").map(Vec::len), Some(1));
+    let events: Vec<String> = store
+        .audit_rows("dev")
+        .unwrap()
+        .into_iter()
+        .map(|r| r.event)
+        .collect();
+    assert_eq!(events, ["revoked", "revoked_client"]);
+    assert_eq!(rules_in(&store).len(), 2);
+    let keys: Vec<String> = clients_in(&store).into_iter().map(|c| c.key).collect();
+    assert_eq!(keys, ["ext2", "agent"]);
+}
+
+// A forget reaches a request on either side of it. One that was waiting on
+// the person when its client was forgotten settles as a no whatever the
+// answer: no grant, no standing rule, and a row that says why. One that
+// arrives after — its connection proved the association before the forget —
+// is refused as a stranger's.
+#[test]
+fn a_forgotten_clients_waiting_ask_and_next_request_are_refused() {
+    let (_dir, store, mut held) = run_setup();
+    let who = client("Claude Code", "agent", ClientKind::Agent);
+    let asking = match run_decided(&store, &mut held, "agent", None, 1_000) {
+        Prepared::Ask(asking) => *asking,
+        Prepared::Answered(_) => panic!("the baseline asks"),
+    };
+
+    forget(&store, &mut held, "agent").unwrap();
+
+    let settled = settle(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 2_000,
+        },
+        &who,
+        asking,
+        Verdict::Answered(Some(GrantAnswer {
+            item_id: "gh".into(),
+            standing_days: Some(7),
+            for_run: false,
+        })),
+    );
+    assert_eq!(settled, Err(crate::protocol::Code::GrantDenied));
+    assert!(held.grants.is_empty());
+    assert!(rules_in(&store).is_empty());
+    let rows = store.audit_rows("dev").unwrap();
+    let denied = rows.last().unwrap();
+    assert_eq!(denied.event, "denied");
+    assert_eq!(denied.detail.as_deref(), Some(r#"{"reason":"client"}"#));
+
+    let again = decide(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 3_000,
+        },
+        "lb",
+        &who,
+        run_request("agent", None),
+        &[],
+    );
+    assert!(matches!(
+        again,
+        Err(crate::protocol::Code::AssociationFailed)
+    ));
+}
+
 // --- this run ---------------------------------------------------------------------
 
 const RUN_PAGE: &str = "https://github.com/login";
@@ -848,6 +1044,180 @@ fn a_request_names_one_target_in_one_mode_as_the_dialog_shows_it() {
         };
         assert_eq!(asking.grant.targets, [command(line)]);
     }
+}
+
+/// An HTTP target at `host` and `path`, any method.
+fn http(host: &str, path: &str) -> Target {
+    Target::Http {
+        host: host.into(),
+        path: path.into(),
+        methods: vec![],
+    }
+}
+
+// The dialog shows the host pattern as the agent wrote it, so a request whose
+// pattern reaches past one registrable domain — `*.com`, or a provider's
+// suffix where anyone can register a name — is refused on record before
+// anyone is asked; and a request for the body names the one endpoint that
+// will take the value as data, since only of that can a person say whether
+// it keeps or passes on what it is sent.
+#[test]
+fn an_http_request_stays_inside_one_registrable_domain_and_a_body_names_one_endpoint() {
+    let (_dir, store, mut held) = run_setup();
+    let refused = [
+        shaped(vec![http("*.com", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.github.io", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.s3.amazonaws.com", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.herokuapp.com:8443", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.workers.dev.", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.0.1", "/*")], vec![Mode::Header]),
+        shaped(vec![http("api.sendgrid.com", "/v3/*")], vec![Mode::Body]),
+        shaped(
+            vec![http("*.sendgrid.com", "/v3/mail/send")],
+            vec![Mode::Body],
+        ),
+    ];
+    let count = refused.len();
+    for req in refused {
+        let target = req.targets.clone();
+        assert!(
+            matches!(
+                shaped_decided(&store, &mut held, req),
+                Err(crate::protocol::Code::GrantDenied)
+            ),
+            "{target:?}"
+        );
+    }
+    assert!(held.grants.is_empty());
+    let reasons: Vec<Option<String>> = store
+        .audit_rows("dev")
+        .unwrap()
+        .into_iter()
+        .map(|row| row.detail)
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![Some(r#"{"reason":"no_target"}"#.to_string()); count]
+    );
+
+    for (target, mode) in [
+        (http("*.stripe.com", "/v1/*"), Mode::Header),
+        (http("*.amazonaws.com", "/*"), Mode::Header),
+        (http("oauth2.googleapis.com", "/token"), Mode::Body),
+    ] {
+        let req = shaped(vec![target.clone()], vec![mode]);
+        let Ok(Prepared::Ask(asking)) = shaped_decided(&store, &mut held, req) else {
+            panic!("{target:?} in {mode:?} is asked about");
+        };
+        assert_eq!(
+            (asking.grant.targets, asking.grant.modes),
+            (vec![target], vec![mode])
+        );
+    }
+}
+
+// A request for a wildcard host that was answered "for N days" is not asked
+// again: the grant it left serves the same request while it lasts, and the
+// rule it wrote answers it after that. A request for another domain's
+// pattern is neither's, and asks.
+#[test]
+fn a_wildcard_request_answered_for_days_is_served_again_without_asking() {
+    let (_dir, store, mut held) = run_setup();
+    let request = || shaped(vec![http("*.stripe.com", "/v1/*")], vec![Mode::Header]);
+    let Ok(Prepared::Ask(asking)) = shaped_decided(&store, &mut held, request()) else {
+        panic!("the first request is asked about");
+    };
+    let granted = settle(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 1_000,
+        },
+        &client("agent", "agent", ClientKind::Agent),
+        *asking,
+        Verdict::Answered(Some(GrantAnswer {
+            item_id: "gh".into(),
+            standing_days: Some(7),
+            for_run: false,
+        })),
+    )
+    .unwrap();
+
+    let reused = shaped_decided(&store, &mut held, request());
+    assert!(served_from(&reused.unwrap(), &granted.grant_id));
+
+    held.grants.clear();
+    let ruled = shaped_decided(&store, &mut held, request());
+    assert!(
+        matches!(ruled, Ok(Prepared::Answered(reply)) if reply.state == State::Active),
+        "the standing rule answers the same request"
+    );
+
+    let elsewhere = shaped(vec![http("*.stripe.net", "/v1/*")], vec![Mode::Header]);
+    assert!(matches!(
+        shaped_decided(&store, &mut held, elsewhere),
+        Ok(Prepared::Ask(_))
+    ));
+}
+
+// A yes to put a value in a request's body is never kept as a rule: the
+// dialog offers no days for it, and an answer that brings some anyway is a
+// refusal on record, with nothing written. A yes once is a grant in `body`
+// mode, which a later request for a header at the same place does not reuse.
+#[test]
+fn a_body_yes_is_never_a_standing_rule_and_never_serves_a_header() {
+    let (_dir, store, mut held) = run_setup();
+    let endpoint = http("api.github.com", "/user/tokens");
+    let answer = |standing_days| GrantAnswer {
+        item_id: "gh".into(),
+        standing_days,
+        for_run: false,
+    };
+    let settled = |held: &mut AgentState, answer: GrantAnswer| {
+        let req = shaped(vec![endpoint.clone()], vec![Mode::Body]);
+        let Ok(Prepared::Ask(asking)) = shaped_decided(&store, held, req) else {
+            panic!("the baseline asks");
+        };
+        settle(
+            Locked {
+                store: &store,
+                held,
+                writer: "dev",
+                now: 1_000,
+            },
+            &client("agent", "agent", ClientKind::Agent),
+            *asking,
+            Verdict::Answered(Some(answer)),
+        )
+    };
+    assert_eq!(
+        settled(&mut held, answer(Some(7))),
+        Err(crate::protocol::Code::GrantDenied)
+    );
+    let denied = store.audit_rows("dev").unwrap().pop().unwrap();
+    assert_eq!(
+        (
+            denied.event.as_str(),
+            denied.detail.as_deref(),
+            denied.mode.as_deref()
+        ),
+        ("denied", Some(r#"{"reason":"answer"}"#), Some("body"))
+    );
+    assert!(live_rules(&store, 1_000).is_empty(), "no rule was written");
+    assert!(held.grants.is_empty());
+
+    let reply = settled(&mut held, answer(None)).unwrap();
+    assert_eq!(reply.state, State::Active);
+    assert_eq!(held.grants[0].modes, vec![Mode::Body]);
+    let header = shaped(vec![endpoint.clone()], vec![Mode::Header]);
+    let asked = shaped_decided(&store, &mut held, header).unwrap();
+    assert!(
+        matches!(asked, Prepared::Ask(_)),
+        "a body grant does not answer a header request"
+    );
 }
 
 // An answer from before *this run* reads as once.

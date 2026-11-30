@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { EVENTS } from '@/api/events'
 import { ASSOCIATE_TIMEOUT_MS, type AgentGrantAsk } from '@/api/browser'
@@ -7,7 +7,7 @@ import BrowserConsent from '@/components/Main/BrowserConsent'
 import { useUi } from '@/store'
 import { clearSession } from '@/store/app'
 import { subscribeToEvents } from '@/store/events'
-import { calls } from './ipc'
+import { calls, mockCommandOnce } from './ipc'
 import { emitEvent } from './events'
 
 const ASK: AgentGrantAsk = {
@@ -36,6 +36,14 @@ const HEADER_ASK: AgentGrantAsk = {
   targets: [{ kind: 'http', host: 'api.stripe.com', path: '/v1/*', methods: ['GET', 'POST'] }],
   mode: 'header',
   candidates: [{ id: 'stripe', title: 'Stripe', username: null }]
+}
+
+/** An agent's ask for its key as data in the body of one endpoint's requests. */
+const BODY_ASK: AgentGrantAsk = {
+  ...HEADER_ASK,
+  id: 'ask-b',
+  targets: [{ kind: 'http', host: 'oauth2.googleapis.com', path: '/token', methods: ['POST'] }],
+  mode: 'body'
 }
 
 /** A sidecar's ask for an env file's variable in one command. */
@@ -129,13 +137,16 @@ describe('the agent grant dialog', () => {
   })
 
   // A header ask names the API as the agent wrote it, methods first, and
-  // says the proxy does the swapping; nothing is filled, so no sign-out.
+  // says the proxy puts the value in a header and nowhere else; nothing is
+  // filled, so no sign-out.
   it('names a header ask by the request it is for, and allows it once', async () => {
     await ask(HEADER_ASK)
     expect(screen.getByTestId('agent-grant-title')).toHaveTextContent(
       'Claude Code wants to send a secret in requests to GET, POST api.stripe.com/v1/*'
     )
-    expect(screen.getByText(/The proxy swaps the value into the request itself/)).toBeInTheDocument()
+    expect(screen.getByTestId('agent-grant-placement')).toHaveTextContent(
+      'into a header of the request on the way out, and nowhere else in it'
+    )
     expect(screen.queryByTestId('agent-grant-command')).not.toBeInTheDocument()
     expect(screen.queryByTestId('agent-grant-ends-session')).not.toBeInTheDocument()
     expect(screen.getByTestId('agent-grant-item-stripe')).toHaveTextContent('Stripe')
@@ -146,6 +157,31 @@ describe('the agent grant dialog', () => {
     await userEvent.click(screen.getByTestId('agent-grant-once'))
     expect(calls('agent_grant_respond')).toEqual([
       { id: 'ask-h', answer: { itemId: 'stripe', standingDays: null, forRun: false } }
+    ])
+  })
+
+  // A body ask says in plain words that the API takes the value as data it
+  // may keep or pass on, and offers no days: a yes for the body is never a
+  // rule, so the only answers are once, the run when there is one, and no.
+  it('warns that a body ask sends the value as data, and offers no standing rule', async () => {
+    await ask({ ...BODY_ASK, runHours: 8 })
+    expect(screen.getByTestId('agent-grant-title')).toHaveTextContent(
+      'Claude Code wants to send a secret as data to POST oauth2.googleapis.com/token'
+    )
+    expect(screen.getByTestId('agent-grant-placement')).toHaveTextContent(
+      'where the API receives it as data and may keep it or pass it on'
+    )
+    expect(screen.queryByTestId('agent-grant-standing')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('agent-grant-days')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('agent-grant-standing-note')).not.toBeInTheDocument()
+    expect(screen.getByTestId('agent-grant-asked-each-time')).toHaveTextContent(
+      'never kept as a rule'
+    )
+    expect(screen.getByTestId('agent-grant-run')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+    expect(calls('agent_grant_respond')).toEqual([
+      { id: 'ask-b', answer: { itemId: 'stripe', standingDays: null, forRun: false } }
     ])
   })
 
@@ -303,6 +339,95 @@ describe('the agent grant dialog', () => {
     expect(calls('agent_grant_respond')).toEqual([
       { id: 'ask-3', answer: { itemId: 'gh1', standingDays: null, forRun: false }, password: 'hunter2' }
     ])
+  })
+
+  // A wrong password is Rust's refusal of the yes, not of the ask: the
+  // dialog stays up and says so, the field is emptied for the retype, and
+  // the next try is the answer — as at the lock screen.
+  it('keeps a step-up ask up after a wrong password, says so, and sends the retry', async () => {
+    mockCommandOnce('agent_grant_respond', () =>
+      Promise.reject({ kind: 'invalidPassword', message: 'invalid master password' })
+    )
+    await ask({ ...ASK, id: 'ask-8', stepUp: true, verify: 'password' })
+    await userEvent.type(screen.getByTestId('agent-grant-password'), 'hunter3')
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+
+    expect(await screen.findByTestId('agent-grant-step-up-error')).toHaveTextContent(
+      'Incorrect Master Password'
+    )
+    expect(screen.getByTestId('agent-grant-dialog')).toBeInTheDocument()
+    expect(useUi.getState().consentAsk?.ask.id).toBe('ask-8')
+    expect(screen.getByTestId('agent-grant-password')).toHaveValue('')
+    expect(screen.getByTestId('agent-grant-once')).toBeDisabled()
+
+    await userEvent.type(screen.getByTestId('agent-grant-password'), 'hunter2')
+    expect(screen.queryByTestId('agent-grant-step-up-error')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+
+    await waitFor(() => expect(screen.queryByTestId('agent-grant-dialog')).not.toBeInTheDocument())
+    const yes = { itemId: 'gh1', standingDays: null, forRun: false }
+    expect(calls('agent_grant_respond')).toEqual([
+      { id: 'ask-8', answer: yes, password: 'hunter3' },
+      { id: 'ask-8', answer: yes, password: 'hunter2' }
+    ])
+  })
+
+  // Once the lock screen's backoff escalates, its countdown holds the yes
+  // back here too; a no is still there to give.
+  it('holds the yes back while the backoff counts down', async () => {
+    mockCommandOnce('agent_grant_respond', () =>
+      Promise.reject({ kind: 'tooManyAttempts', message: 'too many', retryAfterSecs: 30 })
+    )
+    await ask({ ...ASK, id: 'ask-10', stepUp: true, verify: 'password' })
+    await userEvent.type(screen.getByTestId('agent-grant-password'), 'guess')
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+
+    expect(await screen.findByTestId('agent-grant-step-up-error')).toHaveTextContent(
+      'Too many failed attempts. Try again in 30s'
+    )
+    expect(screen.getByTestId('agent-grant-password')).toBeDisabled()
+    expect(screen.getByTestId('agent-grant-once')).toBeDisabled()
+    expect(screen.getByTestId('agent-grant-deny')).toBeEnabled()
+  })
+
+  // A biometric prompt that did not pass is said in the user's language; one
+  // the person dismissed says nothing, as at the lock screen. Either way the
+  // ask is still up, and Allow asks again.
+  it('keeps a biometric step-up ask up when the prompt fails or is dismissed', async () => {
+    mockCommandOnce('agent_grant_respond', () =>
+      Promise.reject({ kind: 'other', message: 'biometric authentication failed' })
+    )
+    mockCommandOnce('agent_grant_respond', () =>
+      Promise.reject({ kind: 'cancelled', message: 'cancelled' })
+    )
+    await ask({ ...ASK, id: 'ask-11', stepUp: true, verify: 'biometric' })
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+    expect(await screen.findByTestId('agent-grant-step-up-error')).toHaveTextContent(
+      'Touch ID did not confirm it was you. Try again, or deny.'
+    )
+
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('agent-grant-step-up-error')).not.toBeInTheDocument()
+    )
+    expect(screen.getByTestId('agent-grant-dialog')).toBeInTheDocument()
+    expect(screen.getByTestId('agent-grant-once')).toBeEnabled()
+    expect(calls('agent_grant_respond')).toHaveLength(2)
+  })
+
+  // The dialog leaves once Rust has taken the answer — by then the slot is
+  // free, and a newer ask that arrived meanwhile is not closed with it.
+  it('closes only its own ask once Rust has taken the answer', async () => {
+    let taken = () => {}
+    mockCommandOnce('agent_grant_respond', () => new Promise<void>(done => (taken = done)))
+    await ask()
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+    expect(screen.getByTestId('agent-grant-dialog')).toBeInTheDocument()
+
+    act(() => emitEvent(EVENTS.agentGrant, { ...ASK, id: 'ask-12', clientName: 'Comet' }))
+    await act(async () => taken())
+    expect(screen.getByTestId('agent-grant-title')).toHaveTextContent('Comet wants to use')
+    expect(useUi.getState().consentAsk?.ask.id).toBe('ask-12')
   })
 
   it('announces the biometric step and sends no password for it', async () => {

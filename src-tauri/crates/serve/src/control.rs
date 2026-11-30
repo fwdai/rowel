@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use rowel_broker::frame;
 
 use crate::approvals::PendingAsk;
-use crate::host::{AnswerRequest, HeadlessHost, Status};
+use crate::host::{AnswerRequest, HeadlessHost, Seal, Status};
 
 /// The control socket's file on Unix, beside `browser.sock`.
 pub const SOCKET_FILE: &str = "serve.sock";
@@ -118,7 +118,7 @@ fn handle(request: Request, host: &HeadlessHost) -> Value {
             Err(error) => json!({ "ok": false, "error": error }),
         },
         Request::Lock => {
-            host.seal();
+            host.seal(Seal::Lock);
             json!({ "ok": true })
         }
         Request::Status => json!({ "ok": true, "status": host.status() }),

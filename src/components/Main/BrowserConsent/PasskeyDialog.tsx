@@ -1,16 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  ASSOCIATE_TIMEOUT_MS,
-  browserPasskeyRespond,
-  type PasskeyAccount,
-  type PasskeyAsk
-} from '@/api/browser'
-import { closeConsentAsk } from '@/store'
+import { browserPasskeyRespond, type PasskeyAccount, type PasskeyAsk } from '@/api/browser'
 import Frame from '@/components/elements/Frame'
 import Button from '@/components/elements/Button'
 import RadioList from '@/components/elements/RadioList'
 import { useDates } from '@/hooks/useDates'
+import { useConsentAnswer } from './useConsentAnswer'
 
 const TITLE_ID = 'browser-passkey-title'
 
@@ -20,10 +15,11 @@ const TITLE_ID = 'browser-passkey-title'
  * subdomain asking for its parent's passkey is in plain sight. A sign-in also
  * names the account it would be as, and offers the choice when the vault holds
  * several for the site: Rust signs with the one picked, and nothing else. As
- * with the associate dialog, the answer goes straight back to Rust, Escape and
- * the backdrop count as a refusal, and nothing is awaited; the dialog leaves on
- * Rust's own clock, and its answer names the ask it was drawn for, so one that
- * outlives its ask cannot hand a yes to the next ceremony's.
+ * with the associate dialog, Escape and the backdrop count as a refusal, and
+ * the answer goes back to Rust the one way every consent dialog's does
+ * (`useConsentAnswer`): the dialog leaves on Rust's own clock, and its answer
+ * names the ask it was drawn for, so one that outlives its ask cannot hand a
+ * yes to the next ceremony's.
  */
 export default function PasskeyDialog({ ask }: { ask: PasskeyAsk }) {
   const { t } = useTranslation()
@@ -32,18 +28,12 @@ export default function PasskeyDialog({ ask }: { ask: PasskeyAsk }) {
   // user says otherwise. Mounted afresh for each ask (see `BrowserConsent`).
   const [account, setAccount] = useState(0)
 
-  useEffect(() => {
-    const expiry = setTimeout(closeConsentAsk, ASSOCIATE_TIMEOUT_MS)
-    return () => clearTimeout(expiry)
-  }, [ask.id])
-
   const accounts = ask.accounts ?? []
   const choice = accounts.length > 1
 
-  const answer = (allow: boolean) => {
-    closeConsentAsk()
-    browserPasskeyRespond(ask.id, allow, choice ? account : undefined).catch(() => {})
-  }
+  const { answer } = useConsentAnswer(ask.id, (allow: boolean) =>
+    browserPasskeyRespond(ask.id, allow, choice ? account : undefined)
+  )
   const allow = () => answer(true)
   const deny = () => answer(false)
 

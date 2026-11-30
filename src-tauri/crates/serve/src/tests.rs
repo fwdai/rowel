@@ -19,7 +19,7 @@ use rowel_core::workspace;
 
 use crate::approvals::{Answer, AskKind};
 use crate::config::{self, Config};
-use crate::host::{AnswerRequest, HeadlessHost, Overrides};
+use crate::host::{AnswerRequest, HeadlessHost, Overrides, Seal};
 use crate::testing::{self, DataDir, Notices, PASSWORD};
 use crate::unlock::{self, Unlock};
 use crate::{control, listen};
@@ -515,6 +515,83 @@ fn a_request_no_rule_covers_asks_and_approve_activates_it() {
     assert_eq!(events(&data.rows()), ["requested", "granted", "used"]);
 }
 
+// Where in the request a value goes is the grant's to say. A sidecar asking
+// to put a header grant's value in the request's body is refused, at the
+// very place the grant names; a grant for the body is asked for by name, is
+// announced as data the API may keep, is never kept as a rule, and is
+// resolved for the body alone.
+#[test]
+fn a_body_is_asked_for_by_name_and_a_header_grant_never_fills_one() {
+    let data = seeded();
+    let notices = Notices::default();
+    let host = data.host(&notices);
+    let ask = |request: Value| {
+        let host = host.clone();
+        thread::spawn(move || peer(&host, AGENT_KEY).call("request-grant", request))
+    };
+    let resolve = |grant: &Value, kind: &str, path: &str, method: &str| {
+        peer(&host, SIDECAR_KEY).call(
+            "resolve",
+            json!({
+                "grantId": grant,
+                "ref": format!("rowel://default/{STRIPE}/apiKey"),
+                "context": { "target": { kind: { "host": "api.stripe.com", "path": path, "method": method } } },
+            }),
+        )
+    };
+
+    let header = ask(header_request("balance"));
+    let id = pending_id(&host);
+    host.answer(AnswerRequest {
+        id,
+        ..AnswerRequest::default()
+    })
+    .unwrap();
+    let header = header.join().unwrap().unwrap();
+    let into_body = resolve(&header["grantId"], "body", "/v1/balance", "GET");
+    assert_eq!(refused(into_body.unwrap_err()), Code::GrantDenied);
+    let into_header = resolve(&header["grantId"], "http", "/v1/balance", "GET").unwrap();
+    assert_eq!(into_header["value"], "sk_live_123456789");
+
+    let mut body_request = header_request("exchange a token");
+    body_request["targets"] = json!([{ "http": { "host": "api.stripe.com", "path": "/v1/tokens", "methods": ["POST"] } }]);
+    body_request["modes"] = json!(["body"]);
+    let body = ask(body_request);
+    let id = pending_id(&host);
+    let line = notices.lines().last().unwrap().clone();
+    assert!(
+        line.contains("in body mode at POST api.stripe.com/v1/tokens (in the request body: the API takes the value as data"),
+        "{line}"
+    );
+    assert!(
+        line.contains("[--run]") && !line.contains("--days"),
+        "{line}"
+    );
+    assert!(host
+        .answer(AnswerRequest {
+            id: id.clone(),
+            days: Some(7),
+            ..AnswerRequest::default()
+        })
+        .unwrap_err()
+        .contains("never kept as a rule"));
+    host.answer(AnswerRequest {
+        id,
+        ..AnswerRequest::default()
+    })
+    .unwrap();
+    let body = body.join().unwrap().unwrap();
+    assert_eq!(body["state"], "active");
+    let into_body = resolve(&body["grantId"], "body", "/v1/tokens", "POST").unwrap();
+    assert_eq!(into_body["value"], "sk_live_123456789");
+    let into_header = resolve(&body["grantId"], "http", "/v1/tokens", "POST");
+    assert_eq!(refused(into_header.unwrap_err()), Code::GrantDenied);
+    assert!(
+        !data.rows().iter().any(|(event, _)| event == "rule_added"),
+        "no rule was written"
+    );
+}
+
 // `rowel approve --run` answers for the run the request named: the next
 // request of that run is served under the same grant without an ask, and
 // one of another run is asked again. An ask whose request named no run is
@@ -684,7 +761,7 @@ fn the_lockbox_flag_off_refuses_on_record_and_cuts_a_running_broker_off() {
 }
 
 #[test]
-fn an_env_request_for_a_card_is_a_step_up_and_a_wrong_password_is_a_no() {
+fn an_env_request_for_a_card_is_a_step_up_and_a_wrong_password_leaves_it_waiting() {
     let data = seeded();
     let host = data.host(&Notices::default());
     let line = "stripe charge --card 'rowel://default/card-item/number'";
@@ -712,28 +789,18 @@ fn an_env_request_for_a_card_is_a_step_up_and_a_wrong_password_is_a_no() {
     assert!(error.contains("master password"), "{error}");
     assert_eq!(host.pending().len(), 1);
 
+    // A wrong one refuses the yes, not the ask: the next try answers it.
     let error = host
         .answer(AnswerRequest {
-            id,
+            id: id.clone(),
             password: Some(Zeroizing::new("not it".into())),
             ..AnswerRequest::default()
         })
         .unwrap_err();
     assert!(error.contains("did not match"), "{error}");
-    assert_eq!(
-        refused(asked.join().unwrap().unwrap_err()),
-        Code::GrantDenied
-    );
-    assert_eq!(
-        data.rows(),
-        vec![
-            ("requested".to_string(), None),
-            row("denied", r#"{"reason":"user"}"#)
-        ]
-    );
+    assert_eq!(host.pending().len(), 1);
+    assert!(data.rows().is_empty(), "nothing was answered");
 
-    let asked = ask_for(&host);
-    let id = pending_id(&host);
     host.answer(AnswerRequest {
         id,
         password: Some(Zeroizing::new(PASSWORD.into())),
@@ -762,14 +829,14 @@ fn a_seal_clears_the_grants_and_refuses_the_ask_up() {
         })
     };
     pending_id(&host);
-    assert!(host.seal());
+    assert!(host.seal(Seal::Lock));
     assert_eq!(
         refused(asked.join().unwrap().unwrap_err()),
         Code::GrantDenied
     );
     assert!(host.pending().is_empty());
     assert!(!host.is_unlocked());
-    assert!(!host.seal(), "nothing left to seal");
+    assert!(!host.seal(Seal::Lock), "nothing left to seal");
 
     // Sealed, the broker serves nothing — and after the next unlock the
     // grant from before is gone.
@@ -813,6 +880,90 @@ fn an_idle_lock_in_key_file_mode_is_lifted_by_the_next_request() {
     let reply = agent.call("request-grant", header_request("a")).unwrap();
     assert_eq!(reply["state"], "active");
     assert!(host.is_unlocked());
+}
+
+// Only the idle lock is lifted with no operator. In key-file mode a lock
+// someone asked for — `rowel admin lock`, a client's `lock-database` —
+// stays sealed whatever comes in next, and so does an idle seal such a lock
+// landed on, before or after it; an operator's unlock opens it again.
+#[test]
+fn a_lock_someone_asked_for_is_not_lifted_by_the_next_request() {
+    let data = seeded();
+    config_with(&data, vec![stripe_rule(AGENT_KEY, Approval::Auto)]);
+    let key_file = data.root.join("vault.key");
+    unlock::write_key_file(&key_file, &data.open().key).unwrap();
+    let host = data.host_with(&Notices::default(), Overrides::default(), Some(key_file));
+    let listener = control::bind(&data.root).unwrap();
+    let served = host.clone();
+    thread::spawn(move || control::serve(listener, served));
+    let mut agent = peer(&host, AGENT_KEY);
+    let still_sealed = |agent: &mut Peer<Connection<HeadlessHost>>| {
+        let refusal = agent
+            .call("request-grant", header_request("a"))
+            .unwrap_err();
+        assert_eq!(refused(refusal), Code::DatabaseNotOpened);
+        assert!(!host.is_unlocked());
+    };
+
+    control::Client::connect(&data.root)
+        .unwrap()
+        .lock()
+        .unwrap();
+    still_sealed(&mut agent);
+
+    host.unlock(data.open());
+    agent.call("lock-database", json!({})).unwrap();
+    still_sealed(&mut agent);
+
+    host.unlock(data.open());
+    host.seal(Seal::Idle);
+    host.seal(Seal::Lock);
+    still_sealed(&mut agent);
+
+    host.unlock(data.open());
+    host.seal(Seal::Lock);
+    host.seal(Seal::Idle);
+    still_sealed(&mut agent);
+
+    host.unlock(data.open());
+    let reply = agent.call("request-grant", header_request("a")).unwrap();
+    assert_eq!(reply["state"], "active", "the operator's unlock serves");
+}
+
+// In password mode the person at the terminal opens the lockbox after every
+// seal, as at start: a `rowel admin lock` has the terminal asked for the
+// password again, as the idle lock does, rather than leaving a broker that
+// stays up sealed with no way back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_password_mode_the_terminal_is_asked_again_after_a_lock() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let data = seeded();
+    let host = data.host(&Notices::default());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let prompt: crate::PasswordPrompt = {
+        let asked = asked.clone();
+        Box::new(move || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Ok(Zeroizing::new(PASSWORD.to_string()))
+        })
+    };
+    let waiting = {
+        let (host, root) = (host.clone(), data.root.clone());
+        tokio::spawn(async move {
+            crate::run::until_stopped(&host, &root, workspace::PRIMARY_ID, Some(prompt)).await;
+        })
+    };
+
+    assert!(host.seal(Seal::Lock));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !host.is_unlocked() {
+        assert!(Instant::now() < deadline, "the terminal was not asked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    waiting.abort();
 }
 
 // --- the extension's side ------------------------------------------------------------
@@ -1039,7 +1190,7 @@ async fn the_websocket_carries_frames_and_pushed_signals() {
         socket.send(tungstenite::Message::text("hello")).unwrap();
         // A clear, unsolicited signal reaches the connection as a binary
         // message of its own.
-        sealed.seal();
+        sealed.seal(Seal::Lock);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             assert!(Instant::now() < deadline, "no signal arrived");

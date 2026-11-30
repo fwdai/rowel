@@ -184,6 +184,27 @@ describe('Settings › Browser & agents › Agents', () => {
     )
   })
 
+  // A grant for the body says so on its row: the value went as data, not
+  // as a credential in a header.
+  it('shows a body grant as data in a request body', async () => {
+    mockCommand('browser_status', agentsOn)
+    mockCommand('agent_grants', () => [
+      grant({
+        id: 'g-body',
+        clientName: 'Claude Code',
+        itemTitle: 'Google',
+        origin: null,
+        target: 'POST oauth2.googleapis.com/token',
+        mode: 'body'
+      })
+    ])
+    await openSection()
+
+    expect(await screen.findByTestId('settings-agents-grant')).toHaveTextContent(
+      'Claude Code · POST oauth2.googleapis.com/token · as data in a request body'
+    )
+  })
+
   it('re-reads both lists when Rust says they changed', async () => {
     mockCommand('browser_status', agentsOn)
     subscribeToEvents()
