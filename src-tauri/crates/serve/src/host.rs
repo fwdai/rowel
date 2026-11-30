@@ -511,7 +511,8 @@ impl HeadlessHost {
     /// ask's yes takes the master password: it is derived through the
     /// lockbox's own KDF sidecar and compared with the held key's SQLCipher
     /// subkey in constant time, as the app's `prove_password` compares; a
-    /// mismatch refuses the ask (`denied {"reason":"user"}`) and says so.
+    /// mismatch refuses the yes and says so, and the ask waits on for
+    /// another try or a no, as the app's dialog does.
     pub fn answer(&self, request: AnswerRequest) -> Result<(), String> {
         let ask = self
             .0
@@ -554,8 +555,9 @@ impl HeadlessHost {
                     };
                     let password = request.password.as_deref().map(String::as_str);
                     if *step_up && !self.password_matches(password)? {
-                        let _ = self.0.approvals.answer(&request.id, Answer::Grant(None));
-                        return Err("the password did not match; the request was refused".into());
+                        return Err(
+                            "the password did not match; the request is still waiting".into()
+                        );
                     }
                     Answer::Grant(Some(agents::GrantAnswer {
                         item_id,

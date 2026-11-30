@@ -684,7 +684,7 @@ fn the_lockbox_flag_off_refuses_on_record_and_cuts_a_running_broker_off() {
 }
 
 #[test]
-fn an_env_request_for_a_card_is_a_step_up_and_a_wrong_password_is_a_no() {
+fn an_env_request_for_a_card_is_a_step_up_and_a_wrong_password_leaves_it_waiting() {
     let data = seeded();
     let host = data.host(&Notices::default());
     let line = "stripe charge --card 'rowel://default/card-item/number'";
@@ -712,28 +712,18 @@ fn an_env_request_for_a_card_is_a_step_up_and_a_wrong_password_is_a_no() {
     assert!(error.contains("master password"), "{error}");
     assert_eq!(host.pending().len(), 1);
 
+    // A wrong one refuses the yes, not the ask: the next try answers it.
     let error = host
         .answer(AnswerRequest {
-            id,
+            id: id.clone(),
             password: Some(Zeroizing::new("not it".into())),
             ..AnswerRequest::default()
         })
         .unwrap_err();
     assert!(error.contains("did not match"), "{error}");
-    assert_eq!(
-        refused(asked.join().unwrap().unwrap_err()),
-        Code::GrantDenied
-    );
-    assert_eq!(
-        data.rows(),
-        vec![
-            ("requested".to_string(), None),
-            row("denied", r#"{"reason":"user"}"#)
-        ]
-    );
+    assert_eq!(host.pending().len(), 1);
+    assert!(data.rows().is_empty(), "nothing was answered");
 
-    let asked = ask_for(&host);
-    let id = pending_id(&host);
     host.answer(AnswerRequest {
         id,
         password: Some(Zeroizing::new(PASSWORD.into())),

@@ -23,7 +23,8 @@ the terminal they would otherwise type at (spec `10` Q9). A step-up ask
 fall back on: `rowel approve` asks for the master password and sends it over
 that socket only; the broker derives it through the lockbox's own KDF
 sidecar and compares the key material in constant time, exactly as the app
-proves a password. A mismatch refuses the ask.
+proves a password. A mismatch refuses that yes and leaves the ask waiting:
+run `rowel approve` again, or deny it.
 
 **What unattended means.** A standing rule with `approval: auto` serves the
 agents it names while the broker is unlocked, with no one in the loop; that
