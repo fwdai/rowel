@@ -1327,9 +1327,20 @@ and asks for a grant in `env`, `header` or `body` mode naming the full command
 line or the host, path and methods; the dialog shows that place and the person
 allows once, for N days (a rule for exactly that command line or that request
 pattern, in that mode), or not at all. A request names one place in one mode,
-and a command line in it has no bare `*`, so it covers that line as written;
-any other request is refused before anyone is asked (`agents::decide`), so the
-dialog shows everything a yes covers. `env` is never silent unless a rule
+and a command line in it has no bare `*`, so it covers that line as written.
+The place is one the dialog can show whole and as it is (`grant::Target::fits`):
+at most 2,000 characters (an origin, which may be a page's URL, excepted),
+and no control character — a newline or a tab included, which inside a
+quoted `sh -c` argument would separate statements that a list or a terminal
+folds into one line — and no format, separator or default-ignorable
+character, such as a bidirectional override or a zero-width space, which
+would make a line read other than it runs. Any other request is refused
+before anyone is asked (`agents::decide`), and an approval a Rowel Server
+routes is held to the same check before it is shown, so the dialog shows
+everything a yes covers; it wraps the command line rather than scrolling it
+sideways, and its answers come after the whole of it. A reason and a
+client's platform, which decide nothing, have such characters turned into
+spaces instead. `env` is never silent unless a rule
 names the full line, because a child process can print what it is given,
 and a rule for `node deploy.js*` does not match `node -e …`. Where in an HTTP
 request the value goes is part of the mode, because it decides who ends up
@@ -1408,7 +1419,9 @@ takes effect. A row carries the actor's kind and name, the agent's run id,
 the grant, the item id, the target, the mode, the approval and a small detail
 object, and never a secret value, a TOTP code, passkey material or a URL's
 query: the target is the page reduced to scheme, host and path, or the command
-line clamped to 300 characters. Rows are insert-only and hash-chained per
+line whole, as the dialog showed it — one longer than a request may name,
+which only a refused request or a rule older than the bound can carry, is cut
+at 2,000 characters and ends in `…`. Rows are insert-only and hash-chained per
 writer: `hash` is SHA-256 over the writer's previous hash and the row's
 canonical JSON, with zeros before the first row, and a writer never writes
 two rows at one `seq`. The writer is the install's own id (`storage::install_id`, minted once

@@ -5,6 +5,19 @@
 //! produce the same bytes for the same words. [`line`] is that rule, and
 //! [`words`] reads a line a shell would run back into words, for the hook.
 
+use rowel_broker::grant::Target;
+
+/// Why the app would refuse to ask about `line` (`grant::Target::fits`),
+/// said so that the agent knows what to do instead; `None` for a line it
+/// will put to the person. A line [`line`] wrote has no bare `*`, so what is
+/// left to refuse is a line the dialog could not show whole and as it is.
+pub fn refusal(line: &str) -> Option<String> {
+    let why = Target::Command(line.to_string()).unshowable()?;
+    Some(format!(
+        "the command line {why}; put a long or multi-line script, or text with such characters, in a file and run that"
+    ))
+}
+
 /// The words joined by one space, each quoted by [`quote`].
 pub fn line(argv: &[String]) -> String {
     argv.iter()

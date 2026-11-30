@@ -60,7 +60,7 @@ pub fn list() -> Value {
                 "properties": {
                     "ref": text("The secret's placeholder, e.g. rowel://work/stripe/apiKey"),
                     "mode": { "type": "string", "enum": ["header", "body", "env"], "description": "env: one command's environment; header: an HTTP request header through rowel proxy; body: the JSON or form body of requests to one endpoint through rowel proxy, for an API that takes the secret as data" },
-                    "target": text("For env, the full command line that will run, exactly as you will run it; for header, [METHOD[,METHOD] ]https://host/path, e.g. \"GET,POST https://api.stripe.com/v1/*\"; for body, the one endpoint, e.g. \"POST https://oauth2.googleapis.com/token\""),
+                    "target": text("For env, the full command line that will run, exactly as you will run it, on one line and at most 2000 characters (put a longer or multi-line script in a file); for header, [METHOD[,METHOD] ]https://host/path, e.g. \"GET,POST https://api.stripe.com/v1/*\"; for body, the one endpoint, e.g. \"POST https://oauth2.googleapis.com/token\""),
                     "reason": text("Why you need it, shown to the user (optional)"),
                 },
                 "required": ["ref", "mode", "target"],
@@ -125,10 +125,14 @@ fn request_login(args: &Map<String, Value>, broker: &mut dyn Broker) -> Result<V
     let site = required(args, "site")?;
     let origin = origin_of(site)
         .ok_or_else(|| ToolError::invalid("site must be an http(s) origin or URL"))?;
+    let target = Target::Origin(origin);
+    if let Some(why) = target.unshowable() {
+        return Err(ToolError::invalid(format!("site {why}")));
+    }
     let ask = GrantAsk {
         reason: optional(args, "reason")?,
         items: ItemSelector::Lockbox,
-        targets: vec![Target::Origin(origin)],
+        targets: vec![target],
         modes: vec![Mode::Fill],
     };
     Ok(pick(decided(broker, &ask)?, GRANT_FIELDS))
@@ -162,14 +166,25 @@ fn request_secret(args: &Map<String, Value>, broker: &mut dyn Broker) -> Result<
                         "for body, target must be the one endpoint that takes the secret: the exact host and path, without *",
                     ))
                 }
-                _ => target,
+                // A dialog could not show it whole and as it is, so the app
+                // would refuse to ask: said here, so the agent hears why.
+                _ => match target.unshowable() {
+                    Some(why) => return Err(ToolError::invalid(format!("target {why}"))),
+                    None => target,
+                },
             }
         }
-        _ => Target::Command(command_target(target).ok_or_else(|| {
-            ToolError::invalid(
-                "target must be one plain command, as `rowel run -- <command>` would get it: no pipe, redirection, `$`, glob or other shell syntax",
-            )
-        })?),
+        _ => {
+            let line = command_target(target).ok_or_else(|| {
+                ToolError::invalid(
+                    "target must be one plain command, as `rowel run -- <command>` would get it: no pipe, redirection, `$`, glob or other shell syntax",
+                )
+            })?;
+            if let Some(message) = command::refusal(&line) {
+                return Err(ToolError::invalid(message));
+            }
+            Target::Command(line)
+        }
     };
     let ask = GrantAsk {
         reason: optional(args, "reason")?,

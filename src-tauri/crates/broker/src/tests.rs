@@ -647,6 +647,25 @@ fn what_a_hello_says_is_bounded() {
     assert_eq!(stored[0].platform.as_deref(), Some("p".repeat(64).as_str()));
 }
 
+// The platform is the name an agent is let in under unless the person types
+// another, and that name leads the grant dialog's title: a character in it
+// that would hide text, or turn the title around, is stored as a space.
+#[test]
+fn a_platform_is_stored_as_a_dialog_can_show_it() {
+    let (extension, mut connection) = ready();
+    extension.send(
+        &mut connection,
+        "associate",
+        json!({
+            "key": extension.public_key(),
+            "idKey": "agent-key",
+            "hello": { "kind": "agent", "platform": "claude\u{200B}-code\u{202E}\n" },
+        }),
+    );
+    let stored = connection.host().clients.borrow();
+    assert_eq!(stored[0].platform.as_deref(), Some("claude -code  "));
+}
+
 #[test]
 fn an_agent_is_refused_at_the_door_while_agents_are_off() {
     let (extension, mut connection) = ready();
@@ -1678,6 +1697,20 @@ fn request_grant_bounds_the_run_id_and_the_reason() {
     extension.send(&mut connection, "request-grant", bare);
     let asked = connection.host().grant_requests.borrow();
     assert_eq!((&asked[1].1.run_id, &asked[1].1.reason), (&None, &None));
+}
+
+// A reason is shown and decides nothing, so a character in it that would
+// hide text — a newline, an override, a zero-width space — is a space in
+// the dialog rather than a refusal of the request.
+#[test]
+fn request_grant_shows_the_reason_as_it_is() {
+    let (extension, mut connection) = agent_associated(GrantAnswer::Active("gh2".into()));
+    let mut request = grant_request();
+    request["reason"] = "open\na PR \u{202E}now\u{200B}".into();
+    let served = extension.send(&mut connection, "request-grant", request);
+    assert_eq!(served["state"], "active");
+    let asked = connection.host().grant_requests.borrow();
+    assert_eq!(asked[0].1.reason.as_deref(), Some("open a PR  now "));
 }
 
 // A grant is never wider than its request, so a request the host would have

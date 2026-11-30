@@ -156,7 +156,7 @@ fn key_fingerprint(key: &str) -> String {
 
 /// A target as the log may hold it: an origin cut to scheme, host and path
 /// ([`audit_target`]); an HTTP pattern as `host/path`, the methods being the
-/// row's own business; a command line cut to the length a reason is.
+/// row's own business; a command line whole ([`clamped_line`]).
 pub fn audit_target_of(target: &Target) -> String {
     match target {
         Target::Origin(origin) => audit_target(origin),
@@ -206,15 +206,21 @@ fn host_path(host: &str, path: &str) -> String {
     format!("{host}/{}", path.trim_start_matches('/'))
 }
 
-/// A command line is the agent's own words, bounded as its reason is
-/// (`actions::MAX_REASON_CHARS`, 300) before it goes on a row.
+/// A command line as a row holds it: whole, up to the most a request may
+/// name (`grant::MAX_TARGET_CHARS`), so the row holds every line a dialog
+/// showed as the dialog showed it. A longer one — a request refused for its
+/// length, a rule stored before there was a bound — is cut there and ends
+/// in `…`, so a cut line never reads as a whole one.
 fn clamped_line(line: &str) -> String {
-    let mut line = line.to_string();
-    clamp(&mut line, MAX_LINE_CHARS);
-    line
+    let mut clamped = line.to_string();
+    clamp(&mut clamped, MAX_LINE_CHARS);
+    if clamped.len() < line.len() {
+        clamped.push('…');
+    }
+    clamped
 }
 
-const MAX_LINE_CHARS: usize = 300;
+const MAX_LINE_CHARS: usize = crate::grant::MAX_TARGET_CHARS;
 
 /// The origin among `targets`, when there is one: the site a fill grant is
 /// for, which is what the extensions are told to sign out of.

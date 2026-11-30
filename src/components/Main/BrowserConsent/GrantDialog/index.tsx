@@ -34,6 +34,13 @@ const TITLE_ID = 'agent-grant-title'
  * the dialog stays up and says why, and the person may try again until the
  * ask's minute runs out, each wrong password counted against the lock
  * screen's backoff, whose countdown holds the yes back here as it does there.
+ *
+ * The card is no taller than the window leaves it, and everything in it,
+ * the answers last, is one body that scrolls and breaks a word too long for
+ * its line rather than letting it overflow: a tall ask
+ * — a long reason, several items, the step-up, a long command line — never
+ * pushes the answers out of reach, no text in it runs out of sight sideways,
+ * and the answers are reached only past the whole of the place they are for.
  */
 export default function GrantDialog({ ask }: { ask: AgentGrantAsk }) {
   const { t } = useTranslation()
@@ -79,9 +86,9 @@ export default function GrantDialog({ ask }: { ask: AgentGrantAsk }) {
       labelledBy={TITLE_ID}
       testid="agent-grant-dialog"
       fit="content"
-      className="w-dialog"
+      className="flex max-h-[80vh] w-dialog flex-col"
     >
-      <div className="p-7">
+      <div className="min-h-0 overflow-y-auto p-7 wrap-break-word" data-testid="agent-grant-body">
         <h2
           id={TITLE_ID}
           data-testid="agent-grant-title"

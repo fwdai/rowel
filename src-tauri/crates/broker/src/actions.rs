@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
-use super::grant::{GrantReply, GrantRequest, ItemSelector, Mode, ResolveContext, State, Target};
+use super::grant::{
+    hides_text, GrantReply, GrantRequest, ItemSelector, Mode, ResolveContext, State, Target,
+};
 use super::hub::Hub;
 use super::passkeys::{self, Assertion, Registration};
 use super::protocol::{self, str_of, Code, Session};
@@ -634,8 +636,7 @@ impl<H: Host> Connection<H> {
                 if run_id.chars().count() > MAX_RUN_ID_CHARS {
                     return Err(Code::GrantDenied.into());
                 }
-                let mut reason = str_of(message, "reason").to_string();
-                clamp(&mut reason, MAX_REASON_CHARS);
+                let reason = shown(str_of(message, "reason"), MAX_REASON_CHARS);
                 let items: ItemSelector = field_of(message, "items").ok_or(Code::GrantDenied)?;
                 let targets: Vec<Target> = field_of(message, "targets").ok_or(Code::GrantDenied)?;
                 let modes: Vec<Mode> = field_of(message, "modes").ok_or(Code::GrantDenied)?;
@@ -785,7 +786,7 @@ fn hello_of(message: &Map<String, Value>) -> Result<Hello, Code> {
         }
     };
     if let Some(platform) = hello.platform.as_mut() {
-        clamp(platform, MAX_PLATFORM_CHARS);
+        *platform = shown(platform, MAX_PLATFORM_CHARS);
     }
     if let Some(version) = hello.version.as_mut() {
         clamp(version, MAX_VERSION_CHARS);
@@ -837,6 +838,20 @@ pub fn clamp(text: &mut String, max_chars: usize) {
     if let Some((end, _)) = text.char_indices().nth(max_chars) {
         text.truncate(end);
     }
+}
+
+/// What a client says that a dialog shows and nothing decides — its reason,
+/// the platform it runs on — as it may be shown: at most `max_chars`
+/// characters, each one that would hide text (`grant::hides_text`) a space.
+/// Spaced out, not refused, as it is cut rather than refused: a newline in a
+/// reason costs the agent nothing, and nothing in the dialog hides behind
+/// it — the platform is the name an agent is let in under by default, and
+/// that name leads the grant dialog's title.
+fn shown(text: &str, max_chars: usize) -> String {
+    text.chars()
+        .take(max_chars)
+        .map(|c| if hides_text(c) { ' ' } else { c })
+        .collect()
 }
 
 fn params(value: Value) -> Map<String, Value> {

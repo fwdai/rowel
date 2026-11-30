@@ -408,6 +408,70 @@ mod tests {
         assert!(harness.host().host().grant_requests.borrow().is_empty());
     }
 
+    // A place the dialog could not show whole and as it is — a multi-line
+    // or invisible-character command line, one too long to read through, a
+    // path or a site with a bidirectional override — the app would refuse to
+    // ask about; the agent hears so as invalid arguments, with why and what
+    // to do, and the app is not asked.
+    #[test]
+    fn a_target_the_dialog_could_not_show_whole_is_invalid_arguments_that_say_why() {
+        let mut harness = known_agent(GrantAnswer::Active("stripe".into()));
+        let max = rowel_broker::grant::MAX_TARGET_CHARS;
+        let secret = |mode: &str, target: String| {
+            call(
+                tools::REQUEST_SECRET,
+                json!({ "ref": "rowel://lb/stripe/apiKey", "mode": mode, "target": target }),
+            )
+        };
+        let cases = [
+            (
+                secret("env", "sh -c 'echo ok\necho two'".into()),
+                "the command line holds U+000A",
+            ),
+            (
+                secret("env", "str\u{200B}ipe balance retrieve".into()),
+                "the command line holds U+200B",
+            ),
+            (
+                secret(
+                    "env",
+                    format!("stripe balance retrieve --memo {}", "x".repeat(max)),
+                ),
+                "the command line is longer than the 2000 characters",
+            ),
+            (
+                secret("header", "GET https://api.stripe.com/v1/\u{202E}x".into()),
+                "target holds U+202E",
+            ),
+            (
+                secret(
+                    "header",
+                    format!("https://api.stripe.com/{}", "x".repeat(max)),
+                ),
+                "target is longer than the 2000 characters",
+            ),
+            (
+                call(
+                    tools::REQUEST_LOGIN,
+                    json!({ "site": "https://github.com\u{2066}.evil.example" }),
+                ),
+                "site holds U+2066",
+            ),
+        ];
+        let count = cases.len();
+        let (calls, whys): (Vec<Value>, Vec<&str>) = cases.into_iter().unzip();
+        let replies = served(&mut harness, &calls);
+        assert_eq!(replies.len(), count);
+        for (reply, why) in replies.iter().zip(whys) {
+            let (result, is_error) = tool_result(reply);
+            assert!(is_error, "{result}");
+            assert_eq!(result["error"], "invalid_arguments");
+            let message = result["message"].as_str().unwrap();
+            assert!(message.starts_with(why), "{message}");
+        }
+        assert!(harness.host().host().grant_requests.borrow().is_empty());
+    }
+
     // A `pending` whose wait is past the budget is the agent's to act on: it
     // comes back as it is, and a wait on it is the refusal the host gives
     // for a grant it never issued — the tool text sends the agent back to

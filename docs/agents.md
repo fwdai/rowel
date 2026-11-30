@@ -178,7 +178,11 @@ slug; the exact rules and the field names per kind are in
 
 Either way the dialog shows the exact place the secret goes: the full command
 line, or the host, path and methods and whether the value goes in a header or
-the body. **Allow for N days** writes a rule for exactly that place, and a rule
+the body. The command line is shown whole, wrapped, with the answers after
+it; Rowel refuses to ask about one longer than 2,000 characters or holding a
+newline, a tab or an invisible or bidirectional formatting character, which
+could make it read other than it runs, and the agent is told to put such a
+script in a file. **Allow for N days** writes a rule for exactly that place, and a rule
 for a header never covers the body. A command in `env` mode always asks unless
 a rule names its full command line, because the command itself can print what
 it is given. A host written as `*.example.com` stands for the subdomains of

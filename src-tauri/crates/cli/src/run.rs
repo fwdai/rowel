@@ -62,14 +62,21 @@ pub fn execute(
     let line = command::line(&args.argv);
 
     // No placeholder, no grant: the command simply runs. Only one that was
-    // given a grant to use, or needs one, speaks to the app.
+    // given a grant to use, or needs one, speaks to the app — and a line the
+    // app would refuse to ask about is a usage mistake, said before it is
+    // asked, in words that say what to do instead.
     let (grant_id, requested) = match &args.grant {
         Some(id) => (id.clone(), false),
         None if placeholders.is_empty() => (String::new(), false),
-        None => match request(broker, &placeholders, &line, args.reason.clone()) {
-            Ok(id) => (id, true),
-            Err(message) => return fail(stderr, FAILED, &message),
-        },
+        None => {
+            if let Some(message) = command::refusal(&line) {
+                return fail(stderr, USAGE, &message);
+            }
+            match request(broker, &placeholders, &line, args.reason.clone()) {
+                Ok(id) => (id, true),
+                Err(message) => return fail(stderr, FAILED, &message),
+            }
+        }
     };
     let end = |broker: &mut dyn Broker| {
         if requested {
@@ -458,6 +465,33 @@ mod end_to_end {
         assert_eq!(code, USAGE);
         assert!(err.contains("STRIPE_KEY is not a placeholder"), "{err}");
         assert!(!err.contains("sk_live"), "the value is never echoed");
+        assert!(harness.host().host().grant_requests.borrow().is_empty());
+    }
+
+    // A line the app would refuse to ask about — a multi-line script, one
+    // holding an invisible character, one too long to read through — is a
+    // usage mistake said before the app is asked, with what to do instead,
+    // and nothing runs.
+    #[test]
+    fn a_line_the_dialog_could_not_show_whole_is_exit_two_before_the_app_is_asked() {
+        let mut harness = known_sidecar(Mock {
+            grant_answer: GrantAnswer::Active("stripe".into()),
+            ..Mock::unlocked()
+        });
+        let long = format!("echo {}", "x".repeat(rowel_broker::grant::MAX_TARGET_CHARS));
+        for (script, why) in [
+            ("echo ran >&2\necho $STRIPE_KEY", "holds U+000A"),
+            ("echo ran >&2 \u{202E}", "holds U+202E"),
+            (long.as_str(), "is longer than the 2000 characters"),
+        ] {
+            let (code, out, err) = ran(&mut harness, &stripe_run(None, script));
+            assert_eq!((code, out.as_str()), (USAGE, ""), "{script:?}");
+            assert!(
+                err.starts_with("rowel run: the command line ") && err.contains(why),
+                "{err}"
+            );
+            assert!(err.contains("in a file and run that"), "{err}");
+        }
         assert!(harness.host().host().grant_requests.borrow().is_empty());
     }
 }
