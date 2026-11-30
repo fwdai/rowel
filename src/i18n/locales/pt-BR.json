@@ -832,6 +832,7 @@
   "Allowing for days writes a rule: this client fills this login on this site without asking until then. Remove it any time in Settings › Browser & agents.": "Permitir por dias grava uma regra: este cliente preenche este login neste site sem perguntar até então. Remova-a a qualquer momento em Configurações › Navegador e agentes.",
   "This item needs a second check: {{biometry}} will be asked for once you allow.": "Este item exige uma segunda verificação: {{biometry}} será pedido depois que você permitir.",
   "This item needs a second check: your master password, before the agent can use it.": "Este item exige uma segunda verificação: sua senha mestra, antes que o agente possa usá-lo.",
+  "{{biometry}} did not confirm it was you. Try again, or deny.": "A verificação com {{biometry}} falhou. Tente novamente ou negue.",
   "Browser & agents": "Navegador e agentes",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Preencher logins deste cofre no navegador e deixar agentes usá-los com a sua permissão.",
   "Agents": "Agentes",

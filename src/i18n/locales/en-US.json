@@ -820,6 +820,7 @@
   "Allowing for days writes a rule: this client fills this login on this site without asking until then. Remove it any time in Settings › Browser & agents.": "Allowing for days writes a rule: this client fills this login on this site without asking until then. Remove it any time in Settings › Browser & agents.",
   "This item needs a second check: {{biometry}} will be asked for once you allow.": "This item needs a second check: {{biometry}} will be asked for once you allow.",
   "This item needs a second check: your master password, before the agent can use it.": "This item needs a second check: your master password, before the agent can use it.",
+  "{{biometry}} did not confirm it was you. Try again, or deny.": "{{biometry}} did not confirm it was you. Try again, or deny.",
   "Browser & agents": "Browser & agents",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Fill logins in your browser from this vault, and let agents use them with your say-so.",
   "Agents": "Agents",

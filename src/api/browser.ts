@@ -257,8 +257,9 @@ export const browserPasskeyRespond = (
  * Answer the `agent:grant` ask `id`: the pick, or null to refuse. For a
  * step-up ask Rust verifies the person before the yes counts — the biometric
  * prompt, or `password` where the device has none — and a verification that
- * fails rejects here and refuses the ask. Rust honours the answer only for
- * the ask up under that id.
+ * fails rejects here and leaves the ask up, for the dialog to say so and the
+ * person to try again. Rust honours the answer only for the ask up under
+ * that id.
  */
 export const agentGrantRespond = (
   id: string,

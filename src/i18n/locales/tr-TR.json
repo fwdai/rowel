@@ -820,6 +820,7 @@
   "Allowing for days writes a rule: this client fills this login on this site without asking until then. Remove it any time in Settings › Browser & agents.": "Günlerce izin vermek bir kural yazar: bu istemci, o zamana kadar bu girişi bu sitede sormadan doldurur. Ayarlar › Tarayıcı ve ajanlar bölümünden istediğiniz zaman kaldırabilirsiniz.",
   "This item needs a second check: {{biometry}} will be asked for once you allow.": "Bu öğe ikinci bir doğrulama gerektirir: izin verdikten sonra {{biometry}} istenecek.",
   "This item needs a second check: your master password, before the agent can use it.": "Bu öğe ikinci bir doğrulama gerektirir: ajan kullanabilmeden önce ana şifreniz.",
+  "{{biometry}} did not confirm it was you. Try again, or deny.": "{{biometry}} doğrulaması başarısız oldu. Tekrar deneyin veya reddedin.",
   "Browser & agents": "Tarayıcı ve ajanlar",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Bu kasadaki girişleri tarayıcıda doldurun ve ajanların onları onayınızla kullanmasına izin verin.",
   "Agents": "Ajanlar",

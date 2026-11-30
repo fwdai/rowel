@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ASSOCIATE_TIMEOUT_MS, browserRespond, type AssociateAsk } from '@/api/browser'
-import { closeConsentAsk } from '@/store'
+import { browserRespond, type AssociateAsk } from '@/api/browser'
 import { keyFingerprint } from '@/lib/keyFingerprint'
 import { platformLabel } from '@/lib/clientPlatform'
 import Frame from '@/components/elements/Frame'
@@ -9,6 +8,8 @@ import Button from '@/components/elements/Button'
 import Checkbox from '@/components/elements/Checkbox'
 import Field from '@/components/elements/Field'
 import { inputClass } from '@/components/elements/formStyles'
+import AnswerError from './AnswerError'
+import { useConsentAnswer } from './useConsentAnswer'
 
 const TITLE_ID = 'browser-associate-title'
 const NAME_ID = 'browser-associate-name'
@@ -17,11 +18,9 @@ const NAME_ID = 'browser-associate-name'
  * A client asking to be let in: a browser extension, or an agent. The copy
  * says which, because they are let in to very different things — an
  * extension fills logins, an agent only ever asks to have one used — and an
- * agent is named by the platform it said it runs on. The answer goes straight
- * back to Rust, which is holding the client's request open for it; Escape and
- * the backdrop count as a refusal. Nothing is awaited: Rust gives up on the
- * ask after a minute whether or not this answered, so a failed reply has no
- * one left to report to. The dialog leaves on the same clock, and its answer
+ * agent is named by the platform it said it runs on. Escape and the backdrop
+ * count as a refusal. The answer goes back to Rust, and the dialog leaves on
+ * Rust's clock, as every consent dialog does (`useConsentAnswer`): its answer
  * names the ask it was drawn for, so one that somehow outlives its ask cannot
  * hand a yes to the next — not even the same client's retry.
  */
@@ -33,15 +32,9 @@ export default function AssociateDialog({ ask }: { ask: AssociateAsk }) {
   const [name, setName] = useState(() => (agent ? (platform ?? t('Agent')) : t('Browser')))
   const [driven, setDriven] = useState(false)
 
-  useEffect(() => {
-    const expiry = setTimeout(closeConsentAsk, ASSOCIATE_TIMEOUT_MS)
-    return () => clearTimeout(expiry)
-  }, [ask.id])
-
-  const answer = (reply: string | null) => {
-    closeConsentAsk()
-    browserRespond(ask.id, reply, !agent && reply !== null && driven).catch(() => {})
-  }
+  const { answer, busy, error } = useConsentAnswer(ask.id, (reply: string | null) =>
+    browserRespond(ask.id, reply, !agent && reply !== null && driven)
+  )
   const allow = () => answer(name.trim() || (agent ? (platform ?? t('Agent')) : t('Browser')))
   const deny = () => answer(null)
 
@@ -115,13 +108,20 @@ export default function AssociateDialog({ ask }: { ask: AssociateAsk }) {
         )}
 
         <div className="mt-5 flex items-center gap-2">
-          <Button size="md" onClick={allow} testid="browser-associate-allow">
+          <Button size="md" onClick={allow} disabled={busy} testid="browser-associate-allow">
             {t('Allow')}
           </Button>
-          <Button variant="pale" size="md" onClick={deny} testid="browser-associate-deny">
+          <Button
+            variant="pale"
+            size="md"
+            onClick={deny}
+            disabled={busy}
+            testid="browser-associate-deny"
+          >
             {t('Deny')}
           </Button>
         </div>
+        <AnswerError error={error} testid="browser-associate-error" />
       </div>
     </Frame>
   )

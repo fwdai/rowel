@@ -844,6 +844,7 @@
   "Allowing for days writes a rule: this client fills this login on this site without asking until then. Remove it any time in Settings › Browser & agents.": "Разрешение на несколько дней записывает правило: этот клиент заполняет этот логин на этом сайте без вопросов до указанного срока. Удалить его можно в любой момент в Настройках › Браузер и агенты.",
   "This item needs a second check: {{biometry}} will be asked for once you allow.": "Этому элементу нужна дополнительная проверка: после разрешения будет запрошен {{biometry}}.",
   "This item needs a second check: your master password, before the agent can use it.": "Этому элементу нужна дополнительная проверка: ваш мастер-пароль, прежде чем агент сможет его использовать.",
+  "{{biometry}} did not confirm it was you. Try again, or deny.": "Проверка {{biometry}} не пройдена. Повторите или отклоните.",
   "Browser & agents": "Браузер и агенты",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Заполнять логины из этого хранилища в браузере и позволять агентам использовать их с вашего согласия.",
   "Agents": "Агенты",

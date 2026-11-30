@@ -375,7 +375,9 @@ export const askPasskey = (ask: PasskeyAsk) =>
   useUi.setState({ consentAsk: { kind: 'passkey', ask } })
 export const askGrant = (ask: AgentGrantAsk) =>
   useUi.setState({ consentAsk: { kind: 'grant', ask } })
-export const closeConsentAsk = () => useUi.setState({ consentAsk: null })
+/** Close the dialog up for ask `id`, whichever kind — and only that one, not a later ask's. */
+export const closeConsentAsk = (id: string) =>
+  useUi.setState(state => (state.consentAsk?.ask.id === id ? { consentAsk: null } : {}))
 /** Close the grant dialog up for ask `id` — and only that one, not a later ask's. */
 export const closeGrantAsk = (id: string) =>
   useUi.setState(state =>

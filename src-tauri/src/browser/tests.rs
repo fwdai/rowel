@@ -133,6 +133,55 @@ fn only_a_step_up_grant_ask_that_is_up_needs_a_step_up() {
     assert!(!pending.needs_step_up("s"), "another kind");
 }
 
+// A yes to a step-up ask whose check fails answers nothing: the error goes
+// back to the dialog, the request is still waiting, and the next try — or a
+// no — is the answer. A refusal and an ordinary ask's yes are never checked.
+#[test]
+fn a_failed_step_up_leaves_the_ask_up_for_another_try() {
+    use tauri::async_runtime::block_on;
+
+    let pending: Pending<Answer> = Pending::new();
+    let yes = || {
+        Some(GrantAnswer {
+            item_id: "visa".into(),
+            standing_days: None,
+            for_run: false,
+        })
+    };
+    let (_, answer) = pending
+        .begin("s", AskKind::Grant { step_up: true }, up)
+        .unwrap();
+
+    let failed = block_on(pending.answer_grant("s", yes(), || async {
+        Err(crate::error::Error::InvalidPassword)
+    }));
+    assert!(matches!(failed, Err(crate::error::Error::InvalidPassword)));
+    assert!(answer.try_recv().is_err(), "the request heard nothing");
+    assert!(pending.needs_step_up("s"), "the ask is still up");
+
+    let passed = block_on(pending.answer_grant("s", yes(), || async { Ok(()) }));
+    assert!(matches!(passed, Ok(true)));
+    assert!(matches!(answer.try_recv(), Ok(Answer::Grant(Some(_)))));
+
+    let unchecked = || async { panic!("only a yes to a step-up ask is checked") };
+    let (_, answer) = pending
+        .begin("n", AskKind::Grant { step_up: true }, up)
+        .unwrap();
+    assert!(matches!(
+        block_on(pending.answer_grant("n", None, unchecked)),
+        Ok(true)
+    ));
+    assert!(matches!(answer.try_recv(), Ok(Answer::Grant(None))));
+    let (_, answer) = pending
+        .begin("o", AskKind::Grant { step_up: false }, up)
+        .unwrap();
+    assert!(matches!(
+        block_on(pending.answer_grant("o", yes(), unchecked)),
+        Ok(true)
+    ));
+    assert!(matches!(answer.try_recv(), Ok(Answer::Grant(Some(_)))));
+}
+
 // In this iteration no login fill reaches step-up — the floors raise cards,
 // identities, passkeys, env and money targets — so the gate is exercised
 // through the floors: a card among the page's items makes the baseline's

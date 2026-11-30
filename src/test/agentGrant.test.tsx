@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { EVENTS } from '@/api/events'
 import { ASSOCIATE_TIMEOUT_MS, type AgentGrantAsk } from '@/api/browser'
@@ -7,7 +7,7 @@ import BrowserConsent from '@/components/Main/BrowserConsent'
 import { useUi } from '@/store'
 import { clearSession } from '@/store/app'
 import { subscribeToEvents } from '@/store/events'
-import { calls } from './ipc'
+import { calls, mockCommandOnce } from './ipc'
 import { emitEvent } from './events'
 
 const ASK: AgentGrantAsk = {
@@ -303,6 +303,95 @@ describe('the agent grant dialog', () => {
     expect(calls('agent_grant_respond')).toEqual([
       { id: 'ask-3', answer: { itemId: 'gh1', standingDays: null, forRun: false }, password: 'hunter2' }
     ])
+  })
+
+  // A wrong password is Rust's refusal of the yes, not of the ask: the
+  // dialog stays up and says so, the field is emptied for the retype, and
+  // the next try is the answer — as at the lock screen.
+  it('keeps a step-up ask up after a wrong password, says so, and sends the retry', async () => {
+    mockCommandOnce('agent_grant_respond', () =>
+      Promise.reject({ kind: 'invalidPassword', message: 'invalid master password' })
+    )
+    await ask({ ...ASK, id: 'ask-8', stepUp: true, verify: 'password' })
+    await userEvent.type(screen.getByTestId('agent-grant-password'), 'hunter3')
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+
+    expect(await screen.findByTestId('agent-grant-step-up-error')).toHaveTextContent(
+      'Incorrect Master Password'
+    )
+    expect(screen.getByTestId('agent-grant-dialog')).toBeInTheDocument()
+    expect(useUi.getState().consentAsk?.ask.id).toBe('ask-8')
+    expect(screen.getByTestId('agent-grant-password')).toHaveValue('')
+    expect(screen.getByTestId('agent-grant-once')).toBeDisabled()
+
+    await userEvent.type(screen.getByTestId('agent-grant-password'), 'hunter2')
+    expect(screen.queryByTestId('agent-grant-step-up-error')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+
+    await waitFor(() => expect(screen.queryByTestId('agent-grant-dialog')).not.toBeInTheDocument())
+    const yes = { itemId: 'gh1', standingDays: null, forRun: false }
+    expect(calls('agent_grant_respond')).toEqual([
+      { id: 'ask-8', answer: yes, password: 'hunter3' },
+      { id: 'ask-8', answer: yes, password: 'hunter2' }
+    ])
+  })
+
+  // Once the lock screen's backoff escalates, its countdown holds the yes
+  // back here too; a no is still there to give.
+  it('holds the yes back while the backoff counts down', async () => {
+    mockCommandOnce('agent_grant_respond', () =>
+      Promise.reject({ kind: 'tooManyAttempts', message: 'too many', retryAfterSecs: 30 })
+    )
+    await ask({ ...ASK, id: 'ask-10', stepUp: true, verify: 'password' })
+    await userEvent.type(screen.getByTestId('agent-grant-password'), 'guess')
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+
+    expect(await screen.findByTestId('agent-grant-step-up-error')).toHaveTextContent(
+      'Too many failed attempts. Try again in 30s'
+    )
+    expect(screen.getByTestId('agent-grant-password')).toBeDisabled()
+    expect(screen.getByTestId('agent-grant-once')).toBeDisabled()
+    expect(screen.getByTestId('agent-grant-deny')).toBeEnabled()
+  })
+
+  // A biometric prompt that did not pass is said in the user's language; one
+  // the person dismissed says nothing, as at the lock screen. Either way the
+  // ask is still up, and Allow asks again.
+  it('keeps a biometric step-up ask up when the prompt fails or is dismissed', async () => {
+    mockCommandOnce('agent_grant_respond', () =>
+      Promise.reject({ kind: 'other', message: 'biometric authentication failed' })
+    )
+    mockCommandOnce('agent_grant_respond', () =>
+      Promise.reject({ kind: 'cancelled', message: 'cancelled' })
+    )
+    await ask({ ...ASK, id: 'ask-11', stepUp: true, verify: 'biometric' })
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+    expect(await screen.findByTestId('agent-grant-step-up-error')).toHaveTextContent(
+      'Touch ID did not confirm it was you. Try again, or deny.'
+    )
+
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('agent-grant-step-up-error')).not.toBeInTheDocument()
+    )
+    expect(screen.getByTestId('agent-grant-dialog')).toBeInTheDocument()
+    expect(screen.getByTestId('agent-grant-once')).toBeEnabled()
+    expect(calls('agent_grant_respond')).toHaveLength(2)
+  })
+
+  // The dialog leaves once Rust has taken the answer — by then the slot is
+  // free, and a newer ask that arrived meanwhile is not closed with it.
+  it('closes only its own ask once Rust has taken the answer', async () => {
+    let taken = () => {}
+    mockCommandOnce('agent_grant_respond', () => new Promise<void>(done => (taken = done)))
+    await ask()
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+    expect(screen.getByTestId('agent-grant-dialog')).toBeInTheDocument()
+
+    act(() => emitEvent(EVENTS.agentGrant, { ...ASK, id: 'ask-12', clientName: 'Comet' }))
+    await act(async () => taken())
+    expect(screen.getByTestId('agent-grant-title')).toHaveTextContent('Comet wants to use')
+    expect(useUi.getState().consentAsk?.ask.id).toBe('ask-12')
   })
 
   it('announces the biometric step and sends no password for it', async () => {

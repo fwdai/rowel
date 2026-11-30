@@ -2,36 +2,52 @@ import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useApp } from '@/store'
 import { biometryLabel } from '@/lib/biometry'
+import { cx } from '@/utils/cx'
 import Field from '@/components/elements/Field'
 import Note from '@/components/elements/Note'
 import { inputClass } from '@/components/elements/formStyles'
+import { stepUpError } from './stepUpError'
 
 /**
  * What a step-up ask adds before a yes counts. Rust decides which: the OS
  * biometric prompt where the device gates a secure store with one — it runs
  * after the answer is sent, so here it is only announced — or the master
  * password everywhere else, typed here and verified against the key the
- * lockbox is open with. A wrong one is a refusal, not a retry.
+ * lockbox is open with. A check that does not pass leaves the ask up, and
+ * this says why (`error`, Rust's refusal of the last yes): the person may try
+ * again, as at the lock screen, and while the lock screen's backoff counts
+ * down (`retryAfter`, in seconds) the password cannot be sent.
  */
 export default function StepUp({
   verify,
   password,
-  onPassword
+  onPassword,
+  error,
+  retryAfter,
+  disabled
 }: {
   verify: 'biometric' | 'password'
   password: string
   onPassword: (password: string) => void
+  error: unknown
+  retryAfter: number
+  /** No password can be typed: a yes is on its way, or the backoff is counting. */
+  disabled: boolean
 }) {
   const { t } = useTranslation()
   const id = useId()
-  const biometry = useApp(state => state.status?.biometric.type ?? 'touch')
+  const biometry = t(biometryLabel(useApp(state => state.status?.biometric.type ?? 'touch')))
+  const message =
+    retryAfter > 0
+      ? t('Too many failed attempts. Try again in {{seconds}}s', { seconds: retryAfter })
+      : stepUpError(t, error, verify, biometry)
 
   return (
     <div className="mt-4 flex flex-col gap-3" data-testid="agent-grant-step-up">
       <Note testid="agent-grant-step-up-note">
         {verify === 'biometric'
           ? t('This item needs a second check: {{biometry}} will be asked for once you allow.', {
-              biometry: t(biometryLabel(biometry))
+              biometry
             })
           : t('This item needs a second check: your master password, before the agent can use it.')}
       </Note>
@@ -43,10 +59,17 @@ export default function StepUp({
             autoComplete="current-password"
             value={password}
             data-testid="agent-grant-password"
+            aria-invalid={!!message}
+            disabled={disabled}
             onChange={event => onPassword(event.target.value)}
-            className={inputClass}
+            className={cx(inputClass, message && 'border-bad')}
           />
         </Field>
+      )}
+      {message && (
+        <Note tone="bad" testid="agent-grant-step-up-error">
+          {message}
+        </Note>
       )}
     </div>
   )

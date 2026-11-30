@@ -832,6 +832,7 @@
   "Allowing for days writes a rule: this client fills this login on this site without asking until then. Remove it any time in Settings › Browser & agents.": "Autoriser pour plusieurs jours écrit une règle : ce client remplit cet identifiant sur ce site sans demander jusque-là. Supprimez-la à tout moment dans Paramètres › Navigateur et agents.",
   "This item needs a second check: {{biometry}} will be asked for once you allow.": "Cet élément demande une seconde vérification : {{biometry}} vous sera demandé une fois que vous aurez autorisé.",
   "This item needs a second check: your master password, before the agent can use it.": "Cet élément demande une seconde vérification : votre mot de passe principal, avant que l’agent puisse l’utiliser.",
+  "{{biometry}} did not confirm it was you. Try again, or deny.": "La vérification par {{biometry}} a échoué. Réessayez ou refusez.",
   "Browser & agents": "Navigateur et agents",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Remplir les identifiants de ce coffre dans votre navigateur, et laisser les agents les utiliser avec votre accord.",
   "Agents": "Agents",

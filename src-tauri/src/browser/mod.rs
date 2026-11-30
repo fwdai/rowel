@@ -302,6 +302,32 @@ impl<T> Pending<T> {
 }
 
 impl Pending<Answer> {
+    /// The answer to the grant ask up under `tag`, once `verify` has proved
+    /// the person — asked of a yes to a step-up ask alone ([`needs_step_up`]).
+    /// A verification that fails is the caller's error and answers nothing:
+    /// the ask stays up, with the request still waiting on it, so the person
+    /// can try again until its minute runs out or say no. That is the lock
+    /// screen's rule for a wrong password, and it costs no more: each wrong
+    /// one counts against the same backoff (`prove_session_password`), and a
+    /// biometric prompt against the OS's own. Whether that ask was waiting
+    /// for the answer, as [`Pending::answer`].
+    ///
+    /// [`needs_step_up`]: Pending::needs_step_up
+    async fn answer_grant<F>(
+        &self,
+        tag: &str,
+        answer: Option<GrantAnswer>,
+        verify: impl FnOnce() -> F,
+    ) -> Result<bool>
+    where
+        F: std::future::Future<Output = Result<()>>,
+    {
+        if answer.is_some() && self.needs_step_up(tag) {
+            verify().await?;
+        }
+        Ok(self.answer(tag, Answer::Grant(answer)))
+    }
+
     /// Refuse the grant ask up, if the ask up is one, as a "no" would: its
     /// tag, for its dialog to be told. An `associate` or a passkey ask is
     /// left alone — a change of the switches is nothing to them.
@@ -367,19 +393,23 @@ impl StepUp {
     }
 }
 
-/// Whether the grant ask up under `id` takes a verified person before its
-/// yes counts, so the answering command (`agent_grant_respond`) runs the
-/// biometric prompt or checks the password first: a dialog cannot say yes
-/// to a step-up ask with a bare click. Read off the slot, the one record of
-/// what is up.
-pub fn grant_ask_needs_step_up(id: &str) -> bool {
-    CONSENT.needs_step_up(id)
-}
-
 /// The user's answer to the grant ask up under `id`, or `None` for a
-/// refusal. Returns whether that ask was waiting for it.
-pub fn respond_grant(id: &str, answer: Option<GrantAnswer>) -> bool {
-    CONSENT.answer(id, Answer::Grant(answer))
+/// refusal. A yes to an ask that takes a verified person counts only once
+/// `verify` — the biometric prompt or the password check, which the
+/// answering command (`agent_grant_respond`) brings — has passed: a dialog
+/// cannot say yes to a step-up ask with a bare click. Whether it does is read
+/// off the slot, the one record of what is up. A verification that fails is
+/// the error, and leaves the ask up for another try ([`Pending::answer_grant`]).
+/// Otherwise, whether that ask was waiting for the answer.
+pub async fn respond_grant<F>(
+    id: &str,
+    answer: Option<GrantAnswer>,
+    verify: impl FnOnce() -> F,
+) -> Result<bool>
+where
+    F: std::future::Future<Output = Result<()>>,
+{
+    CONSENT.answer_grant(id, answer, verify).await
 }
 
 /// Refuse the grant ask up, if there is one — the switches changed

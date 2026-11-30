@@ -24,6 +24,7 @@ export default function Choices({
   days,
   onDays,
   disabled,
+  busy,
   runHours,
   onOnce,
   onRun,
@@ -35,8 +36,10 @@ export default function Choices({
   several: boolean
   days: number
   onDays: (days: number) => void
-  /** A yes is not available yet — a step-up ask with no password typed. */
+  /** A yes is not available: a step-up ask with no password typed, or its backoff counting down. */
   disabled: boolean
+  /** An answer is on its way to Rust: no other is sent, not even a no. */
+  busy: boolean
   /** Set when the request named a run: the most a yes for it lasts. */
   runHours?: number
   onOnce: () => void
@@ -72,7 +75,7 @@ export default function Choices({
   return (
     <div className="mt-5 flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="md" onClick={onOnce} disabled={disabled} testid="agent-grant-once">
+        <Button size="md" onClick={onOnce} disabled={disabled || busy} testid="agent-grant-once">
           {t('Allow once')}
         </Button>
         {runHours !== undefined && (
@@ -80,7 +83,7 @@ export default function Choices({
             variant="ghost"
             size="md"
             onClick={onRun}
-            disabled={disabled}
+            disabled={disabled || busy}
             testid="agent-grant-run"
           >
             {t('Allow for this run')}
@@ -90,12 +93,18 @@ export default function Choices({
           variant="ghost"
           size="md"
           onClick={onStanding}
-          disabled={disabled}
+          disabled={disabled || busy}
           testid="agent-grant-standing"
         >
           {standingLabel}
         </Button>
-        <Button variant="pale" size="md" onClick={onDeny} testid="agent-grant-deny">
+        <Button
+          variant="pale"
+          size="md"
+          onClick={onDeny}
+          disabled={busy}
+          testid="agent-grant-deny"
+        >
           {t('Deny')}
         </Button>
       </div>

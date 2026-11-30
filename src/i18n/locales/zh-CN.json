@@ -808,6 +808,7 @@
   "Allowing for days writes a rule: this client fills this login on this site without asking until then. Remove it any time in Settings › Browser & agents.": "允许若干天会写入一条规则：在此之前，该客户端在此网站填充此登录项时不再询问。可随时在“设置 › 浏览器与代理”中移除。",
   "This item needs a second check: {{biometry}} will be asked for once you allow.": "此项目需要二次确认：允许后将请求 {{biometry}}。",
   "This item needs a second check: your master password, before the agent can use it.": "此项目需要二次确认：在代理使用之前，需要输入你的主密码。",
+  "{{biometry}} did not confirm it was you. Try again, or deny.": "{{biometry}} 验证未通过。请重试，或拒绝。",
   "Browser & agents": "浏览器与代理",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "在浏览器中填充此保险库的登录信息，并在你许可下让代理使用。",
   "Agents": "代理",
