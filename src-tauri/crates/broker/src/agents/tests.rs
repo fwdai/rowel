@@ -1118,6 +1118,51 @@ fn an_http_request_stays_inside_one_registrable_domain_and_a_body_names_one_endp
     }
 }
 
+// A request for a wildcard host that was answered "for N days" is not asked
+// again: the grant it left serves the same request while it lasts, and the
+// rule it wrote answers it after that. A request for another domain's
+// pattern is neither's, and asks.
+#[test]
+fn a_wildcard_request_answered_for_days_is_served_again_without_asking() {
+    let (_dir, store, mut held) = run_setup();
+    let request = || shaped(vec![http("*.stripe.com", "/v1/*")], vec![Mode::Header]);
+    let Ok(Prepared::Ask(asking)) = shaped_decided(&store, &mut held, request()) else {
+        panic!("the first request is asked about");
+    };
+    let granted = settle(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 1_000,
+        },
+        &client("agent", "agent", ClientKind::Agent),
+        *asking,
+        Verdict::Answered(Some(GrantAnswer {
+            item_id: "gh".into(),
+            standing_days: Some(7),
+            for_run: false,
+        })),
+    )
+    .unwrap();
+
+    let reused = shaped_decided(&store, &mut held, request());
+    assert!(served_from(&reused.unwrap(), &granted.grant_id));
+
+    held.grants.clear();
+    let ruled = shaped_decided(&store, &mut held, request());
+    assert!(
+        matches!(ruled, Ok(Prepared::Answered(reply)) if reply.state == State::Active),
+        "the standing rule answers the same request"
+    );
+
+    let elsewhere = shaped(vec![http("*.stripe.net", "/v1/*")], vec![Mode::Header]);
+    assert!(matches!(
+        shaped_decided(&store, &mut held, elsewhere),
+        Ok(Prepared::Ask(_))
+    ));
+}
+
 // A yes to put a value in a request's body is never kept as a rule: the
 // dialog offers no days for it, and an answer that brings some anyway is a
 // refusal on record, with nothing written. A yes once is a grant in `body`

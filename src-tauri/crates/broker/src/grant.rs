@@ -254,17 +254,35 @@ pub struct ResolveContext {
 /// whoever wrote it and whenever — a request, a rule a dialog wrote, an
 /// operator's config — so `*.github.io` matches nothing and `*.amazonaws.com`
 /// no bucket under `s3.amazonaws.com`.
+///
+/// `host` is a concrete host — where a sidecar is about to send a value — or
+/// a request's own pattern, which [`Target::probes`] passes on as written so
+/// that a grant held or a rule saved for `*.example.com` answers the same
+/// request again. A requested pattern is covered by the same pattern, when
+/// that one is bounded ([`host_pattern_is_bounded`]), and by a pattern over a
+/// name above its parent in the same domain: `*.example.com` covers a
+/// request for `*.api.example.com`, and never the other way round.
 fn host_pattern_matches(pattern: &str, host: &str) -> bool {
-    match pattern.strip_prefix("*.") {
-        Some(parent) => {
-            let (name, tail) = (host.as_bytes(), parent.as_bytes());
-            name.len() > tail.len() + 1
-                && name[name.len() - tail.len() - 1] == b'.'
-                && name[name.len() - tail.len()..].eq_ignore_ascii_case(tail)
-                && within_one_domain(host, parent)
+    let Some(parent) = pattern.strip_prefix("*.") else {
+        return pattern.eq_ignore_ascii_case(host);
+    };
+    match host.strip_prefix("*.") {
+        Some(asked) => {
+            (pattern.eq_ignore_ascii_case(host) && host_pattern_is_bounded(pattern))
+                || is_under(asked, parent)
         }
-        None => pattern.eq_ignore_ascii_case(host),
+        None => is_under(host, parent),
     }
+}
+
+/// Whether the name `host` is a subdomain of `parent`, as written (so a port
+/// on one is a port on both), inside one registrable domain.
+fn is_under(host: &str, parent: &str) -> bool {
+    let (name, tail) = (host.as_bytes(), parent.as_bytes());
+    name.len() > tail.len() + 1
+        && name[name.len() - tail.len() - 1] == b'.'
+        && name[name.len() - tail.len()..].eq_ignore_ascii_case(tail)
+        && within_one_domain(host, parent)
 }
 
 /// Whether `host`, a subdomain of `parent`, lies inside one registrable
@@ -835,6 +853,48 @@ mod tests {
             ("*.example.com", "api.example.com:8443"),
         ] {
             assert!(!matches(pattern, host), "{pattern} must not match {host}");
+        }
+    }
+
+    // A request's own pattern reaches the matcher as written, so the grant
+    // or the rule a yes to it left answers the same request again; a pattern
+    // covers a narrower one in the same domain, never a wider one, a
+    // sibling, another port, or one that is itself unbounded.
+    #[test]
+    fn a_wildcard_host_covers_a_request_for_the_same_pattern_or_a_narrower_one() {
+        let covers = |pattern: &str, asked: &str| {
+            let rule = Target::Http {
+                host: pattern.into(),
+                path: "/v1/*".into(),
+                methods: vec![],
+            };
+            let request = Target::Http {
+                host: asked.into(),
+                path: "/v1/*".into(),
+                methods: vec![],
+            };
+            request.probes().iter().all(|probe| rule.matches(probe))
+        };
+        for (pattern, asked) in [
+            ("*.stripe.com", "*.stripe.com"),
+            ("*.Stripe.com", "*.stripe.COM"),
+            ("*.stripe.com", "*.api.stripe.com"),
+            ("*.stripe.com", "api.stripe.com"),
+            ("*.example.com:8443", "*.example.com:8443"),
+        ] {
+            assert!(covers(pattern, asked), "{pattern} should cover {asked}");
+        }
+        for (pattern, asked) in [
+            ("*.api.stripe.com", "*.stripe.com"),
+            ("*.stripe.com", "*.stripe.net"),
+            ("api.stripe.com", "*.stripe.com"),
+            ("*.example.com:8443", "*.example.com"),
+            ("*.example.com", "*.example.com:8443"),
+            ("*.github.io", "*.github.io"),
+            ("*.com", "*.com"),
+            ("*.amazonaws.com", "*.s3.amazonaws.com"),
+        ] {
+            assert!(!covers(pattern, asked), "{pattern} must not cover {asked}");
         }
     }
 
