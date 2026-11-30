@@ -891,6 +891,27 @@ test('onSignal asks nothing when the association test fails', async () => {
     expect(sent).toEqual([]);
 });
 
+// Forgetting this extension in Rowel ends its grants with no grant-ended it
+// could fetch: the wake-up finds a host that no longer confirms it, and
+// that is where the sign-out and the agent mode a grant turned on end.
+test('a host that no longer confirms this client ends everything held here', async () => {
+    globalThis.page.settings = { agentMode: false };
+    tabList = [ { id: 1, url: 'https://github.com/login', active: true } ];
+    signals = [ fillGrant('g1', 'https://github.com', now + 5000) ];
+    await grants.onSignal();
+    await grants.markServed('https://github.com', 'g1');
+    cookieJar = [ { name: 'session', domain: '.github.com', path: '/', secure: true, storeId: '0' } ];
+    sent.length = 0;
+
+    globalThis.keepass.testAssociation = async () => false;
+    await grants.onSignal();
+
+    expect(sent).toEqual([]);
+    expect(removedCookies.map(c => c.name)).toEqual([ 'session' ]);
+    expect(area.store).toEqual({});
+    expect(savedAgentMode).toEqual([ true, false ]);
+});
+
 // A lock ends every grant on the host with no grant-ended to follow, so the
 // sign-out each grant's end owes happens here, for every origin held — the
 // person's own agent-mode grants as much as an agent's.

@@ -202,7 +202,9 @@ back but serves nothing without a grant. While it is on:
   grant holds is left whole, session included: it is that grant's to end. A
   lock (`database-locked`) ends every grant with no `grant-ended` to follow,
   so `grants.onLocked()` signs out of every origin a grant was served at, the
-  person's own agent-mode grants included. Signals, the lock and an
+  person's own agent-mode grants included. A wake-up that finds the host no
+  longer confirming this client (it was forgotten in Rowel, which ends its
+  grants with no `grant-ended` it could fetch) ends the same way. Signals, the lock and an
   exposure run through one queue in `grants.js`, each to its end before the
   next, so a lock's cleanup never overlaps the fill-grant an unlock brings
   right after it. Agent mode the person turned on is never touched.

@@ -681,6 +681,63 @@ fn forgetting_an_extension_ends_the_grant_it_claimed_and_drops_its_signals() {
     assert_eq!(keys, ["ext2", "agent"]);
 }
 
+// A forget reaches a request on either side of it. One that was waiting on
+// the person when its client was forgotten settles as a no whatever the
+// answer: no grant, no standing rule, and a row that says why. One that
+// arrives after — its connection proved the association before the forget —
+// is refused as a stranger's.
+#[test]
+fn a_forgotten_clients_waiting_ask_and_next_request_are_refused() {
+    let (_dir, store, mut held) = run_setup();
+    let who = client("Claude Code", "agent", ClientKind::Agent);
+    let asking = match run_decided(&store, &mut held, "agent", None, 1_000) {
+        Prepared::Ask(asking) => *asking,
+        Prepared::Answered(_) => panic!("the baseline asks"),
+    };
+
+    forget(&store, &mut held, "agent").unwrap();
+
+    let settled = settle(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 2_000,
+        },
+        &who,
+        asking,
+        Verdict::Answered(Some(GrantAnswer {
+            item_id: "gh".into(),
+            standing_days: Some(7),
+            for_run: false,
+        })),
+    );
+    assert_eq!(settled, Err(crate::protocol::Code::GrantDenied));
+    assert!(held.grants.is_empty());
+    assert!(rules_in(&store).is_empty());
+    let rows = store.audit_rows("dev").unwrap();
+    let denied = rows.last().unwrap();
+    assert_eq!(denied.event, "denied");
+    assert_eq!(denied.detail.as_deref(), Some(r#"{"reason":"client"}"#));
+
+    let again = decide(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 3_000,
+        },
+        "lb",
+        &who,
+        run_request("agent", None),
+        &[],
+    );
+    assert!(matches!(
+        again,
+        Err(crate::protocol::Code::AssociationFailed)
+    ));
+}
+
 // --- this run ---------------------------------------------------------------------
 
 const RUN_PAGE: &str = "https://github.com/login";

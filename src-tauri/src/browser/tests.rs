@@ -461,6 +461,7 @@ fn yes(item_id: &str) -> Verdict {
 #[test]
 fn a_reuse_is_served_until_a_switch_goes_off() {
     let (_dir, store, cipher) = vault();
+    let_in(&store, &[extension()]);
     seed(&store, &cipher, &github_login("gh"));
     let now = 1_000;
     let mut held = ready();
@@ -522,6 +523,7 @@ fn a_reuse_is_served_until_a_switch_goes_off() {
 #[test]
 fn an_auto_release_requires_the_switches_the_session_holds() {
     let (_dir, store, cipher) = vault();
+    let_in(&store, &[extension()]);
     seed(&store, &cipher, &github_login("gh"));
     let now = 1_000;
     write_rules(
@@ -875,6 +877,7 @@ fn a_client_s_own_grant_covers_its_totp_step_and_no_one_else_s() {
 #[test]
 fn a_request_decided_before_two_changes_is_refused_and_the_grants_they_found_end() {
     let (_dir, store, cipher) = vault();
+    let_in(&store, &[extension()]);
     seed(&store, &cipher, &github_login("gh"));
     let now = 1_000;
     let mut held = ready();
@@ -1006,6 +1009,7 @@ fn the_first_request_of_a_session_reads_the_switches_and_keeps_them() {
 #[test]
 fn a_seal_refuses_the_ask_up_and_what_decided_before_it() {
     let (_dir, store, cipher) = vault();
+    let_in(&store, &[extension()]);
     seed(&store, &cipher, &github_login("gh"));
     let now = 1_000;
     let mut held = ready();
@@ -1059,6 +1063,7 @@ fn a_seal_refuses_the_ask_up_and_what_decided_before_it() {
 #[test]
 fn a_yes_after_a_switch_went_off_is_refused_and_says_which_switch() {
     let (_dir, store, cipher) = vault();
+    let_in(&store, &[extension()]);
     seed(&store, &cipher, &github_login("gh"));
     let now = 1_000;
     let mut held = ready();

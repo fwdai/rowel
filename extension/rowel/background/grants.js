@@ -408,7 +408,11 @@ grants.reportExposure = async function(tab, args = []) {
 // The clear `rowel-signal` arrived (client.js), or the port just came back
 // (keepass.reconnect): fetch what the host queued for this client and act on
 // each. Nothing to fetch from a host we are not connected to; the signal
-// waits in its queue for the reconnect.
+// waits in its queue for the reconnect. A host that is there and does not
+// confirm this client — its vault locked, or the client forgotten in Rowel,
+// which ends its grants with no grant-ended it could fetch — is a reset
+// like a lock: nothing held here can be asked about any more, so it all
+// ends here (clearAll), sign-outs included.
 grants.onSignal = function() {
     return exclusive(async () => {
         if (!keepass.isConnected) {
@@ -417,6 +421,7 @@ grants.onSignal = function() {
 
         const taResponse = await keepass.testAssociation(null, [ false ]);
         if (!taResponse) {
+            await grants.clearAll();
             return;
         }
 

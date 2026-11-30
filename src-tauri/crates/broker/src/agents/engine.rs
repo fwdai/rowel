@@ -154,6 +154,11 @@ impl Lockbox {
 /// `extra` are rules the host holds outside the lockbox — a headless
 /// broker's config file — evaluated after the baseline and before the
 /// lockbox's own; the app has none and passes `&[]`.
+///
+/// Only a client the lockbox lists is decided for ([`let_in`]): the
+/// connection proved its association before these locks were taken, and a
+/// forget in between took it back (`forget_client_in`). That one hears
+/// `AssociationFailed`, as it will from its next request.
 pub fn decide(
     ctx: Locked<'_>,
     lockbox: &str,
@@ -169,6 +174,9 @@ pub fn decide(
     } = ctx;
     let client_key = client.key.as_str();
     let clients = clients_in(store);
+    if !let_in(&clients, client_key) {
+        return Err(Code::AssociationFailed);
+    }
     let client_name = client_label(&clients, client_key);
     let row = |event: Event| draft(event, client_key, &clients);
     // A refusal before there is a grant to be about: the place and the
@@ -453,6 +461,14 @@ fn use_grant(
     Ok(())
 }
 
+/// Whether the lockbox still lists the client holding `key` among `clients`,
+/// read under the locks a grant is decided and settled under. A forget
+/// removes it there, under the same locks (`forget_client_in`), so a request
+/// or an answer on either side of one sees it whole.
+fn let_in(clients: &[Client], key: &str) -> bool {
+    clients.iter().any(|client| client.key == key)
+}
+
 /// Whether `selector` admits every one of `candidates`, there being at least
 /// one: what a secret request needs of a held grant, as `policy::evaluate`
 /// needs it of a rule, since a command runs with every item it named or not
@@ -494,7 +510,9 @@ fn well_targeted(req: &GrantRequest) -> bool {
 /// lasts until the run's cap — or denied. The
 /// switches come first, under the same locks as the release, and the epoch
 /// the request was decided under: a yes given while a switch moved is no
-/// yes, and the row names the switch.
+/// yes, and the row names the switch. Nor is a yes for a client forgotten
+/// while its ask was waiting ([`let_in`]): it activates nothing and writes
+/// no rule, and the row says `client`.
 pub fn settle(
     ctx: Locked<'_>,
     client: &Client,
@@ -531,6 +549,7 @@ pub fn settle(
     // nothing again anyway ([`Grant::serves_run`]).
     let settled = held
         .access_since(access_epoch)
+        .and_then(|()| let_in(&clients, client_key).then_some(()).ok_or("client"))
         .and_then(|()| outcome(&verdict, &candidates))
         .and_then(|(picked, lasting)| match lasting {
             Lasting::Run if grant.run_id.is_none() => Err("run"),
