@@ -122,8 +122,10 @@ fn releases(event: Event) -> bool {
 /// `user:password@` before the host. The user name is found the way a client
 /// reads the URL (`url::Url`) when it reads as one with a host, and is
 /// otherwise whatever comes before the last `@` of the authority — the text
-/// up to the first `/` or `\` — so `host/path` text with no scheme is reduced
-/// too. A URL with no user name is kept as written, less its query.
+/// after the scheme and any slashes that lead it, up to the next `/` or `\`
+/// — so `host/path` text with no scheme and a scheme-relative `//host/path`
+/// are reduced too. A URL with no user name is kept as written, less its
+/// query.
 pub fn audit_target(url: &str) -> String {
     let url = url.split(['?', '#']).next().unwrap_or_default();
     match url::Url::parse(url) {
@@ -137,11 +139,15 @@ pub fn audit_target(url: &str) -> String {
             parsed.into()
         }
         _ => {
-            let start = match url.find("://") {
-                Some(at) if !url[..at].contains(['/', '\\']) => at + 3,
+            let scheme = match url.find("://") {
+                Some(at) if !url[..at].contains(['/', '\\']) => at + 1,
                 _ => 0,
             };
-            let (scheme, rest) = url.split_at(start);
+            let slashes = url[scheme..]
+                .bytes()
+                .take_while(|b| matches!(b, b'/' | b'\\'))
+                .count();
+            let (scheme, rest) = url.split_at(scheme + slashes);
             let (authority, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
             let host = authority
                 .rsplit_once('@')

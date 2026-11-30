@@ -1468,6 +1468,20 @@ fn a_row_holds_neither_the_query_nor_the_user_name_of_the_place_a_client_named()
         "api.github.com/v1/x"
     );
     assert_eq!(audit_target("user:pw@github.com/login"), "github.com/login");
+    // A scheme-relative URL, or one whose scheme no parser reads: the
+    // authority is what follows the slashes.
+    assert_eq!(
+        audit_target("//user:password@example.com/login?token=K"),
+        "//example.com/login"
+    );
+    assert_eq!(
+        audit_target("\\\\user:password@example.com\\login"),
+        "\\\\example.com\\login"
+    );
+    assert_eq!(
+        audit_target("1x://user:password@example.com/login"),
+        "1x://example.com/login"
+    );
     assert_eq!(
         audit_target("https://evil.example\\@github.com/"),
         "https://evil.example\\@github.com/",
