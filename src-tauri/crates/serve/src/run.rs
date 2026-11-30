@@ -208,7 +208,7 @@ fn serve(options: ServeOptions) -> Result<(), Exit> {
         &lockbox,
         prompt.filter(|_| password_mode),
     ));
-    host.seal(Seal::Stop);
+    host.seal(Seal::Lock);
     eprintln!("rowel serve: sealed, exiting");
     Ok(())
 }

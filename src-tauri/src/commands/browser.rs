@@ -146,7 +146,7 @@ pub fn browser_passkey_respond(id: String, allow: bool, account: Option<usize>) 
 /// fails is this command's error, for the dialog to show, and answers
 /// nothing: the ask stays up and the request waits on, so the person may try
 /// again until the ask's minute runs out — each wrong password counted
-/// against the lock screen's backoff — or say no (`browser::respond_grant`).
+/// against the lock screen's backoff — or say no.
 /// As with the other two, nothing happens when no ask is up under `id`.
 #[tauri::command]
 pub async fn agent_grant_respond(
@@ -156,9 +156,11 @@ pub async fn agent_grant_respond(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    browser::respond_grant(&id, answer, || verify_person(&app, &state, password))
-        .await
-        .map(drop)
+    if answer.is_some() && browser::grant_ask_needs_step_up(&id) {
+        verify_person(&app, &state, password).await?;
+    }
+    browser::respond_grant(&id, answer);
+    Ok(())
 }
 
 // The person at the keyboard, proved the way the platform can. The password

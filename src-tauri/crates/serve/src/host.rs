@@ -94,12 +94,11 @@ pub enum Seal {
     /// decision. In key-file mode the next request opens the lockbox again
     /// from the file; in password mode the terminal asks for the password.
     Idle,
-    /// `rowel admin lock`, or a client's `lock-database`: someone decided
-    /// it. Only an operator opens it again — the password at the terminal
-    /// in password mode, a restart in key-file and key-fd mode.
+    /// `rowel admin lock`, a client's `lock-database`, or the process on
+    /// its way out: someone decided it. Only an operator opens it again —
+    /// the password at the terminal in password mode, a restart in key-file
+    /// and key-fd mode.
     Lock,
-    /// SIGTERM or SIGINT: the process is on its way out.
-    Stop,
 }
 
 impl Session {

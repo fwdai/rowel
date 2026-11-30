@@ -8,7 +8,6 @@ import Button from '@/components/elements/Button'
 import Checkbox from '@/components/elements/Checkbox'
 import Field from '@/components/elements/Field'
 import { inputClass } from '@/components/elements/formStyles'
-import AnswerError from './AnswerError'
 import { useConsentAnswer } from './useConsentAnswer'
 
 const TITLE_ID = 'browser-associate-title'
@@ -32,7 +31,7 @@ export default function AssociateDialog({ ask }: { ask: AssociateAsk }) {
   const [name, setName] = useState(() => (agent ? (platform ?? t('Agent')) : t('Browser')))
   const [driven, setDriven] = useState(false)
 
-  const { answer, busy, error } = useConsentAnswer(ask.id, (reply: string | null) =>
+  const { answer } = useConsentAnswer(ask.id, (reply: string | null) =>
     browserRespond(ask.id, reply, !agent && reply !== null && driven)
   )
   const allow = () => answer(name.trim() || (agent ? (platform ?? t('Agent')) : t('Browser')))
@@ -108,20 +107,13 @@ export default function AssociateDialog({ ask }: { ask: AssociateAsk }) {
         )}
 
         <div className="mt-5 flex items-center gap-2">
-          <Button size="md" onClick={allow} disabled={busy} testid="browser-associate-allow">
+          <Button size="md" onClick={allow} testid="browser-associate-allow">
             {t('Allow')}
           </Button>
-          <Button
-            variant="pale"
-            size="md"
-            onClick={deny}
-            disabled={busy}
-            testid="browser-associate-deny"
-          >
+          <Button variant="pale" size="md" onClick={deny} testid="browser-associate-deny">
             {t('Deny')}
           </Button>
         </div>
-        <AnswerError error={error} testid="browser-associate-error" />
       </div>
     </Frame>
   )

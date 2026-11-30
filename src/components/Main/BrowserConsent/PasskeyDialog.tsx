@@ -5,7 +5,6 @@ import Frame from '@/components/elements/Frame'
 import Button from '@/components/elements/Button'
 import RadioList from '@/components/elements/RadioList'
 import { useDates } from '@/hooks/useDates'
-import AnswerError from './AnswerError'
 import { useConsentAnswer } from './useConsentAnswer'
 
 const TITLE_ID = 'browser-passkey-title'
@@ -32,7 +31,7 @@ export default function PasskeyDialog({ ask }: { ask: PasskeyAsk }) {
   const accounts = ask.accounts ?? []
   const choice = accounts.length > 1
 
-  const { answer, busy, error } = useConsentAnswer(ask.id, (allow: boolean) =>
+  const { answer } = useConsentAnswer(ask.id, (allow: boolean) =>
     browserPasskeyRespond(ask.id, allow, choice ? account : undefined)
   )
   const allow = () => answer(true)
@@ -102,20 +101,13 @@ export default function PasskeyDialog({ ask }: { ask: PasskeyAsk }) {
         )}
 
         <div className="mt-5 flex items-center gap-2">
-          <Button size="md" onClick={allow} disabled={busy} testid="browser-passkey-allow">
+          <Button size="md" onClick={allow} testid="browser-passkey-allow">
             {t('Allow')}
           </Button>
-          <Button
-            variant="pale"
-            size="md"
-            onClick={deny}
-            disabled={busy}
-            testid="browser-passkey-deny"
-          >
+          <Button variant="pale" size="md" onClick={deny} testid="browser-passkey-deny">
             {t('Deny')}
           </Button>
         </div>
-        <AnswerError error={error} testid="browser-passkey-error" />
       </div>
     </Frame>
   )

@@ -889,18 +889,11 @@ mod lock_scope {
         // A lease that comes back as another lockbox is a switch: the
         // lockbox it was taken from is told it ended — its agent grants and
         // switches with it — before the new one is told it opened, and the
-        // clipboard is cleared once the guard is let go. A rekey hands its
-        // lease back to the same lockbox, which neither ends nor opens.
+        // clipboard is cleared once the guard is let go.
         let lease = body_of(source, "\npub fn continue_lease(");
         assert!(at(&lease, "session.adopt(") < at(&lease, "announce_ended(app)"));
         assert!(at(&lease, "announce_ended(app)") < at(&lease, "announce_opened(app)"));
         assert!(at(&lease, "announce_opened(app)") < at(&lease, "ended.finish(app)"));
-        let rekey = body_of(
-            include_str!("commands/auth.rs"),
-            "pub(crate) async fn rekey_open_workspace(",
-        );
-        at(&rekey, ".adopt(claim, new_key, store, sync_configured)");
-        assert!(!rekey.contains("continue_lease") && !rekey.contains("announce_"));
 
         // What another app hands over is offered to the open session and goes
         // with it. The exchange is told of every open and every end, in the

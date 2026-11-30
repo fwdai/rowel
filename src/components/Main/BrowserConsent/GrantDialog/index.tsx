@@ -4,7 +4,6 @@ import { agentGrantRespond, type AgentGrantAsk, type GrantAnswer } from '@/api/b
 import { isTooManyAttempts } from '@/api/errors'
 import { useRetryAfter } from '@/hooks/useRetryAfter'
 import Frame from '@/components/elements/Frame'
-import AnswerError from '../AnswerError'
 import { useConsentAnswer } from '../useConsentAnswer'
 import ItemPicker from './ItemPicker'
 import Choices from './Choices'
@@ -174,7 +173,6 @@ export default function GrantDialog({ ask }: { ask: AgentGrantAsk }) {
           onStanding={standing}
           onDeny={deny}
         />
-        {!ask.stepUp && <AnswerError error={error} testid="agent-grant-error" />}
       </div>
     </Frame>
   )
