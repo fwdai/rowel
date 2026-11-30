@@ -379,8 +379,11 @@ where
     ) -> Poll<Option<Result<Frame<B::Data>, io::Error>>> {
         let this = self.get_mut();
         if let Poll::Ready(frame) = Pin::new(&mut this.inner).poll_frame(cx) {
-            let deadline = tokio::time::Instant::now() + this.limit;
-            this.timer.as_mut().reset(deadline);
+            // A limit too long to be a moment in time is no limit: the
+            // timer stays where it was set, as far off as a timer goes.
+            if let Some(deadline) = tokio::time::Instant::now().checked_add(this.limit) {
+                this.timer.as_mut().reset(deadline);
+            }
             return Poll::Ready(frame.map(|frame| frame.map_err(io::Error::other)));
         }
         ready!(this.timer.as_mut().poll(cx));
@@ -489,6 +492,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A limit no moment in time could hold — more seconds than a deadline
+    // has room for — bounds nothing, and a frame that arrives under it is
+    // passed on rather than the overflow taking the response down.
+    #[tokio::test]
+    async fn an_idle_limit_too_long_for_a_deadline_bounds_nothing() {
+        let body = Idle::new(
+            http_body_util::Full::new(Bytes::from_static(b"answer")),
+            Duration::MAX,
+        );
+        let collected = body.collect().await.unwrap().to_bytes();
+        assert_eq!(&collected[..], b"answer");
+    }
 
     #[test]
     fn hop_by_hop_is_known() {

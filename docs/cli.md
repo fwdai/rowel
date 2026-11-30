@@ -431,7 +431,8 @@ X-Rowel-Grant: <grant id from rowel_request_secret>
   rather than a clean end, the held tail is not sent, and stderr says the
   answer was cut short and why.
 - **Timeouts** bound each wait, never a whole exchange, so a quick call and
-  a stream that runs for an hour are both served: `--connect-timeout`
+  a stream that runs for an hour are both served. Each takes a whole number
+  of seconds from 1 to 86400 (a day): `--connect-timeout`
   (default 10 seconds) to connect to the upstream, the TLS handshake
   included; `--response-timeout` (default 300) from sending the request to
   the upstream's status and headers, as long as an API may think before it

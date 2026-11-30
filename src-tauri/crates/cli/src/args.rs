@@ -172,16 +172,11 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, Usage> {
                             proxy::listen_address(&value_of(&arg, &mut args)?).map_err(Usage)?
                     }
                     "--allow-http" => args_out.allow_http = true,
-                    "--connect-timeout" => {
-                        args_out.timeouts.connect = Duration::from_secs(number_of(&arg, &mut args)?)
-                    }
+                    "--connect-timeout" => args_out.timeouts.connect = timeout_of(&arg, &mut args)?,
                     "--response-timeout" => {
-                        args_out.timeouts.response =
-                            Duration::from_secs(number_of(&arg, &mut args)?)
+                        args_out.timeouts.response = timeout_of(&arg, &mut args)?
                     }
-                    "--idle-timeout" => {
-                        args_out.timeouts.idle = Duration::from_secs(number_of(&arg, &mut args)?)
-                    }
+                    "--idle-timeout" => args_out.timeouts.idle = timeout_of(&arg, &mut args)?,
                     other => return Err(unexpected(other)),
                 }
             }
@@ -363,6 +358,22 @@ fn number_of<N: std::str::FromStr>(
     value_of(flag, args)?
         .parse()
         .map_err(|_| Usage(format!("{flag} needs a number")))
+}
+
+/// The most seconds a proxy timeout may be set to: a day. A wait meant to
+/// catch an end that has stopped answering has no use for longer, and a
+/// number without bound would not fit the deadline it is turned into.
+const MAX_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
+
+/// A proxy timeout: a whole number of seconds, at least one — none at all
+/// would give up before anything could answer — and at most a day.
+fn timeout_of(flag: &str, args: &mut impl Iterator<Item = String>) -> Result<Duration, Usage> {
+    match number_of::<u64>(flag, args)? {
+        seconds @ 1..=MAX_TIMEOUT_SECONDS => Ok(Duration::from_secs(seconds)),
+        _ => Err(Usage(format!(
+            "{flag} needs a number of seconds from 1 to {MAX_TIMEOUT_SECONDS}"
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -654,6 +665,9 @@ mod tests {
             "proxy --idle-timeout",
             "proxy --response-timeout soon",
             "proxy --connect-timeout -1",
+            "proxy --connect-timeout 0",
+            "proxy --response-timeout 86401",
+            "proxy --idle-timeout 18446744073709551615",
         ] {
             assert!(parsed(line).is_err(), "{line:?}");
         }
