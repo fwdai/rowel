@@ -432,8 +432,10 @@ async fn relay(
         {
             continue;
         }
+        // Swapped wherever a placeholder was found above, written plain or
+        // percent-encoded: what was resolved for a header goes into it.
         let value = match value.to_str() {
-            Ok(text) if text.contains(SCHEME) => {
+            Ok(text) if !placeholders_in(text).is_empty() => {
                 HeaderValue::from_str(&replaced(text, &header_values, Placement::Header)).map_err(
                     |_| {
                         Refusal::new(
@@ -908,6 +910,11 @@ mod tests {
         assert_eq!(upstream_of(&uri, true).unwrap().host, "127.0.0.1:3000");
         let uri: http::Uri = "/https/API.stripe.com:443/v1".parse().unwrap();
         assert_eq!(upstream_of(&uri, false).unwrap().host, "api.stripe.com");
+        // The host a grant is checked against is the one connected to.
+        let uri: http::Uri = "/https/b%C3%BCcher.example/v1".parse().unwrap();
+        let up = upstream_of(&uri, false).unwrap();
+        assert_eq!(up.host, "xn--bcher-kva.example");
+        assert_eq!(up.url, "https://xn--bcher-kva.example/v1");
         // The path checked is the path sent: dot segments, written or
         // percent-encoded, are collapsed before the grant sees it.
         for dotted in [
@@ -1373,6 +1380,25 @@ mod end_to_end {
         fn last_seen(&self) -> Value {
             self.seen.lock().unwrap().last().cloned().unwrap()
         }
+    }
+
+    // A placeholder a client percent-encoded on its way into a header is
+    // found and resolved like a plain one, so it is swapped like one: a use
+    // is never counted for a value that was not sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_percent_encoded_header_placeholder_is_swapped_too() {
+        let proxy = proxy(granting_stripe).await;
+        let response = proxy
+            .client
+            .get(proxy.url("/v1/balance"))
+            .header("authorization", "rowel%3A%2F%2Flb%2Fstripe%2FapiKey")
+            .header(GRANT_HEADER, GRANT)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(proxy.uses(), 1);
+        assert_eq!(proxy.last_seen()["authorization"], VALUE);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
