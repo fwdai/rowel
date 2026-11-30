@@ -1113,8 +1113,8 @@ impl AppHost {
     }
 
     // Everything a grant request decides before anyone is asked, under the
-    // session and agents locks (`decide`): a grant already held, the rules,
-    // the rate, policy — and the grant itself when policy allows without
+    // session and agents locks (`decide`): the rate, a grant already held,
+    // the rules, policy — and the grant itself when policy allows without
     // asking. Whatever was served, the list and the timer follow, and the
     // extensions are woken for a fill grant an agent now holds. The session
     // it was decided in comes back beside it: the engine knows no sessions,

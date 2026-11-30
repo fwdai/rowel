@@ -315,7 +315,7 @@ export const agentEndGrant = (id: string): Promise<void> => call('agent_end_gran
 
 /** The agent half of Vault Health: the last 7 days, and what has gone stale. */
 export interface AgentActivity {
-  /** Rows of the last 7 days whose event is used, denied or exposed, newest first, at most 200. */
+  /** Rows of the last 7 days whose event is used, denied or exposed, newest first, at most 200 of each event. */
   events: AgentEvent[]
   /** Standing rules written more than 30 days ago and still in force. */
   staleRules: AgentRule[]
@@ -341,7 +341,7 @@ export interface AgentEvent {
   itemId: string | null
   /** The item's title in the open lockbox; null when the item is gone. */
   itemTitle: string | null
-  /** scheme+host+path of a page, host/path of a request, or a command line; never a query string. */
+  /** scheme+host+path of a page, host/path of a request, or a command line; never a query string or a user name. */
   target: string | null
   mode: GrantMode | null
   approval: 'auto' | 'ask' | 'step_up' | null

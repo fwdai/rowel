@@ -224,8 +224,10 @@ kind `agent` still never receives a value, in any tier.
 
 Vault Health has an **Agent activity** panel:
 
-- the last seven days of uses, denials (with the reason: no rule allowed it,
-  you refused, the ask timed out, and so on) and exposures, one row per event;
+- the last seven days of uses and exposures, one row per event, and below
+  them the requests that were refused, with the reason (no rule allowed it,
+  you refused, the ask timed out, and so on), so however many refusals there
+  are they never push a use out of view;
 - standing rules older than 30 days, so a "for 7 days" you kept renewing does
   not become permanent without your noticing;
 - agents that have not been seen in 90 days, with **Forget** beside each;
@@ -244,7 +246,9 @@ together, the rows of one sign-in look like this:
 09:29:10  grant ended (expired), signed out of github.com
 ```
 
-A row never holds a password, a code or a URL's query string. The log lives
+A row never holds a password, a code, a URL's query string or the user name
+in a URL. An agent that keeps asking for what it is refused is slowed down,
+and while it waits its requests leave one row, not one each. The log lives
 inside the lockbox, so it is encrypted with it, syncs with it and comes back
 with a restore; two devices end up with the union of their rows. Rows older
 than a year are pruned.

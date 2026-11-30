@@ -871,6 +871,8 @@
   "Use this full path in an agent's MCP config:": "Bu tam yolu bir ajanın MCP yapılandırmasında kullanın:",
   "Agent activity": "Ajan etkinliği",
   "No agent activity in the last 7 days": "Son 7 günde ajan etkinliği yok",
+  "Nothing was used or exposed in the last 7 days": "Son 7 günde hiçbir şey kullanılmadı veya açığa çıkmadı",
+  "Refused requests": "Reddedilen istekler",
   "Show all {{total}}": "Tümünü göster ({{total}})",
   "You": "Siz",
   "Policy": "İlke",
