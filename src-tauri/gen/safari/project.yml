@@ -85,7 +85,7 @@ targets:
   # The relay's own tests: the extension's Swift compiled into a test bundle
   # (an app extension cannot host one) and run against a fake app on a
   # temporary Unix socket. `xcodebuild test -scheme rowel_safari_tests
-  # -destination 'platform=macOS'`; CI runs it (ci.yml, "Safari extension").
+  # -destination 'platform=macOS'`; CI runs it (ci.yml, the macOS job).
   rowel_safari_tests:
     type: bundle.unit-test
     platform: macOS

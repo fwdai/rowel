@@ -2,13 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [master, main, v1-0-0]
+    branches: [main]
   pull_request:
 
-# Cancel superseded PR runs (rapid pushes stack full matrices otherwise);
-# push runs on the protected branches are never cancelled.
+# A PR's runs share a group, so a new push cancels the run it supersedes (rapid
+# pushes stack full sets of jobs otherwise). A push to main gets a group to
+# itself: a shared group holds one pending run at most, so of three merges
+# landing close together the second would be cancelled before it started, and
+# main would show a cancelled run for a commit nothing is wrong with.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # A read-only token for every job. A job that needs more says so itself:
@@ -17,35 +20,40 @@ permissions:
   contents: read
 
 jobs:
-  # On PRs, each job below runs only when its inputs changed (a docs-only PR
-  # runs nothing; a frontend-only PR skips the Rust matrix). Pushes to the
-  # protected branches always run everything. A skipped job satisfies branch
-  # protection, and if this detection job itself fails every job runs anyway
-  # (see the `needs.changes.result != 'success'` clause on each job).
+  # Each job below runs only when its inputs changed, on a PR and on a push to
+  # main alike (a docs-only change runs nothing; a frontend-only one skips the
+  # Rust jobs). A PR is compared with its base, a push with the commit main was
+  # on before it, so a merge still runs everything the merged change touches.
+  # A skipped job satisfies branch protection, and if this detection job
+  # itself fails every job runs anyway (see the
+  # `needs.changes.result != 'success'` clause on each job).
   changes:
     name: Detect changed areas
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     outputs:
       frontend: ${{ steps.filter.outputs.frontend }}
       rust: ${{ steps.filter.outputs.rust }}
-      ios: ${{ steps.filter.outputs.ios }}
-      android: ${{ steps.filter.outputs.android }}
-      crypto: ${{ steps.filter.outputs.crypto }}
+      rust-linux: ${{ steps.filter.outputs.rust-linux }}
       e2e: ${{ steps.filter.outputs.e2e }}
       supply-chain: ${{ steps.filter.outputs.supply-chain }}
       extension: ${{ steps.filter.outputs.extension }}
-      safari: ${{ steps.filter.outputs.safari }}
     steps:
+      # A PR's files are listed through the API; a push is diffed with git.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           filters: |
             ci: &ci
               - '.github/workflows/ci.yml'
+              - '.github/actions/**'
             frontend-src: &frontend-src
               - 'src/**'
               - 'index.html'
@@ -61,22 +69,14 @@ jobs:
             frontend:
               - *ci
               - *frontend-src
+            # The macOS, Windows and Android jobs. src-tauri/ also holds the
+            # Xcode and Gradle projects, the app metadata and the Safari relay
+            # those jobs check, so the one filter covers them.
             rust:
               - *ci
               - *rust-src
-            # The iOS gate covers the crate, the Xcode project and app metadata
-            # (all under src-tauri/), and the iOS frontend bundle.
-            ios:
-              - *ci
-              - *rust-src
-              - *frontend-src
-            # The Android gate covers the same ground: the crate, the Gradle
-            # project (under src-tauri/) and the Android frontend bundle.
-            android:
-              - *ci
-              - *rust-src
-              - *frontend-src
-            crypto:
+            # The Linux job also runs the crypto cross-check, a script.
+            rust-linux:
               - *ci
               - *rust-src
               - 'scripts/**'
@@ -85,6 +85,7 @@ jobs:
               - *frontend-src
               - *rust-src
               - 'tests/e2e/**'
+              - '.nvmrc'
             supply-chain:
               - *ci
               - 'package.json'
@@ -96,23 +97,20 @@ jobs:
             extension:
               - *ci
               - 'extension/**'
-              - 'extension/upstream-map.json'
               - 'scripts/extension-sync.mjs'
               - 'scripts/extension-strings.mjs'
               - 'scripts/extension-theme.mjs'
               - 'src/styles/theme.css'
               - 'scripts/check-extension-build.mjs'
-            safari:
-              - *ci
-              - 'src-tauri/gen/safari/**'
+              - '.nvmrc'
 
   frontend:
-    name: Frontend (build + lint)
+    name: Frontend (lint + build + test)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: changes
     if: >-
       !cancelled() && (
-        github.event_name != 'pull_request' ||
         needs.changes.result != 'success' ||
         needs.changes.outputs.frontend == 'true'
       )
@@ -126,55 +124,48 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run lint
       - run: bun run build
+
+      # The only place `TAURI_ENV_PLATFORM` is exercised for the phones: it
+      # covers the `__TAURI_PLATFORM__` define and, for iOS, the safari16 build
+      # target (a syntax the WKWebView on iOS 16 can't parse fails here rather
+      # than on a device). `bun run build` above already type-checked; the
+      # bundler is all that differs per platform, and it needs no Mac.
+      - name: Build the iOS and Android bundles
+        run: |
+          TAURI_ENV_PLATFORM=ios bunx vite build
+          TAURI_ENV_PLATFORM=android bunx vite build
+
       - run: bun run test
 
-  rust:
-    name: Rust (${{ matrix.os }})
+  rust-linux:
+    # Format, lint, the whole workspace's tests, and the crypto cross-check
+    # against the Node reference. One job, so the crate is compiled into one
+    # cache; the app binary itself is built by `e2e-build`.
+    name: Rust (Linux, lint + tests + crypto compatibility)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: >-
       !cancelled() && (
-        github.event_name != 'pull_request' ||
         needs.changes.result != 'success' ||
-        needs.changes.outputs.rust == 'true'
+        needs.changes.outputs.rust-linux == 'true'
       )
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Linux system dependencies
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
-
-      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/rust-setup
         with:
-          workspaces: src-tauri
-          # Restore everywhere, save only on push. A PR run that also saved
-          # wrote a second ~1 GB copy of every cache under refs/pull/N/merge;
-          # with five cached jobs that doubled storage past the 10 GB repo
-          # limit, GitHub evicted by LRU, and PRs then restored nothing at all
-          # ("No cache found." -> ~14 min of cold compile, worst on Windows).
-          # Push runs on the trunk keep one authoritative copy per job+OS that
-          # every PR, from any branch, restores.
-          save-if: ${{ github.event_name == 'push' }}
+          nextest: 'true'
 
-      # generate_context! only needs `../dist` to exist. Debug builds load the
-      # frontend from `devUrl` and never embed it, so a stub replaces the full
-      # `bun install` + `bun run build` here (that was ~2 min on Windows).
-      - name: Stub frontend dist
-        shell: bash
-        run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
+      # The crosscheck script runs under bun.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.3
+      - run: bun install --frozen-lockfile
 
+      # Formatting does not depend on the platform, so it is checked here only.
       - name: Format check
         working-directory: src-tauri
         run: cargo fmt --check
@@ -183,101 +174,50 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Build
+      # `!cancelled()` on the two below: a lint failure above still fails the
+      # job, but does not hide whether the tests pass.
+      #
+      # The whole workspace, under the `ci` profile of
+      # src-tauri/.config/nextest.toml. Among them, Rust decrypts the
+      # Node-generated golden fixtures and asserts plaintext. nextest does not
+      # run doctests, so cargo does.
+      - name: Tests (fixtures + round-trips included)
+        if: ${{ !cancelled() }}
         working-directory: src-tauri
-        run: cargo build --locked
-
-      # Linux runs the whole workspace's tests in the crypto-compat job. Here
-      # run the crates with code only these runners reach — the CLI's
-      # keychain and Credential Manager backends and its Windows paths, the
-      # core's and the broker's platform code — and, on macOS, the app's `cli`
-      # module. Not on Windows: the app's test binary has no application
-      # manifest embedded (tauri-build adds it to the app, not to tests), so
-      # it dies at load with STATUS_ENTRYPOINT_NOT_FOUND before any test runs;
-      # the module's pure PATH editing (`cli::path_list`) is tested on every
-      # runner anyway. None of these tests touches the real secure store: the
-      # one that would (`crates/cli/tests/serve.rs`) is ignored off Linux.
-      # bash, not the Windows default pwsh, which fails a step only on its
-      # last command's exit code. `--no-fail-fast`: these runners are the only
-      # place these platforms' tests run, so one failing crate must not hide
-      # the others' results.
-      - name: Test the CLI, broker and core
-        if: matrix.os != 'ubuntu-latest'
-        working-directory: src-tauri
-        shell: bash
         run: |
-          cargo test --locked --no-fail-fast -p rowel-core -p rowel-broker -p rowel-cli
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            cargo test --locked -p rowel --lib cli::
-          fi
+          cargo nextest run --locked --profile ci
+          cargo test --locked --doc
 
-  ios:
-    # Everything about the iOS app that a hosted runner can check without an
-    # Apple developer identity: the crate cross-compiles, the frontend bundles
-    # under the iOS Vite target, and the committed Xcode project + app metadata
-    # still parse. A full `tauri ios build` is deliberately not here — archiving
-    # needs a signing certificate and provisioning profile that only exist as
-    # release secrets, so it belongs with the release workflow, not on every PR.
-    name: iOS (crate + app config)
+      # Rust encrypts -> Node decrypts, and vice versa.
+      - name: Cross-implementation round-trip
+        if: ${{ !cancelled() }}
+        run: bun scripts/crypto-crosscheck.mjs
+
+  macos:
+    # Everything that needs a Mac, in one job. Hosted macOS runners are the
+    # scarce ones: a job GitHub cannot place on one is cancelled after about
+    # fifteen minutes in the queue and fails the run, so every further macOS
+    # job is another chance of that per run (ci-rerun.yml retries the ones it
+    # happens to). One job is also one cargo cache.
+    #
+    # It covers the desktop crate on macOS, and everything about the iOS app
+    # and the Safari extension that a hosted runner can check without an Apple
+    # developer identity. A full `tauri ios build` is deliberately not here:
+    # archiving needs a signing certificate and provisioning profile that only
+    # exist as release secrets, so it belongs with the release workflow.
+    name: macOS (Rust, iOS, Safari relay)
     runs-on: macos-latest
+    timeout-minutes: 45
     needs: changes
     if: >-
       !cancelled() && (
-        github.event_name != 'pull_request' ||
         needs.changes.result != 'success' ||
-        needs.changes.outputs.ios == 'true'
+        needs.changes.outputs.rust == 'true'
       )
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
-        run: rustup toolchain install
-
-      - name: Add the iOS simulator target
-        run: rustup target add aarch64-apple-ios-sim
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri
-          # See the `rust` job: restore everywhere, save only on push.
-          save-if: ${{ github.event_name == 'push' }}
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.3.3
-      - run: bun install --frozen-lockfile
-
-      # The real iOS bundle, not the stub the other Rust jobs use: this is the
-      # only place `TAURI_ENV_PLATFORM=ios` is exercised, so it covers the
-      # `__TAURI_PLATFORM__` define and the safari16 build target (a syntax the
-      # WKWebView on iOS 16 can't parse fails here rather than on a device).
-      - name: Build the frontend for iOS
-        run: bun run build
-        env:
-          TAURI_ENV_PLATFORM: ios
-
-      - name: Clippy
-        working-directory: src-tauri
-        run: cargo clippy --target aarch64-apple-ios-sim --all-targets -- -D warnings
-
-      # The AutoFill extension's Swift bindings are committed, and UniFFI checks
-      # them against the library on load: a stale copy builds fine and then
-      # aborts the extension at its first Rust call. A doc-comment edit
-      # (114c3458) and a uniffi bump (#563) each shipped one.
-      - name: AutoFill UniFFI bindings are current
-        run: |
-          set -euo pipefail
-          sh src-tauri/crates/autofill/bindgen.sh
-          # status, not diff: a deleted file comes back untracked, which diff misses.
-          generated=src-tauri/gen/apple/Sources/autofill/generated
-          if [ -n "$(git status --porcelain -- "$generated")" ]; then
-            git status --short -- "$generated"
-            git diff -- "$generated"
-            echo '::error::Stale UniFFI bindings: run src-tauri/crates/autofill/bindgen.sh and commit what it writes'
-            exit 1
-          fi
 
       # Malformed XML in any of these only surfaces at build or upload time
       # otherwise, and a dropped privacy manifest is not an error at all — App
@@ -299,43 +239,147 @@ jobs:
       - name: Validate the Xcode project
         run: xcodebuild -list -project src-tauri/gen/apple/rowel.xcodeproj
 
-  android:
-    # Everything about the Android app that needs no signing key, which for a
-    # debug build is all of it: the frontend bundles for the platform, the crate
-    # cross-compiles and lints, and the committed Gradle project builds an APK
-    # around it. That last step is the only place the project's Kotlin and its
-    # manifest are compiled, and the APK it uploads installs on a device or an
-    # emulator as it is (`adb install`).
-    name: Android (crate + debug APK)
-    runs-on: ubuntu-latest
+      - uses: ./.github/actions/rust-setup
+        with:
+          targets: aarch64-apple-ios-sim
+          nextest: 'true'
+
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build
+        working-directory: src-tauri
+        run: cargo build --locked
+
+      # Linux runs the whole workspace's tests. Here run the crates with code
+      # only this runner reaches — the CLI's keychain backend, the core's and
+      # the broker's platform code — and the app's `cli` module. None of these
+      # tests touches the real secure store: the one that would
+      # (`crates/cli/tests/serve.rs`) is ignored off Linux.
+      - name: Test the CLI, broker and core
+        working-directory: src-tauri
+        run: |
+          cargo nextest run --locked --profile ci -p rowel-core -p rowel-broker -p rowel-cli
+          cargo nextest run --locked --profile ci -p rowel --lib cli::
+
+      - name: Clippy (iOS simulator)
+        working-directory: src-tauri
+        run: cargo clippy --target aarch64-apple-ios-sim --all-targets -- -D warnings
+
+      # The AutoFill extension's Swift bindings are committed, and UniFFI checks
+      # them against the library on load: a stale copy builds fine and then
+      # aborts the extension at its first Rust call. A doc-comment edit
+      # (114c3458) and a uniffi bump (#563) each shipped one.
+      - name: AutoFill UniFFI bindings are current
+        run: |
+          set -euo pipefail
+          sh src-tauri/crates/autofill/bindgen.sh
+          # status, not diff: a deleted file comes back untracked, which diff misses.
+          generated=src-tauri/gen/apple/Sources/autofill/generated
+          if [ -n "$(git status --porcelain -- "$generated")" ]; then
+            git status --short -- "$generated"
+            git diff -- "$generated"
+            echo '::error::Stale UniFFI bindings: run src-tauri/crates/autofill/bindgen.sh and commit what it writes'
+            exit 1
+          fi
+
+      # The Safari extension's native relay (src-tauri/gen/safari): its XCTest
+      # target runs the real HostConnection against a fake app on a Unix socket.
+      # Ad-hoc signed; nothing here needs the web extension or a certificate.
+      - name: Test the Safari relay
+        run: >-
+          xcodebuild test
+          -project src-tauri/gen/safari/rowel_safari.xcodeproj
+          -scheme rowel_safari_tests
+          -destination 'platform=macOS'
+          CODE_SIGN_IDENTITY=-
+
+  windows:
+    name: Rust (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
     needs: changes
     if: >-
       !cancelled() && (
-        github.event_name != 'pull_request' ||
         needs.changes.result != 'success' ||
-        needs.changes.outputs.android == 'true'
+        needs.changes.outputs.rust == 'true'
       )
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
-        run: rustup toolchain install
-
-      - name: Add the Android device target
-        run: rustup target add aarch64-linux-android
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/rust-setup
         with:
-          workspaces: src-tauri
-          # See the `rust` job: restore everywhere, save only on push.
-          save-if: ${{ github.event_name == 'push' }}
+          nextest: 'true'
 
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build
+        working-directory: src-tauri
+        run: cargo build --locked
+
+      # The crates with code only this runner reaches: the CLI's Credential
+      # Manager backend and its Windows paths, the core's and the broker's
+      # platform code. Not the app's own tests: its test binary has no
+      # application manifest embedded (tauri-build adds it to the app, not to
+      # tests), so it dies at load with STATUS_ENTRYPOINT_NOT_FOUND before any
+      # test runs; the `cli` module's pure PATH editing (`cli::path_list`) is
+      # tested on the other runners anyway.
+      - name: Test the CLI, broker and core
+        working-directory: src-tauri
+        run: cargo nextest run --locked --profile ci -p rowel-core -p rowel-broker -p rowel-cli
+
+  android:
+    # Everything about the Android app that needs no signing key, which for a
+    # debug build is all of it: the crate cross-compiles and lints, and the
+    # committed Gradle project builds an APK around it. That last step is the
+    # only place the project's Kotlin and its manifest are compiled, and the
+    # APK it uploads installs on a device or an emulator as it is
+    # (`adb install`).
+    name: Android (crate + debug APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: changes
+    if: >-
+      !cancelled() && (
+        needs.changes.result != 'success' ||
+        needs.changes.outputs.rust == 'true'
+      )
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          targets: aarch64-linux-android
+          linux-system-deps: 'false'
+
+      # The Tauri CLI; the APK build runs the frontend build itself.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.3
       - run: bun install --frozen-lockfile
+
+      # Gradle's plugins and the app's dependencies, so a run downloads from
+      # Maven Central only what changed since the trunk last built: fetching
+      # all of them on every run gets a shared runner's address answered with
+      # 429 Too Many Requests often enough to fail runs. Restore everywhere,
+      # save only on push, as the cargo cache does.
+      - name: Restore the Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          # Cargo.lock: the Tauri plugins bring Gradle modules of their own.
+          key: gradle-${{ runner.os }}-${{ hashFiles('src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'src-tauri/Cargo.lock') }}
+          restore-keys: gradle-${{ runner.os }}-
 
       # The runner image ships the SDK and an NDK. `NDK_HOME` is what the Tauri
       # CLI looks for; the rest is for the bare `cargo clippy` below, which has
@@ -353,22 +397,15 @@ jobs:
             echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android24-clang"
           } >> "$GITHUB_ENV"
 
-      # The real Android bundle, as the iOS job builds the iOS one: the only
-      # place `TAURI_ENV_PLATFORM=android` is exercised.
-      - name: Build the frontend for Android
-        run: bun run build
-        env:
-          TAURI_ENV_PLATFORM: android
-
       - name: Clippy
         working-directory: src-tauri
         run: cargo clippy --target aarch64-linux-android --all-targets -- -D warnings
 
-      # Gradle fetches its plugins from Maven Central, which now and then
-      # answers a shared runner with 429 Too Many Requests. That is not the
-      # project failing to build, so the step waits and tries again: the crate
-      # is compiled by then, so a retry is the Gradle half alone, and a real
-      # failure still fails, on all three tries.
+      # With a cold Gradle cache the plugins still come from Maven Central,
+      # and a 429 from it is not the project failing to build, so the step
+      # waits and tries again: the crate is compiled by then, so a retry is
+      # the Gradle half alone, and a real failure still fails, on all three
+      # tries.
       - name: Build a debug APK
         run: |
           for attempt in 1 2 3; do
@@ -382,6 +419,15 @@ jobs:
           done
           exit 1
 
+      - name: Save the Gradle cache
+        if: github.event_name == 'push' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+
       - name: Upload the debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -390,38 +436,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  safari:
-    # The Safari extension's native relay (src-tauri/gen/safari): its XCTest
-    # target runs the real HostConnection against a fake app on a Unix socket.
-    # Ad-hoc signed; nothing here needs the web extension or a certificate.
-    name: Safari extension (relay tests)
-    runs-on: macos-latest
-    needs: changes
-    if: >-
-      !cancelled() && (
-        github.event_name != 'pull_request' ||
-        needs.changes.result != 'success' ||
-        needs.changes.outputs.safari == 'true'
-      )
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Test the relay
-        run: >-
-          xcodebuild test
-          -project src-tauri/gen/safari/rowel_safari.xcodeproj
-          -scheme rowel_safari_tests
-          -destination 'platform=macOS'
-          CODE_SIGN_IDENTITY=-
-
   supply-chain:
-    name: Supply chain (audit + cargo-deny)
+    # What a change to the dependencies can break by itself. Known
+    # vulnerabilities are not checked here: an advisory is published on its own
+    # schedule, not with a commit, so audit.yml looks for them every day
+    # instead of failing whichever change happens to run next.
+    name: Supply chain (Tauri versions + cargo-deny policy)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: changes
     if: >-
       !cancelled() && (
-        github.event_name != 'pull_request' ||
         needs.changes.result != 'success' ||
         needs.changes.outputs.supply-chain == 'true'
       )
@@ -430,15 +455,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # JS dependency vulnerabilities. The blocking gate audits PRODUCTION
-      # dependencies only — those are what ship in the app bundle (Tauri packages
-      # the Rust binary + the built frontend; dev tooling like the wdio E2E stack
-      # never enters the shipped artifact). A real advisory in a shipped dep still
-      # hard-fails here.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.3
-      - run: bun install --frozen-lockfile
 
       # `tauri build` refuses to compile when a Tauri npm package and its Rust
       # crate are on different major.minor releases. Dependabot bumps the two
@@ -447,25 +466,15 @@ jobs:
       - name: Tauri npm/crate versions agree
         run: bun scripts/check-tauri-versions.mjs
 
-      - name: bun audit (production deps — blocking)
-        run: bun audit --audit-level=high --production
-
-      # Dev-dependency advisories are surfaced but non-blocking: they matter for
-      # local hygiene, but a transitive CVE in test tooling shouldn't gate a
-      # release of code that never contains it. Review the log periodically.
-      - name: bun audit (all deps — advisory only)
-        continue-on-error: true
-        run: bun audit --audit-level=high
-
-      # Rust supply-chain gate: RustSec advisories + license policy + bans +
-      # source allow-list. Config + documented exceptions live in
-      # src-tauri/deny.toml (found next to the target manifest).
-      - name: cargo-deny
+      # License policy, bans and the source allow-list. Config and documented
+      # exceptions live in src-tauri/deny.toml (found next to the target
+      # manifest).
+      - name: cargo-deny (bans, licenses, sources)
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
           manifest-path: src-tauri/Cargo.toml
           arguments: ''
-          command: check
+          command: check bans licenses sources
 
   extension:
     # The browser extension is a KeePassXC-Browser subtree (see
@@ -473,10 +482,10 @@ jobs:
     # tooling, so this job runs npm inside extension/ rather than bun.
     name: Browser extension (lint + test + build)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: changes
     if: >-
       !cancelled() && (
-        github.event_name != 'pull_request' ||
         needs.changes.result != 'success' ||
         needs.changes.outputs.extension == 'true'
       )
@@ -534,59 +543,38 @@ jobs:
         working-directory: .
         run: node scripts/check-extension-build.mjs
 
-  crypto-compat:
-    name: Crypto compatibility
+  e2e-build:
+    # The debug binary, built once: the Linux build of the app, and what every
+    # E2E shard below downloads and drives instead of compiling its own.
+    name: App debug build (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: >-
       !cancelled() && (
-        github.event_name != 'pull_request' ||
         needs.changes.result != 'success' ||
-        needs.changes.outputs.crypto == 'true'
+        needs.changes.outputs.e2e == 'true'
       )
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Linux system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+      - uses: ./.github/actions/rust-setup
 
-      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri
-          # Restore everywhere, save only on push. A PR run that also saved
-          # wrote a second ~1 GB copy of every cache under refs/pull/N/merge;
-          # with five cached jobs that doubled storage past the 10 GB repo
-          # limit, GitHub evicted by LRU, and PRs then restored nothing at all
-          # ("No cache found." -> ~14 min of cold compile, worst on Windows).
-          # Push runs on the trunk keep one authoritative copy per job+OS that
-          # every PR, from any branch, restores.
-          save-if: ${{ github.event_name == 'push' }}
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.3.3
-
-      # The crosscheck script runs under bun; the Rust side only needs `../dist`
-      # to exist (debug builds never embed it), so no frontend build.
-      - run: bun install --frozen-lockfile
-      - name: Stub frontend dist
-        run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
-
-      # Rust decrypts the Node-generated golden fixtures and asserts plaintext.
-      - name: Fixture + round-trip tests
+      # The debug binary serves the frontend from the Vite dev server that
+      # wdio starts, so the stub `../dist` is all generate_context! needs.
+      - name: Build
         working-directory: src-tauri
-        run: cargo test --locked
+        run: cargo build --locked
 
-      # Rust encrypts -> Node decrypts, and vice versa.
-      - name: Cross-implementation round-trip
-        run: bun scripts/crypto-crosscheck.mjs
+      - name: Upload the debug binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rowel-linux-debug
+          path: src-tauri/target/debug/rowel
+          if-no-files-found: error
+          retention-days: 1
 
   e2e:
     # Specs run one at a time against a single app instance (the in-app
@@ -595,13 +583,11 @@ jobs:
     # picks every Nth spec file; add a shard here to split further.
     name: E2E smoke suite (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    needs: changes
-    if: >-
-      !cancelled() && (
-        github.event_name != 'pull_request' ||
-        needs.changes.result != 'success' ||
-        needs.changes.outputs.e2e == 'true'
-      )
+    timeout-minutes: 20
+    needs: e2e-build
+    # Spelled out: the default condition also looks further up the chain, and
+    # would skip this job when `changes` failed and `e2e-build` ran regardless.
+    if: ${{ !cancelled() && needs.e2e-build.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -632,30 +618,16 @@ jobs:
         with:
           bun-version: 1.3.3
 
-      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri
-          # Restore everywhere, save only on push. A PR run that also saved
-          # wrote a second ~1 GB copy of every cache under refs/pull/N/merge;
-          # with five cached jobs that doubled storage past the 10 GB repo
-          # limit, GitHub evicted by LRU, and PRs then restored nothing at all
-          # ("No cache found." -> ~14 min of cold compile, worst on Windows).
-          # Push runs on the trunk keep one authoritative copy per job+OS that
-          # every PR, from any branch, restores.
-          save-if: ${{ github.event_name == 'push' }}
-
       - run: bun install --frozen-lockfile
 
-      # The debug binary serves the frontend from the Vite dev server that
-      # wdio starts, so `../dist` only has to exist for generate_context!.
-      - name: Stub frontend dist
-        run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
-
-      - name: Build debug binary
-        run: cargo build --manifest-path src-tauri/Cargo.toml
+      # Where wdio.conf.ts looks for it. An artifact does not keep the
+      # executable bit.
+      - name: Download the debug binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rowel-linux-debug
+          path: src-tauri/target/debug
+      - run: chmod +x src-tauri/target/debug/rowel
 
       - name: Run E2E tests
         run: xvfb-run --server-args="-screen 0 1280x800x24" bun run test:e2e

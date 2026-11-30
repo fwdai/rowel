@@ -17,72 +17,38 @@ on:
     # Weekly re-scan so advisories added to the CodeQL packs after merge surface.
     - cron: '27 3 * * 1'
 
-# A superseded commit's analysis is worthless — cancel it. Push runs group per
-# ref; PR runs per PR.
+# A superseded PR commit's analysis is worthless — cancel it. A push or the
+# weekly scan gets a group to itself: a shared group holds one pending run at
+# most, so merges landing close together would cancel each other's scans.
 concurrency:
-  group: codeql-${{ github.workflow }}-${{ github.ref }}
+  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The Rust leg costs ~8 minutes, so on PRs it only runs when Rust inputs
-  # changed. Pushes to the protected branches and the weekly cron always run
-  # everything, so Security-tab coverage never regresses.
-  changes:
-    name: Detect changed areas
-    runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-    outputs:
-      rust: ${{ steps.filter.outputs.rust }}
-    steps:
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        id: filter
-        with:
-          filters: |
-            rust:
-              - 'src-tauri/**'
-              - '.github/codeql/**'
-              - '.github/workflows/codeql.yml'
-
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
-    needs: changes
-    # `needs` never skips us: `always()` keeps this job alive on push/schedule,
-    # where `changes` itself is skipped. The matrix does not exist yet when a
-    # job-level condition is evaluated, so the per-language condition belongs
-    # on the steps below instead.
-    if: always()
+    timeout-minutes: 30
     permissions:
       security-events: write
       actions: read
       contents: read
-    continue-on-error: ${{ matrix.experimental }}
+    # TODO: promote Rust to a blocking gate once CodeQL's Rust analysis has run
+    # green here a few times.
+    continue-on-error: ${{ matrix.language == 'rust' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - language: javascript-typescript
-            experimental: false
-          # TODO: promote Rust to a blocking gate (experimental: false) once
-          # CodeQL's Rust analysis has run green here a few times.
-          - language: rust
-            experimental: true
+        # The Rust leg costs ~9 minutes and does not block, so a PR runs
+        # JavaScript/TypeScript only. Pushes to main and the weekly cron run
+        # both, so Security-tab coverage of Rust lags a PR by its merge.
+        language: ${{ fromJSON(github.event_name == 'pull_request' && '["javascript-typescript"]' || '["javascript-typescript", "rust"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: >-
-          matrix.language != 'rust' ||
-          github.event_name != 'pull_request' ||
-          needs.changes.outputs.rust == 'true'
         with:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        if: >-
-          matrix.language != 'rust' ||
-          github.event_name != 'pull_request' ||
-          needs.changes.outputs.rust == 'true'
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           languages: ${{ matrix.language }}
@@ -90,10 +56,6 @@ jobs:
           config-file: ./.github/codeql/codeql-config.yml
 
       - name: Perform CodeQL Analysis
-        if: >-
-          matrix.language != 'rust' ||
-          github.event_name != 'pull_request' ||
-          needs.changes.outputs.rust == 'true'
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           category: '/language:${{ matrix.language }}'

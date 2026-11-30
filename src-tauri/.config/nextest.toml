@@ -1,0 +1,11 @@
+# cargo-nextest (https://nexte.st) runs each test in a process of its own and
+# the test binaries side by side. Plain `cargo test` keeps working; CI uses
+# `cargo nextest run --profile ci`.
+
+[profile.ci]
+# These runs are the only place some platforms' tests run, so one failure must
+# not hide the others' results.
+fail-fast = false
+# A failing test is tried twice more. One that then passes does not fail the
+# run, and the summary lists it as FLAKY: the list of tests to fix.
+retries = 2

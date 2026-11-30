@@ -1,0 +1,76 @@
+# Known vulnerabilities in what ships: `bun audit` over the JS dependencies and
+# cargo-deny's RustSec check over the crates.
+#
+# An advisory is published on its own schedule, not with a commit, so this runs
+# every day rather than as a CI job: there, a new advisory would fail whichever
+# PR or merge runs next, whatever that change is about. A failed scheduled run
+# is the signal that an advisory needs handling (GitHub notifies whoever last
+# edited the schedule below).
+#
+# It also runs when the dependencies themselves change. On main that is
+# blocking like the daily run. On a PR it reports without failing, so a PR that
+# adds a crate is not held up by an advisory it has nothing to do with, and a
+# PR that fixes one can see in the log that it did.
+name: Security audit
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &dependency-files
+      - 'package.json'
+      - 'bun.lock'
+      - 'src-tauri/Cargo.toml'
+      - 'src-tauri/Cargo.lock'
+      - 'src-tauri/deny.toml'
+      - '.github/workflows/audit.yml'
+  pull_request:
+    paths: *dependency-files
+
+concurrency:
+  group: audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: Advisories (bun audit + cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.3
+      - run: bun install --frozen-lockfile
+
+      # PRODUCTION dependencies only: those are what ship in the app bundle
+      # (Tauri packages the Rust binary + the built frontend; dev tooling like
+      # the wdio E2E stack never enters the shipped artifact).
+      - name: bun audit (production deps)
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: bun audit --audit-level=high --production
+
+      # Dev-dependency advisories are surfaced but never fail the run: they
+      # matter for local hygiene, but a transitive CVE in test tooling is not
+      # in anything that ships. Review the log periodically.
+      - name: bun audit (all deps — advisory only)
+        continue-on-error: true
+        run: bun audit --audit-level=high
+
+      # RustSec advisories. The documented exceptions live in
+      # src-tauri/deny.toml (found next to the target manifest).
+      - name: cargo-deny (advisories)
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          arguments: ''
+          command: check advisories

@@ -1,5 +1,7 @@
 # cargo-deny configuration — supply-chain gate for the Rust backend (T-CI-1).
-# Run in CI (and locally) as: `cargo deny check` from src-tauri/.
+# Run locally as `cargo deny check` from src-tauri/. CI splits it: ci.yml runs
+# `check bans licenses sources` on changes to the dependencies, audit.yml runs
+# `check advisories` every day.
 # Covers three axes: security advisories, license policy, and dependency bans.
 # https://embarkstudios.github.io/cargo-deny/
 

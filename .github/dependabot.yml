@@ -132,9 +132,12 @@ updates:
         patterns:
           - '*'
 
-  # GitHub Actions used by ci.yml / release.yml / codeql.yml.
+  # GitHub Actions used by the workflows and by the composite actions under
+  # .github/actions (a plain `/` only reads .github/workflows).
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
     cooldown:
