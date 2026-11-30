@@ -148,6 +148,27 @@ impl Target {
         }
     }
 
+    /// Whether a request may name this target in `mode`: the target is the
+    /// kind of place the mode is performed at, and is written so that it
+    /// covers what a dialog shows and no more. An origin for `fill` and
+    /// `passkey`; an HTTP pattern for `header` and `body` whose host stays
+    /// inside one registrable domain, and which for `body` is one endpoint
+    /// ([`http_target_fits`]); a command line for `env` with no bare `*`, so
+    /// it covers the line as written and no other ([`command_is_literal`]).
+    /// A `token` mode fits nothing, since nothing serves it yet. The one
+    /// pairing for every ask put to a person, a client's or one a Rowel
+    /// Server routes.
+    pub fn fits(&self, mode: Mode) -> bool {
+        match (self, mode) {
+            (Target::Origin(_), Mode::Fill | Mode::Passkey) => true,
+            (Target::Http { host, path, .. }, Mode::Header | Mode::Body) => {
+                http_target_fits(host, path, mode)
+            }
+            (Target::Command(line), Mode::Env) => command_is_literal(line),
+            _ => false,
+        }
+    }
+
     /// The concrete places a *request's* target stands for when policy is
     /// evaluated: an origin is itself; an HTTP target is one probe per method
     /// it names, or one with method `*` when it names none, so a rule that

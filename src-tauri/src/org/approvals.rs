@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use rowel_broker::actions::ClientKind;
 use rowel_broker::agents::{now_ms, Verdict};
+use rowel_broker::grant::Target;
 use tauri::async_runtime::block_on;
 use tauri::{AppHandle, Manager};
 
@@ -265,19 +266,36 @@ fn attempt(
     }
 }
 
-/// Whether the dialog may put `approval`'s place to the person as it is: an
-/// HTTP target held to what a request here must be (`grant::http_target_fits`)
-/// — a host inside one registrable domain, and for `body` one endpoint — so
-/// a yes never covers more than the dialog could show. The server's grant is
-/// matched by the server; this is the one place the app can hold the line
-/// for it.
+/// Whether the dialog may put `approval`'s place to the person as it is:
+/// each target held to what a request here must be for its mode
+/// (`grant::Target::fits`) — the kind of place the mode is performed at, an
+/// HTTP host inside one registrable domain, for `body` one endpoint, a
+/// command line with no wildcard — so the dialog never draws a mode's words
+/// around another kind of place and a yes never covers more than it showed.
+/// The server's grant is matched by the server; this is the one place the
+/// app can hold the line for it.
 fn shows_honestly(approval: &Approval) -> bool {
-    approval.targets.iter().all(|target| match target {
-        events::AskTarget::Http { host, path, .. } => {
-            rowel_broker::grant::http_target_fits(host, path, approval.mode)
-        }
-        _ => true,
-    })
+    approval
+        .targets
+        .iter()
+        .all(|target| target_of(target).fits(approval.mode))
+}
+
+/// A target the server sent for the dialog, as the engine's own type.
+fn target_of(target: &events::AskTarget) -> Target {
+    match target {
+        events::AskTarget::Origin { origin } => Target::Origin(origin.clone()),
+        events::AskTarget::Http {
+            host,
+            path,
+            methods,
+        } => Target::Http {
+            host: host.clone(),
+            path: path.clone(),
+            methods: methods.clone(),
+        },
+        events::AskTarget::Command { line } => Target::Command(line.clone()),
+    }
 }
 
 fn sleep_unless_stopped(stop: &AtomicBool, wait: Duration) {

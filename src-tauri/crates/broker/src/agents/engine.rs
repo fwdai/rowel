@@ -12,8 +12,8 @@ use rowel_core::store::{EntryMeta, SqliteStore, VaultStore};
 use crate::actions::{self, Client, ClientKind, VisibleRef};
 use crate::audit::{Draft, Event};
 use crate::grant::{
-    command_is_literal, http_target_fits, Approval, CandidateItem, Grant, GrantReply, GrantRequest,
-    ItemSelector, Mode, Probe, ResolveContext, State, Target, VisibleItem,
+    Approval, CandidateItem, Grant, GrantReply, GrantRequest, ItemSelector, Mode, Probe,
+    ResolveContext, State, Target, VisibleItem,
 };
 use crate::lockbox::{clients_in, field_value, item_by_name, live_rules, write_rules_in};
 use crate::policy::{self, defaults, AgentSelector, Decision, Floors, Limits};
@@ -485,27 +485,15 @@ fn is_secret(modes: &[Mode]) -> bool {
 }
 
 /// Whether `req` names exactly one target and one mode, the target being the
-/// kind of place the mode is performed at: an origin for `fill` and
-/// `passkey`; an HTTP pattern for `header` and `body` whose host stays inside
-/// one registrable domain, and which for `body` is one endpoint, host and
-/// path with no `*` ([`http_target_fits`]); a command line for `env` — one
-/// with no bare `*`, so it covers the line as written and no other
-/// ([`command_is_literal`]). The dialog, Settings and the log name one place
+/// kind of place the mode is performed at, written to cover no more than it
+/// shows ([`Target::fits`]). The dialog, Settings and the log name one place
 /// and one mode, and a grant is never wider than its request, so every grant
 /// and every rule an answer writes covers exactly what the person was shown.
-/// A `token` mode fits nothing, since nothing serves it yet.
 fn well_targeted(req: &GrantRequest) -> bool {
     let ([target], [mode]) = (req.targets.as_slice(), req.modes.as_slice()) else {
         return false;
     };
-    match (target, mode) {
-        (Target::Origin(_), Mode::Fill | Mode::Passkey) => true,
-        (Target::Http { host, path, .. }, Mode::Header | Mode::Body) => {
-            http_target_fits(host, path, *mode)
-        }
-        (Target::Command(line), Mode::Env) => command_is_literal(line),
-        _ => false,
-    }
+    target.fits(*mode)
 }
 
 /// The user has answered (or not): the grant becomes active for the one

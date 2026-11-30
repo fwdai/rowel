@@ -699,6 +699,17 @@ fn the_approvals_loop_posts_what_the_person_decides_and_stops_when_told() {
         methods: vec![],
     }];
     server.push_approval(wide);
+    // Nor one whose place is not the kind its mode is performed at: the
+    // dialog would draw an env ask around a site, or a body ask around a
+    // command line.
+    let mut site_for_env = env_approval("site for env", live);
+    site_for_env.targets = vec![crate::events::AskTarget::Origin {
+        origin: "https://github.com".into(),
+    }];
+    server.push_approval(site_for_env);
+    let mut command_for_body = env_approval("command for body", live);
+    command_for_body.mode = rowel_broker::grant::Mode::Body;
+    server.push_approval(command_for_body);
     server.push_approval(env_approval("after", live));
     wait_for("the live ask", &|| {
         asked.lock().unwrap().contains(&"after".to_string())
@@ -706,6 +717,11 @@ fn the_approvals_loop_posts_what_the_person_decides_and_stops_when_told() {
     assert!(!asked.lock().unwrap().contains(&"stale".to_string()));
     assert!(!asked.lock().unwrap().contains(&"two places".to_string()));
     assert!(!asked.lock().unwrap().contains(&"wide".to_string()));
+    assert!(!asked.lock().unwrap().contains(&"site for env".to_string()));
+    assert!(!asked
+        .lock()
+        .unwrap()
+        .contains(&"command for body".to_string()));
 
     // The access token stops working mid-stream: the next ask is posted under
     // a refreshed session rather than lost.

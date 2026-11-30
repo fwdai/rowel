@@ -253,6 +253,35 @@ describe('the grant dialog for an ask a Rowel Server routed here', () => {
     expect(screen.getByTestId('agent-grant-server')).toHaveTextContent('Asked through Acme')
     expect(screen.queryByTestId('agent-grant-ends-session')).not.toBeInTheDocument()
   })
+
+  // A routed ask is drawn by the same dialog, so one for a request's body
+  // says what a local one says, and offers no days either.
+  it('says a body ask sends the value as data, and offers no standing rule', async () => {
+    subscribeToEvents()
+    render(<BrowserConsent />)
+    act(() =>
+      emitEvent(EVENTS.agentGrant, {
+        ...ASK,
+        id: 'ask-sb',
+        targets: [
+          { kind: 'http', host: 'oauth2.googleapis.com', path: '/token', methods: ['POST'] }
+        ],
+        mode: 'body',
+        endsSession: false,
+        candidates: [{ id: 'k1', title: 'Google client', username: null }]
+      })
+    )
+
+    await screen.findByTestId('agent-grant-dialog')
+    expect(screen.getByTestId('agent-grant-title')).toHaveTextContent(
+      'Claude Code wants to send a secret as data to POST oauth2.googleapis.com/token'
+    )
+    expect(screen.getByTestId('agent-grant-server')).toHaveTextContent('Asked through Acme')
+    expect(screen.getByTestId('agent-grant-placement')).toHaveTextContent(
+      'where the API receives it as data and may keep it or pass it on'
+    )
+    expect(screen.queryByTestId('agent-grant-standing')).not.toBeInTheDocument()
+  })
 })
 
 describe('the Rowel Server provider', () => {
