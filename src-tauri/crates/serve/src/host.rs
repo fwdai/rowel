@@ -17,6 +17,13 @@
 //! is implied on — this process *is* the agents broker. The epoch rule is
 //! the app's: a seal moves the session counter and resets the agents'
 //! state, so a grant decided in one session settles in no other.
+//!
+//! A seal has a cause ([`Seal`]), kept beside the sealed session, and the
+//! cause is what may open the lockbox again: only the idle lock's may be
+//! lifted with no operator — by the next request, in key-file mode. A lock
+//! someone asked for stays until an operator opens it the way it was opened
+//! at start: the password at the terminal (`run`), or a restart that reads
+//! the key file again.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -72,6 +79,27 @@ pub struct Overrides {
 struct Session {
     opened: Option<Opened>,
     epoch: u64,
+    /// Why the lockbox is sealed, once it has been: `None` while it is open
+    /// and before the first unlock.
+    sealed_by: Option<Seal>,
+}
+
+/// Why the lockbox was sealed, which decides what may open it again. Ordered
+/// by how final it is: a seal never weakens the cause the lockbox is already
+/// sealed under, so an idle lock that lands just after `rowel admin lock`
+/// cannot turn it back into one the next request lifts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Seal {
+    /// Nothing came in for the idle lock's length: a timeout, not a
+    /// decision. In key-file mode the next request opens the lockbox again
+    /// from the file; in password mode the terminal asks for the password.
+    Idle,
+    /// `rowel admin lock`, or a client's `lock-database`: someone decided
+    /// it. Only an operator opens it again — the password at the terminal
+    /// in password mode, a restart in key-file and key-fd mode.
+    Lock,
+    /// SIGTERM or SIGINT: the process is on its way out.
+    Stop,
 }
 
 impl Session {
@@ -126,8 +154,8 @@ struct Shared {
     agents: Mutex<AgentState>,
     approvals: Approvals,
     settings: Mutex<Settings>,
-    /// The key file to open the lockbox from again after a seal, when the
-    /// broker runs in that mode: the next request lifts an idle lock itself.
+    /// The key file to open the lockbox from again after an idle seal, when
+    /// the broker runs in that mode: the next request lifts it itself.
     key_file: Option<PathBuf>,
     /// When the last request came in, for the idle lock.
     last_used_ms: AtomicI64,
@@ -179,8 +207,8 @@ pub struct AnswerRequest {
 impl HeadlessHost {
     /// A host for the lockbox `lockbox_id` under `root`, sealed, reading its
     /// config from `config_path` and its install id from the root.
-    /// `key_file` is the file to open the lockbox from again after a seal,
-    /// when there is one.
+    /// `key_file` is the file to open the lockbox from again after an idle
+    /// seal, when there is one.
     pub fn new(
         root: &Path,
         lockbox_id: &str,
@@ -208,6 +236,7 @@ impl HeadlessHost {
             session: Mutex::new(Session {
                 opened: None,
                 epoch: 0,
+                sealed_by: None,
             }),
             agents: Mutex::new(AgentState::default()),
             approvals: notice.map(Approvals::new).unwrap_or_default(),
@@ -256,25 +285,40 @@ impl HeadlessHost {
     }
 
     /// The lockbox is open: serve it from now on. Every connected extension
-    /// is told, as the app tells them.
+    /// is told, as the app tells them. An operator's unlock — at start, or
+    /// the password at the terminal — whatever the lockbox was sealed by.
     pub fn unlock(&self, opened: Opened) {
+        self.unlock_if(opened, |_| true);
+    }
+
+    /// [`HeadlessHost::unlock`], only if `still` holds of the session under
+    /// its lock; otherwise `opened` is dropped. Whether it was installed.
+    fn unlock_if(&self, opened: Opened, still: impl FnOnce(&Session) -> bool) -> bool {
         {
             let mut session = self.session();
+            if !still(&session) {
+                return false;
+            }
             session.opened = Some(opened);
+            session.sealed_by = None;
             session.epoch += 1;
         }
         self.touch();
         self.0.hub.notify_unlocked();
+        true
     }
 
-    /// Seal the lockbox: nothing is served until the next unlock, every grant
-    /// goes, the switches are read afresh by the next session's first
-    /// request, every ask waiting is refused, and every connected extension
-    /// is told. Whether anything was open to seal.
-    pub fn seal(&self) -> bool {
+    /// Seal the lockbox for `cause`: nothing is served until the next
+    /// unlock, every grant goes, the switches are read afresh by the next
+    /// session's first request, every ask waiting is refused, and every
+    /// connected extension is told. The cause is kept, unless the lockbox is
+    /// already sealed under a more final one ([`Seal`]). Whether anything was
+    /// open to seal.
+    pub fn seal(&self, cause: Seal) -> bool {
         let was_open = {
             let mut session = self.session();
             let was_open = session.opened.take().is_some();
+            session.sealed_by = session.sealed_by.max(Some(cause));
             session.epoch += 1;
             // Under the session lock, as the app resets under
             // `session::sealed`: no request can decide against the old
@@ -294,21 +338,30 @@ impl HeadlessHost {
     }
 
     /// Open the lockbox from the key file again, when the broker runs in that
-    /// mode and the lockbox is sealed: an idle lock in key-file mode is
-    /// lifted by the next request, since the material is there to be read.
-    fn reopen_if_sealed(&self) {
+    /// mode and the idle lock is what sealed it: the material is there to be
+    /// read, and nobody decided the seal. Any other seal is left for an
+    /// operator. The open runs with no lock held, and lands only if nothing
+    /// sealed or opened the lockbox meanwhile — a `rowel admin lock` that
+    /// comes in while it runs wins.
+    fn reopen_if_idle(&self) {
         let Some(key_file) = &self.0.key_file else {
             return;
         };
-        if self.is_unlocked() {
-            return;
-        }
+        let epoch = {
+            let session = self.session();
+            if session.sealed_by != Some(Seal::Idle) {
+                return;
+            }
+            session.epoch
+        };
         match unlock::open(
             &self.0.root,
             &self.0.lockbox.id,
             &unlock::Unlock::KeyFile(key_file.clone()),
         ) {
-            Ok(opened) => self.unlock(opened),
+            Ok(opened) => {
+                self.unlock_if(opened, |session| session.epoch == epoch);
+            }
             Err(e) => log::warn!("rowel serve: the key file no longer opens the lockbox: {e}"),
         }
     }
@@ -407,8 +460,7 @@ impl HeadlessHost {
 
     /// What a timer does once a second: expire what is due and tell the
     /// extensions, seal an idle lockbox, read the files again. Whether the
-    /// idle lock sealed it, for the caller that has to ask for the password
-    /// again.
+    /// idle lock sealed it.
     pub fn tick(&self) -> bool {
         let now = now_ms();
         let changed = {
@@ -429,7 +481,7 @@ impl HeadlessHost {
         });
         if idle_sealed {
             log::info!("rowel serve: idle; the lockbox is sealed");
-            self.seal();
+            self.seal(Seal::Idle);
         }
         idle_sealed
     }
@@ -751,9 +803,9 @@ impl Host for HeadlessHost {
     // The lockbox id digested, the app's scheme, so an extension's
     // association made against the app follows the lockbox here. Every
     // sealed request begins with this call, which is where an idle lock in
-    // key-file mode is lifted.
+    // key-file mode is lifted — and no other seal.
     fn database_hash(&self) -> Option<String> {
-        self.reopen_if_sealed();
+        self.reopen_if_idle();
         if !self.is_unlocked() {
             return None;
         }
@@ -897,12 +949,14 @@ impl Host for HeadlessHost {
         vault.settle(outcome)
     }
 
+    // A client's lock is one someone decided, as `rowel admin lock` is.
     fn lock(&self) {
-        self.seal();
+        self.seal(Seal::Lock);
     }
 
     // There is no window to raise; a sealed broker is unlocked at its
-    // terminal, or by its key file at the next request.
+    // terminal, by its key file at the next request after an idle lock, or
+    // by a restart.
     fn unlock_requested(&self) {
         log::debug!("rowel serve: a client asked for the lockbox to be unlocked");
     }

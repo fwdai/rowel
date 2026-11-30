@@ -19,7 +19,7 @@ use rowel_core::workspace;
 
 use crate::approvals::{Answer, AskKind};
 use crate::config::{self, Config};
-use crate::host::{AnswerRequest, HeadlessHost, Overrides};
+use crate::host::{AnswerRequest, HeadlessHost, Overrides, Seal};
 use crate::testing::{self, DataDir, Notices, PASSWORD};
 use crate::unlock::{self, Unlock};
 use crate::{control, listen};
@@ -762,14 +762,14 @@ fn a_seal_clears_the_grants_and_refuses_the_ask_up() {
         })
     };
     pending_id(&host);
-    assert!(host.seal());
+    assert!(host.seal(Seal::Lock));
     assert_eq!(
         refused(asked.join().unwrap().unwrap_err()),
         Code::GrantDenied
     );
     assert!(host.pending().is_empty());
     assert!(!host.is_unlocked());
-    assert!(!host.seal(), "nothing left to seal");
+    assert!(!host.seal(Seal::Lock), "nothing left to seal");
 
     // Sealed, the broker serves nothing — and after the next unlock the
     // grant from before is gone.
@@ -813,6 +813,90 @@ fn an_idle_lock_in_key_file_mode_is_lifted_by_the_next_request() {
     let reply = agent.call("request-grant", header_request("a")).unwrap();
     assert_eq!(reply["state"], "active");
     assert!(host.is_unlocked());
+}
+
+// Only the idle lock is lifted with no operator. In key-file mode a lock
+// someone asked for — `rowel admin lock`, a client's `lock-database` —
+// stays sealed whatever comes in next, and so does an idle seal such a lock
+// landed on, before or after it; an operator's unlock opens it again.
+#[test]
+fn a_lock_someone_asked_for_is_not_lifted_by_the_next_request() {
+    let data = seeded();
+    config_with(&data, vec![stripe_rule(AGENT_KEY, Approval::Auto)]);
+    let key_file = data.root.join("vault.key");
+    unlock::write_key_file(&key_file, &data.open().key).unwrap();
+    let host = data.host_with(&Notices::default(), Overrides::default(), Some(key_file));
+    let listener = control::bind(&data.root).unwrap();
+    let served = host.clone();
+    thread::spawn(move || control::serve(listener, served));
+    let mut agent = peer(&host, AGENT_KEY);
+    let still_sealed = |agent: &mut Peer<Connection<HeadlessHost>>| {
+        let refusal = agent
+            .call("request-grant", header_request("a"))
+            .unwrap_err();
+        assert_eq!(refused(refusal), Code::DatabaseNotOpened);
+        assert!(!host.is_unlocked());
+    };
+
+    control::Client::connect(&data.root)
+        .unwrap()
+        .lock()
+        .unwrap();
+    still_sealed(&mut agent);
+
+    host.unlock(data.open());
+    agent.call("lock-database", json!({})).unwrap();
+    still_sealed(&mut agent);
+
+    host.unlock(data.open());
+    host.seal(Seal::Idle);
+    host.seal(Seal::Lock);
+    still_sealed(&mut agent);
+
+    host.unlock(data.open());
+    host.seal(Seal::Lock);
+    host.seal(Seal::Idle);
+    still_sealed(&mut agent);
+
+    host.unlock(data.open());
+    let reply = agent.call("request-grant", header_request("a")).unwrap();
+    assert_eq!(reply["state"], "active", "the operator's unlock serves");
+}
+
+// In password mode the person at the terminal opens the lockbox after every
+// seal, as at start: a `rowel admin lock` has the terminal asked for the
+// password again, as the idle lock does, rather than leaving a broker that
+// stays up sealed with no way back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_password_mode_the_terminal_is_asked_again_after_a_lock() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let data = seeded();
+    let host = data.host(&Notices::default());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let prompt: crate::PasswordPrompt = {
+        let asked = asked.clone();
+        Box::new(move || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Ok(Zeroizing::new(PASSWORD.to_string()))
+        })
+    };
+    let waiting = {
+        let (host, root) = (host.clone(), data.root.clone());
+        tokio::spawn(async move {
+            crate::run::until_stopped(&host, &root, workspace::PRIMARY_ID, Some(prompt)).await;
+        })
+    };
+
+    assert!(host.seal(Seal::Lock));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !host.is_unlocked() {
+        assert!(Instant::now() < deadline, "the terminal was not asked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    waiting.abort();
 }
 
 // --- the extension's side ------------------------------------------------------------
@@ -1039,7 +1123,7 @@ async fn the_websocket_carries_frames_and_pushed_signals() {
         socket.send(tungstenite::Message::text("hello")).unwrap();
         // A clear, unsolicited signal reaches the connection as a binary
         // message of its own.
-        sealed.seal();
+        sealed.seal(Seal::Lock);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             assert!(Instant::now() < deadline, "no signal arrived");

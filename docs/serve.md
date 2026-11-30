@@ -32,8 +32,12 @@ process on that box can get by speaking as the agent. The key file is the
 vault's key: whoever reads it opens the lockbox. Keep it outside the data
 directory, readable by the service user alone — under systemd, as a
 credential the unit loads (below). Nothing is served from a sealed lockbox;
-`SIGTERM`, `rowel admin lock` and the idle lock seal it, and every grant
-goes with the seal.
+`SIGTERM`, `rowel admin lock`, a client's lock (the extension's lock button)
+and the idle lock seal it, and every grant goes with the seal. Only the idle
+lock's seal is lifted with no one there, by the next request in key-file
+mode; a lock someone asked for stays until the operator opens the lockbox
+the way it was opened at start, the password at the terminal or a restart
+that reads the key file again ([Unlock modes](#unlock-modes)).
 
 **One broker per data directory.** The app and `rowel serve` take the same
 exclusive lock, `broker.lock` in the data directory: the app when it binds
@@ -121,18 +125,24 @@ Every archive also has a build provenance attestation:
 ## Unlock modes
 
 - **Password** (default): asked for on the terminal without echo, or read
-  as one line from stdin when that is not a terminal. After an idle lock the
-  terminal is asked again.
+  as one line from stdin when that is not a terminal. After every seal but
+  the stop (the idle lock, `rowel admin lock`, a client's lock) the terminal
+  is asked again; three wrong passwords, or no line to read, leave the
+  lockbox sealed until the broker is restarted.
 - **`--key-file <path>`**: the vault's key material, written once by
   `rowel admin key-file <path>` from the master password (`0600`, raw bytes).
   Read again at every open, so an idle lock in this mode is lifted by the
-  next request — the broker runs unattended. This is the mode for a systemd
-  credential, which is a file under `$CREDENTIALS_DIRECTORY`.
+  next request — the broker runs unattended. A lock someone asked for is
+  not: after `rowel admin lock` or a client's lock the broker stays up,
+  sealed, refusing every request, until it is restarted (`systemctl restart`),
+  which reads the file again. This is the mode for a systemd credential,
+  which is a file under `$CREDENTIALS_DIRECTORY`.
 - **`--key-fd <n>`**: the same material on an open file descriptor, read
   once at start — for a wrapper that redirects the file onto one
   (`rowel serve --key-fd 3 3< /run/secrets/vault.key`) or a supervisor that
   passes secrets as descriptors. The material is gone after the first seal,
-  so an idle lock is refused in this mode.
+  so an idle lock is refused in this mode, and after `rowel admin lock` or a
+  client's lock the broker stays sealed until it is restarted.
 
 A lockbox whose password change was interrupted (its `vault.db.rekey-backup`
 is still beside the database) is refused: the app's next unlock rolls it
@@ -241,7 +251,7 @@ rowel admin rules add --agent <client key|any> --items <lockbox|id,id|tag:<t>|ki
 rowel admin rules remove <id>
 rowel admin agents on|off [--lockbox <id>]      # the registry's flag; a running broker revokes on off
 rowel admin key-file <path>                      # derive the key file from the master password
-rowel admin lock                                 # seal a running broker
+rowel admin lock                                 # seal a running broker until its operator opens it
 ```
 
 All take `--data-dir <path>`. `rules add` prints the new rule's id; `rules
