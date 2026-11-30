@@ -347,6 +347,7 @@ async function testClearOnFailure() {
     await kpxcAgentMode.onPageLoad();
     kpxcAssert($('#agent-failed-other').value, '', card, 'After a submit, a field showing the password is cleared');
     kpxcAssert(browserStub.sentFor('report_exposure').length, 1, card, 'After a submit, a page showing the password ends the grant');
+    kpxcAssert(browserStub.sentFor('report_exposure')[0]?.args?.[0], 'https://example.com', card, 'After a redirect, the exposure names the origin the fill was served at, not the page\'s');
 
     // Nothing handed over, or agent mode off: nothing happens
     browserStub.reset({ ...DEFAULT_REPLIES });

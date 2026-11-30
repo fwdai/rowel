@@ -184,7 +184,10 @@ back but serves nothing without a grant. While it is on:
   (`rowelGrants`, marked `agent`) and change nothing. A login served under
   the grant marks it `served` in that profile: signed out where it was
   signed in, the sign-out at the end (and on a lock) is only that
-  profile's. A `grant-ended { grantId, origins }` is session end: every cookie of
+  profile's. The mark stays until that sign-out has run: a re-signal of
+  the grant or a newer grant for the origin takes it over, and a grant past
+  its window or refused by the host is no longer sent but is kept for its
+  end. A `grant-ended { grantId, origins }` is session end: every cookie of
   each origin's registrable domain is deleted — in every cookie store the
   browser lists (`cookies.getAllCookieStores()`, then `getAll({ domain,
   storeId })` per store, since one call sees one store), partitioned
@@ -198,7 +201,7 @@ back but serves nothing without a grant. While it is on:
   once no agent grant is left, only if a grant turned it on. An origin a newer
   grant holds is left whole, session included: it is that grant's to end. A
   lock (`database-locked`) ends every grant with no `grant-ended` to follow,
-  so `grants.onLocked()` signs out of every origin a grant was held for, the
+  so `grants.onLocked()` signs out of every origin a grant was served at, the
   person's own agent-mode grants included. Signals, the lock and an
   exposure run through one queue in `grants.js`, each to its end before the
   next, so a lock's cleanup never overlaps the fill-grant an unlock brings
@@ -220,9 +223,13 @@ back but serves nothing without a grant. While it is on:
   password and code it filled (in the text, the code counts only when no other
   digit touches it, so a phone number or order id is not a hit), now and once
   more a second later. A hit empties
-  the matching fields, sends `report-exposure { grantId }` (the host ends the
-  grant and logs it), forgets the grant and shows "Rowel ended the grant: the
-  page showed the password". **Clear on failure:** when the same URL loads
+  the matching fields, shows "Rowel ended the grant: the page showed the
+  password", sends `report-exposure { grantId }` for the grant held at the
+  origin the fill was served at — not the page's, which after a submit may
+  be another (the host ends the grant and logs it) — and ends the grant in
+  this profile as its `grant-ended` would, signing out of that origin
+  whatever the host answered; the host's own `grant-ended` then finds
+  nothing left to do. **Clear on failure:** when the same URL loads
   again with a password field present, every field holding the filled
   password is emptied before field detection runs. Limits: each frame scans
   its own document (cross-origin frames are opaque; the after-submit check

@@ -628,6 +628,133 @@ test('a grant-ended deletes the domain\'s cookies, forgets the grant and notifie
     expect(notifications).toEqual([ 'agentModeGrantEndedNotification' ]);
 });
 
+// The host re-signals a grant it serves again (a second request reused it).
+// The profile signed in under it is still the one signed out at its end.
+test('a re-signalled fill-grant keeps the sign-out its grant owes here', async () => {
+    tabList = [ { id: 1, url: 'https://github.com/login', active: true } ];
+    cookieJar = [ { name: 'session', domain: '.github.com', path: '/', secure: true, storeId: '0' } ];
+    signals = [ fillGrant('g1', 'https://github.com', now + 5000) ];
+    await grants.onSignal();
+    await grants.markServed('https://github.com', 'g1');
+
+    signals = [ fillGrant('g1', 'https://github.com', now + 5000) ];
+    await grants.onSignal();
+    expect(await grants.grantFor('https://github.com')).toBe('g1');
+
+    signals = [ grantEnded('g1', [ 'https://github.com' ]) ];
+    await grants.onSignal();
+    expect(removedCookies).toEqual([ { url: 'https://github.com/', name: 'session', storeId: '0' } ]);
+    expect(notifications).toEqual([ 'agentModeGrantEndedNotification' ]);
+});
+
+// A newer grant arriving for an origin this profile is signed in at takes
+// the session over: the older grant's end leaves it to the newer one, and
+// the newer one's end signs out, though nothing was served under it here.
+test('a newer grant at an origin inherits the sign-out the older one owed', async () => {
+    cookieJar = [ { name: 'session', domain: '.github.com', path: '/', secure: true, storeId: '0' } ];
+    signals = [ fillGrant('g1', 'https://github.com', now + 5000) ];
+    await grants.onSignal();
+    await grants.markServed('https://github.com', 'g1');
+    signals = [ fillGrant('g2', 'https://github.com', now + 9000) ];
+    await grants.onSignal();
+
+    signals = [ grantEnded('g1', [ 'https://github.com' ]) ];
+    await grants.onSignal();
+    expect(removedCookies).toEqual([]);
+    expect(await grants.grantFor('https://github.com')).toBe('g2');
+
+    signals = [ grantEnded('g2', [ 'https://github.com' ]) ];
+    await grants.onSignal();
+    expect(removedCookies).toEqual([ { url: 'https://github.com/', name: 'session', storeId: '0' } ]);
+    expect(area.store.rowelGrants).toEqual({});
+});
+
+// A grant past its window, or one the host refused, is not presented again —
+// but a profile signed in under it keeps the sign-out its end owes until the
+// host's grant-ended arrives.
+test('a served grant past its window or refused still signs out at its end', async () => {
+    cookieJar = [ { name: 'session', domain: '.github.com', path: '/', secure: true, storeId: '0' } ];
+    await grants.rememberGrant('https://github.com', 'g1', now + 5000);
+    await grants.markServed('https://github.com', 'g1');
+    now += 5000;
+    expect(await grants.grantFor('https://github.com')).toBeUndefined();
+    signals = [ grantEnded('g1', [ 'https://github.com' ]) ];
+    await grants.onSignal();
+    expect(removedCookies).toHaveLength(1);
+
+    await grants.rememberGrant('https://github.com', 'g2');
+    await grants.markServed('https://github.com', 'g2');
+    await grants.forgetGrant('https://github.com', 'g2');
+    expect(await grants.grantFor('https://github.com')).toBeUndefined();
+    expect(await grants.totpFields({ url: 'https://github.com/2fa' })).toEqual({ agentMode: 'true' });
+    signals = [ grantEnded('g2', [ 'https://github.com' ]) ];
+    await grants.onSignal();
+    expect(removedCookies).toHaveLength(2);
+    expect(area.store.rowelGrants).toEqual({});
+});
+
+// A served grant kept past its window for its sign-out does not stand in the
+// way of the next fill: the page asks afresh, the new grant takes the origin
+// over with the sign-out, and the old grant's end leaves it to the new one.
+test('a served grant past its window gives way to the next grant at the origin', async () => {
+    cookieJar = [ { name: 'session', domain: '.github.com', path: '/', secure: true, storeId: '0' } ];
+    await grants.rememberGrant('https://github.com', 'g1', now + 5000);
+    await grants.markServed('https://github.com', 'g1');
+    now += 5000;
+    const requests: object[] = [];
+    globalThis.kpActions = { GET_LOGINS: 'get-logins' };
+    globalThis.kpErrors = {};
+    globalThis.keepassClient.buildRequest = (action, message, nonce, id) => ({ action, message, nonce, id });
+    globalThis.keepassClient.encrypt = data => data;
+    globalThis.keepassClient.incrementedNonce = nonce => nonce;
+    globalThis.keepassClient.sendNativeMessage = async request => {
+        requests.push(request.message);
+        return { served: true, grantId: 'g2' };
+    };
+    globalThis.keepassClient.handleResponse = response => ({ entries: [ {} ], grantId: response.grantId });
+    globalThis.keepass.clientID = 'test';
+
+    const reply = await grants.sendGetLogins({ id: 1 }, { url: 'https://github.com/login' }, 'nonce');
+
+    expect(requests).toEqual([ { url: 'https://github.com/login', agentMode: 'true' } ]);
+    expect(reply).toEqual({ entries: [ {} ], grantId: 'g2' });
+    expect(area.store.rowelGrants['https://github.com']).toEqual({ grantId: 'g2', expiresAt: now + grants.GRANT_TTL_MS, served: true });
+
+    signals = [ grantEnded('g1', [ 'https://github.com' ]) ];
+    await grants.onSignal();
+    expect(removedCookies).toEqual([]);
+    signals = [ grantEnded('g2', [ 'https://github.com' ]) ];
+    await grants.onSignal();
+    expect(removedCookies).toHaveLength(1);
+});
+
+// The page showed the secret: the grant is reported to the host and ended
+// here at once, through the same sign-out as a grant-ended, so the profile
+// signed in under it is signed out whatever the host answered — and the
+// host's own grant-ended that follows finds nothing left to do.
+test('an exposure reports the grant and signs out of its origin', async () => {
+    globalThis.page.settings = { agentMode: false };
+    tabList = [ { id: 1, url: 'https://github.com/login', active: true } ];
+    cookieJar = [ { name: 'session', domain: '.github.com', path: '/', secure: true, storeId: '0' } ];
+    signals = [ fillGrant('g1', 'https://github.com', now + 5000) ];
+    await grants.onSignal();
+    await grants.markServed('https://github.com', 'g1');
+    sent = [];
+
+    await grants.onExposure({ id: 1 }, [ 'https://github.com' ]);
+
+    expect(sent).toEqual([ { action: 'report-exposure', messageData: { action: 'report-exposure', grantId: 'g1' } } ]);
+    expect(removedCookies).toEqual([ { url: 'https://github.com/', name: 'session', storeId: '0' } ]);
+    expect(notifications).toEqual([ 'agentModeExposedNotification', 'agentModeGrantEndedNotification' ]);
+    expect(await grants.grantFor('https://github.com')).toBeUndefined();
+    expect(globalThis.page.settings.agentMode).toBe(false);
+
+    signals = [ grantEnded('g1', [ 'https://github.com' ]) ];
+    await grants.onSignal();
+    expect(removedCookies).toHaveLength(1);
+    expect(notifications).toHaveLength(2);
+});
+
 // A session lives in whichever store the agent's browser profile used — a
 // Firefox container, a private window — and may be a partitioned cookie in a
 // cross-site frame. Each store is asked in turn, partitioned cookies are
