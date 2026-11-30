@@ -72,6 +72,12 @@ impl Sandbox {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Windows finds its socket provider through `SystemRoot`: a process
+        // started without it cannot open a socket at all.
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
         if let Some(broker) = self.broker.lock().unwrap().as_ref() {
             command.env("ROWEL_BROKER", broker);
         }
@@ -123,15 +129,23 @@ fn rule(id: &str, agent: &str, mode: Mode, target: Target) -> Rule {
 }
 
 /// A line of `reader` containing `needle`, within `timeout`; the lines
-/// before it are discarded.
+/// before it are passed over, and named if it never comes — with whether
+/// the time ran out or the process closed the stream, which is the process
+/// gone.
 fn wait_for_line(lines: &mpsc::Receiver<String>, needle: &str, timeout: Duration) -> String {
     let deadline = Instant::now() + timeout;
+    let mut passed = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match lines.recv_timeout(left) {
             Ok(line) if line.contains(needle) => return line,
-            Ok(_) => continue,
-            Err(_) => panic!("no line with {needle:?} within {timeout:?}"),
+            Ok(line) => passed.push(line),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("no line with {needle:?} within {timeout:?}; it said: {passed:#?}")
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the stream closed with no line with {needle:?}; it said: {passed:#?}")
+            }
         }
     }
 }
