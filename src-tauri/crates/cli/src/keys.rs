@@ -19,9 +19,11 @@
 //! platform to need a record — its association and standing rules go on
 //! working, for that platform — unless its name is another known platform's
 //! label (the dialog's default for whoever first associated it), in which
-//! case it is left for that one. Adopting marks it (`adoptedBy`), and every
-//! other platform mints its own, so each new platform is asked for once. An
-//! older release reads the mark as nothing and goes on using the key.
+//! case it is left for that one. Adopting marks it (`adoptedBy`) before the
+//! key is written as the platform's own, so a run cut short in between
+//! leaves a key only that platform can finish taking, and every other
+//! platform mints its own, so each new platform is asked for once. An older
+//! release reads the mark as nothing and goes on using the key.
 //! Minting and adopting happen under a lock file beside the records, so two
 //! first runs at once end with one key, not two.
 //!
@@ -142,6 +144,34 @@ fn config_path(file: &str) -> Option<PathBuf> {
 /// Where the file of `role`'s one record is ([`Role::file_name`]).
 pub fn path_for(role: Role) -> Option<PathBuf> {
     config_path(role.file_name())
+}
+
+/// The agent platforms that have a record, by their ids, in order: every
+/// record leaves a file beside the others, the record itself or the note
+/// that it is in the secure store, so the directory is the list — of the
+/// platforms this tool knows by name and of any other a `--platform` named.
+pub fn agent_platforms() -> Vec<String> {
+    dirs::config_dir()
+        .map(|dir| agent_platforms_in(&dir.join("rowel")))
+        .unwrap_or_default()
+}
+
+fn agent_platforms_in(dir: &Path) -> Vec<String> {
+    let mut platforms: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let platform = name
+                .to_str()?
+                .strip_prefix("agent-")?
+                .strip_suffix(".json")?;
+            Some(platform.to_string())
+        })
+        .collect();
+    platforms.sort();
+    platforms
 }
 
 /// The file that serialises minting and adopting, beside the records.
@@ -295,11 +325,15 @@ impl Keys {
         Ok(key)
     }
 
-    /// The shared record's key and name, made this platform's own and the
-    /// shared record marked as taken, when it is there, nobody has taken it
-    /// and its name is not another known platform's label. Its own record is
-    /// written first: a mark that will not write leaves the key shared, as
-    /// it was, where the other order could leave it nobody's.
+    /// The shared record's key and name, made this platform's own, when the
+    /// shared record is there and free to take: nobody has taken it, and its
+    /// name is not another known platform's label. The shared record is
+    /// marked as this platform's first, and only then is the key written as
+    /// its own: a run cut short between the two leaves a key that is marked
+    /// and nobody else's to take, and this platform's next run finds the
+    /// mark with its own name on it and finishes. The other order could
+    /// leave the key written for one platform and still free for a second.
+    /// A mark that will not write is the error, and nothing is taken.
     fn adopt(&self) -> io::Result<Option<ClientKey>> {
         let Some((platform, shared)) = &self.shared else {
             return Ok(None);
@@ -307,21 +341,22 @@ impl Keys {
         let Some(mut record) = shared.load()? else {
             return Ok(None);
         };
-        let anothers = KNOWN_PLATFORMS
-            .iter()
-            .any(|known| known != platform && label(known) == record.name);
-        if record.adopted_by.is_some() || anothers {
-            return Ok(None);
+        match &record.adopted_by {
+            Some(by) if by != platform => return Ok(None),
+            Some(_) => {}
+            None => {
+                let anothers = KNOWN_PLATFORMS
+                    .iter()
+                    .any(|known| known != platform && label(known) == record.name);
+                if anothers {
+                    return Ok(None);
+                }
+                record.adopted_by = Some(platform.clone());
+                shared.save(&record)?;
+            }
         }
-        let key = ClientKey::new(record.key.clone(), record.name.clone());
+        let key = ClientKey::new(record.key, record.name);
         self.save(&key)?;
-        record.adopted_by = Some(platform.clone());
-        if let Err(error) = shared.save(&record) {
-            eprintln!(
-                "rowel-cli: the {} key is now {platform}'s, but the shared record could not say so: {error}",
-                shared.account()
-            );
-        }
         Ok(Some(key))
     }
 
@@ -790,6 +825,82 @@ mod tests {
             codex,
             "and the adopter keeps what it took"
         );
+    }
+
+    // An adoption cut short after the mark and before the key was written
+    // as the platform's own is finished by that platform's next run, and is
+    // nobody else's to take meanwhile: the key never ends up two platforms'.
+    #[test]
+    fn an_adoption_cut_short_is_finished_by_its_platform_and_left_by_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Keys::in_file(Role::Agent, dir.path().join("agent.json"));
+        shared
+            .save(&ClientKey {
+                adopted_by: Some("codex".into()),
+                ..key("Claude at work")
+            })
+            .unwrap();
+
+        let cursor = agent_keys(dir.path(), "cursor")
+            .load_or_mint("Cursor")
+            .unwrap();
+        assert_ne!(cursor.key, key("Claude at work").key, "not the marked key");
+
+        let codex = agent_keys(dir.path(), "codex")
+            .load_or_mint("Codex")
+            .unwrap();
+        assert_eq!(codex, key("Claude at work"), "its own to finish taking");
+        assert_eq!(
+            shared.load().unwrap().unwrap().adopted_by.as_deref(),
+            Some("codex")
+        );
+    }
+
+    // A mark that cannot be written takes nothing: the key stays shared and
+    // unwritten elsewhere, rather than one platform's with nothing saying so.
+    #[cfg(unix)]
+    #[test]
+    fn a_mark_that_will_not_write_takes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let held = dir.path().join("held");
+        fs::create_dir(&held).unwrap();
+        let shared = Keys::in_file(Role::Agent, held.join("agent.json"));
+        shared.save(&key("Claude at work")).unwrap();
+        fs::set_permissions(&held, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let codex = Keys::in_file(Role::Agent, dir.path().join(agent_file("codex")))
+            .adopting("codex", Keys::in_file(Role::Agent, held.join("agent.json")));
+        let taken = codex.load_or_mint("Codex");
+        fs::set_permissions(&held, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(taken.is_err());
+        assert_eq!(codex.load().unwrap(), None);
+        assert_eq!(shared.load().unwrap().unwrap().adopted_by, None);
+    }
+
+    // The platforms with a record are read off the directory, so one named
+    // by `--platform` is listed beside the ones this tool knows.
+    #[test]
+    fn the_platforms_with_a_record_are_the_agent_files_in_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(agent_platforms_in(dir.path()).is_empty());
+        for platform in ["cursor", "browser-use", "cli"] {
+            Keys::in_file(Role::Agent, dir.path().join(agent_file(platform)))
+                .save(&key(platform))
+                .unwrap();
+        }
+        Keys::in_file(Role::Agent, dir.path().join("agent.json"))
+            .save(&key("shared"))
+            .unwrap();
+        Keys::in_file(Role::Sidecar, dir.path().join("sidecar.json"))
+            .save(&key("sidecar"))
+            .unwrap();
+        fs::write(dir.path().join(LOCK_FILE), b"").unwrap();
+        assert_eq!(
+            agent_platforms_in(dir.path()),
+            ["browser-use", "cli", "cursor"]
+        );
+        assert!(agent_platforms_in(&dir.path().join("absent")).is_empty());
     }
 
     // A shared record that still carries the dialog's default name for one

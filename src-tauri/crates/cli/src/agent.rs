@@ -207,7 +207,10 @@ const MIN_RETRY_MS: u64 = 100;
 /// still waits at all: what [`decided`] keeps asking within, what the MCP
 /// server calls off when its client cancels the call, and what the call's
 /// watcher withdraws the ask on once it runs out. The deadline is the wall
-/// clock's, so a request's own round trips count against it.
+/// clock's and runs from when the request was read, so a request's own
+/// round trips count against it, and so does its wait behind another: one
+/// whose time runs out before it is begun is never begun ([`Budget::begin`],
+/// [`Budget::lapses`]).
 pub struct Budget {
     deadline: Instant,
     state: Mutex<Waiting>,
@@ -217,6 +220,8 @@ pub struct Budget {
 #[derive(Default)]
 struct Waiting {
     called_off: bool,
+    begun: bool,
+    lapsed: bool,
     ended: bool,
 }
 
@@ -248,6 +253,41 @@ impl Budget {
 
     pub fn is_called_off(&self) -> bool {
         self.state().called_off
+    }
+
+    /// The request is taken up: whether there is anyone to do it for — it
+    /// was not called off, and its time did not run out while it waited its
+    /// turn. One that begins is its doer's to answer from here on.
+    pub fn begin(&self) -> bool {
+        let mut state = self.state();
+        if state.called_off || state.lapsed || self.remaining().is_zero() {
+            return false;
+        }
+        state.begun = true;
+        self.changed.notify_all();
+        true
+    }
+
+    /// Block until the request is begun, called off or over, or its time
+    /// runs out with none of those: whether it lapsed, waiting its turn.
+    /// True once at most — for whoever then answers that nobody was asked.
+    pub fn lapses(&self) -> bool {
+        let mut state = self.state();
+        loop {
+            if state.begun || state.called_off || state.ended || state.lapsed {
+                return false;
+            }
+            let left = self.remaining();
+            if left.is_zero() {
+                state.lapsed = true;
+                return true;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// The request is over, answered or not: whoever watches it stops.

@@ -115,17 +115,24 @@ fn serve_within<B: Broker + Send>(
     let (queue, queued) = mpsc::channel::<Queued>();
     // The queue's sender goes when `read` returns: the worker finishes what
     // was read and stops, and the scope waits for it.
-    let reading = thread::scope(|scope| {
-        scope.spawn(|| work(queued, &out, &calls, &client, agent_for));
-        read(reader, &out, &calls, &client, queue, budget)
-    });
+    let reading = {
+        let (out, calls, client) = (&out, &calls, &client);
+        thread::scope(|scope| {
+            scope.spawn(move || work(queued, out, calls, client, agent_for));
+            read(scope, reader, out, calls, client, queue, budget)
+        })
+    };
     reading.and(out.result())
 }
 
 /// The reading side: every line, answered at once or queued for the worker.
-fn read(
+/// A queued call has a thread of its own on `scope` until the worker takes
+/// it up, which answers it should its time run out first ([`lapse`]): a call
+/// is answered within its budget whatever the calls before it are doing.
+fn read<'scope, W: Write + Send>(
+    scope: &'scope thread::Scope<'scope, '_>,
     reader: impl BufRead,
-    out: &Output<impl Write>,
+    out: &'scope Output<W>,
     calls: &Mutex<HashMap<String, Arc<Budget>>>,
     client: &Mutex<Option<String>>,
     queue: mpsc::Sender<Queued>,
@@ -151,6 +158,8 @@ fn read(
             (Some(id), "tools/call") => {
                 let budget = Arc::new(Budget::new(budget));
                 lock(calls).insert(id.to_string(), budget.clone());
+                let (waiting, asked) = (budget.clone(), id.clone());
+                scope.spawn(move || lapse(&waiting, asked, out));
                 let _ = queue.send(Queued { id, params, budget });
             }
             (Some(id), "initialize") => {
@@ -186,8 +195,18 @@ fn cancel(params: &Value, calls: &Mutex<HashMap<String, Arc<Budget>>>) {
     }
 }
 
+/// A queued call's wait for its turn: if its time runs out first, it is
+/// answered here — nobody was asked — and the worker passes it by.
+fn lapse(budget: &Budget, id: Value, out: &Output<impl Write>) {
+    if budget.lapses() {
+        out.send(&rpc::result(id, tools::out_of_time()));
+    }
+}
+
 /// The worker: the calls one after another, under the agent made at the
-/// first, each answered unless it was called off.
+/// first, each answered unless it was called off. A call whose time ran out
+/// while it waited its turn is not begun: its answer has gone out, and a
+/// request made now would be for nobody.
 fn work<B: Broker + Send>(
     queued: mpsc::Receiver<Queued>,
     out: &Output<impl Write>,
@@ -198,7 +217,7 @@ fn work<B: Broker + Send>(
     let mut agent_for = Some(agent_for);
     let mut broker: Option<B> = None;
     for Queued { id, params, budget } in queued {
-        if !budget.is_called_off() {
+        if budget.begin() {
             let broker = broker.get_or_insert_with(|| {
                 let make = agent_for.take().expect("made once");
                 make(lock(client).as_deref())
@@ -211,6 +230,7 @@ fn work<B: Broker + Send>(
                 });
             }
         }
+        budget.end();
         lock(calls).remove(&id.to_string());
     }
 }
@@ -942,6 +962,76 @@ mod tests {
             server.join().unwrap().unwrap();
         });
         assert!(written.replies().iter().all(|r| r["id"] != 2));
+        assert_eq!(harness.host().host().grant_requests.borrow().len(), 1);
+    }
+
+    // An approval routed to someone else comes back `pending` under its
+    // grant's id, with no time to ask again — the field is there and null —
+    // and keeps the id: it is the one `rowel_wait` and `rowel_end` take.
+    #[test]
+    fn a_routed_pending_keeps_the_grant_to_wait_on() {
+        let mut harness = known_agent(GrantAnswer::Pending(None));
+        let replies = served(
+            &mut harness,
+            &[call(tools::REQUEST_LOGIN, json!({ "site": "github.com" }))],
+        );
+        let (pending, is_error) = tool_result(&replies[0]);
+        assert!(!is_error);
+        assert_eq!(pending["state"], "pending");
+        assert_eq!(pending["retryAfterMs"], Value::Null);
+        assert_eq!(pending["grantId"], GRANT_ID);
+    }
+
+    // A call's time runs from when it was read. One still waiting its turn
+    // when that time is up — the call before it holding on past its own — is
+    // answered then, by itself, and never made: its request would be for a
+    // caller who has stopped waiting.
+    #[test]
+    fn a_call_whose_time_runs_out_in_the_queue_is_answered_then_and_never_made() {
+        let dialog = Arc::new(Dialog::default());
+        // No second connection: the first call's ask cannot be withdrawn,
+        // so it holds the worker until the dialog is answered.
+        let mut harness = harness(
+            Mock {
+                grant_answer: GrantAnswer::Active("gh".into()),
+                dialog: Some(dialog.clone()),
+                ..Mock::unlocked().known_agent(AGENT_NAME, AGENT_KEY, "claude-code")
+            },
+            Role::Agent,
+            true,
+        );
+        let (reader, mut stdin) = io::pipe().unwrap();
+        let written = Written::default();
+        thread::scope(|scope| {
+            let (out, agent) = (written.clone(), &mut harness.agent);
+            let server = scope.spawn(move || {
+                serve_within(
+                    BufReader::new(reader),
+                    out,
+                    move |_: Option<&str>| agent,
+                    Duration::from_millis(300),
+                )
+            });
+            send(
+                &mut stdin,
+                call_as(1, tools::REQUEST_LOGIN, json!({ "site": "github.com" })),
+            );
+            assert!(dialog.wait_until_up(UP));
+            send(
+                &mut stdin,
+                call_as(2, tools::REQUEST_LOGIN, json!({ "site": "gitlab.com" })),
+            );
+            let (result, is_error) = tool_result(&written.wait_for(json!(2)));
+            assert!(is_error);
+            assert_eq!(result["error"], "GrantUnanswered");
+            assert_eq!(result["message"], UNANSWERED);
+            assert!(dialog.is_up(), "answered while the first call still waits");
+            dialog.answer();
+            written.wait_for(json!(1));
+            drop(stdin);
+            server.join().unwrap().unwrap();
+        });
+        assert_eq!(written.replies().iter().filter(|r| r["id"] == 2).count(), 1);
         assert_eq!(harness.host().host().grant_requests.borrow().len(), 1);
     }
 

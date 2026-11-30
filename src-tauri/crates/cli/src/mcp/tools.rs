@@ -16,7 +16,7 @@ use serde_json::{json, Map, Value};
 
 use super::rpc::{self, INVALID_PARAMS};
 use super::CALL_BUDGET;
-use crate::agent::{decided, AgentError, Broker, Budget, GrantAsk};
+use crate::agent::{decided, AgentError, Broker, Budget, GrantAsk, UNANSWERED};
 use crate::authority::authority;
 use crate::command;
 
@@ -365,15 +365,24 @@ fn pick(reply: Map<String, Value>, fields: &[&str]) -> Value {
 /// A grant request's reply as the agent gets it: the grant's fields, and no
 /// grant id on a `pending` with a `retryAfterMs` — the slot was busy and
 /// nothing was issued, so there is no grant to wait on or end, whatever an
-/// older app put there.
+/// older app put there. A `retryAfterMs` is a number, as `decided` reads it:
+/// a routed approval's reply carries the field as `null`, and its grant id
+/// is the one to wait on.
 fn granted(reply: Map<String, Value>) -> Value {
     let mut result = pick(reply, GRANT_FIELDS);
-    if result["state"] == "pending" && result.get("retryAfterMs").is_some() {
+    if result["state"] == "pending" && result["retryAfterMs"].is_u64() {
         if let Value::Object(fields) = &mut result {
             fields.remove("grantId");
         }
     }
     result
+}
+
+/// The answer to a call whose time ran out before it was begun: nobody was
+/// asked, said in the words of an ask nobody answered, so the agent calls
+/// again rather than reading a refusal.
+pub fn out_of_time() -> Value {
+    wrap(Err(ToolError::new("GrantUnanswered", UNANSWERED)))
 }
 
 /// A tool's answer as MCP carries it: the JSON as text, and whether it is
