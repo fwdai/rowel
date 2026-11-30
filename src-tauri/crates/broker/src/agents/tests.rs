@@ -4,7 +4,7 @@ use crate::audit::ActorKind;
 use crate::grant::{
     Approval, CreatedBy, GrantRequest, ItemSelector, Mode, ResolveTarget, Target, Terms,
 };
-use crate::lockbox::CLIENTS_META;
+use crate::lockbox::{write_clients, CLIENTS_META};
 use crate::policy::defaults;
 use rowel_core::store::VaultStore;
 
@@ -540,6 +540,145 @@ fn an_exposure_ends_a_grant_once_and_only_for_its_holder_or_server() {
         "its holder"
     );
     assert_eq!(store.audit_rows("dev").unwrap().len(), 2);
+}
+
+// --- forgetting a client ------------------------------------------------------------
+
+/// A store with two extensions and an agent let in, a standing rule for the
+/// agent and one for the second extension, and the switches on.
+fn forget_setup() -> (tempfile::TempDir, SqliteStore, AgentState) {
+    let (dir, store, _cipher) = crate::testing::vault();
+    write_clients(
+        &store,
+        &[
+            client("Work Chrome", "ext", ClientKind::Extension),
+            client("Home Firefox", "ext2", ClientKind::Extension),
+            client("Claude Code", "agent", ClientKind::Agent),
+        ],
+    )
+    .unwrap();
+    write_rules(
+        &store,
+        &[
+            defaults::standing("agent", "gh", "https://github.com", 7, 0),
+            defaults::standing("ext2", "gh", "https://github.com", 7, 0),
+        ],
+    )
+    .unwrap();
+    let mut held = AgentState::default();
+    held.initialise(AccessState {
+        enabled: true,
+        lockbox_on: true,
+    });
+    (dir, store, held)
+}
+
+fn forget(store: &SqliteStore, held: &mut AgentState, key: &str) -> Result<()> {
+    forget_client_in(
+        Locked {
+            store,
+            held,
+            writer: "dev",
+            now: 5,
+        },
+        key,
+    )
+}
+
+// Forgetting an agent takes back everything that names it: its grant ends
+// once, on the log as the agent's, and every extension left signs out of
+// the site — so the extension that claimed it is served nothing more under
+// its id; its standing rule goes, on the log, so letting the same key in
+// again lets in nothing it had; and it leaves the list. Nothing of anyone
+// else's moves.
+#[test]
+fn forgetting_an_agent_ends_its_grants_and_removes_its_rules() {
+    let (_dir, store, mut held) = forget_setup();
+    held.grants.push(Grant {
+        client_key: "agent".into(),
+        served_to: Some("ext".into()),
+        ..active("g1", 0, 1_000)
+    });
+    held.grants.push(Grant {
+        client_key: "ext2".into(),
+        ..active("g2", 0, 1_000)
+    });
+
+    forget(&store, &mut held, "agent").unwrap();
+
+    assert_eq!(held.find_mut("g1").unwrap().state, State::Revoked);
+    assert_eq!(held.find_mut("g2").unwrap().state, State::Active);
+    let rows = store.audit_rows("dev").unwrap();
+    let events: Vec<&str> = rows.iter().map(|r| r.event.as_str()).collect();
+    assert_eq!(events, ["revoked", "rule_removed", "revoked_client"]);
+    assert_eq!(rows[0].grant_id.as_deref(), Some("g1"));
+    assert_eq!(rows[0].actor_kind, "agent", "named while still listed");
+    assert_eq!(rows[0].detail.as_deref(), Some(r#"{"reason":"forgotten"}"#));
+    assert_eq!(rows[1].actor_kind, "agent");
+    assert!(rows[1]
+        .detail
+        .as_deref()
+        .is_some_and(|d| d.contains(r#""reason":"forgotten""#)));
+    assert_eq!(rows[2].actor_name.as_deref(), Some("Claude Code"));
+    let ended = Signal::GrantEnded {
+        grant_id: "g1".into(),
+        origins: vec!["https://github.com".into()],
+    };
+    assert_eq!(held.signals.get("ext"), Some(&vec![ended.clone()]));
+    assert_eq!(held.signals.get("ext2"), Some(&vec![ended]));
+    let check = covered(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 10,
+        },
+        "ext",
+        "g1",
+        "gh",
+        Mode::Fill,
+    );
+    assert_eq!(check, Ok(false), "nothing more is served under it");
+
+    let rules = rules_in(&store);
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rule_client(&rules[0]).as_deref(), Some("ext2"));
+    let keys: Vec<String> = clients_in(&store).into_iter().map(|c| c.key).collect();
+    assert_eq!(keys, ["ext", "ext2"]);
+
+    // Forgotten twice: nothing is left to take back, and nothing is written.
+    forget(&store, &mut held, "agent").unwrap();
+    assert_eq!(store.audit_rows("dev").unwrap().len(), 3);
+}
+
+// Forgetting the extension an agent's grant was served to ends that grant
+// too, since nobody else may be served under it: the extensions left sign
+// out, and what was queued for the one forgotten goes, as it can no longer
+// ask for it. The agent keeps its place and its rule.
+#[test]
+fn forgetting_an_extension_ends_the_grant_it_claimed_and_drops_its_signals() {
+    let (_dir, store, mut held) = forget_setup();
+    held.grants.push(Grant {
+        client_key: "agent".into(),
+        served_to: Some("ext".into()),
+        ..active("g1", 0, 1_000)
+    });
+
+    forget(&store, &mut held, "ext").unwrap();
+
+    assert_eq!(held.find_mut("g1").unwrap().state, State::Revoked);
+    assert!(!held.signals.contains_key("ext"));
+    assert_eq!(held.signals.get("ext2").map(Vec::len), Some(1));
+    let events: Vec<String> = store
+        .audit_rows("dev")
+        .unwrap()
+        .into_iter()
+        .map(|r| r.event)
+        .collect();
+    assert_eq!(events, ["revoked", "revoked_client"]);
+    assert_eq!(rules_in(&store).len(), 2);
+    let keys: Vec<String> = clients_in(&store).into_iter().map(|c| c.key).collect();
+    assert_eq!(keys, ["ext2", "agent"]);
 }
 
 // --- this run ---------------------------------------------------------------------

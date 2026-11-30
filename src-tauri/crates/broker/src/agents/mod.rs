@@ -60,9 +60,11 @@ use serde::Serialize;
 use rowel_core::error::{Error, Result};
 use rowel_core::store::SqliteStore;
 
+use crate::actions::Client;
 use crate::audit::Event;
 use crate::grant::{Grant, Mode, State};
-use crate::lockbox::{clients_in, live_rules, rules_in, titles_in, write_rules};
+use crate::lockbox::{clients_in, live_rules, rules_in, titles_in, write_clients, write_rules};
+use crate::policy::{AgentSelector, Rule};
 use crate::signal::Signal;
 
 pub use audit::{
@@ -282,21 +284,105 @@ fn end_held(
 /// The user removed rule `id` from Settings: the shorter list is written
 /// back and the removal goes on the log, naming the rule as it was.
 pub fn revoke_rule_in(store: &SqliteStore, writer_id: &str, id: &str, now: i64) -> Result<()> {
-    let mut rules = rules_in(store);
-    let Some(at) = rules.iter().position(|r| r.id == id) else {
-        return Err(Error::NotFound);
-    };
-    let rule = rules.remove(at);
-    write_rules(store, &rules)?;
+    match remove_rules(store, writer_id, |rule| rule.id == id, None, now)? {
+        0 => Err(Error::NotFound),
+        _ => Ok(()),
+    }
+}
+
+/// Remove every rule of the lockbox `which` picks: the shorter list is
+/// written back, and then each removal goes on the log, naming the rule as
+/// it was — with `reason` beside its id, when the user did not pick the rule
+/// itself. How many went. The one way a rule leaves the lockbox.
+fn remove_rules(
+    store: &SqliteStore,
+    writer_id: &str,
+    which: impl Fn(&Rule) -> bool,
+    reason: Option<&str>,
+    now: i64,
+) -> Result<usize> {
+    let (removed, kept): (Vec<Rule>, Vec<Rule>) = rules_in(store).into_iter().partition(which);
+    if removed.is_empty() {
+        return Ok(0);
+    }
+    write_rules(store, &kept)?;
     let clients = clients_in(store);
-    let client_key = rule_client(&rule).unwrap_or_default();
-    let mut draft = draft(Event::RuleRemoved, &client_key, &clients);
-    draft.item_id = single_id(&rule.items);
-    draft.target = rule.targets.first().map(audit_target_of);
-    draft.mode = rule.modes.first().copied();
-    draft.approval = Some(rule.approval);
-    draft.detail = Some(format!(r#"{{"ruleId":"{}"}}"#, rule.id));
-    note(store, writer_id, draft, now);
+    for rule in &removed {
+        let client_key = rule_client(rule).unwrap_or_default();
+        let mut draft = draft(Event::RuleRemoved, &client_key, &clients);
+        draft.item_id = single_id(&rule.items);
+        draft.target = rule.targets.first().map(audit_target_of);
+        draft.mode = rule.modes.first().copied();
+        draft.approval = Some(rule.approval);
+        draft.detail = Some(match reason {
+            Some(reason) => format!(r#"{{"ruleId":"{}","reason":"{reason}"}}"#, rule.id),
+            None => format!(r#"{{"ruleId":"{}"}}"#, rule.id),
+        });
+        note(store, writer_id, draft, now);
+    }
+    Ok(removed.len())
+}
+
+// --- clients ------------------------------------------------------------------------
+
+/// Take back the access of the client holding `key`, and everything that
+/// names it. Every grant issued to it, or claimed by it as the extension an
+/// agent's grant was served to, ends through [`ended`] with a `revoked` row,
+/// and the remaining extensions sign out of its site; what was queued for it
+/// to hear goes, since it can no longer ask for it; every standing rule that
+/// names it is removed, each with its row, so letting the same key in again
+/// lets in nothing it had; and the lockbox's client list is written without
+/// it, with a `revoked_client` row naming it as it was. In that order: the
+/// grants end first, whatever the writes after them do, and every row is
+/// written while the list still names the client; a write that fails leaves
+/// the client listed, to be forgotten again. The host follows up as it does
+/// any end of a grant — on failure too, for what ended before it.
+pub fn forget_client_in(ctx: Locked<'_>, key: &str) -> Result<()> {
+    const DETAIL: &str = r#"{"reason":"forgotten"}"#;
+    let Locked {
+        store,
+        held,
+        writer,
+        now,
+    } = ctx;
+    let revoked: Vec<Grant> = held
+        .grants
+        .iter_mut()
+        .filter(|g| matches!(g.state, State::Active | State::Pending))
+        .filter(|g| g.client_key == key || g.served_to.as_deref() == Some(key))
+        .map(|grant| {
+            grant.state = State::Revoked;
+            grant.clone()
+        })
+        .collect();
+    for grant in &revoked {
+        ended(
+            Some(store),
+            held,
+            writer,
+            grant,
+            Event::Revoked,
+            DETAIL,
+            now,
+        );
+    }
+    held.signals.remove(key);
+    let names = |rule: &Rule| match &rule.agents {
+        AgentSelector::Ids(ids) => ids.iter().any(|id| id == key),
+        _ => false,
+    };
+    remove_rules(store, writer, names, Some("forgotten"), now)?;
+    let before = clients_in(store);
+    let clients: Vec<Client> = before.iter().filter(|c| c.key != key).cloned().collect();
+    if clients.len() != before.len() {
+        write_clients(store, &clients)?;
+        note(
+            store,
+            writer,
+            draft(Event::RevokedClient, key, &before),
+            now,
+        );
+    }
     Ok(())
 }
 

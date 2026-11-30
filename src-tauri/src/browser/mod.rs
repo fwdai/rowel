@@ -55,7 +55,8 @@ use crate::session::Epoch;
 use crate::state::AppState;
 use crate::{agents, commands, events, session, settings, storage, window, workspace};
 use rowel_broker::agents::{
-    candidates_in, deny_unasked, reply_for, report_exposure_in, visible_access, GrantEnd,
+    candidates_in, deny_unasked, forget_client_in, reply_for, report_exposure_in, visible_access,
+    GrantEnd,
 };
 use rowel_broker::audit::Event;
 use rowel_broker::grant::{
@@ -517,26 +518,31 @@ pub fn set_driven_by_agent(app: &AppHandle, key: &str, driven: bool) -> Result<(
     write_clients(store, &clients)
 }
 
-/// Take a client's access to the open vault back, on record: the row names
-/// the client as it was, since after the write nothing does.
+/// Take a client's access to the open vault back, and with it everything
+/// that names it — its grants, its standing rules — on record
+/// (`forget_client_in`). Then, with the locks let go, what follows any end of
+/// a grant: the lists, the timer, and the extensions woken for their
+/// sign-outs — after a write that failed too, for what ended before it.
 pub fn forget(app: &AppHandle, key: &str) -> Result<()> {
     let state = app.state::<AppState>();
     let writer = storage::install_id(app);
     let now = agents::now_ms();
-    let session = state.session.lock().unwrap();
-    let store = session.store()?;
-    let before = clients_in(store);
-    let clients: Vec<Client> = before.iter().filter(|c| c.key != key).cloned().collect();
-    write_clients(store, &clients)?;
-    if clients.len() != before.len() {
-        agents::note(
-            store,
-            &writer,
-            agents::draft(Event::RevokedClient, key, &before),
-            now,
-        );
-    }
-    Ok(())
+    let forgotten = {
+        let session = state.session.lock().unwrap();
+        let store = session.store()?;
+        let mut held = state.agents.lock().unwrap();
+        forget_client_in(
+            Locked {
+                store,
+                held: &mut held,
+                writer: &writer,
+                now,
+            },
+            key,
+        )
+    };
+    agents::grants_changed(app);
+    forgotten
 }
 
 // --- passkeys ------------------------------------------------------------------
