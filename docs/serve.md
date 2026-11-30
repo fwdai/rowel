@@ -361,6 +361,38 @@ the idle lock works, and the directory goes when the service stops.
 `SIGTERM` from `systemctl stop` seals the lockbox and exits 0, whatever the
 broker is doing at the time, including waiting at a password prompt.
 
+## Logs
+
+The broker writes to stderr and never to stdout; under systemd that is the
+journal, `journalctl -u rowel -f` for the unit above saved as
+`/etc/systemd/system/rowel.service`. Every line is `rowel serve: …`, with no
+timestamp of its own: the journal and a terminal add theirs. Some lines are
+printed whatever the level — the lockbox opened, where it listens, each ask
+waiting for `rowel approve`, a wrong password, the seal at exit. The rest is
+the log, at the level `ROWEL_LOG` sets, `info` unless it says otherwise:
+
+- `warn`: what went wrong. A key file that no longer opens the lockbox after
+  an idle seal, a config or a `workspaces.json` that does not parse (the
+  config before it is kept), a WebSocket connection turned away at the
+  ceiling, an audit row that would not write (so nothing was released).
+- `info`: adds a config reloaded and an idle seal.
+- `debug`: adds each connection that ends on an error or fails its
+  handshake, and a client asking for the lockbox to be unlocked.
+- `error` and `off`: less, and none of it.
+
+To change it, add a line under `[Service]`, then `systemctl daemon-reload`
+and `systemctl restart rowel`:
+
+```ini
+Environment=ROWEL_LOG=debug
+```
+
+A value that names no level is said in the log and the default kept. The
+level is for Rowel's own lines: the libraries the broker uses are heard at
+`warn` and above only, whatever it says, since below that they log what
+they send and receive. No line carries a secret's value, a password or key
+material.
+
 ## What is not there
 
 - No GUI, and no biometrics: step-up is the master password at `rowel

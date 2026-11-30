@@ -1264,8 +1264,15 @@ never silent, agent or not, because the tap is the user-presence gesture. A
 request the policy does not cover is denied, not asked: asking is itself
 something policy grants, so an agent cannot spam the person for items it was
 never meant to touch, and a client that reaches a person more than ten times a
-minute, or is denied three times in a row, is slowed down (`policy::Limits`)
-with an audit row and no dialog.
+minute, or is refused three times in a row for whatever reason, is slowed down
+(`policy::Limits`) with no dialog. The limit is the first thing a request meets
+(`agents::decide`), every refusal after it counts toward the cool-down, and a
+client held back leaves one `rate_limited` row for each stretch of being held
+back, however often it asks meanwhile, so a client being refused cannot grow
+the log without bound. A request served from a grant the client already holds,
+or sent back because another dialog is up, reaches nobody and refuses nothing,
+and counts toward neither; a change of either switch starts every client's
+count over.
 
 The grant carries one login to one origin. A second request for the same page
 under it is served without asking again, the TOTP step is served under it, and
@@ -1429,7 +1436,10 @@ takes effect. A row carries the actor's kind and name, the agent's run id,
 the grant, the item id, the target, the mode, the approval and a small detail
 object, and never a secret value, a TOTP code, passkey material or a URL's
 query: the target is the page reduced to scheme, host and path, or the command
-line clamped to 300 characters. Rows are insert-only and hash-chained per
+line clamped to 300 characters. A page's or a request's target also loses the
+user name before its host, and the writer cuts every text a row takes, other
+than the detail (refused over 2 KiB), to 2,048 characters, whoever sent it
+(`audit::FIELD_MAX_CHARS`). Rows are insert-only and hash-chained per
 writer: `hash` is SHA-256 over the writer's previous hash and the row's
 canonical JSON, with zeros before the first row, and a writer never writes
 two rows at one `seq`. The writer is the install's own id (`storage::install_id`, minted once
@@ -1454,8 +1464,10 @@ pushes, and a restore from a pack carries the history with it. Retention is
 older than that, never past a younger row (so one row with an old stamp cannot
 take the history below it), and in its own chain writes a `pruned_through` row naming
 the cutoff `seq`, so the chain stays verifiable from there on. Vault Health › *Agent activity* shows the last seven
-days of `used`, `denied` and `exposed` events, standing rules older than 30
-days and agents not seen in 90 days, and *Verify the log* walks every writer's
+days of `used` and `exposed` events, the `denied` ones in a list of their own,
+each event read and capped on its own so that refusals, which a client causes
+as often as it asks where a use takes a yes, never push a use out of view,
+standing rules older than 30 days and agents not seen in 90 days, and *Verify the log* walks every writer's
 chain in `seq` order and names the first break: a missing row, two rows with
 the same number, a row that does not follow the one before it, or a row that
 was altered. Verification is per

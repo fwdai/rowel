@@ -159,8 +159,17 @@ fn money_matches(target: &Target, probe: &Probe) -> bool {
     }
 }
 
-/// How often one client may reach a person. Rules may raise these for a
+/// How often one client may reach a person, and how long one that keeps
+/// being refused waits before it is heard again. Rules may raise these for a
 /// specific agent later; these are the defaults every client starts under.
+///
+/// The asks are only those that reached a person ([`RateState::record_ask`]):
+/// a request answered from a grant held, or told to come back because
+/// another dialog is up, reaches nobody and writes no refusal, and a sidecar
+/// that asks before every command or a client waiting out a busy dialog
+/// would otherwise trip the limit doing exactly what it should. Every
+/// refusal counts toward the cool-down ([`RateState::record_denial`]),
+/// whatever it was refused for, since every one is a row on the log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
@@ -184,13 +193,24 @@ const MINUTE_MS: i64 = 60_000;
 const DENIALS_BEFORE_COOLDOWN: u32 = 3;
 
 /// One client's recent history, as far as the limits care: when it asked in
-/// the last minute, and how many times in a row it was told no. The host
-/// keeps one per client key.
+/// the last minute, how many times in a row it was told no, and whether it
+/// is being held back now. The host keeps one per client key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RateState {
     asks_ms: Vec<i64>,
     denials: u32,
     last_denial_ms: Option<i64>,
+    /// Refused for rate since it last got through ([`RateState::admit`]).
+    held_back: bool,
+}
+
+/// A request [`RateState::admit`] held back: how long until the client may
+/// ask again, and whether this is the first refusal since it last got
+/// through — the one a `rate_limited` row is written for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldBack {
+    pub retry_after_ms: u64,
+    pub first: bool,
 }
 
 impl RateState {
@@ -217,6 +237,26 @@ impl RateState {
             return Err(Code::RateLimited);
         }
         Ok(())
+    }
+
+    /// [`RateState::check`], for a request about to be decided: it goes on,
+    /// or it is held back ([`HeldBack`]). A client held back leaves one
+    /// trace per stretch of being held back, however often it asks
+    /// meanwhile: `first` is true for the first refusal after a request got
+    /// through, and false for every one after it until another does. Being
+    /// held back is not itself a denial: what lengthens a cool-down is a
+    /// request that was heard and refused, not one that was not heard.
+    pub fn admit(&mut self, limits: &Limits, now_ms: i64) -> Result<(), HeldBack> {
+        match self.retry_after_ms(limits, now_ms) {
+            None => {
+                self.held_back = false;
+                Ok(())
+            }
+            Some(retry_after_ms) => Err(HeldBack {
+                retry_after_ms,
+                first: !std::mem::replace(&mut self.held_back, true),
+            }),
+        }
     }
 
     /// How long until this client may ask again, or `None` if it may now.
@@ -1456,5 +1496,38 @@ mod tests {
         state.record_denial(2);
         state.record_denial(2);
         assert_eq!(state.check(&limits, 2), Ok(()), "the count started over");
+    }
+
+    // A client held back hears so every time, and the first time alone is
+    // marked as the one worth a row; asking while held back neither counts
+    // as a denial nor stretches the wait. Once a request gets through, the
+    // next stretch of being held back is marked again.
+    #[test]
+    fn a_stretch_of_being_held_back_is_marked_once_and_does_not_lengthen_itself() {
+        let limits = Limits::default();
+        let mut state = RateState::default();
+        assert_eq!(state.admit(&limits, 0), Ok(()));
+        for _ in 0..3 {
+            state.record_denial(0);
+        }
+        let held = |retry_after_ms, first| {
+            Err(HeldBack {
+                retry_after_ms,
+                first,
+            })
+        };
+        assert_eq!(state.admit(&limits, 1_000), held(29_000, true));
+        for at in [2_000, 3_000, 29_999] {
+            assert_eq!(state.admit(&limits, at), held((30_000 - at) as u64, false));
+        }
+        assert_eq!(
+            state.admit(&limits, 30_000),
+            Ok(()),
+            "the wait is the first one"
+        );
+
+        state.record_denial(30_000);
+        assert_eq!(state.admit(&limits, 30_001), held(59_999, true));
+        assert_eq!(state.admit(&limits, 30_002), held(59_998, false));
     }
 }

@@ -3,6 +3,7 @@ import { auditAgentActivity, browserStatus, type AgentActivity as Activity } fro
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useUi } from '@/store'
 import Events from './Events'
+import Refusals from './Refusals'
 import StaleRules from './StaleRules'
 import IdleClients from './IdleClients'
 import Verify from './Verify'
@@ -40,10 +41,13 @@ export default function AgentActivity() {
 
   if (!panel || !(panel.agents || hasSomething(panel.activity))) return null
   const { events, staleRules, idleClients } = panel.activity
+  const refused = events.filter(event => event.event === 'denied')
+  const released = events.filter(event => event.event !== 'denied')
 
   return (
     <div data-testid="settings-agent-activity">
-      <Events events={events} />
+      <Events events={released} refused={refused.length > 0} />
+      {refused.length > 0 && <Refusals events={refused} />}
       {staleRules.length > 0 && <StaleRules rules={staleRules} onChange={refresh} />}
       {idleClients.length > 0 && <IdleClients clients={idleClients} onChange={refresh} />}
       <Verify />

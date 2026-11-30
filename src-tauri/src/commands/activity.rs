@@ -25,7 +25,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// How far back the activity list reaches.
 pub const EVENT_WINDOW_MS: i64 = 7 * DAY_MS;
-/// The most rows the list shows.
+/// The most rows of each event the list shows.
 pub const EVENT_CAP: usize = 200;
 /// A standing rule this old is worth a second look.
 pub const STALE_RULE_MS: i64 = 30 * DAY_MS;
@@ -165,18 +165,26 @@ pub async fn audit_verify(app: AppHandle) -> Result<AuditVerification> {
     super::blocking(move || Ok(verify_chains(&rows, &this_device))).await
 }
 
-/// The week before `now_ms` of the events the list shows, newest first, at
-/// most [`EVENT_CAP`]: chosen by event in the query, before the cap, so a busy
-/// week's bookkeeping rows cannot crowd the uses out of it.
+/// The week before `now_ms` of each event the list shows, at most
+/// [`EVENT_CAP`] of each: one bounded read per event, chosen in the query
+/// before the cap, so neither a busy week's bookkeeping rows nor a run of
+/// refusals — which a client causes as often as it asks, where a use takes
+/// a yes — crowds the uses and exposures out of it.
 fn recent_rows(store: &SqliteStore, now_ms: i64) -> StoreResult<Vec<AuditRecord>> {
-    store.audit_recent(now_ms - EVENT_WINDOW_MS, &SHOWN_EVENTS, EVENT_CAP as u32)
+    let since = now_ms - EVENT_WINDOW_MS;
+    let mut rows = Vec::new();
+    for event in SHOWN_EVENTS {
+        rows.extend(store.audit_recent(since, &[event], EVENT_CAP as u32)?);
+    }
+    Ok(rows)
 }
 
 /// The rows the list shows, shaped: those stamped within the week before
 /// `now_ms` whose event is one of [`SHOWN_EVENTS`], newest first, at most
-/// [`EVENT_CAP`] of them. The store hands the week back newest first already;
-/// sorting here keeps the function true to its word whatever it is handed,
-/// and a stable sort keeps the store's order among rows of one moment.
+/// [`EVENT_CAP`] of each event. The store hands each event's week back newest
+/// first already; sorting here keeps the function true to its word whatever
+/// it is handed, and a stable sort keeps the store's order among rows of one
+/// moment.
 pub(crate) fn recent_events(
     mut rows: Vec<AuditRecord>,
     titles: &HashMap<String, String>,
@@ -184,9 +192,16 @@ pub(crate) fn recent_events(
     now_ms: i64,
 ) -> Vec<AgentEvent> {
     let since = now_ms - EVENT_WINDOW_MS;
-    rows.retain(|r| r.ts_ms >= since && SHOWN_EVENTS.contains(&r.event.as_str()));
     rows.sort_by_key(|r| std::cmp::Reverse(r.ts_ms));
-    rows.truncate(EVENT_CAP);
+    let mut kept = [0usize; SHOWN_EVENTS.len()];
+    rows.retain(|r| {
+        let shown = SHOWN_EVENTS.iter().position(|e| *e == r.event);
+        r.ts_ms >= since
+            && shown.is_some_and(|at| {
+                kept[at] += 1;
+                kept[at] <= EVENT_CAP
+            })
+    });
     rows.into_iter()
         .map(|row| event_of(row, titles, this_device))
         .collect()
@@ -454,6 +469,52 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].event, "used");
         assert_eq!(recent_events(rows, &titles(), THIS, NOW).len(), 1);
+    }
+
+    // A client is refused as often as it asks, and uses only under a yes: a
+    // week's run of refusals, newer and more plentiful than the uses and
+    // exposures, must not crowd those out of the list. Each event is read
+    // and capped on its own.
+    #[test]
+    fn a_run_of_refusals_does_not_crowd_the_uses_and_exposures_out_of_the_week() {
+        let (_dir, store, _cipher) = rowel_broker::testing::vault();
+        write(&store, THIS, Event::Used, NOW - 2 * DAY_MS, None);
+        write(
+            &store,
+            THIS,
+            Event::Exposed,
+            NOW - DAY_MS,
+            Some(r#"{"reason":"exposure"}"#),
+        );
+        for i in 0..EVENT_CAP as i64 + 50 {
+            write(
+                &store,
+                THIS,
+                Event::Denied,
+                NOW - i,
+                Some(r#"{"reason":"no_candidates"}"#),
+            );
+        }
+
+        let events = recent_events(week(&store), &titles(), THIS, NOW);
+        let count = |event: &str| events.iter().filter(|e| e.event == event).count();
+        assert_eq!(count("used"), 1);
+        assert_eq!(count("exposed"), 1);
+        assert_eq!(
+            count("denied"),
+            EVENT_CAP,
+            "the refusals are capped on their own"
+        );
+        assert_eq!(events[0].ts_ms, NOW, "newest first, across the events");
+        assert_eq!(
+            events
+                .iter()
+                .rev()
+                .take(2)
+                .map(|e| e.event.as_str())
+                .collect::<Vec<_>>(),
+            ["used", "exposed"]
+        );
     }
 
     fn rule(created_at_ms: i64) -> RuleRow {

@@ -19,12 +19,16 @@
 //! table through the chained writer (`audit::Writer`), under the session
 //! lock, with the host's install id as the writer id — the chain is per
 //! writer, and the workspace id is `default` on every device. Nothing secret
-//! goes in a row: the target is reduced to scheme, host and path before it
-//! is written. The log fails closed: a release — a grant going active, a
-//! use, a standing rule — is made only once its row is in ([`record`]), and
-//! a row that will not write refuses it with `AuditUnavailable`; a row about
-//! something that only restricts ([`note`]) is logged when it fails, and the
-//! restriction still happens.
+//! goes in a row: the target is reduced to scheme, host and path — no query,
+//! fragment or user name — before it is written, and the writer bounds every
+//! text a row takes. A client being refused cannot grow the log without
+//! bound: the rate is the first thing a request meets ([`decide`]), every
+//! refusal counts toward it, and one held back by it leaves one row per
+//! stretch of being held back. The log fails closed: a release — a grant
+//! going active, a use, a standing rule — is made only once its row is in
+//! ([`record`]), and a row that will not write refuses it with
+//! `AuditUnavailable`; a row about something that only restricts ([`note`])
+//! is logged when it fails, and the restriction still happens.
 //!
 //! Two switches gate all of it: the app's Agents switch and the open
 //! lockbox's agent access. The host's files hold them between launches;
@@ -105,9 +109,12 @@ pub fn change_under_locks<T>(
 /// What a change of the switches does to what the session holds, once the
 /// change is in `held.access` (`store` is the open lockbox's, if one is
 /// open): the epoch moves — any change, on or off, of any lockbox's access,
-/// so a request caught in between is refused once and asks again — and,
-/// only when the open lockbox is cut off now ([`AgentState::access_on`]),
-/// every active grant ends with a `revoked` row naming `reason`.
+/// so a request caught in between is refused once and asks again — the
+/// clients' rates start over, since what a client was refused under the
+/// switches as they were (a lockbox closed to agents) says nothing about
+/// them now, and, only when the open lockbox is cut off now
+/// ([`AgentState::access_on`]), every active grant ends with a `revoked`
+/// row naming `reason`.
 pub fn switch_changed(
     store: Option<&SqliteStore>,
     held: &mut AgentState,
@@ -116,6 +123,7 @@ pub fn switch_changed(
     now: i64,
 ) {
     held.bump_access();
+    held.rates.clear();
     if held.access_on().is_ok() {
         return;
     }

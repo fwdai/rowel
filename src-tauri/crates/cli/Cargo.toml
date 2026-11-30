@@ -30,6 +30,9 @@ name = "rowel_cli"
 # where the socket is (`socket`) — the CLI speaks to the app with the same code
 # the protocol tests drive the host with.
 rowel-broker = { path = "../broker" }
+# The facade the broker, the core and the headless broker report through;
+# `logger` is the one logger that writes it to stderr.
+log = "0.4.34"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The one API over the Unix socket and the Windows named pipe the app listens
@@ -54,13 +57,14 @@ form_urlencoded = "1"
 # `rowel proxy` (`proxy`): an HTTP/1.1 server on the loopback address, and
 # reqwest for the upstream with exactly the app's feature set — rustls with
 # the ring provider installed at startup, as `sync` does — so one TLS stack
-# is linked. All already in the locked graph under the app.
+# is linked. All already in the locked graph under the app; tokio's `time`
+# is the timer each of the proxy's waits is bounded by.
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 http = "1"
 bytes = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "io-util", "time"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
 # `ROWEL_BROKER=ws://…` (`transport`): the blocking WebSocket client to a

@@ -2920,6 +2920,9 @@ fn a_request_whose_targets_do_not_fit_its_modes_is_denied_no_target() {
         secret_request("agent", &["stripe"], vec![], vec![Mode::Header]),
     ];
     for request in misfits {
+        // Each on its own: the cool-down a run of refusals trips is the
+        // limiter's to test.
+        held.rates.clear();
         assert!(matches!(
             decide(
                 locked(&store, &mut held, now),

@@ -361,7 +361,7 @@ impl HeadlessHost {
             Ok(opened) => {
                 self.unlock_if(opened, |session| session.epoch == epoch);
             }
-            Err(e) => log::warn!("rowel serve: the key file no longer opens the lockbox: {e}"),
+            Err(e) => log::warn!("the key file no longer opens the lockbox: {e}"),
         }
     }
 
@@ -382,10 +382,10 @@ impl HeadlessHost {
             if settings.config_file.changed() {
                 match Config::load(settings.config_file.path()) {
                     Ok(config) => {
-                        log::info!("rowel serve: config reloaded");
+                        log::info!("config reloaded");
                         settings.config = config;
                     }
-                    Err(e) => log::warn!("rowel serve: {e}; keeping the config as it was"),
+                    Err(e) => log::warn!("{e}; keeping the config as it was"),
                 }
             }
             if settings.registry_file.changed() {
@@ -479,7 +479,7 @@ impl HeadlessHost {
             now.saturating_sub(last) >= idle.as_millis() as i64 && self.is_unlocked()
         });
         if idle_sealed {
-            log::info!("rowel serve: idle; the lockbox is sealed");
+            log::info!("idle; the lockbox is sealed");
             self.seal(Seal::Idle);
         }
         idle_sealed
@@ -680,7 +680,7 @@ impl HeadlessHost {
         let now = now_ms();
         let session = self.session();
         let store = session.store_at(epoch).map_err(|_| {
-            log::warn!("rowel serve: the lockbox was sealed while the ask was waiting");
+            log::warn!("the lockbox was sealed while the ask was waiting");
             Code::GrantDenied
         })?;
         let mut held = self.agents();
@@ -849,7 +849,7 @@ impl Host for HeadlessHost {
         let now = now_ms();
         let session = self.session();
         let store = session.store_at(epoch).map_err(|_| {
-            log::warn!("rowel serve: the lockbox was sealed while the association waited");
+            log::warn!("the lockbox was sealed while the association waited");
             Code::AssociationFailed
         })?;
         let mut clients = clients_in(store);
@@ -868,7 +868,7 @@ impl Host for HeadlessHost {
         };
         clients.push(client.clone());
         write_clients(store, &clients).map_err(|e| {
-            log::warn!("rowel serve: could not remember the client: {e}");
+            log::warn!("could not remember the client: {e}");
             Code::AssociationFailed
         })?;
         agents::note(
@@ -970,7 +970,7 @@ impl Host for HeadlessHost {
     // terminal, by its key file at the next request after an idle lock, or
     // by a restart.
     fn unlock_requested(&self) {
-        log::debug!("rowel serve: a client asked for the lockbox to be unlocked");
+        log::debug!("a client asked for the lockbox to be unlocked");
     }
 
     // The app's three phases: policy under the locks, the ask with them let
@@ -1168,7 +1168,7 @@ impl Host for HeadlessHost {
             GrantEnd::Ended => self.0.hub.notify_signals(),
             GrantEnd::AlreadyOver => {}
             GrantEnd::NotFound => {
-                log::debug!("rowel serve: exposure reported for {grant_id}, not the reporter's")
+                log::debug!("exposure reported for {grant_id}, not the reporter's")
             }
         }
     }

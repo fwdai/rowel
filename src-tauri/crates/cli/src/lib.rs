@@ -29,6 +29,7 @@ pub mod authority;
 pub mod command;
 pub mod hook;
 pub mod keys;
+pub mod logger;
 pub mod mcp;
 pub mod native_host;
 pub mod proxy;
@@ -43,6 +44,8 @@ pub mod workload;
 
 use std::io;
 
+use log::LevelFilter;
+
 use crate::agent::Agent;
 use crate::keys::{Keys, Role};
 use crate::transport::Socket;
@@ -55,7 +58,10 @@ pub const CLIENT_ID: &str = "rowel-mcp";
 /// `program` is what this binary was invoked as, which the hook writes into
 /// the command it rewrites so the platform's shell finds the same binary.
 pub fn run(program: &str, args: impl Iterator<Item = String>) -> i32 {
-    match args::parse(args) {
+    let parsed = args::parse(args);
+    let (name, level) = logging(&parsed);
+    logger::install(name, level);
+    match parsed {
         Ok(args::Command::Help) => {
             println!("{}", args::USAGE);
             0
@@ -127,6 +133,24 @@ pub fn run(program: &str, args: impl Iterator<Item = String>) -> i32 {
             eprintln!("{usage}");
             2
         }
+    }
+}
+
+/// The name a command's log lines go by, the one its own messages use, and
+/// the level they are kept at unless `ROWEL_LOG` says otherwise: `warn`,
+/// what went wrong and nothing else, since `run` and `redact` share stderr
+/// with the output they pass through; `info` for `serve`, a service, whose
+/// records at that level are what it does unattended — a config reloaded,
+/// an idle seal — beside the lines it prints at start.
+fn logging(parsed: &Result<args::Command, args::Usage>) -> (&'static str, LevelFilter) {
+    match parsed {
+        Ok(args::Command::Serve(_)) => ("rowel serve", LevelFilter::Info),
+        Ok(args::Command::Run(_)) => ("rowel run", LevelFilter::Warn),
+        Ok(args::Command::Redact(_)) => ("rowel redact", LevelFilter::Warn),
+        Ok(args::Command::Proxy(_)) => ("rowel proxy", LevelFilter::Warn),
+        Ok(args::Command::Approve(_)) => ("rowel approve", LevelFilter::Warn),
+        Ok(args::Command::Admin(_)) => ("rowel admin", LevelFilter::Warn),
+        _ => ("rowel-cli", LevelFilter::Warn),
     }
 }
 

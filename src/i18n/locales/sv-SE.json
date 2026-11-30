@@ -871,6 +871,8 @@
   "Use this full path in an agent's MCP config:": "Använd den här fullständiga sökvägen i en agents MCP-konfiguration:",
   "Agent activity": "Agentaktivitet",
   "No agent activity in the last 7 days": "Ingen agentaktivitet de senaste 7 dagarna",
+  "Nothing was used or exposed in the last 7 days": "Inget har använts eller exponerats de senaste 7 dagarna",
+  "Refused requests": "Nekade förfrågningar",
   "Show all {{total}}": "Visa alla {{total}}",
   "You": "Du",
   "Policy": "Policy",

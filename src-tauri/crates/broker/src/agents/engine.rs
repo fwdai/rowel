@@ -140,10 +140,19 @@ impl Lockbox {
     }
 }
 
-/// Everything a grant request decides before anyone is asked: a grant this
-/// client already holds for the place (served), the rules, the rate, policy,
-/// and the grant itself when policy allows without asking (served). Both
-/// releases come after one look at the switches under the same locks.
+/// Everything a grant request decides before anyone is asked: the rate, a
+/// grant this client already holds for the place (served), the rules,
+/// policy, and the grant itself when policy allows without asking (served).
+/// Both releases come after one look at the switches under the same locks.
+///
+/// The rate comes first, before anything else is looked at or written: a
+/// client being held back hears `RateLimited`, and only the first refusal of
+/// each stretch of being held back goes on the log (`RateState::admit`), so
+/// a client looping a request leaves a bounded trace whatever it asks for.
+/// Every refusal after it counts toward the client's cool-down (`deny`),
+/// whatever the reason, since every one is a row. What reaches nobody and
+/// refuses nothing — a grant held, served again; an ask a busy dialog sends
+/// back — counts toward nothing.
 ///
 /// Two classes of request come through here. A *site* request (`fill`,
 /// `passkey`) names a page and is answered with the login itself, so its
@@ -190,14 +199,24 @@ pub fn decide(
         draft.detail = Some(detail);
         draft
     };
+    // Every refusal below: on record, and a denial on the client's rate.
+    let deny = |held: &mut AgentState, detail: String| {
+        note(store, writer, refusal(Event::Denied, detail), now);
+        held.rate(client_key).record_denial(now);
+        Code::GrantDenied
+    };
+    if let Err(held_back) = held.rate(client_key).admit(&Limits::default(), now) {
+        if held_back.first {
+            let detail = format!(
+                r#"{{"reason":"rate","retryAfterMs":{}}}"#,
+                held_back.retry_after_ms
+            );
+            note(store, writer, refusal(Event::RateLimited, detail), now);
+        }
+        return Err(Code::RateLimited);
+    }
     if !well_targeted(&req) {
-        note(
-            store,
-            writer,
-            refusal(Event::Denied, r#"{"reason":"no_target"}"#.into()),
-            now,
-        );
-        return Err(Code::GrantDenied);
+        return Err(deny(held, r#"{"reason":"no_target"}"#.into()));
     }
     let secret = is_secret(&req.modes);
     // The switches as the session holds them, under the locks and before
@@ -205,15 +224,7 @@ pub fn decide(
     // and no row; the lockbox's off is a refusal on record.
     match held.access_on() {
         Ok(()) => {}
-        Err("lockbox") => {
-            note(
-                store,
-                writer,
-                refusal(Event::Denied, r#"{"reason":"lockbox"}"#.into()),
-                now,
-            );
-            return Err(Code::GrantDenied);
-        }
+        Err("lockbox") => return Err(deny(held, r#"{"reason":"lockbox"}"#.into())),
         Err(_) => return Err(Code::AgentsDisabled),
     }
     let access_epoch = held.access_epoch;
@@ -228,16 +239,7 @@ pub fn decide(
     let candidates = if secret {
         match secret_candidates_in(store, &req.items) {
             Some(candidates) => candidates,
-            None => {
-                note(
-                    store,
-                    writer,
-                    refusal(Event::Denied, r#"{"reason":"no_candidates"}"#.into()),
-                    now,
-                );
-                held.rate(client_key).record_denial(now);
-                return Err(Code::GrantDenied);
-            }
+            None => return Err(deny(held, r#"{"reason":"no_candidates"}"#.into())),
         }
     } else if client.kind == ClientKind::Extension {
         candidates_in(store, &req.items)
@@ -298,33 +300,12 @@ pub fn decide(
     rules.extend(extra.iter().cloned());
     rules.extend(live_rules(store, now));
 
-    if held
-        .rate(client_key)
-        .check(&Limits::default(), now)
-        .is_err()
-    {
-        note(
-            store,
-            writer,
-            refusal(Event::RateLimited, r#"{"reason":"rate"}"#.into()),
-            now,
-        );
-        return Err(Code::RateLimited);
-    }
-
     let items: Vec<CandidateItem> = candidates.iter().map(|c| c.item.clone()).collect();
     let decision = policy::evaluate(&rules, &req, &items, &probes, &Floors::default());
     let (terms, rule_id) = match &decision {
         Decision::Denied(reason) => {
             let reason = serde_json::to_string(reason).unwrap_or_default();
-            note(
-                store,
-                writer,
-                refusal(Event::Denied, format!(r#"{{"reason":{reason}}}"#)),
-                now,
-            );
-            held.rate(client_key).record_denial(now);
-            return Err(Code::GrantDenied);
+            return Err(deny(held, format!(r#"{{"reason":{reason}}}"#)));
         }
         Decision::Allow { rule_id, .. } => {
             (decision.terms().ok_or(Code::GrantDenied)?, rule_id.clone())

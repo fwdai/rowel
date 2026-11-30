@@ -895,6 +895,8 @@
   "Use this full path in an agent's MCP config:": "Укажите этот полный путь в конфигурации MCP агента:",
   "Agent activity": "Активность агентов",
   "No agent activity in the last 7 days": "За последние 7 дней агенты ничего не делали",
+  "Nothing was used or exposed in the last 7 days": "За последние 7 дней ничего не было использовано или раскрыто",
+  "Refused requests": "Отклонённые запросы",
   "Show all {{total}}": "Показать все ({{total}})",
   "You": "Вы",
   "Policy": "Политика",
