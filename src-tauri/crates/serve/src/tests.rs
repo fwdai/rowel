@@ -515,6 +515,83 @@ fn a_request_no_rule_covers_asks_and_approve_activates_it() {
     assert_eq!(events(&data.rows()), ["requested", "granted", "used"]);
 }
 
+// Where in the request a value goes is the grant's to say. A sidecar asking
+// to put a header grant's value in the request's body is refused, at the
+// very place the grant names; a grant for the body is asked for by name, is
+// announced as data the API may keep, is never kept as a rule, and is
+// resolved for the body alone.
+#[test]
+fn a_body_is_asked_for_by_name_and_a_header_grant_never_fills_one() {
+    let data = seeded();
+    let notices = Notices::default();
+    let host = data.host(&notices);
+    let ask = |request: Value| {
+        let host = host.clone();
+        thread::spawn(move || peer(&host, AGENT_KEY).call("request-grant", request))
+    };
+    let resolve = |grant: &Value, kind: &str, path: &str, method: &str| {
+        peer(&host, SIDECAR_KEY).call(
+            "resolve",
+            json!({
+                "grantId": grant,
+                "ref": format!("rowel://default/{STRIPE}/apiKey"),
+                "context": { "target": { kind: { "host": "api.stripe.com", "path": path, "method": method } } },
+            }),
+        )
+    };
+
+    let header = ask(header_request("balance"));
+    let id = pending_id(&host);
+    host.answer(AnswerRequest {
+        id,
+        ..AnswerRequest::default()
+    })
+    .unwrap();
+    let header = header.join().unwrap().unwrap();
+    let into_body = resolve(&header["grantId"], "body", "/v1/balance", "GET");
+    assert_eq!(refused(into_body.unwrap_err()), Code::GrantDenied);
+    let into_header = resolve(&header["grantId"], "http", "/v1/balance", "GET").unwrap();
+    assert_eq!(into_header["value"], "sk_live_123456789");
+
+    let mut body_request = header_request("exchange a token");
+    body_request["targets"] = json!([{ "http": { "host": "api.stripe.com", "path": "/v1/tokens", "methods": ["POST"] } }]);
+    body_request["modes"] = json!(["body"]);
+    let body = ask(body_request);
+    let id = pending_id(&host);
+    let line = notices.lines().last().unwrap().clone();
+    assert!(
+        line.contains("in body mode at POST api.stripe.com/v1/tokens (in the request body: the API takes the value as data"),
+        "{line}"
+    );
+    assert!(
+        line.contains("[--run]") && !line.contains("--days"),
+        "{line}"
+    );
+    assert!(host
+        .answer(AnswerRequest {
+            id: id.clone(),
+            days: Some(7),
+            ..AnswerRequest::default()
+        })
+        .unwrap_err()
+        .contains("never kept as a rule"));
+    host.answer(AnswerRequest {
+        id,
+        ..AnswerRequest::default()
+    })
+    .unwrap();
+    let body = body.join().unwrap().unwrap();
+    assert_eq!(body["state"], "active");
+    let into_body = resolve(&body["grantId"], "body", "/v1/tokens", "POST").unwrap();
+    assert_eq!(into_body["value"], "sk_live_123456789");
+    let into_header = resolve(&body["grantId"], "http", "/v1/tokens", "POST");
+    assert_eq!(refused(into_header.unwrap_err()), Code::GrantDenied);
+    assert!(
+        !data.rows().iter().any(|(event, _)| event == "rule_added"),
+        "no rule was written"
+    );
+}
+
 // `rowel approve --run` answers for the run the request named: the next
 // request of that run is served under the same grant without an ask, and
 // one of another run is asked again. An ask whose request named no run is

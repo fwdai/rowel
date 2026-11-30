@@ -226,11 +226,19 @@ The `Approval`:
   "expiresAtMs": 1700000000000 }
 ```
 
-`mode` is `fill`, `passkey`, `header`, `token` or `env`. A target is one of
+`mode` is `fill`, `passkey`, `header`, `body`, `token` or `env`: `header`
+puts the value in a request header, `body` in the request's JSON or form
+body, and the dialog tells the person which (an app from before `body` reads
+an approval in that mode as one it cannot read). A target is one of
 `{ "kind": "origin", "origin": "https://…" }`, `{ "kind": "http", "host",
 "path", "methods": [] }` or `{ "kind": "command", "line" }`, and `targets`
 holds exactly one: the dialog shows one place, so an approval naming any
-other number is dropped unread and left to its deadline. `candidates` are
+other number is dropped unread and left to its deadline. So is an `http`
+target the app's own engine would refuse to ask about: a `*.` host over a
+public suffix (`*.com`, `*.github.io`, `*.s3.amazonaws.com`), a bare `*`,
+or — in `body` mode — a host or path with a `*` in it rather than one
+endpoint. In `body` mode the dialog offers no "for N days", so an answer
+never carries `standingDays` for it. `candidates` are
 `rowel_broker::grant::VisibleItem`: what the person picks from, titles and
 usernames only. `reason` is optional, the agent's own words, at most 300
 characters. `stepUp` says the rule wants the master password (or biometrics)

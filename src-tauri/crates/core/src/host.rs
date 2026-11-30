@@ -167,8 +167,12 @@ fn entry_host(entry: &str) -> Option<String> {
 }
 
 /// Whether `host` is a public suffix — `com`, `co.uk` — under which anyone's
-/// site could live. What keeps a parent-domain match honest, here and for the
-/// rpId a passkey may claim.
+/// site could live. What keeps a parent-domain match honest, here, for the
+/// rpId a passkey may claim, and for a `*.` host in an agent's grant. The
+/// list carries its private section too — `github.io`, `s3.amazonaws.com`,
+/// `herokuapp.com`, where a provider hands names out to whoever asks — and
+/// any single label is one (the list's `*` rule). `host` is looked up as
+/// written, so it is given lower case and in its ASCII form.
 pub fn is_public_suffix(host: &str) -> bool {
     public_suffix::DEFAULT_PROVIDER.is_effective_tld(host)
 }
@@ -236,6 +240,31 @@ mod tests {
             "the suffix itself, as a site, still is"
         );
         assert!(host_matches("online.bank.co.uk", "bank.co.uk"));
+    }
+
+    // The multi-tenant suffixes are the ones an attacker can register a name
+    // under, so the list has to carry them, not only the ICANN ones.
+    #[test]
+    fn the_public_suffixes_include_the_lists_private_section() {
+        for suffix in [
+            "com",
+            "co.uk",
+            "github.io",
+            "s3.amazonaws.com",
+            "herokuapp.com",
+            "workers.dev",
+            "localhost",
+        ] {
+            assert!(is_public_suffix(suffix), "{suffix}");
+        }
+        for name in [
+            "stripe.com",
+            "amazonaws.com",
+            "bank.co.uk",
+            "api.github.com",
+        ] {
+            assert!(!is_public_suffix(name), "{name}");
+        }
     }
 
     #[test]

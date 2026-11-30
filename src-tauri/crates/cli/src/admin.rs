@@ -207,8 +207,9 @@ fn rule_of(add: RuleAdd) -> Result<Rule, Failure> {
         Some("fill") => Mode::Fill,
         Some("passkey") => Mode::Passkey,
         Some("header") => Mode::Header,
+        Some("body") => Mode::Body,
         Some("env") => Mode::Env,
-        _ => return Err(usage("rules add needs --mode fill|passkey|header|env")),
+        _ => return Err(usage("rules add needs --mode fill|passkey|header|body|env")),
     };
     let target = add
         .target
@@ -216,7 +217,7 @@ fn rule_of(add: RuleAdd) -> Result<Rule, Failure> {
         .ok_or_else(|| usage("rules add needs --target"))?;
     let target = match mode {
         Mode::Fill | Mode::Passkey => Target::Origin(target.to_string()),
-        Mode::Header => {
+        Mode::Header | Mode::Body => {
             // `[METHODS ]host/path` as the usage writes it, or the MCP
             // tool's `[METHODS ]https://host/path`.
             let with_scheme = match target.split_once(char::is_whitespace) {
@@ -227,7 +228,7 @@ fn rule_of(add: RuleAdd) -> Result<Rule, Failure> {
                 _ => target.to_string(),
             };
             http_target(&with_scheme).ok_or_else(|| {
-                usage("--target for header mode is \"[GET,POST ]host/path\", without a query")
+                usage("--target for header and body mode is \"[GET,POST ]host/path\", without a query, and a *. host only above a registrable domain (not *.com, *.github.io)")
             })?
         }
         Mode::Env => Target::Command(target.to_string()),
@@ -355,6 +356,19 @@ mod tests {
                 methods: vec![],
             }]
         );
+        // Body is a mode of its own, named explicitly: a header rule never
+        // stands for it.
+        let rule = rule_of(add("body", "POST oauth2.googleapis.com/token")).unwrap();
+        assert_eq!(rule.modes, vec![Mode::Body]);
+        assert_eq!(
+            rule.targets,
+            vec![Target::Http {
+                host: "oauth2.googleapis.com".into(),
+                path: "/token".into(),
+                methods: vec!["POST".into()],
+            }]
+        );
+        assert!(describe(&rule).contains("in body mode at POST oauth2.googleapis.com/token"));
         let rule = rule_of(add("env", "node deploy.js --prod")).unwrap();
         assert_eq!(
             rule.targets,
@@ -390,6 +404,12 @@ mod tests {
             },
             add("token", "x"),
             add("header", "api.stripe.com/v1?key=1"),
+            // A wildcard over a public suffix names hosts anyone can
+            // register; an operator is told rather than given a rule that
+            // matches nothing.
+            add("header", "*.github.io"),
+            add("header", "GET *.com/v1/*"),
+            add("body", "*.herokuapp.com/x"),
             RuleAdd {
                 approval: Some("maybe".into()),
                 ..add("env", "cmd")

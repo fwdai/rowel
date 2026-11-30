@@ -38,6 +38,14 @@ const HEADER_ASK: AgentGrantAsk = {
   candidates: [{ id: 'stripe', title: 'Stripe', username: null }]
 }
 
+/** An agent's ask for its key as data in the body of one endpoint's requests. */
+const BODY_ASK: AgentGrantAsk = {
+  ...HEADER_ASK,
+  id: 'ask-b',
+  targets: [{ kind: 'http', host: 'oauth2.googleapis.com', path: '/token', methods: ['POST'] }],
+  mode: 'body'
+}
+
 /** A sidecar's ask for an env file's variable in one command. */
 const ENV_ASK: AgentGrantAsk = {
   ...ASK,
@@ -129,13 +137,16 @@ describe('the agent grant dialog', () => {
   })
 
   // A header ask names the API as the agent wrote it, methods first, and
-  // says the proxy does the swapping; nothing is filled, so no sign-out.
+  // says the proxy puts the value in a header and nowhere else; nothing is
+  // filled, so no sign-out.
   it('names a header ask by the request it is for, and allows it once', async () => {
     await ask(HEADER_ASK)
     expect(screen.getByTestId('agent-grant-title')).toHaveTextContent(
       'Claude Code wants to send a secret in requests to GET, POST api.stripe.com/v1/*'
     )
-    expect(screen.getByText(/The proxy swaps the value into the request itself/)).toBeInTheDocument()
+    expect(screen.getByTestId('agent-grant-placement')).toHaveTextContent(
+      'into a header of the request on the way out, and nowhere else in it'
+    )
     expect(screen.queryByTestId('agent-grant-command')).not.toBeInTheDocument()
     expect(screen.queryByTestId('agent-grant-ends-session')).not.toBeInTheDocument()
     expect(screen.getByTestId('agent-grant-item-stripe')).toHaveTextContent('Stripe')
@@ -146,6 +157,31 @@ describe('the agent grant dialog', () => {
     await userEvent.click(screen.getByTestId('agent-grant-once'))
     expect(calls('agent_grant_respond')).toEqual([
       { id: 'ask-h', answer: { itemId: 'stripe', standingDays: null, forRun: false } }
+    ])
+  })
+
+  // A body ask says in plain words that the API takes the value as data it
+  // may keep or pass on, and offers no days: a yes for the body is never a
+  // rule, so the only answers are once, the run when there is one, and no.
+  it('warns that a body ask sends the value as data, and offers no standing rule', async () => {
+    await ask({ ...BODY_ASK, runHours: 8 })
+    expect(screen.getByTestId('agent-grant-title')).toHaveTextContent(
+      'Claude Code wants to send a secret as data to POST oauth2.googleapis.com/token'
+    )
+    expect(screen.getByTestId('agent-grant-placement')).toHaveTextContent(
+      'where the API receives it as data and may keep it or pass it on'
+    )
+    expect(screen.queryByTestId('agent-grant-standing')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('agent-grant-days')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('agent-grant-standing-note')).not.toBeInTheDocument()
+    expect(screen.getByTestId('agent-grant-asked-each-time')).toHaveTextContent(
+      'never kept as a rule'
+    )
+    expect(screen.getByTestId('agent-grant-run')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+    expect(calls('agent_grant_respond')).toEqual([
+      { id: 'ask-b', answer: { itemId: 'stripe', standingDays: null, forRun: false } }
     ])
   })
 

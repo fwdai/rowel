@@ -4,19 +4,21 @@ import { MAX_STANDING_DAYS, MIN_STANDING_DAYS, type GrantMode } from '@/api/brow
 import { cx } from '@/utils/cx'
 import Button from '@/components/elements/Button'
 import { inputClass } from '@/components/elements/formStyles'
-import { clampDays } from './days'
+import { clampDays, offersDays } from './days'
 
 /**
  * The answers: this once; for this run, when the request named one (`runHours`
  * is then the most it lasts); for N days (which writes a rule for this
- * client, this item and this place, in this mode); or no. The run is the
- * client's own word, so its note promises no more than what the client marks
- * as the same run, for at most the hours. `days` is editable
+ * client, this item and this place, in this mode), for every mode but the
+ * body (`offersDays`); or no. The run is the client's own word, so its note
+ * promises no more than what the client marks as the same run, for at most
+ * the hours. `days` is editable
  * in place; the field commits a clamped value when it loses focus, and the
  * standing button clamps again on the way out, so Rust is never sent a length
  * it would refuse. The note under the days says what the rule would let
  * through, in the mode's own terms: a fill on a site, a header to an API, a
- * value to one command line.
+ * value to one command line; for the body it says instead that each such
+ * grant is asked for.
  */
 export default function Choices({
   mode,
@@ -49,6 +51,7 @@ export default function Choices({
 }) {
   const { t } = useTranslation()
   const daysId = useId()
+  const standing = offersDays(mode)
   const standingLabel =
     days === 1 ? t('Allow for 1 day') : t('Allow for {{days}} days', { days })
   const note =
@@ -89,15 +92,17 @@ export default function Choices({
             {t('Allow for this run')}
           </Button>
         )}
-        <Button
-          variant="ghost"
-          size="md"
-          onClick={onStanding}
-          disabled={disabled || busy}
-          testid="agent-grant-standing"
-        >
-          {standingLabel}
-        </Button>
+        {standing && (
+          <Button
+            variant="ghost"
+            size="md"
+            onClick={onStanding}
+            disabled={disabled || busy}
+            testid="agent-grant-standing"
+          >
+            {standingLabel}
+          </Button>
+        )}
         <Button
           variant="pale"
           size="md"
@@ -108,21 +113,23 @@ export default function Choices({
           {t('Deny')}
         </Button>
       </div>
-      <label htmlFor={daysId} className="flex items-center gap-2 text-sm text-text2">
-        {t('Days')}
-        <input
-          id={daysId}
-          type="number"
-          inputMode="numeric"
-          min={MIN_STANDING_DAYS}
-          max={MAX_STANDING_DAYS}
-          value={days}
-          data-testid="agent-grant-days"
-          onChange={event => onDays(event.target.valueAsNumber)}
-          onBlur={event => onDays(clampDays(event.target.valueAsNumber, days))}
-          className={cx(inputClass, 'w-20')}
-        />
-      </label>
+      {standing && (
+        <label htmlFor={daysId} className="flex items-center gap-2 text-sm text-text2">
+          {t('Days')}
+          <input
+            id={daysId}
+            type="number"
+            inputMode="numeric"
+            min={MIN_STANDING_DAYS}
+            max={MAX_STANDING_DAYS}
+            value={days}
+            data-testid="agent-grant-days"
+            onChange={event => onDays(event.target.valueAsNumber)}
+            onBlur={event => onDays(clampDays(event.target.valueAsNumber, days))}
+            className={cx(inputClass, 'w-20')}
+          />
+        </label>
+      )}
       {runHours !== undefined && (
         <p className="text-sm text-text2" data-testid="agent-grant-run-note">
           {t(
@@ -131,9 +138,17 @@ export default function Choices({
           )}
         </p>
       )}
-      <p className="text-sm text-text2" data-testid="agent-grant-standing-note">
-        {note}
-      </p>
+      {standing ? (
+        <p className="text-sm text-text2" data-testid="agent-grant-standing-note">
+          {note}
+        </p>
+      ) : (
+        <p className="text-sm text-text2" data-testid="agent-grant-asked-each-time">
+          {t(
+            'A secret sent as data is never kept as a rule, so you are asked again once this grant ends.'
+          )}
+        </p>
+      )}
     </div>
   )
 }

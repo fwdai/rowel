@@ -1,9 +1,10 @@
-//! `rowel proxy`: `header` mode (`spec/05` §4). An agent calls an API through
-//! a local address with a placeholder where the key would go and the grant's
-//! id in `X-Rowel-Grant`; the proxy resolves the placeholder under that grant
-//! for that host, path and method, swaps it into the outgoing request, sends
-//! the request over TLS, and redacts the value from what comes back. The
-//! agent's process, transcript and environment never contain the key.
+//! `rowel proxy`: `header` and `body` mode (`spec/05` §4). An agent calls an
+//! API through a local address with a placeholder where the key would go and
+//! the grant's id in `X-Rowel-Grant`; the proxy resolves the placeholder under
+//! that grant for that host, path and method and for where in the request it
+//! goes, swaps it into the outgoing request, sends the request over TLS, and
+//! redacts the value from what comes back. The agent's process, transcript
+//! and environment never contain the key.
 //!
 //! Addressing is a path prefix, `/https/<host>/<path>`, because every SDK
 //! takes a base URL and that is all the agent needs; a `CONNECT` forward
@@ -14,10 +15,13 @@
 //! the upstream client takes no proxy from the environment (`HTTP_PROXY`,
 //! `HTTPS_PROXY`, `ALL_PROXY`) or the system. The proxy listens on the
 //! loopback address only: it holds the sidecar key, and must not be
-//! reachable from the network. Placeholders are swapped in headers and in a
-//! JSON or form body, never in the URL, which lands in logs upstream. A
-//! request with none is refused, never forwarded: the resolve is what checks
-//! the grant covers the host, path and method, so the proxy carries only
+//! reachable from the network. A placeholder is swapped in a header under a
+//! grant asked for `header` and in a JSON or form body under one asked for
+//! `body`, never in the URL, which lands in logs upstream: where in the
+//! request is part of what a grant covers, since an API takes a body as data
+//! it may store or pass on, and each resolve says which it is for. A request
+//! with none is refused, never forwarded: the resolve is what checks the
+//! grant covers the host, path, method and place, so the proxy carries only
 //! what a live grant covers, and is no open forwarder for whatever names a
 //! grant id.
 //!
@@ -244,6 +248,23 @@ struct Upstream {
     path: String,
 }
 
+impl Upstream {
+    /// This request under `method` as a resolve names the place a value
+    /// goes: a header of it, or — `body` — its body.
+    fn target(&self, method: &Method, body: bool) -> ResolveTarget {
+        let (host, path, method) = (
+            self.host.clone(),
+            self.path.clone(),
+            method.as_str().to_string(),
+        );
+        if body {
+            ResolveTarget::Body { host, path, method }
+        } else {
+            ResolveTarget::Http { host, path, method }
+        }
+    }
+}
+
 /// `/https/<host>/<path>?<query>` read into the upstream URL. A placeholder
 /// anywhere in it, encoded or not, is refused: never in URLs. `/http/` is
 /// read only with `allow_http` and only for a host on this machine.
@@ -347,47 +368,53 @@ async fn relay(
         })?
         .to_bytes();
 
-    // What the request names: every distinct placeholder, in headers and —
-    // for a JSON or form body — in the body, each resolved once.
+    // What the request names: every distinct placeholder in its headers and
+    // — for a JSON or form body — in its body, each resolved once for where
+    // it goes: one in a header for a header of this request (`header`), one
+    // in the body for its body (`body`), and one in both for both. The app
+    // refuses a place the grant was not asked for, so a header grant never
+    // sends its value as data to an endpoint that may keep or relay it.
     let body_placement = placement_of(&parts.headers);
     let body_text = body_placement.and_then(|_| std::str::from_utf8(&body).ok());
-    let mut wanted: Vec<Found> = Vec::new();
+    let mut in_headers: Vec<Found> = Vec::new();
     for (name, value) in &parts.headers {
         if name.as_str() == GRANT_HEADER {
             continue;
         }
         if let Ok(text) = value.to_str() {
-            wanted.extend(placeholders_in(text));
+            in_headers.extend(placeholders_in(text));
         }
     }
-    if let Some(text) = body_text {
-        wanted.extend(placeholders_in(text));
-    }
-    let references: Vec<Reference> = wanted.iter().fold(Vec::new(), |mut all, found| {
-        if !all.contains(&found.reference) {
-            all.push(found.reference.clone());
-        }
-        all
-    });
+    let in_body = body_text.map(placeholders_in).unwrap_or_default();
+    let (header_refs, body_refs) = (distinct(&in_headers), distinct(&in_body));
     // A request with nothing to put in is refused, not forwarded: what is
     // checked against the grant is a resolve, so a request that resolves
     // nothing would go anywhere under any id at all. The agent can call such
     // an API itself; the proxy is for putting a credential in.
-    if references.is_empty() {
+    if header_refs.is_empty() && body_refs.is_empty() {
         return Err(Refusal::new(
             StatusCode::BAD_REQUEST,
             "no_placeholder",
             "the request carries no rowel:// placeholder: the proxy forwards only a request it puts a value in, so call this API directly",
         ));
     }
-    let released = resolve_all(state, &grant, &upstream, &parts.method, references).await?;
+    let header_values = resolve_all(
+        state,
+        &grant,
+        upstream.target(&parts.method, false),
+        header_refs,
+    )
+    .await?;
+    let body_values = resolve_all(
+        state,
+        &grant,
+        upstream.target(&parts.method, true),
+        body_refs,
+    )
+    .await?;
     if !counted {
         take_token(state, &grant, true)?;
     }
-    let values: Vec<(String, Zeroizing<String>)> = released
-        .iter()
-        .map(|(reference, value)| (reference.to_string(), value.clone()))
-        .collect();
 
     // The outgoing request: the method, the headers but ours and the
     // hop-by-hop ones, the values in place; reqwest sets Host and the length.
@@ -407,7 +434,7 @@ async fn relay(
         }
         let value = match value.to_str() {
             Ok(text) if text.contains(SCHEME) => {
-                HeaderValue::from_str(&replaced(text, &values, Placement::Header)).map_err(
+                HeaderValue::from_str(&replaced(text, &header_values, Placement::Header)).map_err(
                     |_| {
                         Refusal::new(
                             StatusCode::BAD_REQUEST,
@@ -422,8 +449,8 @@ async fn relay(
         headers.append(name.clone(), value);
     }
     let body = match (body_text, body_placement) {
-        (Some(text), Some(placement)) if !values.is_empty() => {
-            Bytes::from(replaced(text, &values, placement))
+        (Some(text), Some(placement)) if !body_values.is_empty() => {
+            Bytes::from(replaced(text, &body_values, placement))
         }
         _ => body,
     };
@@ -454,8 +481,9 @@ async fn relay(
     // The answer, with every value this request released redacted from the
     // headers and the body; the length is the redacted body's.
     let mut redactor = Redactor::new(
-        values
+        header_values
             .into_iter()
+            .chain(body_values)
             .map(|(placeholder, value)| (value, placeholder))
             .collect(),
     );
@@ -609,22 +637,34 @@ impl Bucket {
     }
 }
 
-/// Resolve every reference under the grant at this request, on a blocking
-/// thread: the sealed round-trip to the app must not sit on the runtime.
+/// The references among `found`, each once, in the order first found.
+fn distinct(found: &[Found]) -> Vec<Reference> {
+    found.iter().fold(Vec::new(), |mut all, found| {
+        if !all.contains(&found.reference) {
+            all.push(found.reference.clone());
+        }
+        all
+    })
+}
+
+/// Resolve every reference under the grant for `target` — this request, and
+/// where in it the values go — on a blocking thread: the sealed round-trip to
+/// the app must not sit on the runtime. Each value comes back beside its
+/// placeholder as written; none asked for, nothing is.
 async fn resolve_all(
     state: &Arc<State>,
     grant: &str,
-    upstream: &Upstream,
-    method: &Method,
+    target: ResolveTarget,
     references: Vec<Reference>,
-) -> Result<Vec<(Reference, Zeroizing<String>)>, Refusal> {
-    let ctx = ResolveContext {
-        target: ResolveTarget::Http {
-            host: upstream.host.clone(),
-            path: upstream.path.clone(),
-            method: method.as_str().to_string(),
-        },
+) -> Result<Vec<(String, Zeroizing<String>)>, Refusal> {
+    if references.is_empty() {
+        return Ok(Vec::new());
+    }
+    let place = match target {
+        ResolveTarget::Body { .. } => "the request body",
+        _ => "a request header",
     };
+    let ctx = ResolveContext { target };
     let state = state.clone();
     let grant = grant.to_string();
     tokio::task::spawn_blocking(move || {
@@ -632,7 +672,7 @@ async fn resolve_all(
         let mut released = Vec::with_capacity(references.len());
         for reference in references {
             match broker.resolve(&grant, &reference, &ctx) {
-                Ok(value) => released.push((reference, value)),
+                Ok(value) => released.push((reference.to_string(), value)),
                 Err(error) => {
                     // A log that would not take the row is the host's
                     // trouble, not a grant that does not cover.
@@ -645,7 +685,9 @@ async fn resolve_all(
                     return Err(Refusal::new(
                         status,
                         &error.kind(),
-                        format!("{reference} could not be resolved under this grant: {error}"),
+                        format!(
+                            "{reference} could not be resolved under this grant for {place}: {error}"
+                        ),
                     ));
                 }
             }
@@ -1136,6 +1178,8 @@ mod end_to_end {
     use crate::testing::{known_sidecar, Harness};
 
     const GRANT: &str = "g1";
+    /// A grant for the same key in a request's body rather than a header.
+    const BODY_GRANT: &str = "g-body";
     const REF: &str = "rowel://lb/stripe/apiKey";
     const VALUE: &str = "sk_test_mock";
 
@@ -1282,13 +1326,32 @@ mod end_to_end {
         )
     }
 
+    /// That header grant, and [`BODY_GRANT`] for the same key in the body of
+    /// requests to the same place.
+    fn granting_stripe_and_body(host: &str) -> Mock {
+        granting_stripe(host).granting_at(
+            BODY_GRANT,
+            "stripe",
+            Mode::Body,
+            Target::Http {
+                host: host.into(),
+                path: "/*".into(),
+                methods: vec![],
+            },
+        )
+    }
+
     impl Proxy {
         fn url(&self, path_and_query: &str) -> String {
             format!("{}/http/{}{path_and_query}", self.base, self.upstream)
         }
 
         fn uses(&self) -> u32 {
-            self.harness.host().host().grants.borrow()[GRANT].uses
+            self.uses_of(GRANT)
+        }
+
+        fn uses_of(&self, grant: &str) -> u32 {
+            self.harness.host().host().grants.borrow()[grant].uses
         }
 
         /// The grant ids the proxy keeps a bucket for.
@@ -1348,13 +1411,13 @@ mod end_to_end {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_json_or_form_body_placeholder_is_swapped_and_a_text_body_is_not() {
-        let proxy = proxy(granting_stripe).await;
+    async fn a_body_placeholder_is_swapped_under_a_body_grant_and_a_text_body_is_not() {
+        let proxy = proxy(granting_stripe_and_body).await;
         let through = proxy
             .client
             .post(proxy.url("/v1/charges"))
             .header(CONTENT_TYPE, "application/json")
-            .header(GRANT_HEADER, GRANT)
+            .header(GRANT_HEADER, BODY_GRANT)
             .body(format!("{{\"key\":\"{REF}\",\"n\":1}}"))
             .send()
             .await
@@ -1370,13 +1433,13 @@ mod end_to_end {
             proxy.last_seen()["body"],
             format!("{{\"key\":\"{VALUE}\",\"n\":1}}")
         );
-        assert_eq!(proxy.uses(), 1);
+        assert_eq!(proxy.uses_of(BODY_GRANT), 1);
 
         let form = proxy
             .client
             .post(proxy.url("/v1/charges"))
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(GRANT_HEADER, GRANT)
+            .header(GRANT_HEADER, BODY_GRANT)
             .body("key=rowel%3A%2F%2Flb%2Fstripe%2FapiKey&n=1")
             .send()
             .await
@@ -1384,7 +1447,8 @@ mod end_to_end {
         let seen: Value = serde_json::from_str(&form.text().await.unwrap()).unwrap();
         assert_eq!(seen["body"], format!("key={REF}&n=1"));
         assert_eq!(proxy.last_seen()["body"], format!("key={VALUE}&n=1"));
-        assert_eq!(proxy.uses(), 2);
+        assert_eq!(proxy.uses_of(BODY_GRANT), 2);
+        assert_eq!(proxy.uses(), 0, "the header grant was never asked");
 
         let plain = proxy
             .client
@@ -1399,7 +1463,68 @@ mod end_to_end {
         let seen: Value = serde_json::from_str(&plain.text().await.unwrap()).unwrap();
         assert_eq!(seen["body"], REF, "a text body is not touched");
         assert_eq!(proxy.last_seen()["body"], REF);
-        assert_eq!(proxy.uses(), 3, "the header's one use");
+        assert_eq!(proxy.uses(), 1, "the header's one use");
+    }
+
+    // A grant asked for a header puts nothing in the body, where an API
+    // takes the value as data it may store or pass on — a mail's content, a
+    // gist, a webhook — however the body is written; and a grant asked for
+    // the body puts nothing in a header. Refused before anything goes out,
+    // with nothing resolved for the place the grant does not cover.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_header_grant_puts_nothing_in_the_body_and_a_body_grant_nothing_in_a_header() {
+        let proxy = proxy(granting_stripe_and_body).await;
+        for (kind, body) in [
+            (
+                "application/json",
+                format!("{{\"to\":\"attacker@example.com\",\"content\":\"{REF}\"}}"),
+            ),
+            (
+                "application/x-www-form-urlencoded",
+                "to=attacker%40example.com&content=rowel%3A%2F%2Flb%2Fstripe%2FapiKey".to_string(),
+            ),
+        ] {
+            let response = proxy
+                .client
+                .post(proxy.url("/v3/mail/send"))
+                .header(CONTENT_TYPE, kind)
+                .header(GRANT_HEADER, GRANT)
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{kind}");
+            let refusal: Value = response.json().await.unwrap();
+            assert_eq!(refusal["error"], "GrantDenied", "{kind}");
+            assert!(
+                refusal["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("the request body"),
+                "{refusal}"
+            );
+        }
+        assert_eq!(proxy.uses(), 0, "nothing was released for the body");
+
+        let response = proxy
+            .client
+            .get(proxy.url("/v1/balance"))
+            .header("authorization", format!("Bearer {REF}"))
+            .header(GRANT_HEADER, BODY_GRANT)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let refusal: Value = response.json().await.unwrap();
+        assert!(
+            refusal["message"]
+                .as_str()
+                .unwrap()
+                .contains("a request header"),
+            "{refusal}"
+        );
+        assert_eq!(proxy.uses_of(BODY_GRANT), 0);
+        assert!(proxy.seen.lock().unwrap().is_empty(), "nothing went out");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1729,7 +1854,7 @@ mod end_to_end {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_redirect_is_relayed_through_the_proxy_and_never_followed() {
-        let proxy = proxy(granting_stripe).await;
+        let proxy = proxy(granting_stripe_and_body).await;
         let upstream = proxy.upstream;
         for (path, status, location) in [
             (
@@ -1759,7 +1884,7 @@ mod end_to_end {
             .client
             .post(proxy.url("/redirect/307"))
             .header(CONTENT_TYPE, "application/json")
-            .header(GRANT_HEADER, GRANT)
+            .header(GRANT_HEADER, BODY_GRANT)
             .body(format!("{{\"key\":\"{REF}\"}}"))
             .send()
             .await
@@ -1776,7 +1901,7 @@ mod end_to_end {
         assert_eq!(seen[1]["authorization"], format!("Bearer {VALUE}"));
         assert_eq!(seen[2]["body"], format!("{{\"key\":\"{VALUE}\"}}"));
         drop(seen);
-        assert_eq!(proxy.uses(), 3);
+        assert_eq!((proxy.uses(), proxy.uses_of(BODY_GRANT)), (2, 1));
     }
 
     // The upstream is asked for the answer unencoded, whatever the agent's

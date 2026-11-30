@@ -261,11 +261,16 @@ pub fn announce(ask: &PendingAsk) -> String {
     let id = &ask.id;
     let answer = match &ask.kind {
         AskKind::Associate { .. } => format!("rowel approve {id} [--name <name>]"),
-        AskKind::Grant { run: false, .. } => {
-            format!("rowel approve {id} [--item <id>] [--days N]")
-        }
-        AskKind::Grant { run: true, .. } => {
-            format!("rowel approve {id} [--item <id>] [--days N | --run]")
+        // `--days` only where a yes may stand (`Mode::may_stand`), `--run`
+        // only where the request named a run.
+        AskKind::Grant { mode, run, .. } => {
+            let lasting = match (mode.may_stand(), run) {
+                (true, false) => " [--days N]",
+                (true, true) => " [--days N | --run]",
+                (false, false) => "",
+                (false, true) => " [--run]",
+            };
+            format!("rowel approve {id} [--item <id>]{lasting}")
         }
         AskKind::Passkey { .. } => format!("rowel approve {id} [--account <n>]"),
     };
@@ -324,8 +329,13 @@ pub fn summary(ask: &PendingAsk) -> String {
             } else {
                 String::new()
             };
+            let body_note = if *mode == Mode::Body {
+                " (in the request body: the API takes the value as data, which it may keep or pass on)"
+            } else {
+                ""
+            };
             format!(
-                "{client_name} ({}) asks to use {items} in {} mode at {}{reason}{step_up_note}{run_note}",
+                "{client_name} ({}) asks to use {items} in {} mode at {}{body_note}{reason}{step_up_note}{run_note}",
                 kind_word(*client_kind),
                 mode.as_str(),
                 targets.join("; "),

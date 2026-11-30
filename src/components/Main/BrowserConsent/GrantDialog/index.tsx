@@ -10,6 +10,7 @@ import Choices from './Choices'
 import StepUp from './StepUp'
 import Target from './Target'
 import { targetText } from './targetText'
+import { grantTitle } from './title'
 import { clampDays } from './days'
 
 const TITLE_ID = 'agent-grant-title'
@@ -17,12 +18,13 @@ const TITLE_ID = 'agent-grant-title'
 /**
  * A client wants to use an item somewhere: the extension in agent mode or an
  * agent that wants the extension to log it in (a fill), or an agent that
- * wants a secret sent in requests to an API (a header) or given to one
- * command (env). The dialog names who asks and where — and, for an agent,
- * its own reason as text and, for a fill, the sign-out that follows when it
- * is done — offers the items when the policy admits more than one (the first
- * picked), and takes one of its answers: once, for this run — offered only
- * when the request named one — for N days, which writes a standing rule, or
+ * wants a secret sent in requests to an API — in a header, or as data in the
+ * body — or given to one command (env). The dialog names who asks and where
+ * — and, for an agent, its own reason as text and, for a fill, the sign-out
+ * that follows when it is done — offers the items when the policy admits
+ * more than one (the first picked), and takes one of its answers: once, for
+ * this run — offered only when the request named one — for N days, which
+ * writes a standing rule and is offered for every mode but the body, or
  * no. Escape, the backdrop and the window's close count as a refusal, and
  * the answer goes back to Rust the one way every consent dialog's does
  * (`useConsentAnswer`). A step-up ask adds the verification Rust runs before
@@ -67,25 +69,9 @@ export default function GrantDialog({ ask }: { ask: AgentGrantAsk }) {
   const deny = () => answer(null)
   const picked = ask.candidates.find(candidate => candidate.id === itemId)
   const canAllow = !!picked && retryAfter <= 0 && (!needsPassword || password.length > 0)
-  const secret = ask.mode === 'header' || ask.mode === 'env'
+  const secret = ask.mode === 'header' || ask.mode === 'body' || ask.mode === 'env'
   const target = targetText(ask.targets[0])
-  const title =
-    ask.mode === 'env'
-      ? t('{{client}} wants to give a secret to a command', { client: ask.clientName })
-      : ask.mode === 'header'
-        ? t('{{client}} wants to send a secret in requests to {{target}}', {
-            client: ask.clientName,
-            target
-          })
-        : ask.clientKind !== 'extension'
-          ? t('{{client}} wants to log into {{origin}}', {
-              client: ask.clientName,
-              origin: target
-            })
-          : t('{{client}} wants to use a login on {{origin}}', {
-              client: ask.clientName,
-              origin: target
-            })
+  const title = grantTitle(t, ask, target)
 
   return (
     <Frame

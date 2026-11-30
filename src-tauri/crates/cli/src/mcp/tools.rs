@@ -3,14 +3,14 @@
 //! and state, when it ends, when to ask again, the items it admits by title —
 //! so a value could not reach the agent even if a host sent one.
 //!
-//! `rowel_request_secret` asks for a secret as a request header or an
-//! environment variable. The agent gets a grant id and a line saying how to
-//! use it; the value goes to the sidecar — `rowel run` for env, `rowel proxy`
-//! for a header — which holds a key of its own. This tool is listed now that
-//! the host serves such grants: a listed tool that always fails would teach
-//! an agent to retry it.
+//! `rowel_request_secret` asks for a secret in a request header, in a
+//! request's body, or as an environment variable. The agent gets a grant id
+//! and a line saying how to use it; the value goes to the sidecar — `rowel
+//! run` for env, `rowel proxy` for a header or a body — which holds a key of
+//! its own. This tool is listed now that the host serves such grants: a
+//! listed tool that always fails would teach an agent to retry it.
 
-use rowel_broker::grant::{ItemSelector, Mode, Target};
+use rowel_broker::grant::{host_pattern_is_bounded, http_target_fits, ItemSelector, Mode, Target};
 use rowel_broker::reference::Reference;
 use serde_json::{json, Map, Value};
 
@@ -54,13 +54,13 @@ pub fn list() -> Value {
         },
         {
             "name": REQUEST_SECRET,
-            "description": "Ask the user to let one command, or requests to one API, use a secret — an API key, a password, a private key, a card number — without you ever seeing it. Name the secret by its placeholder (rowel://<lockbox>/<item>/<field>; items and fields come from rowel_list_visible, or an item's title as a slug) and where it goes: mode \"env\" with target the exact command line (one plain command, no pipes, redirections or `$` expansions), and the result's \"use\" line tells you the rowel run command to execute, which puts the value into that one command's environment; mode \"header\" with target the API as [METHOD[,METHOD] ]https://host/path (a * in the path matches anything), and the \"use\" line tells you how to send the request through rowel proxy, which puts the value into the header. The call waits for the user's answer (up to a minute). The result is the grant's id and state, never the value; pending with retryAfterMs: call again after that delay.",
+            "description": "Ask the user to let one command, or requests to one API, use a secret — an API key, a password, a private key, a card number — without you ever seeing it. Name the secret by its placeholder (rowel://<lockbox>/<item>/<field>; items and fields come from rowel_list_visible, or an item's title as a slug) and where it goes: mode \"env\" with target the exact command line (one plain command, no pipes, redirections or `$` expansions), and the result's \"use\" line tells you the rowel run command to execute, which puts the value into that one command's environment; mode \"header\" with target the API as [METHOD[,METHOD] ]https://host/path (a * in the path matches anything; a host may start with *. for the subdomains of one site, never of a shared suffix like *.com or *.github.io), and the \"use\" line tells you how to send the request through rowel proxy, which puts the value into a request header and nowhere else; mode \"body\" only for an API that takes the secret itself as data in a JSON or form body (an OAuth token endpoint, say), with target that one endpoint as [METHOD ]https://host/path (no *), and the proxy puts the value into the body of requests to it and nowhere else. The call waits for the user's answer (up to a minute). The result is the grant's id and state, never the value; pending with retryAfterMs: call again after that delay.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "ref": text("The secret's placeholder, e.g. rowel://work/stripe/apiKey"),
-                    "mode": { "type": "string", "enum": ["header", "env"], "description": "env: one command's environment; header: an HTTP request header through rowel proxy" },
-                    "target": text("For env, the full command line that will run, exactly as you will run it; for header, [METHOD[,METHOD] ]https://host/path, e.g. \"GET,POST https://api.stripe.com/v1/*\""),
+                    "mode": { "type": "string", "enum": ["header", "body", "env"], "description": "env: one command's environment; header: an HTTP request header through rowel proxy; body: the JSON or form body of requests to one endpoint through rowel proxy, for an API that takes the secret as data" },
+                    "target": text("For env, the full command line that will run, exactly as you will run it; for header, [METHOD[,METHOD] ]https://host/path, e.g. \"GET,POST https://api.stripe.com/v1/*\"; for body, the one endpoint, e.g. \"POST https://oauth2.googleapis.com/token\""),
                     "reason": text("Why you need it, shown to the user (optional)"),
                 },
                 "required": ["ref", "mode", "target"],
@@ -144,16 +144,27 @@ fn request_secret(args: &Map<String, Value>, broker: &mut dyn Broker) -> Result<
         .ok_or_else(|| ToolError::invalid("ref must be rowel://<lockbox>/<item>/<field>"))?;
     let mode = match required(args, "mode")? {
         "header" => Mode::Header,
+        "body" => Mode::Body,
         "env" => Mode::Env,
-        _ => return Err(ToolError::invalid("mode must be header or env")),
+        _ => return Err(ToolError::invalid("mode must be header, body or env")),
     };
     let target = required(args, "target")?.trim();
     let target = match mode {
-        Mode::Header => http_target(target).ok_or_else(|| {
-            ToolError::invalid(
-                "target must be [METHOD[,METHOD] ]https://host/path, without a query string",
-            )
-        })?,
+        Mode::Header | Mode::Body => {
+            let target = http_target(target).ok_or_else(|| {
+                ToolError::invalid(
+                    "target must be [METHOD[,METHOD] ]https://host/path, without a query string; a host may start with *. only for the subdomains of one site, never of a shared suffix like *.com or *.github.io",
+                )
+            })?;
+            match &target {
+                Target::Http { host, path, .. } if !http_target_fits(host, path, mode) => {
+                    return Err(ToolError::invalid(
+                        "for body, target must be the one endpoint that takes the secret: the exact host and path, without *",
+                    ))
+                }
+                _ => target,
+            }
+        }
         _ => Target::Command(command_target(target).ok_or_else(|| {
             ToolError::invalid(
                 "target must be one plain command, as `rowel run -- <command>` would get it: no pipe, redirection, `$`, glob or other shell syntax",
@@ -190,15 +201,20 @@ fn command_target(text: &str) -> Option<String> {
 }
 
 /// The one line that uses the grant. For env the variable's name is the
-/// agent's to choose, so the line names the slot; for header the proxy is
-/// named, which is the sidecar that swaps a header.
+/// agent's to choose, so the line names the slot; for header and body the
+/// proxy is named, which is the sidecar that swaps a placeholder, and the
+/// line says where in the request the grant lets it go — and that anywhere
+/// else is refused.
 fn use_hint(grant_id: &str, reference: &Reference, mode: Mode, target: &Target) -> String {
     match (mode, target) {
         (Mode::Env, Target::Command(line)) => format!(
             "rowel run --grant {grant_id} --env NAME={reference} -- {line}  (NAME is the variable the command reads)"
         ),
-        (_, Target::Http { host, .. }) => format!(
-            "Run `rowel proxy` (it listens on http://127.0.0.1:7400) and call http://127.0.0.1:7400/https/{host}/<path> with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value in the authorization header (or in a JSON or form body); the proxy swaps the placeholder for the value on the way out and the value never reaches you."
+        (Mode::Header, Target::Http { host, .. }) => format!(
+            "Run `rowel proxy` (it listens on http://127.0.0.1:7400) and call http://127.0.0.1:7400/https/{host}/<path> with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value in a request header, such as Authorization; the proxy swaps the placeholder for the value on the way out and the value never reaches you. This grant covers request headers only: a placeholder in the body is refused."
+        ),
+        (Mode::Body, Target::Http { host, .. }) => format!(
+            "Run `rowel proxy` (it listens on http://127.0.0.1:7400) and call http://127.0.0.1:7400/https/{host}/<path> with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value in a JSON body (Content-Type: application/json) or a form body (Content-Type: application/x-www-form-urlencoded); the proxy swaps the placeholder for the value on the way out and the value never reaches you. This grant covers the body only: a placeholder in a header is refused."
         ),
         _ => format!(
             "Run `rowel proxy` and send the request through it with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value."
@@ -210,7 +226,10 @@ fn use_hint(grant_id: &str, reference: &Reference, mode: Mode, target: &Target) 
 /// the methods before the first space (upper-case letters and commas,
 /// nothing else, so a word is not mistaken for one), the host up to the
 /// first slash by the one rule (`authority`), the path from it, `/*` when
-/// none. A query string is refused: it would land in logs.
+/// none. A query string is refused: it would land in logs. So is a host the
+/// host would refuse to ask about (`grant::host_pattern_is_bounded`) — a
+/// `*.` over a public suffix, a bare `*` — whether an agent or an operator
+/// wrote it.
 pub fn http_target(text: &str) -> Option<Target> {
     let (methods, url) = match text.split_once(char::is_whitespace) {
         Some((methods, url)) if methods.chars().all(|c| c.is_ascii_uppercase() || c == ',') => (
@@ -235,11 +254,12 @@ pub fn http_target(text: &str) -> Option<Target> {
         Some((host, path)) => (host, format!("/{path}")),
         None => (rest, "/*".to_string()),
     };
-    if host.is_empty() {
+    let host = authority(scheme, host);
+    if !host_pattern_is_bounded(&host) {
         return None;
     }
     Some(Target::Http {
-        host: authority(scheme, host),
+        host,
         path,
         methods,
     })
@@ -423,6 +443,27 @@ mod tests {
         assert_eq!(http_target("get https://api.stripe.com/v1"), None);
         assert_eq!(http_target("https://"), None);
         assert_eq!(http_target("curl https://x.com"), None);
+
+        // The subdomains of one site, yes; of a suffix anyone can register
+        // under, or of everything, no.
+        assert_eq!(
+            http_target("https://*.stripe.com/v1/*"),
+            Some(http("*.stripe.com", "/v1/*", &[]))
+        );
+        for wide in [
+            "https://*.com/x",
+            "https://*.co.uk",
+            "GET https://*.github.io/x",
+            "https://*.github.io./x",
+            "https://*.s3.amazonaws.com/x",
+            "https://*.herokuapp.com:443/x",
+            "https://*.workers.dev/x",
+            "https://*/x",
+            "https://*./x",
+            "https://*.*.example.com/x",
+        ] {
+            assert_eq!(http_target(wide), None, "{wide}");
+        }
     }
 
     #[test]

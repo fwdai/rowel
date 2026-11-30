@@ -139,7 +139,7 @@ pub fn switch_changed(
 /// grant with a site, every extension of the lockbox is told to forget it
 /// and sign out of that site (`Signal::GrantEnded`). The one place both
 /// happen, so no way of ending a grant can leave a browser signed in under
-/// it. A header or env grant signed nothing in, so its end wakes no
+/// it. A header, body or env grant signed nothing in, so its end wakes no
 /// extension: a signal with no origins would rouse every service worker for
 /// a sign-out of nowhere. With no lockbox open (`store` is `None`) there is
 /// no log to write to and no extension list to signal — and no session for

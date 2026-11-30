@@ -190,8 +190,15 @@ broker.
   `"any"`, `{ "ids": [client keys] }`; `items` is `"lockbox"`, `{ "ids":
   [...] }`, `{ "tag": "…" }` or `{ "kind": "…" }`; `targets` are `{ "origin":
   … }` for `fill`/`passkey`, `{ "http": { host, path, methods } }` for
-  `header`, `{ "command": "<full line>" }` for `env`; `approval` is `auto`,
-  `ask` or `step_up`. The floors of spec `03` hold whatever the rule says:
+  `header` and `body`, `{ "command": "<full line>" }` for `env`; `approval` is
+  `auto`, `ask` or `step_up`. `header` is a value in a request header and
+  `body` one in a request's JSON or form body, which the API takes as data it
+  may keep or pass on: a rule covers only the modes it lists, so a rule
+  written for `header` never serves a body, and one that should has to say
+  `body`. A `*.` host matches the subdomains of one registrable domain and
+  nothing past a public suffix (`*.github.io` matches nothing, `*.amazonaws.com`
+  no bucket under `s3.amazonaws.com`), whatever the file says. The floors of
+  spec `03` hold whatever the rule says:
   cards and identities are stepped up, passkeys always ask, and `env` asks
   unless the rule names the full command line. Every rule here is the
   operator's: `createdBy` reads as `{ "admin": "config" }` whatever the file
@@ -234,7 +241,9 @@ rowel approve <id> --deny
 ```
 
 A grant ask marked stepped up prompts for the master password. `--days N`
-writes a standing rule into the lockbox, as the app's "for N days" does.
+writes a standing rule into the lockbox, as the app's "for N days" does; an
+ask in `body` mode is announced as data the API may keep or pass on and is
+never kept as a rule, so `--days` is not offered for it and is refused.
 `--run` is the app's "for this run", offered (`[--days N | --run]`) only when
 the request named a run: further requests the agent marks as the same run are
 served under the grant for at most 8 hours.
@@ -247,7 +256,7 @@ value a sidecar is served.
 ```
 rowel admin rules list [--config <path>]
 rowel admin rules add --agent <client key|any> --items <lockbox|id,id|tag:<t>|kind:<k>>
-                      --mode <fill|passkey|header|env> --target <origin | "[METHODS ]host/path" | command line>
+                      --mode <fill|passkey|header|body|env> --target <origin | "[METHODS ]host/path" | command line>
                       [--approval auto|ask|step_up] [--ttl <minutes>] [--max-uses N] [--days N]
 rowel admin rules remove <id>
 rowel admin agents on|off [--lockbox <id>]      # the registry's flag; a running broker revokes on off
@@ -255,7 +264,8 @@ rowel admin key-file <path>                      # derive the key file from the 
 rowel admin lock                                 # seal a running broker until its operator opens it
 ```
 
-All take `--data-dir <path>`. `rules add` prints the new rule's id; `rules
+All take `--data-dir <path>`. `rules add` prints the new rule's id, and
+refuses a `*.` host over a public suffix (`*.com`, `*.github.io`); `rules
 list` prints each rule in words. The client key an `--agent` names is the
 one `rowel status` reports for the agent or the sidecar on the box that will
 connect, or the key an association ask announced.

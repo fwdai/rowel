@@ -35,7 +35,7 @@ usage: rowel-cli <command>
   native-host [--data-dir <path>]     the relay a browser launches to reach the broker (what --install-host registers)
   approve [<id> [--item <id>] [--days N | --run] [--name <name>] [--account <n>] [--deny]] [--data-dir <path>]
                                       list what a running broker is waiting on, or answer one ask
-  admin rules list | rules add --agent <key|any> --items <lockbox|id,id|tag:<t>|kind:<k>> --mode <fill|passkey|header|env>
+  admin rules list | rules add --agent <key|any> --items <lockbox|id,id|tag:<t>|kind:<k>> --mode <fill|passkey|header|body|env>
                    --target <origin | \"[METHODS ]host/path\" | command line> [--approval auto|ask|step_up]
                    [--ttl <minutes>] [--max-uses N] [--days N] | rules remove <id>
         agents on|off [--lockbox <id>] | key-file <path> | lock      [--data-dir <path>] [--config <path>]

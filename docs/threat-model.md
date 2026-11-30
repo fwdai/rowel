@@ -1323,15 +1323,38 @@ does not run. The agent's own key is the first of the two CLI keys below.
 **The sidecar.** An API key or an `.env` value reaches a command or an HTTP
 request without the agent ever holding it. The agent names it by a placeholder
 (`rowel://<lockbox>/<item>/<field>`), which is a name and not a capability,
-and asks for a grant in `env` or `header` mode naming the full command line or
-the host, path and methods; the dialog shows that place and the person allows
-once, for N days (a rule for exactly that command line or that request
-pattern), or not at all. A request names one place in one mode, and a
-command line in it has no bare `*`, so it covers that line as written; any
-other request is refused before anyone is asked (`agents::decide`), so the
+and asks for a grant in `env`, `header` or `body` mode naming the full command
+line or the host, path and methods; the dialog shows that place and the person
+allows once, for N days (a rule for exactly that command line or that request
+pattern, in that mode), or not at all. A request names one place in one mode,
+and a command line in it has no bare `*`, so it covers that line as written;
+any other request is refused before anyone is asked (`agents::decide`), so the
 dialog shows everything a yes covers. `env` is never silent unless a rule
 names the full line, because a child process can print what it is given,
-and a rule for `node deploy.js*` does not match `node -e …`. The value is
+and a rule for `node deploy.js*` does not match `node -e …`. Where in an HTTP
+request the value goes is part of the mode, because it decides who ends up
+with it: in a header (`header`) an API reads it as the caller's credential;
+in the body (`body`) it takes it as data, which an endpoint that stores or
+relays what it is sent — a mail, a message, a gist, a webhook — hands to
+whoever the request named, and the response the proxy redacts never sees it.
+So a `header` grant covers no body and a `body` grant no header, at any
+target; the proxy names the place at every resolve (`ResolveTarget::Http`
+for a header, `ResolveTarget::Body` for the body) and the engine refuses a
+place the grant was not asked for. A `body` request names one endpoint, host
+and path with no `*`, since only of a named endpoint can a person judge what
+it does with data; the dialog says the API may keep or pass the value on; and
+a yes for the body is never kept as a standing rule (`Mode::may_stand`): the
+dialog offers no days and the engine refuses an answer that brings some. A
+standing or operator rule for `header` says nothing about `body`, which a
+rule has to name. A host in an HTTP grant or rule is exact or `*.` and a
+parent, and a `*.` match never reaches past one registrable domain: the
+public suffix list, its private section included (`github.io`,
+`s3.amazonaws.com`, `herokuapp.com`, `workers.dev`), bounds every match
+whoever wrote the pattern (`grant::host_pattern_matches`), so `*.github.io`
+matches nothing and `*.amazonaws.com` no bucket or EC2 host; a request for
+such a pattern, a bare `*` or an address wildcard is refused before it is
+asked, as `rowel admin rules add` refuses to write one, and an approval a
+Rowel Server routes with one is not put to the person. The value is
 released by one
 protocol action, `resolve`, that only a client of kind `sidecar` may say
 (`rowel run`, `rowel proxy`, `rowel redact`, `rowel hook post`), under the
@@ -1342,8 +1365,9 @@ and the place, never the value. `rowel run` sets the value in one child's
 environment only and passes the child's output through a redactor that
 replaces the value and its common encodings (base64 in both alphabets,
 percent-encoding, JSON escaping) with the placeholder; the proxy, which listens
-on the loopback address only, swaps it into the outgoing request's headers or
-its JSON or form body, never the URL, sends the request straight to the host
+on the loopback address only, swaps it into the outgoing request's headers
+under a `header` grant or its JSON or form body under a `body` grant, never
+the URL, sends the request straight to the host
 the grant covers — over TLS unless that host is this machine, and never
 through a proxy the environment or the system names, since whoever starts the
 proxy chooses its environment — and scrubs the response; the hook
@@ -1473,6 +1497,17 @@ id.
   store or send it. Policy floors the mode to `ask`, a standing rule names the
   full command line, and the redactor is the second net. The mode exists for
   tools that take nothing else and is labelled the weakest for a reason.
+- **The endpoint in `body` mode, and a header an API relays.** A value sent
+  as data is the endpoint's: the person approves one endpoint, each time,
+  having been told it may keep or pass the value on, and that is the whole of
+  the defence. A `header` grant covers any request header rather than one by
+  name, since APIs take keys under many names (`Authorization`, `X-Api-Key`,
+  `api-key`, …); an API that forwards request headers to a third party — a
+  relay, a scraping proxy — can hand a header's value on too, which is a
+  property of the host the person approved. A `rowel proxy` older than
+  `body` names every resolve as a header's and is not held to the place; the
+  CLI ships with the app (a link to its binary on macOS and Linux), so the
+  two move together.
 - **Vision.** A screenshot taken after a fill can show an autofilled username
   or a password field's dots, and a page that renders a secret as pixels
   passes the exposure check. Redaction covers text, not pixels. An agent that

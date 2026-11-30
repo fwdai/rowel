@@ -1820,6 +1820,124 @@ fn a_sidecar_resolves_an_api_key_under_an_agents_header_grant() {
     );
 }
 
+// Where in the request is the grant's to say, and the proxy says it at every
+// resolve. A header grant, at the very host, path and method it names,
+// releases nothing for the body — no value, no use, no row — and a grant
+// asked for the body releases the value there and nowhere else, on a row
+// that says `body`.
+#[test]
+fn a_header_grant_releases_nothing_for_a_body_and_a_body_grant_nothing_for_a_header() {
+    let (_dir, store, cipher) = vault();
+    seed(
+        &store,
+        &cipher,
+        &api_key("stripe", "Stripe", Some("sk_live_x")),
+    );
+    let_in(&store, &[agent(), sidecar()]);
+    let now = 1_000;
+    let mut held = ready();
+    held.grants.push(header_grant(&["stripe"], now));
+    let header_id = held.grants[0].id.clone();
+    let into_body = ResolveContext {
+        target: ResolveTarget::Body {
+            host: "api.stripe.com".into(),
+            path: "/v1/balance".into(),
+            method: "GET".into(),
+        },
+    };
+    let key = "rowel://default/stripe/apiKey";
+
+    assert_eq!(
+        resolve(&store, &cipher, &mut held, now, &header_id, key, &into_body),
+        Err(Code::GrantDenied)
+    );
+    assert_eq!(held.grants[0].uses, 0);
+    assert!(store.audit_rows("dev").unwrap().is_empty());
+
+    let body_grant = Grant {
+        id: Grant::new_id(),
+        modes: vec![Mode::Body],
+        ..header_grant(&["stripe"], now)
+    };
+    let body_id = body_grant.id.clone();
+    held.grants.push(body_grant);
+    let value = resolve(&store, &cipher, &mut held, now, &body_id, key, &into_body)
+        .expect("served for the body");
+    assert_eq!(&*value, "sk_live_x");
+    assert_eq!(
+        resolve(
+            &store,
+            &cipher,
+            &mut held,
+            now,
+            &body_id,
+            key,
+            &call("GET", "api.stripe.com")
+        ),
+        Err(Code::GrantDenied),
+        "a body grant is no header grant"
+    );
+    let rows = store.audit_rows("dev").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].mode.as_deref(), Some("body"));
+    assert_eq!(rows[0].target.as_deref(), Some("api.stripe.com/v1/balance"));
+}
+
+// A grant held for `*.amazonaws.com`, however it came to be held, is no
+// grant for a bucket under `s3.amazonaws.com`, a name anyone can register:
+// a wildcard's match ends at the registrable domain.
+#[test]
+fn a_wildcard_grant_releases_nothing_past_its_registrable_domain() {
+    let (_dir, store, cipher) = vault();
+    seed(
+        &store,
+        &cipher,
+        &api_key("stripe", "Stripe", Some("sk_live_x")),
+    );
+    let_in(&store, &[agent(), sidecar()]);
+    let now = 1_000;
+    let mut held = ready();
+    held.grants.push(Grant {
+        targets: vec![Target::Http {
+            host: "*.amazonaws.com".into(),
+            path: "/*".into(),
+            methods: vec![],
+        }],
+        ..header_grant(&["stripe"], now)
+    });
+    let id = held.grants[0].id.clone();
+    let key = "rowel://default/stripe/apiKey";
+    for host in [
+        "attacker.s3.amazonaws.com",
+        "ec2-1-2-3-4.compute-1.amazonaws.com",
+    ] {
+        assert_eq!(
+            resolve(
+                &store,
+                &cipher,
+                &mut held,
+                now,
+                &id,
+                key,
+                &call("GET", host)
+            ),
+            Err(Code::GrantDenied),
+            "{host}"
+        );
+    }
+    assert_eq!(held.grants[0].uses, 0);
+    let served = resolve(
+        &store,
+        &cipher,
+        &mut held,
+        now,
+        &id,
+        key,
+        &call("GET", "sts.amazonaws.com"),
+    );
+    assert_eq!(served.as_deref().map(String::as_str), Ok("sk_live_x"));
+}
+
 // A placeholder may name the item by the slug of its title and the lockbox
 // by the slug of its registry name; an id always works; two items with the
 // same slug name neither.

@@ -234,6 +234,15 @@ fn attempt(
                     );
                     continue;
                 }
+                // Nor a place the app's own engine would not ask about: a
+                // yes to `*.github.io` would let the server's grant reach
+                // hosts anyone can register, whatever the dialog said.
+                if !shows_honestly(&approval) {
+                    log::warn!(
+                        "org approvals: an approval from {url} names a place no grant here may cover, and is not shown"
+                    );
+                    continue;
+                }
                 if let Verdict::Answered(answer) = ask(&approval) {
                     let posted = block_on(resolver.as_member(url, |client| {
                         let id = approval.id.clone();
@@ -254,6 +263,21 @@ fn attempt(
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
+}
+
+/// Whether the dialog may put `approval`'s place to the person as it is: an
+/// HTTP target held to what a request here must be (`grant::http_target_fits`)
+/// — a host inside one registrable domain, and for `body` one endpoint — so
+/// a yes never covers more than the dialog could show. The server's grant is
+/// matched by the server; this is the one place the app can hold the line
+/// for it.
+fn shows_honestly(approval: &Approval) -> bool {
+    approval.targets.iter().all(|target| match target {
+        events::AskTarget::Http { host, path, .. } => {
+            rowel_broker::grant::http_target_fits(host, path, approval.mode)
+        }
+        _ => true,
+    })
 }
 
 fn sleep_unless_stopped(stop: &AtomicBool, wait: Duration) {

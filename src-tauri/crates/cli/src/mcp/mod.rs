@@ -265,6 +265,11 @@ mod tests {
         assert!(hint.contains("X-Rowel-Grant: grant-1") && hint.contains("rowel proxy"));
         assert!(hint.contains("http://127.0.0.1:7400/https/api.stripe.com/"));
         assert!(hint.contains("rowel://lb/stripe/apiKey"));
+        assert!(
+            hint.contains("in a request header") && !hint.contains("JSON"),
+            "a header grant is never told to use the body: {hint}"
+        );
+        assert!(hint.contains("a placeholder in the body is refused"));
         let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
         assert!(!text.contains("sk_test_mock"), "{text}");
 
@@ -282,6 +287,41 @@ mod tests {
         );
         assert_eq!(request.modes, vec![Mode::Header]);
         assert_eq!(request.reason.as_deref(), Some("check the balance"));
+    }
+
+    // The body is asked for by name, at the one endpoint that takes the
+    // secret as data, and the hint says the body and nothing else.
+    #[test]
+    fn a_body_secret_is_requested_in_its_own_mode_at_one_endpoint() {
+        let mut harness = known_agent(GrantAnswer::Active("stripe".into()));
+        let replies = served(
+            &mut harness,
+            &[call(
+                tools::REQUEST_SECRET,
+                json!({
+                    "ref": "rowel://lb/stripe/apiKey",
+                    "mode": "body",
+                    "target": "POST https://oauth2.googleapis.com/token",
+                }),
+            )],
+        );
+        let (result, is_error) = tool_result(&replies[0]);
+        assert!(!is_error, "{result}");
+        let hint = result["use"].as_str().unwrap();
+        assert!(hint.contains("JSON body") && hint.contains("form body"));
+        assert!(hint.contains("a placeholder in a header is refused"));
+        let connection = harness.host();
+        let requests = connection.host().grant_requests.borrow();
+        let (_, request) = &requests[0];
+        assert_eq!(
+            request.targets,
+            vec![Target::Http {
+                host: "oauth2.googleapis.com".into(),
+                path: "/token".into(),
+                methods: vec!["POST".into()],
+            }]
+        );
+        assert_eq!(request.modes, vec![Mode::Body]);
     }
 
     #[test]
@@ -345,8 +385,21 @@ mod tests {
             tools::REQUEST_SECRET,
             json!({ "ref": "rowel://lb/stripe/apiKey", "mode": "header", "target": "api.stripe.com" }),
         ));
+        // A host pattern over a suffix anyone can register under, and a body
+        // target that is a pattern rather than one endpoint.
+        for (mode, target) in [
+            ("header", "https://*.github.io/x"),
+            ("header", "GET https://*.com/v1/*"),
+            ("body", "POST https://api.sendgrid.com/v3/*"),
+            ("body", "POST https://*.stripe.com/v1/tokens"),
+        ] {
+            calls.push(call(
+                tools::REQUEST_SECRET,
+                json!({ "ref": "rowel://lb/stripe/apiKey", "mode": mode, "target": target }),
+            ));
+        }
         let replies = served(&mut harness, &calls);
-        assert_eq!(replies.len(), 9);
+        assert_eq!(replies.len(), 13);
         for reply in &replies {
             let (result, is_error) = tool_result(reply);
             assert!(is_error, "{result}");

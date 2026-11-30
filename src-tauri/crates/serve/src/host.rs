@@ -533,6 +533,7 @@ impl HeadlessHost {
                 candidates,
                 step_up,
                 run,
+                mode,
                 ..
             } => {
                 if request.deny {
@@ -540,6 +541,12 @@ impl HeadlessHost {
                 } else {
                     if request.run && !run {
                         return Err("the request named no run: --run is not an answer to it".into());
+                    }
+                    if request.days.is_some() && !mode.may_stand() {
+                        return Err(format!(
+                            "a yes in {} mode is never kept as a rule: --days is not an answer to it",
+                            mode.as_str()
+                        ));
                     }
                     if request.run && request.days.is_some() {
                         return Err("--run or --days, not both".into());

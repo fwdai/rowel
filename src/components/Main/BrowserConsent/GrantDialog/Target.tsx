@@ -5,6 +5,9 @@ import type { AgentGrantAsk } from '@/api/browser'
  * What would happen if the user says yes, in one line per mode — and, for a
  * command, the line itself verbatim in a block, since that is the one process
  * the value goes to and the person should read what it is before allowing.
+ * For a request it says where in the request the value goes, since that is
+ * what the grant covers: a header, which the API reads as the caller's
+ * credential, or the body, which it takes as data it may keep or pass on.
  */
 export default function Target({ ask }: { ask: AgentGrantAsk }) {
   const { t } = useTranslation()
@@ -29,9 +32,18 @@ export default function Target({ ask }: { ask: AgentGrantAsk }) {
   }
   if (ask.mode === 'header') {
     return (
-      <p className="mt-1.5 text-base text-text2">
+      <p className="mt-1.5 text-base text-text2" data-testid="agent-grant-placement">
         {t(
-          'The proxy swaps the value into the request itself on the way out; the agent never sees it.'
+          'The proxy puts the value into a header of the request on the way out, and nowhere else in it; the agent never sees it.'
+        )}
+      </p>
+    )
+  }
+  if (ask.mode === 'body') {
+    return (
+      <p className="mt-1.5 text-base text-text2" data-testid="agent-grant-placement">
+        {t(
+          'The proxy puts the value into the body of the request, where the API receives it as data and may keep it or pass it on. Allow this only for an endpoint that takes the secret itself, such as a token exchange. The agent never sees it.'
         )}
       </p>
     )

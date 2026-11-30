@@ -163,8 +163,13 @@ slug; the exact rules and the field names per kind are in
   placeholder where the key would go and the grant id in an `X-Rowel-Grant`
   header; the proxy swaps in the value, forwards over TLS and scrubs it from
   the response. A request with no placeholder is refused, never forwarded:
-  the proxy carries only what a grant covers. See
-  [`rowel proxy`](./cli.md#rowel-proxy).
+  the proxy carries only what a grant covers. The value goes in a request
+  header, such as `Authorization`, and nowhere else: a grant for a header
+  puts nothing into the request's body. An API that takes the secret itself
+  as data in a JSON or form body (an OAuth token exchange, say) needs a grant
+  asked for the body, for that one endpoint; the dialog tells you the API
+  receives the value as data and may keep or pass it on, and offers no
+  **Allow for N days** for it. See [`rowel proxy`](./cli.md#rowel-proxy).
 - **Hooks**: with `rowel hook pre` and `rowel hook post` configured as the
   agent's shell hooks, a command the agent writes as `STRIPE_KEY=rowel://… cmd`
   is rewritten into the `rowel run` form before it runs, and a command whose
@@ -172,9 +177,14 @@ slug; the exact rules and the field names per kind are in
   platform is in [`rowel hook`](./cli.md#rowel-hook).
 
 Either way the dialog shows the exact place the secret goes: the full command
-line, or the host, path and methods. **Allow for N days** writes a rule for
-exactly that place. A command in `env` mode always asks unless a rule names its
-full command line, because the command itself can print what it is given.
+line, or the host, path and methods and whether the value goes in a header or
+the body. **Allow for N days** writes a rule for exactly that place, and a rule
+for a header never covers the body. A command in `env` mode always asks unless
+a rule names its full command line, because the command itself can print what
+it is given. A host written as `*.example.com` stands for the subdomains of
+that one site and never reaches past it: Rowel refuses to ask about `*.com`,
+`*.github.io` or any other suffix under which anyone can register a name, and
+a `*.amazonaws.com` grant does not reach a bucket under `s3.amazonaws.com`.
 
 ## Org lockboxes and a Rowel Server
 
@@ -251,6 +261,14 @@ section. In short:
   value and can print, store or send it. Approve only command lines you would
   type yourself, and read a "for N days" rule as "this exact command, without
   asking, until then".
+- **A secret sent as data is the API's to keep.** In the body of a request
+  the value is data: an endpoint that stores or relays what it is sent (a
+  mail, a message, a gist, a webhook) can hand it to someone else. Approve a
+  body grant only for an endpoint that takes the secret itself, such as a
+  token exchange. A header is read as the caller's credential, which is why a
+  header grant puts nothing in the body; an API that forwards request headers
+  somewhere else is the one way around that, and a reason to approve only
+  hosts you know.
 - **The redactor is a safety net, not a guarantee.** It catches the value
   printed as is or in the common encodings (base64, percent-encoding, JSON
   escaping). A value hashed, truncated, split or shown as pixels passes, and

@@ -1046,6 +1046,135 @@ fn a_request_names_one_target_in_one_mode_as_the_dialog_shows_it() {
     }
 }
 
+/// An HTTP target at `host` and `path`, any method.
+fn http(host: &str, path: &str) -> Target {
+    Target::Http {
+        host: host.into(),
+        path: path.into(),
+        methods: vec![],
+    }
+}
+
+// The dialog shows the host pattern as the agent wrote it, so a request whose
+// pattern reaches past one registrable domain — `*.com`, or a provider's
+// suffix where anyone can register a name — is refused on record before
+// anyone is asked; and a request for the body names the one endpoint that
+// will take the value as data, since only of that can a person say whether
+// it keeps or passes on what it is sent.
+#[test]
+fn an_http_request_stays_inside_one_registrable_domain_and_a_body_names_one_endpoint() {
+    let (_dir, store, mut held) = run_setup();
+    let refused = [
+        shaped(vec![http("*.com", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.github.io", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.s3.amazonaws.com", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.herokuapp.com:8443", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.workers.dev.", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.", "/*")], vec![Mode::Header]),
+        shaped(vec![http("*.0.1", "/*")], vec![Mode::Header]),
+        shaped(vec![http("api.sendgrid.com", "/v3/*")], vec![Mode::Body]),
+        shaped(
+            vec![http("*.sendgrid.com", "/v3/mail/send")],
+            vec![Mode::Body],
+        ),
+    ];
+    let count = refused.len();
+    for req in refused {
+        let target = req.targets.clone();
+        assert!(
+            matches!(
+                shaped_decided(&store, &mut held, req),
+                Err(crate::protocol::Code::GrantDenied)
+            ),
+            "{target:?}"
+        );
+    }
+    assert!(held.grants.is_empty());
+    let reasons: Vec<Option<String>> = store
+        .audit_rows("dev")
+        .unwrap()
+        .into_iter()
+        .map(|row| row.detail)
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![Some(r#"{"reason":"no_target"}"#.to_string()); count]
+    );
+
+    for (target, mode) in [
+        (http("*.stripe.com", "/v1/*"), Mode::Header),
+        (http("*.amazonaws.com", "/*"), Mode::Header),
+        (http("oauth2.googleapis.com", "/token"), Mode::Body),
+    ] {
+        let req = shaped(vec![target.clone()], vec![mode]);
+        let Ok(Prepared::Ask(asking)) = shaped_decided(&store, &mut held, req) else {
+            panic!("{target:?} in {mode:?} is asked about");
+        };
+        assert_eq!(
+            (asking.grant.targets, asking.grant.modes),
+            (vec![target], vec![mode])
+        );
+    }
+}
+
+// A yes to put a value in a request's body is never kept as a rule: the
+// dialog offers no days for it, and an answer that brings some anyway is a
+// refusal on record, with nothing written. A yes once is a grant in `body`
+// mode, which a later request for a header at the same place does not reuse.
+#[test]
+fn a_body_yes_is_never_a_standing_rule_and_never_serves_a_header() {
+    let (_dir, store, mut held) = run_setup();
+    let endpoint = http("api.github.com", "/user/tokens");
+    let answer = |standing_days| GrantAnswer {
+        item_id: "gh".into(),
+        standing_days,
+        for_run: false,
+    };
+    let settled = |held: &mut AgentState, answer: GrantAnswer| {
+        let req = shaped(vec![endpoint.clone()], vec![Mode::Body]);
+        let Ok(Prepared::Ask(asking)) = shaped_decided(&store, held, req) else {
+            panic!("the baseline asks");
+        };
+        settle(
+            Locked {
+                store: &store,
+                held,
+                writer: "dev",
+                now: 1_000,
+            },
+            &client("agent", "agent", ClientKind::Agent),
+            *asking,
+            Verdict::Answered(Some(answer)),
+        )
+    };
+    assert_eq!(
+        settled(&mut held, answer(Some(7))),
+        Err(crate::protocol::Code::GrantDenied)
+    );
+    let denied = store.audit_rows("dev").unwrap().pop().unwrap();
+    assert_eq!(
+        (
+            denied.event.as_str(),
+            denied.detail.as_deref(),
+            denied.mode.as_deref()
+        ),
+        ("denied", Some(r#"{"reason":"answer"}"#), Some("body"))
+    );
+    assert!(live_rules(&store, 1_000).is_empty(), "no rule was written");
+    assert!(held.grants.is_empty());
+
+    let reply = settled(&mut held, answer(None)).unwrap();
+    assert_eq!(reply.state, State::Active);
+    assert_eq!(held.grants[0].modes, vec![Mode::Body]);
+    let header = shaped(vec![endpoint.clone()], vec![Mode::Header]);
+    let asked = shaped_decided(&store, &mut held, header).unwrap();
+    assert!(
+        matches!(asked, Prepared::Ask(_)),
+        "a body grant does not answer a header request"
+    );
+}
+
 // An answer from before *this run* reads as once.
 #[test]
 fn an_answer_without_for_run_reads_as_once() {
