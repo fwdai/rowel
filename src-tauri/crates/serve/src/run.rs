@@ -302,7 +302,7 @@ pub async fn stop_signal() {
     let mut term = match signal(SignalKind::terminate()) {
         Ok(term) => term,
         Err(e) => {
-            log::warn!("rowel serve: no SIGTERM handler: {e}");
+            log::warn!("no SIGTERM handler: {e}");
             let _ = tokio::signal::ctrl_c().await;
             return;
         }

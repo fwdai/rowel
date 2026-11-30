@@ -55,7 +55,7 @@ pub fn serve_socket(listener: Listener, host: HeadlessHost) {
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => server::serve_stream(stream, host.clone()),
-            Err(e) => log::warn!("rowel serve: socket accept failed: {e}"),
+            Err(e) => log::warn!("socket accept failed: {e}"),
         }
     }
 }
@@ -122,14 +122,12 @@ pub async fn serve_ws_limited(
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(e) => {
-                log::warn!("rowel serve: WebSocket accept failed: {e}");
+                log::warn!("WebSocket accept failed: {e}");
                 continue;
             }
         };
         let Ok(slot) = slots.clone().try_acquire_owned() else {
-            log::warn!(
-                "rowel serve: {max_connections} WebSocket connections are open; {peer} was turned away"
-            );
+            log::warn!("{max_connections} WebSocket connections are open; {peer} was turned away");
             drop(stream);
             continue;
         };
@@ -139,9 +137,9 @@ pub async fn serve_ws_limited(
             match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(stream, tls)).await {
                 Ok(Ok(socket)) => connection(socket, host, slot).await,
                 Ok(Err(e)) => {
-                    log::debug!("rowel serve: WebSocket handshake with {peer} failed: {e}")
+                    log::debug!("WebSocket handshake with {peer} failed: {e}")
                 }
-                Err(_) => log::debug!("rowel serve: WebSocket handshake with {peer} timed out"),
+                Err(_) => log::debug!("WebSocket handshake with {peer} timed out"),
             }
         });
     }

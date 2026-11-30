@@ -6,7 +6,8 @@
 //! key of the developer's is touched — which is why the test runs only
 //! where the keys are files: on macOS and Windows the CLI keeps them in the
 //! OS secure store whatever the config directory says, and there is no seam
-//! to make it use the file instead (`keys::platform_store`).
+//! to make it use the file instead (`keys::platform_store`). Beside it, the
+//! broker's log lines on its stderr, which need no client and run everywhere.
 
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
@@ -71,6 +72,12 @@ impl Sandbox {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Windows finds its socket provider through `SystemRoot`: a process
+        // started without it cannot open a socket at all.
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
         if let Some(broker) = self.broker.lock().unwrap().as_ref() {
             command.env("ROWEL_BROKER", broker);
         }
@@ -122,15 +129,23 @@ fn rule(id: &str, agent: &str, mode: Mode, target: Target) -> Rule {
 }
 
 /// A line of `reader` containing `needle`, within `timeout`; the lines
-/// before it are discarded.
+/// before it are passed over, and named if it never comes — with whether
+/// the time ran out or the process closed the stream, which is the process
+/// gone.
 fn wait_for_line(lines: &mpsc::Receiver<String>, needle: &str, timeout: Duration) -> String {
     let deadline = Instant::now() + timeout;
+    let mut passed = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match lines.recv_timeout(left) {
             Ok(line) if line.contains(needle) => return line,
-            Ok(_) => continue,
-            Err(_) => panic!("no line with {needle:?} within {timeout:?}"),
+            Ok(line) => passed.push(line),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("no line with {needle:?} within {timeout:?}; it said: {passed:#?}")
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the stream closed with no line with {needle:?}; it said: {passed:#?}")
+            }
         }
     }
 }
@@ -472,4 +487,72 @@ fn serve_mcp_approve_and_proxy_end_to_end() {
     }
     #[cfg(not(unix))]
     drop(serve);
+}
+
+/// The broker's records reach its stderr through the CLI's logger, in the
+/// shape of the lines it prints itself, and nothing reaches stdout. A
+/// `ROWEL_LOG` that names no level is said and ignored: the broker serves at
+/// its own default, `info`, so a config that does not parse is named and the
+/// next good one is reported reloaded. No client connects and no client key
+/// is touched, so this one runs everywhere.
+#[test]
+fn serve_logs_on_stderr_under_its_own_name() {
+    let data = DataDir::new();
+    data.set_agents(true);
+    let key_file = data.root.join("vault.key");
+    unlock::write_key_file(&key_file, &data.open().key).unwrap();
+    let config_path = config::path_in(&data.root);
+    let sandbox = Sandbox {
+        config_home: data.root.join("config"),
+        broker: Mutex::new(None),
+        data,
+    };
+    let root = sandbox.data.root.to_str().unwrap().to_string();
+
+    let mut serve = sandbox
+        .command(&[
+            "serve",
+            "--data-dir",
+            &root,
+            "--key-file",
+            key_file.to_str().unwrap(),
+            "--no-socket",
+            "--ws",
+            "127.0.0.1:0",
+        ])
+        .env("ROWEL_LOG", "loud")
+        .spawn()
+        .unwrap();
+    let serve_out = lines_of(serve.stdout.take().unwrap());
+    let serve_err = lines_of(serve.stderr.take().unwrap());
+    let serve = Process(serve);
+
+    assert_eq!(
+        wait_for_line(&serve_err, "ROWEL_LOG", Duration::from_secs(30)),
+        "rowel serve: ROWEL_LOG='loud' is not a level (error, warn, info, debug or off); logging at info"
+    );
+    wait_for_line(&serve_err, "listening on ws://", Duration::from_secs(30));
+
+    std::fs::write(&config_path, r#"{ "rules": "#).unwrap();
+    let refused = wait_for_line(
+        &serve_err,
+        "keeping the config as it was",
+        Duration::from_secs(10),
+    );
+    assert!(
+        refused.starts_with("rowel serve: ") && !refused.starts_with("rowel serve: rowel serve:"),
+        "{refused}"
+    );
+    // The file is watched by its mtime, which a coarse clock may not move
+    // within one second.
+    thread::sleep(Duration::from_secs(1));
+    Config::default().save(&config_path).unwrap();
+    assert_eq!(
+        wait_for_line(&serve_err, "reloaded", Duration::from_secs(10)),
+        "rowel serve: config reloaded"
+    );
+
+    drop(serve);
+    let printed: Vec<String> = serve_out.iter().collect();
+    assert!(printed.is_empty(), "stdout: {printed:?}");
 }

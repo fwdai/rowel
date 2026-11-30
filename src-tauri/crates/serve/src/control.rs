@@ -86,7 +86,7 @@ pub fn serve(listener: Listener, host: HeadlessHost) {
         let stream = match incoming {
             Ok(stream) => stream,
             Err(e) => {
-                log::warn!("rowel serve: control socket accept failed: {e}");
+                log::warn!("control socket accept failed: {e}");
                 continue;
             }
         };
