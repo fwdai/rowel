@@ -1,8 +1,9 @@
 //! `rowel-cli status`: the facts a person wants before pointing an agent at
 //! Rowel, one per line — is the app there, is the vault open, where this
-//! machine's keys live — each agent platform's that exists, whether this
-//! tool knows the platform by name or a `--platform` named it, the one every
-//! agent shared before if nobody has taken it over, and the sidecar's —
+//! machine's keys live — each agent platform's that exists, the ones this
+//! tool knows by name looked for outright and any other by the file its
+//! record leaves, the one every agent shared before if nobody has taken it
+//! over, and the sidecar's —
 //! whether they exist and whether the app knows them. Nothing here changes
 //! anything: a key that is not yet let in is reported, not associated, and
 //! the shared one is not adopted (reading one does move a file from an

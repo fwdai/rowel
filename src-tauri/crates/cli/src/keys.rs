@@ -146,18 +146,21 @@ pub fn path_for(role: Role) -> Option<PathBuf> {
     config_path(role.file_name())
 }
 
-/// The agent platforms that have a record, by their ids, in order: every
-/// record leaves a file beside the others, the record itself or the note
-/// that it is in the secure store, so the directory is the list — of the
-/// platforms this tool knows by name and of any other a `--platform` named.
+/// The agent platforms that may have a record, by their ids: the ones this
+/// tool knows by name, whose records are looked for whatever the directory
+/// says, and then every other the directory names, in order. A record
+/// leaves a file beside the others — the record itself, or the note that it
+/// is in the secure store, which a read puts back when it is missing
+/// ([`Keys::load`]) — so the directory lists the platforms a `--platform`
+/// named, and a known platform's record is found even without its note.
 pub fn agent_platforms() -> Vec<String> {
-    dirs::config_dir()
-        .map(|dir| agent_platforms_in(&dir.join("rowel")))
-        .unwrap_or_default()
+    let dir = dirs::config_dir().map(|dir| dir.join("rowel"));
+    agent_platforms_in(dir.as_deref())
 }
 
-fn agent_platforms_in(dir: &Path) -> Vec<String> {
-    let mut platforms: Vec<String> = fs::read_dir(dir)
+fn agent_platforms_in(dir: Option<&Path>) -> Vec<String> {
+    let mut named: Vec<String> = dir
+        .and_then(|dir| fs::read_dir(dir).ok())
         .into_iter()
         .flatten()
         .flatten()
@@ -167,10 +170,12 @@ fn agent_platforms_in(dir: &Path) -> Vec<String> {
                 .to_str()?
                 .strip_prefix("agent-")?
                 .strip_suffix(".json")?;
-            Some(platform.to_string())
+            (!KNOWN_PLATFORMS.contains(&platform)).then(|| platform.to_string())
         })
         .collect();
-    platforms.sort();
+    named.sort();
+    let mut platforms: Vec<String> = KNOWN_PLATFORMS.iter().map(|p| p.to_string()).collect();
+    platforms.extend(named);
     platforms
 }
 
@@ -274,14 +279,24 @@ impl Keys {
     /// The record, or `None` when there is none yet. A record that is there
     /// but does not read is an error, not a missing one: minting over it
     /// would silently orphan an association the user already approved. A
-    /// file left by an earlier release is moved into the store here.
+    /// file left by an earlier release is moved into the store here, and a
+    /// record in the store with no note beside it gets its note back.
     pub fn load(&self) -> io::Result<Option<ClientKey>> {
         let Some(store) = self.store() else {
             return load_file(&self.file);
         };
         let account = self.account();
         match store.read(&account) {
-            Ok(Some(raw)) => parse(&raw, &format!("the {account} key in {}", store.name())).map(Some),
+            Ok(Some(raw)) => {
+                let key = parse(&raw, &format!("the {account} key in {}", store.name()))?;
+                // The note is how the record is found without the store's
+                // answer (`agent_platforms`, a store that will not read):
+                // one that went missing, or never wrote, is put back.
+                if !self.file.exists() {
+                    self.leave_store_note(store);
+                }
+                Ok(Some(key))
+            }
             Ok(None) => {
                 if is_store_note(&self.file) {
                     return Ok(None);
@@ -878,12 +893,12 @@ mod tests {
         assert_eq!(shared.load().unwrap().unwrap().adopted_by, None);
     }
 
-    // The platforms with a record are read off the directory, so one named
-    // by `--platform` is listed beside the ones this tool knows.
+    // The platforms looked for are the ones this tool knows by name, with or
+    // without a file, and every other the directory names, so one named by
+    // `--platform` is listed beside them.
     #[test]
-    fn the_platforms_with_a_record_are_the_agent_files_in_the_directory() {
+    fn the_platforms_looked_for_are_the_known_ones_and_the_agent_files_in_the_directory() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(agent_platforms_in(dir.path()).is_empty());
         for platform in ["cursor", "browser-use", "cli"] {
             Keys::in_file(Role::Agent, dir.path().join(agent_file(platform)))
                 .save(&key(platform))
@@ -897,10 +912,29 @@ mod tests {
             .unwrap();
         fs::write(dir.path().join(LOCK_FILE), b"").unwrap();
         assert_eq!(
-            agent_platforms_in(dir.path()),
-            ["browser-use", "cli", "cursor"]
+            agent_platforms_in(Some(dir.path())),
+            ["claude-code", "codex", "cursor", "browser-use", "cli"],
+            "the known ones whatever is there, then the others in order"
         );
-        assert!(agent_platforms_in(&dir.path().join("absent")).is_empty());
+        let known: Vec<String> = KNOWN_PLATFORMS.iter().map(|p| p.to_string()).collect();
+        assert_eq!(agent_platforms_in(Some(&dir.path().join("absent"))), known);
+        assert_eq!(agent_platforms_in(None), known);
+    }
+
+    // A record in the secure store whose note is gone — it could not be
+    // written, or was deleted — still reads, and the read puts the note
+    // back, so the record is found by the directory again.
+    #[test]
+    fn a_record_in_the_store_gets_its_missing_note_back_when_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Fake::default();
+        let keys = with_store(dir.path(), &store);
+        let minted = keys.load_or_mint("Rowel CLI").unwrap();
+        fs::remove_file(&keys.file).unwrap();
+
+        let later = with_store(dir.path(), &store);
+        assert_eq!(later.load().unwrap(), Some(minted));
+        assert!(is_store_note(&later.file));
     }
 
     // A shared record that still carries the dialog's default name for one
