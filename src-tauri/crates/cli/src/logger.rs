@@ -52,11 +52,23 @@ struct Logger {
 
 impl Logger {
     /// `record` as one line on `out` when the level lets it through,
-    /// formatted first and written whole. A write that fails is dropped: a
-    /// log line is never worth a panic.
+    /// formatted first and written whole. One line whatever the message
+    /// holds: a record may carry a client's own words — an id, a name — and
+    /// a line break or any other control character in them is written as
+    /// its escape (`\n`, `\u{1b}`), so nothing a client sends reads as a
+    /// line of the program's own or moves the terminal's cursor. A write
+    /// that fails is dropped: a log line is never worth a panic.
     fn log_to(&self, record: &Record, out: &mut impl Write) {
         if self.enabled(record.metadata()) {
-            let line = format!("{}: {}\n", self.program, record.args());
+            let mut line = format!("{}: ", self.program);
+            for c in record.args().to_string().chars() {
+                if c.is_control() {
+                    line.extend(c.escape_default());
+                } else {
+                    line.push(c);
+                }
+            }
+            line.push('\n');
             let _ = out.write_all(line.as_bytes());
         }
     }
@@ -122,6 +134,23 @@ mod tests {
                 "agents: could not write the audit row"
             ),
             "rowel serve: agents: could not write the audit row\n"
+        );
+    }
+
+    // A message is one line whatever a client put in it: a line break
+    // would read as a second record under the program's name, and an
+    // escape sequence would be the terminal's to obey.
+    #[test]
+    fn a_control_character_in_a_message_is_written_as_its_escape() {
+        let forged = "no grant g1\nrowel serve: config reloaded\r\x1b[2Kok\ttab";
+        assert_eq!(
+            written(
+                LevelFilter::Debug,
+                Level::Debug,
+                "rowel_broker::agents",
+                forged
+            ),
+            "rowel serve: no grant g1\\nrowel serve: config reloaded\\r\\u{1b}[2Kok\\ttab\n"
         );
     }
 
