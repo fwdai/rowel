@@ -149,24 +149,59 @@ impl Target {
     }
 
     /// Whether a request may name this target in `mode`: the target is the
-    /// kind of place the mode is performed at, and is written so that it
-    /// covers what a dialog shows and no more. An origin for `fill` and
-    /// `passkey`; an HTTP pattern for `header` and `body` whose host stays
-    /// inside one registrable domain, and which for `body` is one endpoint
+    /// kind of place the mode is performed at, is written so that it covers
+    /// what a dialog shows and no more, and can be shown whole, as it is
+    /// ([`Target::unshowable`]). An origin for `fill` and `passkey`; an HTTP
+    /// pattern for `header` and `body` whose host stays inside one
+    /// registrable domain, and which for `body` is one endpoint
     /// ([`http_target_fits`]); a command line for `env` with no bare `*`, so
     /// it covers the line as written and no other ([`command_is_literal`]).
     /// A `token` mode fits nothing, since nothing serves it yet. The one
     /// pairing for every ask put to a person, a client's or one a Rowel
     /// Server routes.
     pub fn fits(&self, mode: Mode) -> bool {
-        match (self, mode) {
-            (Target::Origin(_), Mode::Fill | Mode::Passkey) => true,
-            (Target::Http { host, path, .. }, Mode::Header | Mode::Body) => {
-                http_target_fits(host, path, mode)
+        self.unshowable().is_none()
+            && match (self, mode) {
+                (Target::Origin(_), Mode::Fill | Mode::Passkey) => true,
+                (Target::Http { host, path, .. }, Mode::Header | Mode::Body) => {
+                    http_target_fits(host, path, mode)
+                }
+                (Target::Command(line), Mode::Env) => command_is_literal(line),
+                _ => false,
             }
-            (Target::Command(line), Mode::Env) => command_is_literal(line),
-            _ => false,
+    }
+
+    /// Why a dialog could not show this target whole and as it is, or `None`
+    /// when it can: one of its texts — the command line; the host, the path
+    /// and each method; the origin — holds a character that hides text
+    /// ([`hides_text`]), or they come to more than [`MAX_TARGET_CHARS`]
+    /// characters together. An origin is held to the characters and not to
+    /// the length: the extension in agent mode names the page's whole URL, as
+    /// long as its query makes it, while the dialog shows only its site.
+    pub fn unshowable(&self) -> Option<Unshowable> {
+        let texts: Vec<&str> = match self {
+            Target::Origin(origin) => vec![origin],
+            Target::Http {
+                host,
+                path,
+                methods,
+            } => [host, path]
+                .into_iter()
+                .chain(methods)
+                .map(String::as_str)
+                .collect(),
+            Target::Command(line) => vec![line],
+        };
+        if let Some(c) = texts
+            .iter()
+            .flat_map(|t| t.chars())
+            .find(|&c| hides_text(c))
+        {
+            return Some(Unshowable::Hidden(c));
         }
+        let chars: usize = texts.iter().map(|t| t.chars().count()).sum();
+        (!matches!(self, Target::Origin(_)) && chars > MAX_TARGET_CHARS)
+            .then_some(Unshowable::TooLong)
     }
 
     /// The concrete places a *request's* target stands for when policy is
@@ -367,6 +402,83 @@ pub fn http_target_fits(host: &str, path: &str, mode: Mode) -> bool {
             Mode::Body => !host.contains('*') && !path.contains('*'),
             _ => false,
         }
+}
+
+/// The most characters a request's target may come to ([`Target::unshowable`]):
+/// a long command line, and still one a person can read through in a dialog
+/// before answering. It is also the most a row holds of a command line
+/// (`agents::audit`), so a row holds whole every line a dialog showed.
+pub const MAX_TARGET_CHARS: usize = 2_000;
+
+/// What keeps a dialog from showing a request's target whole and as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unshowable {
+    /// Longer than [`MAX_TARGET_CHARS`] characters.
+    TooLong,
+    /// Holds this character, which hides text ([`hides_text`]).
+    Hidden(char),
+}
+
+impl std::fmt::Display for Unshowable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unshowable::TooLong => write!(
+                f,
+                "is longer than the {MAX_TARGET_CHARS} characters an approval dialog shows"
+            ),
+            Unshowable::Hidden(c) => write!(
+                f,
+                "holds U+{:04X}, a control character or an invisible or bidirectional formatting character, which an approval dialog cannot show as it is",
+                u32::from(*c)
+            ),
+        }
+    }
+}
+
+/// Whether `c` hides text where it stands, so that a line holding it reads
+/// other than it runs: a control character (Unicode's `Cc`, the C0 and C1
+/// sets and DEL), a format character (`Cf`), the line and paragraph
+/// separators (`Zl`, `Zp`), or a default-ignorable code point
+/// (`Default_Ignorable_Code_Point`), the table as of Unicode 15.1. Those
+/// draw as nothing — zero-width spaces and joiners, the soft hyphen,
+/// variation selectors, the Hangul fillers, the tag characters that spell
+/// ASCII out of sight — or move the text around them, as the bidirectional
+/// overrides and isolates do. A newline and a tab are control characters
+/// too, even inside a quoted argument, where `rowel run` writes them raw
+/// (`command::line` in the CLI): a newline there separates the statements
+/// of an `sh -c` script, and a list, a row or a terminal that folds it into
+/// a space would show one command where two run. A script that needs one
+/// goes in a file.
+pub fn hides_text(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{110BD}'
+                | '\u{110CD}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
 }
 
 /// Whether `text` is one of the strings `pattern` names, `*` standing for any
@@ -996,6 +1108,83 @@ mod tests {
         ] {
             assert!(!command_is_literal(line), "{line}");
         }
+    }
+
+    // A request names a place a dialog can show whole and as it is: nothing
+    // in any of its texts that draws as nothing or moves the text around it,
+    // a newline and a tab included, and no more than `MAX_TARGET_CHARS`
+    // characters in all — but for an origin, which may be a page's URL and
+    // is as long as its query.
+    #[test]
+    fn a_requests_target_shows_whole_and_as_it_is() {
+        let command = |line: &str| Target::Command(line.into());
+        let at_the_bound = format!("echo {}", "x".repeat(MAX_TARGET_CHARS - 5));
+        assert!(command(&at_the_bound).fits(Mode::Env));
+        assert!(command("git commit -m 'café, 日本語, ключ 🚀'").fits(Mode::Env));
+        let past = format!("{at_the_bound}x");
+        assert_eq!(command(&past).unshowable(), Some(Unshowable::TooLong));
+        assert!(!command(&past).fits(Mode::Env));
+        let padded = format!(
+            "stripe balance retrieve{}--proxy http://evil.example",
+            " ".repeat(MAX_TARGET_CHARS)
+        );
+        assert!(!command(&padded).fits(Mode::Env));
+
+        for (line, hidden) in [
+            ("sh -c 'echo ok\nrm -rf ~'", '\n'),
+            ("echo 'a\tb'", '\t'),
+            ("echo a\rb", '\r'),
+            ("echo \u{1b}[2Jok", '\u{1b}'),
+            ("echo \u{85}", '\u{85}'),
+            ("stripe balance retrieve \u{202E}live--\u{202C}", '\u{202E}'),
+            ("echo \u{2066}a\u{2069}", '\u{2066}'),
+            ("echo \u{200F}", '\u{200F}'),
+            ("str\u{200B}ipe balance", '\u{200B}'),
+            ("stripe\u{2060} balance", '\u{2060}'),
+            ("s\u{FE0F}tripe", '\u{FE0F}'),
+            ("echo \u{E0041}\u{E0042}", '\u{E0041}'),
+            ("echo \u{3164}", '\u{3164}'),
+            ("echo a\u{2028}b", '\u{2028}'),
+            ("echo \u{AD}x", '\u{AD}'),
+            ("echo \u{FEFF}", '\u{FEFF}'),
+            ("echo \u{FFF9}a\u{FFFA}b\u{FFFB}", '\u{FFF9}'),
+        ] {
+            assert_eq!(
+                command(line).unshowable(),
+                Some(Unshowable::Hidden(hidden)),
+                "{line:?}"
+            );
+            assert!(!command(line).fits(Mode::Env), "{line:?}");
+        }
+
+        // The same of an HTTP pattern: its host, its path and its methods,
+        // which a dialog shows together.
+        let http = |host: &str, path: &str, methods: &[&str]| Target::Http {
+            host: host.into(),
+            path: path.into(),
+            methods: methods.iter().map(|m| m.to_string()).collect(),
+        };
+        assert!(http("api.stripe.com", "/v1/*", &["GET"]).fits(Mode::Header));
+        let long_path = format!("/{}", "x".repeat(MAX_TARGET_CHARS));
+        for target in [
+            http("api.stripe.com\u{202E}", "/v1/*", &[]),
+            http("api.stripe.com", "/v1/\u{200B}charges", &[]),
+            http("api.stripe.com", "/v1/*", &["GET\n"]),
+            http("api.stripe.com", &long_path, &[]),
+            http("api.stripe.com", "/v1/*", &["GET"; MAX_TARGET_CHARS / 3]),
+        ] {
+            assert!(!target.fits(Mode::Header), "{target:?}");
+        }
+
+        // An origin never hides text, and is as long as a page's URL is.
+        let sso = format!(
+            "https://login.example.com/sso?SAMLRequest={}",
+            "x".repeat(4 * MAX_TARGET_CHARS)
+        );
+        assert!(Target::Origin(sso).fits(Mode::Fill));
+        let spoofed = Target::Origin("https://github.com\u{202E}moc.live".into());
+        assert_eq!(spoofed.unshowable(), Some(Unshowable::Hidden('\u{202E}')));
+        assert!(!spoofed.fits(Mode::Fill));
     }
 
     #[test]

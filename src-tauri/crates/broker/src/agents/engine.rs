@@ -467,9 +467,12 @@ fn is_secret(modes: &[Mode]) -> bool {
 
 /// Whether `req` names exactly one target and one mode, the target being the
 /// kind of place the mode is performed at, written to cover no more than it
-/// shows ([`Target::fits`]). The dialog, Settings and the log name one place
-/// and one mode, and a grant is never wider than its request, so every grant
-/// and every rule an answer writes covers exactly what the person was shown.
+/// shows and short and plain enough to be shown whole ([`Target::fits`]).
+/// The dialog, Settings and the log name one place and one mode, and a grant
+/// is never wider than its request, so every grant and every rule an answer
+/// writes covers exactly what the person was shown. A rule stored for a
+/// place no request may name any longer is kept and listed, and answers
+/// nothing: the request for it is refused here, before any rule is read.
 fn well_targeted(req: &GrantRequest) -> bool {
     let ([target], [mode]) = (req.targets.as_slice(), req.modes.as_slice()) else {
         return false;

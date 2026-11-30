@@ -291,12 +291,21 @@ which case it is in single quotes, with an embedded `'` written `'\''`. So
 is what the grant names, what every resolve is checked against, what the hook
 writes, and what `rowel_request_secret`'s `target` has to be.
 
+Rowel asks about a command line only when the dialog can show it whole and as
+it is: at most 2,000 characters, with no control character (a newline or a
+tab, even inside quotes) and no invisible or bidirectional formatting
+character (a zero-width space, a right-to-left override, a variation
+selector). A longer or multi-line script, or an argument with such
+characters, goes in a file the command reads or runs.
+
 With no placeholder at all the command simply runs; nothing is asked. Without
 `--grant`, `rowel run` asks for one itself, under the sidecar key: the
 placeholders' items, this command line as the target, mode `env`, and your
 `--reason`. Rowel asks you (env mode is never silent unless a standing rule
 names the full command line); a `denied`, or a refusal, is one line on stderr
-and exit 1. The grant is for this one command, so it is ended as soon as
+and exit 1. A command line Rowel would not ask about (above) is a usage
+mistake, said on stderr with what to do instead, exit 2, before anything is
+asked. The grant is for this one command, so it is ended as soon as
 every value is resolved, before the command starts: nothing after that needs
 it, and a signal or a kill cannot leave it open. A `--grant` you bring — from `rowel_request_secret`, say — is
 used and left alone.
