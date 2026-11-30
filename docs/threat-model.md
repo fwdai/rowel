@@ -1279,11 +1279,20 @@ or restored in its place) drops every one, so nothing is served from a locked
 vault or carried into another lockbox.
 
 The ask goes through the same consent slot as an `associate` and a passkey
-ceremony: one security decision on screen at a time, refused after a minute
-unanswered. A grant request that finds the slot taken is told to retry after
-a delay rather than queued or refused, and does not count against its rate
-limit, so a dialog another client holds can neither be jumped nor used to
-starve the one waiting. A credential is released (a fill served, a code
+ceremony: one security decision on screen at a time, given up on after a
+minute unanswered. A grant ask nobody answered is told to the client as
+`GrantUnanswered`, not as a refusal, and does not count toward the denial
+cool-down: the person said nothing, and three dialogs missed while away from
+the screen do not lock an agent out for up to an hour; an explicit no still
+counts. A grant request or an `associate` that finds the slot taken is told
+to retry after a delay rather than queued or refused, and does not count
+against its rate limit, so a dialog another client holds can neither be
+jumped nor used to starve the one waiting; a busy slot's reply names no
+grant, since none was issued. The client that asked may withdraw its own
+grant ask while it waits (`withdraw-request`, from a second connection, by
+its key and the run id its request named), which closes the dialog: an MCP
+client that cancelled the call, or a call past its time, leaves no dialog up
+for nobody. It reaches no other client's ask, and no other run's. A credential is released (a fill served, a code
 served, a grant reused or activated by a rule) only inside one critical
 section under the session and agents locks, in that order, and only if
 nothing about access changed since the request looked: the switch state lives
@@ -1304,7 +1313,13 @@ when the client is forgotten (`agents::forget_client_in`).
 through the `rowel-cli` sidecar (`rowel mcp`, a stdio MCP server for Claude
 Code, Codex and Cursor) and associates like an extension does, saying what it
 is (`hello { kind: "agent", platform }`); the dialog names the kind and
-platform, and an agent is refused outright while the Agents switch is off. The
+platform, and an agent is refused outright while the Agents switch is off. An
+`associate` for a key the open lockbox already lets in is answered with its
+record and no dialog: the key alone already admits any request
+(`require_association`), so the dialog would guard nothing, and asking again
+would only re-prompt an agent named differently in two lockboxes at every
+switch. A forgotten agent, or one in a lockbox that never let it in, is
+asked about again at its next request, as on first use. The
 kind is stored with the association and gates every later request: a client
 of kind `agent` may ask for a grant, wait on it, end it and list what its own
 rules let it see, and nothing else. An agent's grant to log into a site is
@@ -1374,13 +1389,19 @@ proxy chooses its environment — and scrubs the response; the hook
 rewrites `NAME=rowel://… cmd` into `rowel run` before the agent's shell runs it
 and ends a grant whose value shows in a command's output.
 
-The CLI holds two keys, and the split is the point: the *agent* key, which
-`rowel mcp` presents and which cannot resolve whatever it is asked to do, and
-the *sidecar* key, which the model-facing surface never holds. On macOS they
-are two generic passwords in the login keychain (service `app.rowel.cli`,
-accounts `agent` and `sidecar`); on Windows two Credential Manager entries;
-elsewhere files readable by the user alone, `~/.config/rowel/agent.json` and
-`sidecar.json`. The store is not gated by Touch ID or Hello, since the CLI
+The CLI holds two kinds of key, and the split is the point: *agent* keys,
+which `rowel mcp` presents and which cannot resolve whatever they are asked to
+do, and the *sidecar* key, which the model-facing surface never holds. There
+is an agent key per agent platform — Claude Code, Codex, Cursor — so each has
+its own name, standing rules and audit rows; the platform is what the MCP
+client calls itself in `initialize` (or `--platform`, `$ROWEL_PLATFORM`), so
+the split is attribution, not a boundary between agents: any process of the
+user's can run `rowel mcp --platform codex` and ask as Codex. On macOS they
+are generic passwords in the login keychain (service `app.rowel.cli`,
+accounts `agent-<platform>` and `sidecar`); on Windows Credential Manager
+entries of the same names; elsewhere files readable by the user alone,
+`~/.config/rowel/agent-<platform>.json` and `sidecar.json`, each replaced
+whole on write. The store is not gated by Touch ID or Hello, since the CLI
 runs unattended, but another program reading the item makes the OS prompt the
 user, which a file cannot do. What this path does not do: the redactor is a
 safety net, not a guarantee (a value transformed any other way passes, and
@@ -1479,7 +1500,7 @@ id.
 
 - **Same-user local processes.** A process running as the same OS user can
   lift the extension's association key from the browser profile, or the CLI's
-  two keys from where they live (the login keychain on macOS, Credential
+  keys from where they live (the login keychain on macOS, Credential
   Manager on Windows, owner-only files elsewhere), and present it. Only the
   macOS keychain makes a foreign read prompt the user; Credential Manager
   hands the entry to any process of the user's, as a file does. Grants,
