@@ -56,7 +56,10 @@ fill and, when an agent asked for it, the agent and its reason. You answer:
 - **Deny**: fills nothing.
 
 Cards and identities ask for a second check on top, Touch ID, Face ID or
-Windows Hello, or your master password where there are no biometrics.
+Windows Hello, or your master password where there are no biometrics. A
+check that fails leaves the dialog up and says so: try again until the
+request times out, or deny it. Wrong passwords count toward the same lockout
+as the lock screen's.
 Passkeys always ask, agent or not: your tap is the user-presence gesture the
 site requires.
 
@@ -67,8 +70,11 @@ a notification. The check reads text, not pixels.
 
 Standing rules, active grants and connected agents are listed in Settings ›
 Browser & agents: **Rules** with **Remove**, **Active grants** with **End**, and
-**Connected extensions and agents** with **Forget**. Turning the Agents switch
-off, or a lockbox's agent access off, ends every active grant.
+**Connected extensions and agents** with **Forget**. Forgetting a client ends
+its active grants (and an agent's grant its extension was filling under) and
+removes its standing rules, so letting the same client in again starts it
+from nothing. Turning the Agents switch off, or a lockbox's agent access off,
+ends every active grant.
 
 ## Coding agents
 

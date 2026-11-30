@@ -1274,8 +1274,9 @@ the page after the fill and again after the submit, clears the fields and
 reports it, within same-origin frames and text only, no shadow roots and no
 pixels. The extension's own in-page UI is hidden for the duration, so the
 agent cannot drive the extension itself. Grants live in memory only: a lock,
-an auto-lock or a lockbox switch drops every one, so nothing is served from a
-locked vault.
+an auto-lock or any change of the open lockbox (a switch, or a lockbox created
+or restored in its place) drops every one, so nothing is served from a locked
+vault or carried into another lockbox.
 
 The ask goes through the same consent slot as an `associate` and a passkey
 ceremony: one security decision on screen at a time, refused after a minute
@@ -1290,13 +1291,14 @@ under the agents lock with an epoch beside it, every change to either switch
 bumps the epoch and revokes the active grants when the open lockbox's access
 is now off, and every release point re-reads both. A request that read "on"
 before a switch went off sees the bumped epoch and is refused; locking,
-auto-locking or switching lockbox resets the state, bumps the epoch, drops the
-grants and closes the ask that is up. The residual is the extension's own,
+auto-locking or changing the open lockbox resets the state, bumps the epoch,
+drops the grants and closes the ask that is up. The residual is the extension's own,
 unchanged: a process running as the same user can lift the association key
 from the browser profile and present it as the extension, and the dialog, not
 the key, is then what stands between it and a fill; a standing rule it matches
 removes that dialog for its site, which is why the rule names one client, one
-login and one origin, and ends.
+login and one origin, and ends — and goes, with every grant of that client's,
+when the client is forgotten (`agents::forget_client_in`).
 
 **Agent clients and the MCP server.** A coding agent reaches the same socket
 through the `rowel-cli` sidecar (`rowel mcp`, a stdio MCP server for Claude
