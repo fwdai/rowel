@@ -8,13 +8,17 @@
 //! server), so syncing rows between them never breaks a chain.
 //!
 //! Nothing secret goes in a row, ever: not a value, not a code, not a URL's
-//! query string. `detail` is a small JSON the caller composes and is capped.
+//! query string or the user name before its host. `detail` is a small JSON
+//! the caller composes and is capped; every other text a row takes is cut to
+//! [`FIELD_MAX_CHARS`] as it is chained, whoever composed it, so nothing a
+//! client sends makes a row longer than that.
 
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::actions::clamp;
 use crate::grant::{Approval, Mode};
 use rowel_core::crypto::random_hex_id;
 use rowel_core::error::{store_err, Error};
@@ -22,6 +26,13 @@ use rowel_core::store::{AuditRecord, SqliteStore};
 
 /// The most a `detail` may hold. A row describes; it does not carry.
 pub const DETAIL_MAX_BYTES: usize = 2048;
+
+/// The most any other text of a row may hold, in characters: a name, an id,
+/// a place — the longest of which is the command line of an `env` request,
+/// which the row keeps whole. Longer is cut rather than refused, since a
+/// refusal would lose the row that says what happened; a `detail` is
+/// refused instead, because JSON cut short is not JSON.
+pub const FIELD_MAX_CHARS: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -101,7 +112,8 @@ pub struct Draft {
     pub acting_for: Option<String>,
     pub grant_id: Option<String>,
     pub item_id: Option<String>,
-    /// Scheme, host and path at most; never a query string.
+    /// Scheme, host and path at most; never a query string, a fragment or a
+    /// user name.
     pub target: Option<String>,
     pub mode: Option<Mode>,
     pub approval: Option<Approval>,
@@ -206,6 +218,10 @@ impl<'a, S: AuditSink> Writer<'a, S> {
         Ok(record)
     }
 
+    /// The row `draft` makes after `head`, with every text but `detail` cut
+    /// to [`FIELD_MAX_CHARS`] and `detail` refused over [`DETAIL_MAX_BYTES`]:
+    /// every row any writer writes is made here, so the bounds hold whoever
+    /// composed the draft.
     fn chained_after(
         &self,
         draft: Draft,
@@ -225,6 +241,12 @@ impl<'a, S: AuditSink> Writer<'a, S> {
             Some((seq, hash)) => (seq + 1, hash),
             None => (1, [0u8; 32]),
         };
+        let bounded = |text: Option<String>| {
+            text.map(|mut text| {
+                clamp(&mut text, FIELD_MAX_CHARS);
+                text
+            })
+        };
         let mut record = AuditRecord {
             id: random_hex_id(),
             writer_id: self.writer_id.clone(),
@@ -233,16 +255,16 @@ impl<'a, S: AuditSink> Writer<'a, S> {
             prev_hash,
             hash: [0u8; 32],
             actor_kind: draft.actor_kind.as_str().to_string(),
-            actor_id: draft.actor_id,
-            actor_name: draft.actor_name,
-            run_id: draft.run_id,
-            acting_for: draft.acting_for,
-            grant_id: draft.grant_id,
-            item_id: draft.item_id,
-            target: draft.target,
+            actor_id: bounded(draft.actor_id),
+            actor_name: bounded(draft.actor_name),
+            run_id: bounded(draft.run_id),
+            acting_for: bounded(draft.acting_for),
+            grant_id: bounded(draft.grant_id),
+            item_id: bounded(draft.item_id),
+            target: bounded(draft.target),
             mode: draft.mode.map(|m| m.as_str().to_string()),
             approval: draft.approval.map(|a| a.as_str().to_string()),
-            approver: draft.approver,
+            approver: bounded(draft.approver),
             event: draft.event.as_str().to_string(),
             detail: draft.detail,
         };
@@ -730,6 +752,49 @@ mod tests {
             ..Draft::new(ActorKind::Agent, Event::Requested)
         };
         assert!(writer.record(fits, 1).is_ok());
+    }
+
+    // Every text a row takes but `detail` is cut to the bound as it is
+    // chained, on a character boundary, whoever composed the draft: the row
+    // is still written, and still verifies, since it is hashed as it is kept.
+    #[test]
+    fn every_text_of_a_row_is_cut_to_the_bound_and_the_row_still_written() {
+        let sink = MemorySink::default();
+        let writer = Writer::new("device-a", &sink);
+        let long = || Some("é".repeat(1 << 18));
+        let row = writer
+            .record(
+                Draft {
+                    actor_id: long(),
+                    actor_name: long(),
+                    run_id: long(),
+                    acting_for: long(),
+                    grant_id: long(),
+                    item_id: long(),
+                    target: long(),
+                    approver: long(),
+                    detail: Some("{}".into()),
+                    ..Draft::new(ActorKind::Agent, Event::Denied)
+                },
+                1,
+            )
+            .unwrap();
+        for text in [
+            &row.actor_id,
+            &row.actor_name,
+            &row.run_id,
+            &row.acting_for,
+            &row.grant_id,
+            &row.item_id,
+            &row.target,
+            &row.approver,
+        ] {
+            assert_eq!(text.as_deref(), Some("é".repeat(FIELD_MAX_CHARS).as_str()));
+        }
+        assert_eq!(verify(&sink.rows.borrow()), Ok(()));
+
+        let short = writer.record(used("g1"), 2).unwrap();
+        assert_eq!(short.target.as_deref(), Some("https://github.com/login"));
     }
 
     #[test]

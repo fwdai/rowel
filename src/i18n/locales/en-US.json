@@ -871,6 +871,8 @@
   "Use this full path in an agent's MCP config:": "Use this full path in an agent's MCP config:",
   "Agent activity": "Agent activity",
   "No agent activity in the last 7 days": "No agent activity in the last 7 days",
+  "Nothing was used or exposed in the last 7 days": "Nothing was used or exposed in the last 7 days",
+  "Refused requests": "Refused requests",
   "Show all {{total}}": "Show all {{total}}",
   "You": "You",
   "Policy": "Policy",

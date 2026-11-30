@@ -1,6 +1,7 @@
 //! What goes on a row about an agent, and the words Settings and the log
 //! share for a target, a client and a mode. Nothing secret goes in a row: the
-//! target is reduced to scheme, host and path before it is written.
+//! target is reduced to scheme, host and path — no query, fragment or user
+//! name — before it is written.
 
 use rowel_core::store::{Result as StoreResult, SqliteStore, StoreTx};
 
@@ -117,9 +118,43 @@ fn releases(event: Event) -> bool {
 }
 
 /// A URL as the log may hold it: scheme, host and path, never the query or
-/// the fragment, which is where a page puts tokens and the like.
+/// the fragment, which is where a page puts tokens and the like, nor the
+/// `user:password@` before the host. The user name is found the way a client
+/// reads the URL (`url::Url`) when it reads as one with a host, and is
+/// otherwise whatever comes before the last `@` of the authority — the text
+/// after the scheme and any slashes that lead it, up to the next `/` or `\`
+/// — so `host/path` text with no scheme and a scheme-relative `//host/path`
+/// are reduced too. A URL with no user name is kept as written, less its
+/// query.
 pub fn audit_target(url: &str) -> String {
-    url.split(['?', '#']).next().unwrap_or_default().to_string()
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    match url::Url::parse(url) {
+        Ok(mut parsed) if parsed.has_host() => {
+            if parsed.username().is_empty() && parsed.password().is_none() {
+                return url.to_string();
+            }
+            // Neither fails on a URL with a host.
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.into()
+        }
+        _ => {
+            let scheme = match url.find("://") {
+                Some(at) if !url[..at].contains(['/', '\\']) => at + 1,
+                _ => 0,
+            };
+            let slashes = url[scheme..]
+                .bytes()
+                .take_while(|b| matches!(b, b'/' | b'\\'))
+                .count();
+            let (scheme, rest) = url.split_at(scheme + slashes);
+            let (authority, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            format!("{scheme}{host}{path}")
+        }
+    }
 }
 
 /// The origin of the page a request named — scheme, host and port — which is
@@ -155,12 +190,14 @@ fn key_fingerprint(key: &str) -> String {
 }
 
 /// A target as the log may hold it: an origin cut to scheme, host and path
-/// ([`audit_target`]); an HTTP pattern as `host/path`, the methods being the
-/// row's own business; a command line cut to the length a reason is.
+/// ([`audit_target`]); an HTTP pattern as `host/path`, cut the same way —
+/// a client may write a query into the path or a user name into the host —
+/// the methods being the row's own business; a command line cut to the
+/// length a reason is.
 pub fn audit_target_of(target: &Target) -> String {
     match target {
         Target::Origin(origin) => audit_target(origin),
-        Target::Http { host, path, .. } => host_path(host, path),
+        Target::Http { host, path, .. } => audit_target(&host_path(host, path)),
         Target::Command(line) => clamped_line(line),
     }
 }
@@ -186,13 +223,13 @@ pub fn target_text(target: &Target) -> String {
 }
 
 /// Where a sidecar used a value, as the log holds it: `host/path` of the
-/// one request, never its query — a sidecar's path could carry one — or the
-/// one command line, clamped. Whether it went in a header or the body is the
-/// row's mode.
+/// one request, never its query — a sidecar's path could carry one — nor a
+/// user name before the host ([`audit_target`]), or the one command line,
+/// clamped. Whether it went in a header or the body is the row's mode.
 pub fn resolve_target_text(target: &ResolveTarget) -> String {
     match target {
         ResolveTarget::Http { host, path, .. } | ResolveTarget::Body { host, path, .. } => {
-            host_path(host, &audit_target(path))
+            audit_target(&host_path(host, path))
         }
         ResolveTarget::Command(line) => clamped_line(line),
     }
@@ -201,7 +238,8 @@ pub fn resolve_target_text(target: &ResolveTarget) -> String {
 /// `api.stripe.com/v1/balance`: no scheme, since the proxy reaches a header
 /// target on any other machine over TLS only (plain HTTP is for a host on
 /// this machine, `localhost` or a loopback address), and one slash between
-/// host and path however the path was written.
+/// host and path however the path was written. As written: a row takes it
+/// through [`audit_target`].
 fn host_path(host: &str, path: &str) -> String {
     format!("{host}/{}", path.trim_start_matches('/'))
 }

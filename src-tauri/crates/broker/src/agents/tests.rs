@@ -962,11 +962,15 @@ fn shaped(targets: Vec<Target>, modes: Vec<Mode>) -> GrantRequest {
     }
 }
 
+/// `req` decided on its own: whatever the client was refused before is
+/// forgotten first, since the cool-down a run of refusals trips is the
+/// limiter's to test, not what a request may name.
 fn shaped_decided(
     store: &SqliteStore,
     held: &mut AgentState,
     req: GrantRequest,
 ) -> std::result::Result<Prepared, crate::protocol::Code> {
+    held.rates.clear();
     decide(
         Locked {
             store,
@@ -1238,4 +1242,249 @@ fn an_unknown_client_is_named_by_its_key_fingerprint() {
         "AAAAbbbb…KKK="
     );
     assert_eq!(client_label(&[], "short"), "short");
+}
+
+// --- a client that keeps asking ----------------------------------------------------
+
+/// `req` from the agent at `now`, as it comes: what the client was refused
+/// before still counts.
+fn asked_at(
+    store: &SqliteStore,
+    held: &mut AgentState,
+    req: GrantRequest,
+    now: i64,
+) -> std::result::Result<Prepared, crate::protocol::Code> {
+    decide(
+        Locked {
+            store,
+            held,
+            writer: "dev",
+            now,
+        },
+        "lb",
+        &client("agent", "agent", ClientKind::Agent),
+        req,
+        &[],
+    )
+}
+
+fn events_of(store: &SqliteStore) -> Vec<(String, Option<String>)> {
+    store
+        .audit_rows("dev")
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.event, row.detail))
+        .collect()
+}
+
+/// The agent's request for GitHub's API, naming `items`, in `mode`.
+fn api_request(items: &[&str], mode: Mode) -> GrantRequest {
+    GrantRequest {
+        items: ItemSelector::Ids(items.iter().map(|i| i.to_string()).collect()),
+        ..shaped(vec![http("api.github.com", "/user")], vec![mode])
+    }
+}
+
+// A client that asks for the same thing over and over and is refused every
+// time is heard three times and then held back, whatever it is refused for:
+// an item that is not there, a place its mode is not performed at, a lockbox
+// closed to agents. The three refusals are on the log, and the stretch of
+// being held back is one row more, however often it asks meanwhile.
+#[test]
+fn a_client_refused_over_and_over_is_held_back_with_one_row_for_the_stretch() {
+    use crate::protocol::Code;
+    let cases: [(GrantRequest, &str, bool); 3] = [
+        (api_request(&["nope"], Mode::Header), "no_candidates", true),
+        (api_request(&["gh"], Mode::Fill), "no_target", true),
+        (api_request(&["gh"], Mode::Header), "lockbox", false),
+    ];
+    for (req, reason, lockbox_on) in cases {
+        let (_dir, store, mut held) = run_setup();
+        held.access.as_mut().unwrap().lockbox_on = lockbox_on;
+        let codes: Vec<Code> = (0..50)
+            .map(|i| {
+                asked_at(&store, &mut held, req.clone(), 1_000 + i)
+                    .err()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(codes[..3], [Code::GrantDenied; 3], "{reason}");
+        assert!(
+            codes[3..].iter().all(|code| *code == Code::RateLimited),
+            "{reason}"
+        );
+        let denied = (
+            "denied".to_string(),
+            Some(format!(r#"{{"reason":"{reason}"}}"#)),
+        );
+        let held_back = (
+            "rate_limited".to_string(),
+            Some(r#"{"reason":"rate","retryAfterMs":29999}"#.to_string()),
+        );
+        assert_eq!(
+            events_of(&store),
+            [denied.clone(), denied.clone(), denied, held_back],
+            "{reason}"
+        );
+    }
+}
+
+// Held back is slowed, not shut out: once the cool-down is over the client
+// is heard again, and each time it is refused again it waits longer. Two
+// hours of a request every ten seconds for something that is not there
+// leave a handful of rows — each stretch of being held back one, each
+// hearing between them one — where every request used to leave its own.
+#[test]
+fn two_hours_of_asking_for_what_is_not_there_leave_a_handful_of_rows() {
+    let (_dir, store, mut held) = run_setup();
+    let requests = (0..2 * 60 * 60 / 10).map(|i| 1_000 + i * 10_000);
+    for now in requests {
+        let _ = asked_at(&store, &mut held, api_request(&["nope"], Mode::Header), now);
+    }
+    let events: Vec<String> = events_of(&store).into_iter().map(|(e, _)| e).collect();
+    assert!(events.len() < 20, "{} rows", events.len());
+    assert_eq!(events[..3], ["denied"; 3]);
+    for pair in events[3..].chunks(2) {
+        assert_eq!(pair[0], "rate_limited");
+        if let Some(heard) = pair.get(1) {
+            assert_eq!(heard, "denied", "heard again once the wait is over");
+        }
+    }
+}
+
+// What a well-behaved agent does all day is never held back: a sidecar
+// asking for the grant it holds before every command is served from it
+// every time, writes nothing for it, and leaves its rate as it was. A held
+// grant served again is not an ask and not a refusal.
+#[test]
+fn a_sidecar_asking_again_before_every_command_is_never_held_back() {
+    let (_dir, store, mut held) = run_setup();
+    let Ok(Prepared::Ask(asking)) =
+        asked_at(&store, &mut held, api_request(&["gh"], Mode::Header), 1_000)
+    else {
+        panic!("the baseline asks");
+    };
+    let granted = settle(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 1_000,
+        },
+        &client("agent", "agent", ClientKind::Agent),
+        *asking,
+        Verdict::Answered(Some(GrantAnswer {
+            item_id: "gh".into(),
+            standing_days: None,
+            for_run: false,
+        })),
+    )
+    .unwrap();
+    let written = store.audit_rows("dev").unwrap().len();
+
+    for i in 0..200 {
+        let now = 2_000 + i * 250;
+        let again = asked_at(&store, &mut held, api_request(&["gh"], Mode::Header), now);
+        assert!(
+            served_from(&again.unwrap(), &granted.grant_id),
+            "request {i}"
+        );
+    }
+    assert_eq!(store.audit_rows("dev").unwrap().len(), written);
+    assert_eq!(
+        held.rate("agent")
+            .check(&crate::policy::Limits::default(), 52_000),
+        Ok(())
+    );
+}
+
+// A client refused while the lockbox was closed to agents is not held back
+// once the person opens it: what it was refused under the switches as they
+// were says nothing about them now.
+#[test]
+fn a_change_of_the_switches_lets_a_client_held_back_be_heard_again() {
+    let (_dir, store, mut held) = run_setup();
+    held.access.as_mut().unwrap().lockbox_on = false;
+    for i in 0..4 {
+        let _ = asked_at(
+            &store,
+            &mut held,
+            api_request(&["gh"], Mode::Header),
+            1_000 + i,
+        );
+    }
+    assert_eq!(
+        asked_at(&store, &mut held, api_request(&["gh"], Mode::Header), 1_010).err(),
+        Some(crate::protocol::Code::RateLimited)
+    );
+
+    held.access.as_mut().unwrap().lockbox_on = true;
+    switch_changed(Some(&store), &mut held, "dev", "lockbox", 1_020);
+    assert!(matches!(
+        asked_at(&store, &mut held, api_request(&["gh"], Mode::Header), 1_030),
+        Ok(Prepared::Ask(_))
+    ));
+}
+
+// Whatever a client writes into a place it names, the row about it holds
+// no query string, no fragment and no user name, and no more than the
+// writer's bound: a refusal written before anything else is looked at is
+// reduced as much as a grant's rows are.
+#[test]
+fn a_row_holds_neither_the_query_nor_the_user_name_of_the_place_a_client_named() {
+    let (_dir, store, mut held) = run_setup();
+    let refused = [
+        Target::Origin("https://user:hunter2@github.com/login?token=K#top".into()),
+        http("user:hunter2@api.github.com", "/v1/x?api_key=K#top"),
+        http(&"a".repeat(1 << 20), "/v1"),
+    ];
+    for target in refused {
+        let req = shaped(vec![target], vec![Mode::Env]);
+        let _ = shaped_decided(&store, &mut held, req);
+    }
+    let targets: Vec<String> = store
+        .audit_rows("dev")
+        .unwrap()
+        .into_iter()
+        .filter_map(|row| row.target)
+        .collect();
+    assert_eq!(targets[0], "https://github.com/login");
+    assert_eq!(targets[1], "api.github.com/v1/x");
+    assert_eq!(targets[2].chars().count(), crate::audit::FIELD_MAX_CHARS);
+
+    let grant = Grant {
+        targets: vec![http("api.github.com", "/v1/x?api_key=K")],
+        modes: vec![Mode::Header],
+        ..active("g1", 0, 1_000)
+    };
+    let row = about(draft(Event::Requested, "agent", &[]), &grant, None);
+    assert_eq!(row.target.as_deref(), Some("api.github.com/v1/x"));
+    assert_eq!(
+        resolve_target_text(&ResolveTarget::Body {
+            host: "user:pw@api.github.com".into(),
+            path: "/v1/x?api_key=K".into(),
+            method: "POST".into(),
+        }),
+        "api.github.com/v1/x"
+    );
+    assert_eq!(audit_target("user:pw@github.com/login"), "github.com/login");
+    // A scheme-relative URL, or one whose scheme no parser reads: the
+    // authority is what follows the slashes.
+    assert_eq!(
+        audit_target("//user:password@example.com/login?token=K"),
+        "//example.com/login"
+    );
+    assert_eq!(
+        audit_target("\\\\user:password@example.com\\login"),
+        "\\\\example.com\\login"
+    );
+    assert_eq!(
+        audit_target("1x://user:password@example.com/login"),
+        "1x://example.com/login"
+    );
+    assert_eq!(
+        audit_target("https://evil.example\\@github.com/"),
+        "https://evil.example\\@github.com/",
+        "the host a client reads stays on the row"
+    );
 }
