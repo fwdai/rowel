@@ -883,6 +883,8 @@
   "Use this full path in an agent's MCP config:": "Use este caminho completo na configuração MCP de um agente:",
   "Agent activity": "Atividade dos agentes",
   "No agent activity in the last 7 days": "Nenhuma atividade de agentes nos últimos 7 dias",
+  "Nothing was used or exposed in the last 7 days": "Nada foi usado nem exposto nos últimos 7 dias",
+  "Refused requests": "Pedidos recusados",
   "Show all {{total}}": "Mostrar todos os {{total}}",
   "You": "Você",
   "Policy": "Política",

@@ -170,6 +170,20 @@ answers no challenge, is an error the command reports rather than a quiet
 fall back to the ask: in CI nobody would answer it. The token is never
 printed or logged, and is never sent to the app on this machine.
 
+## Logs
+
+Every command writes its log to stderr, never to stdout, which is the
+protocol or the data of `mcp`, `native-host`, `run`, `redact`, `hook` and
+`status`. A line is the command's name and the message, the shape of its
+other messages (`rowel serve: config reloaded`), with no timestamp.
+`ROWEL_LOG` sets the level: `error`, `warn`, `info`, `debug` or `off`. The
+default is `warn`, what went wrong and nothing else, since `rowel run` and
+`rowel redact` share stderr with the output they pass through; `rowel serve`
+runs as a service and defaults to `info` ([`serve.md`](serve.md#logs)). A
+value that names no level is said once and ignored. The level covers the
+log alone: what a command prints as its answer or its refusal is printed
+whatever it is.
+
 ## `rowel serve`, `rowel approve`, `rowel admin`
 
 The same binary is the broker on a box without the app:

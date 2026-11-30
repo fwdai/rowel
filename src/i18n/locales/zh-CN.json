@@ -859,6 +859,8 @@
   "Use this full path in an agent's MCP config:": "在代理的 MCP 配置中使用此完整路径：",
   "Agent activity": "代理活动",
   "No agent activity in the last 7 days": "最近 7 天没有代理活动",
+  "Nothing was used or exposed in the last 7 days": "最近 7 天没有任何内容被使用或暴露",
+  "Refused requests": "被拒绝的请求",
   "Show all {{total}}": "显示全部 {{total}} 条",
   "You": "您",
   "Policy": "策略",

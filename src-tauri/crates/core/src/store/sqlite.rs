@@ -228,6 +228,10 @@ fn migration_list() -> Vec<&'static str> {
          ALTER TABLE audit_rows RENAME TO audit;
          CREATE INDEX audit_ts ON audit(ts_ms);
          CREATE INDEX audit_chain ON audit(writer_id, seq);",
+        // The log's recent rows are read one event at a time, each under its
+        // own cap (`audit_recent`), so a rare event is found by its own
+        // entries rather than by walking every row of the window.
+        "CREATE INDEX audit_event_ts ON audit(event, ts_ms);",
     ]
 }
 
@@ -985,7 +989,7 @@ impl SqliteStore {
     /// existing vault. Keep in step with `migration_list`.
     #[cfg(test)]
     pub(crate) fn drop_favicons_for_test(&self) -> Result<()> {
-        let previous = schema_version() - 8;
+        let previous = schema_version() - 9;
         self.lock()?.execute_batch(&format!(
             "DROP TABLE audit;
              DROP TABLE emblems;
@@ -1887,6 +1891,32 @@ mod migrate_tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(tables, ["a"]);
+    }
+
+    // A read of one event's recent rows goes by the index that leads with
+    // the event, so its cost is that event's rows in the window, not the
+    // window's.
+    #[test]
+    fn a_recent_read_of_one_event_goes_by_the_event_index() {
+        let dir = std::env::temp_dir().join(format!("rowel-audit-index-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open(&dir.join("vault.db"), &[0x11; 32]).unwrap();
+        let conn = store.lock().unwrap();
+        let plan: Vec<String> = conn
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT {AUDIT_COLS} FROM audit WHERE ts_ms >= ?1 AND event IN (?3)
+                 ORDER BY ts_ms DESC, writer_id, seq DESC LIMIT ?2"
+            ))
+            .unwrap()
+            .query_map(rusqlite::params![0, 10, "exposed"], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|step| step.contains("audit_event_ts")),
+            "{plan:?}"
+        );
     }
 }
 

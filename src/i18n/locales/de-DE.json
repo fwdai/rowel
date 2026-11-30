@@ -871,6 +871,8 @@
   "Use this full path in an agent's MCP config:": "Diesen vollständigen Pfad in der MCP-Konfiguration eines Agenten verwenden:",
   "Agent activity": "Agenten-Aktivität",
   "No agent activity in the last 7 days": "Keine Agenten-Aktivität in den letzten 7 Tagen",
+  "Nothing was used or exposed in the last 7 days": "In den letzten 7 Tagen wurde nichts verwendet oder offengelegt",
+  "Refused requests": "Abgelehnte Anfragen",
   "Show all {{total}}": "Alle {{total}} anzeigen",
   "You": "Du",
   "Policy": "Richtlinie",

@@ -38,3 +38,6 @@ src-tauri/binaries/
 
 # Python bytecode (scripts/emblems)
 __pycache__/
+
+# Test runner reports written on request (vitest --reporter=json)
+.vitest/

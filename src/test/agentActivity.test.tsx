@@ -170,22 +170,70 @@ describe('Settings › Vault audit › Agent activity', () => {
     await openSection()
 
     const rows = await screen.findAllByTestId('settings-agent-event')
-    expect(rows).toHaveLength(3)
+    expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveTextContent('GitHub')
     expect(rows[0]).toHaveTextContent('Claude Code (Agent) · https://github.com/login')
     expect(within(rows[0]).getByTestId('settings-agent-event-outcome')).toHaveTextContent('Used')
 
-    // No item was ever picked, so the place stands in for it.
-    expect(within(rows[1]).getByText('https://example.com/signin')).toBeInTheDocument()
-    expect(within(rows[1]).getByTestId('settings-agent-event-outcome')).toHaveTextContent(
-      'Denied: no rule allowed it'
-    )
-
-    expect(rows[2]).toHaveTextContent('CI')
-    expect(rows[2]).toHaveTextContent(
+    expect(rows[1]).toHaveTextContent('CI')
+    expect(rows[1]).toHaveTextContent(
       "rowel run (Command line tool) · node deploy.js --prod · in a command's environment"
     )
-    expect(within(rows[2]).getByTestId('settings-agent-event-outcome')).toHaveTextContent('Exposed')
+    expect(within(rows[1]).getByTestId('settings-agent-event-outcome')).toHaveTextContent('Exposed')
+
+    // A refusal is listed apart; no item was ever picked, so the place stands in for it.
+    const [refusal] = screen.getAllByTestId('settings-agent-refusal')
+    expect(within(refusal).getByText('https://example.com/signin')).toBeInTheDocument()
+    expect(within(refusal).getByTestId('settings-agent-event-outcome')).toHaveTextContent(
+      'Denied: no rule allowed it'
+    )
+  })
+
+  it('keeps the uses and exposures in view however many refusals came after them', async () => {
+    const refusals = Array.from({ length: 30 }, (_, i) =>
+      event({
+        id: `d${i}`,
+        tsMs: Date.UTC(2030, 0, 8, 10, i),
+        event: 'denied',
+        reason: 'no_candidates',
+        itemId: null,
+        itemTitle: null,
+        target: 'api.github.com/user'
+      })
+    )
+    const exposed = event({ id: 'x1', event: 'exposed', reason: 'exposure', itemTitle: 'CI' })
+    mockCommand('browser_status', () => status(true))
+    mockCommand('audit_agent_activity', () =>
+      activity({ events: [...refusals, event({ id: 'u1' }), exposed] })
+    )
+    await openSection()
+
+    const rows = await screen.findAllByTestId('settings-agent-event')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('GitHub')
+    expect(rows[1]).toHaveTextContent('CI')
+    expect(screen.queryByTestId('settings-agent-events-all')).not.toBeInTheDocument()
+
+    expect(screen.getAllByTestId('settings-agent-refusal')).toHaveLength(20)
+    const more = screen.getByTestId('settings-agent-refusals-all')
+    expect(more).toHaveTextContent('Show all 30')
+    await userEvent.click(more)
+    expect(screen.getAllByTestId('settings-agent-refusal')).toHaveLength(30)
+  })
+
+  it('says nothing was used when the week holds only refusals', async () => {
+    mockCommand('browser_status', () => status(true))
+    mockCommand('audit_agent_activity', () =>
+      activity({ events: [event({ event: 'denied', reason: 'lockbox' })] })
+    )
+    await openSection()
+
+    expect(await screen.findByTestId('settings-agent-activity-empty')).toHaveTextContent(
+      'Nothing was used or exposed in the last 7 days'
+    )
+    expect(screen.getByTestId('settings-agent-refusal')).toHaveTextContent(
+      'Denied: the lockbox does not allow agents'
+    )
   })
 
   it('shows the first 20 events and the rest on request', async () => {
