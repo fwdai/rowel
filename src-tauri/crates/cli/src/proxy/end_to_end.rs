@@ -1,13 +1,17 @@
 //! The proxy end to end: a known sidecar over the scripted host, the server
 //! on loopback, and an upstream of the test's own beside it.
 
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Instant;
 
-use http::header::CONTENT_LENGTH;
+use http::header::{CONTENT_LENGTH, TRANSFER_ENCODING};
 use http_body_util::BodyExt;
 use rowel_broker::grant::{Mode, Target};
 use rowel_broker::testing::Mock;
 use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 use super::*;
 use crate::testing::{known_sidecar, Harness};
@@ -101,6 +105,74 @@ async fn echo_upstream() -> (SocketAddr, Seen) {
     (address, seen)
 }
 
+/// An upstream that reads each request's head and hands it, with the
+/// connection, to `script`, which answers what it likes at its own pace —
+/// late, in pieces, never, or not to the end — where the echo upstream's
+/// server would always answer whole and at once.
+async fn scripted_upstream<F, A>(script: F) -> SocketAddr
+where
+    F: Fn(String, TcpStream) -> A + Send + Sync + 'static,
+    A: Future<Output = ()> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let script = Arc::new(script);
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let script = script.clone();
+            tokio::spawn(async move {
+                let head = read_head(&mut stream).await;
+                script(head, stream).await;
+            });
+        }
+    });
+    address
+}
+
+/// What comes on `stream` up to the blank line that ends a head, or up to
+/// its end.
+async fn read_head(stream: &mut TcpStream) -> String {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).await.unwrap_or(0) == 1 {
+        head.push(byte[0]);
+    }
+    String::from_utf8_lossy(&head).into_owned()
+}
+
+/// The head of a streamed answer: server-sent events, chunked.
+const STREAM_HEAD: &[u8] =
+    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+
+/// One chunk of a chunked body, sent now. A peer gone is the test's to see.
+async fn send_chunk(stream: &mut TcpStream, data: &[u8]) {
+    let mut chunk = format!("{:x}\r\n", data.len()).into_bytes();
+    chunk.extend_from_slice(data);
+    chunk.extend_from_slice(b"\r\n");
+    let _ = stream.write_all(&chunk).await;
+    let _ = stream.flush().await;
+}
+
+/// Timeouts short enough for a test to wait out, with room for a slow
+/// machine to start answering.
+fn short_timeouts() -> Timeouts {
+    Timeouts {
+        connect: Duration::from_secs(2),
+        response: Duration::from_secs(2),
+        idle: Duration::from_millis(500),
+        client: Duration::from_millis(500),
+    }
+}
+
+/// `future`, or a failure saying `what` did not happen: where the proxy
+/// would hang, the test fails instead.
+async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), future)
+        .await
+        .unwrap_or_else(|_| panic!("{what} within ten seconds"))
+}
+
 struct Proxy {
     harness: Harness,
     state: Arc<State>,
@@ -118,8 +190,19 @@ struct Proxy {
 /// environment names.
 async fn proxy(mock: impl FnOnce(&str) -> Mock) -> Proxy {
     let (upstream, seen) = echo_upstream().await;
+    proxy_to(upstream, seen, mock, Timeouts::default()).await
+}
+
+/// The proxy as [`proxy`] makes it, in front of `upstream` instead, under
+/// `timeouts`; `seen` is what the upstream records, if it does.
+async fn proxy_to(
+    upstream: SocketAddr,
+    seen: Seen,
+    mock: impl FnOnce(&str) -> Mock,
+    timeouts: Timeouts,
+) -> Proxy {
     let harness = known_sidecar(mock(&upstream.to_string()));
-    let state = Arc::new(State::new(sidecar_of(&harness), true).unwrap());
+    let state = Arc::new(State::new(sidecar_of(&harness), true, timeouts).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(serve(listener, state.clone()));
@@ -247,7 +330,10 @@ async fn a_header_placeholder_reaches_the_upstream_as_the_value_and_comes_back_a
         format!("auth=Bearer {REF}"),
         "a response header is redacted too"
     );
-    assert!(response.headers().get(CONTENT_LENGTH).is_some());
+    assert!(
+        response.headers().get(CONTENT_LENGTH).is_none(),
+        "the redacted length is known only at the end"
+    );
     let text = response.text().await.unwrap();
     assert!(!text.contains(VALUE), "{text}");
     let seen: Value = serde_json::from_str(&text).unwrap();
@@ -548,7 +634,8 @@ async fn http_is_refused_without_the_flag_and_a_dead_upstream_is_a_bad_gateway()
     })
     .await;
     let strict_harness = known_sidecar(granting_stripe(&proxy.upstream.to_string()));
-    let state_without_http = Arc::new(State::new(sidecar_of(&strict_harness), false).unwrap());
+    let state_without_http =
+        Arc::new(State::new(sidecar_of(&strict_harness), false, Timeouts::default()).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let strict = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(serve(listener, state_without_http));
@@ -839,4 +926,309 @@ async fn the_grant_names_the_host_with_its_port_by_the_one_rule() {
     );
     assert_eq!(without_port.uses(), 0);
     assert!(without_port.seen.lock().unwrap().is_empty());
+}
+
+/// An event longer than the redactor's lag, so most of it is released
+/// before anything more comes.
+const FIRST_EVENT: &str = "data: the first event, long enough to outrun the redactor's lag\n\n";
+
+// An answer streams: what the upstream sends reaches the client while the
+// upstream is still sending, chunked since its redacted length is not known
+// before its end, and a value split across two chunks still comes out as
+// its placeholder. The upstream sends its second event only once the client
+// has read from the first, so a proxy that held the body whole would hang.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streamed_answer_arrives_as_it_comes_and_a_split_value_is_still_redacted() {
+    let read_first = Arc::new(tokio::sync::Notify::new());
+    let upstream = scripted_upstream({
+        let read_first = read_first.clone();
+        move |_, mut stream| {
+            let read_first = read_first.clone();
+            async move {
+                let _ = stream.write_all(STREAM_HEAD).await;
+                send_chunk(&mut stream, FIRST_EVENT.as_bytes()).await;
+                read_first.notified().await;
+                let (head, tail) = VALUE.split_at(5);
+                send_chunk(&mut stream, format!("data: {head}").as_bytes()).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                send_chunk(&mut stream, format!("{tail}\n\n").as_bytes()).await;
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+            }
+        }
+    })
+    .await;
+    let proxy = proxy_to(
+        upstream,
+        Seen::default(),
+        granting_stripe,
+        Timeouts::default(),
+    )
+    .await;
+    let mut response = within(
+        "the answer started while the stream ran",
+        proxy
+            .client
+            .get(proxy.url("/v1/events"))
+            .header("authorization", format!("Bearer {REF}"))
+            .header(GRANT_HEADER, GRANT)
+            .send(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get(CONTENT_LENGTH).is_none());
+    assert_eq!(response.headers()[TRANSFER_ENCODING], "chunked");
+    assert_eq!(response.headers()[CONTENT_TYPE], "text/event-stream");
+
+    let first = within(
+        "the first event came while the stream ran",
+        response.chunk(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        first.starts_with(b"data: the first event"),
+        "{}",
+        String::from_utf8_lossy(&first)
+    );
+    read_first.notify_one();
+    let mut got = first.to_vec();
+    while let Some(chunk) = within("the stream ended", response.chunk()).await.unwrap() {
+        got.extend_from_slice(&chunk);
+    }
+    assert_eq!(
+        String::from_utf8(got).unwrap(),
+        format!("{FIRST_EVENT}data: {REF}\n\n")
+    );
+    assert_eq!(proxy.uses(), 1);
+}
+
+// An upstream that never starts answering gets a gateway timeout, not a
+// hang; one that answers late, but within the time, is waited for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upstream_that_does_not_start_answering_in_time_is_a_gateway_timeout() {
+    let upstream = scripted_upstream(|head, mut stream| async move {
+        if head.starts_with("GET /late ") {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nlate")
+                .await;
+        }
+        std::future::pending::<()>().await;
+    })
+    .await;
+    let proxy = proxy_to(upstream, Seen::default(), granting_stripe, short_timeouts()).await;
+    let call = |path: &str| {
+        proxy
+            .client
+            .get(proxy.url(path))
+            .header("authorization", format!("Bearer {REF}"))
+            .header(GRANT_HEADER, GRANT)
+            .send()
+    };
+
+    let late = within("the late answer", call("/late")).await.unwrap();
+    assert_eq!(late.status(), StatusCode::OK);
+    assert_eq!(late.text().await.unwrap(), "late");
+
+    let started = Instant::now();
+    let silent = within("the proxy gave up on a silent upstream", call("/silent"))
+        .await
+        .unwrap();
+    assert_eq!(silent.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert!(started.elapsed() >= short_timeouts().response);
+    let body: Value = silent.json().await.unwrap();
+    assert_eq!(body["error"], "upstream_timeout");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not start answering"),
+        "{body}"
+    );
+}
+
+// An upstream that cannot be connected to in time — here one that takes
+// the TCP connection and never answers the TLS handshake, which is part of
+// connecting — is a gateway timeout that says so, well before the time to
+// start answering is up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upstream_that_cannot_be_connected_to_in_time_is_a_gateway_timeout() {
+    let upstream = scripted_upstream(|_, _stream| std::future::pending()).await;
+    let timeouts = Timeouts {
+        connect: Duration::from_millis(300),
+        response: Duration::from_secs(30),
+        ..Timeouts::default()
+    };
+    let proxy = proxy_to(upstream, Seen::default(), granting_stripe, timeouts).await;
+    let started = Instant::now();
+    let response = within(
+        "the proxy gave up connecting",
+        proxy
+            .client
+            .get(format!("{}/https/{upstream}/v1/balance", proxy.base))
+            .header("authorization", format!("Bearer {REF}"))
+            .header(GRANT_HEADER, GRANT)
+            .send(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"], "upstream_timeout");
+    assert!(
+        body["message"].as_str().unwrap().contains("connected to"),
+        "{body}"
+    );
+}
+
+// An answer cut short — the upstream gone mid-body, or silent past the
+// idle timeout — reaches the client as what came before it and then a
+// broken body, never as a clean end it would take for the whole answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_cut_short_is_a_broken_body_not_a_short_one() {
+    let upstream = scripted_upstream(|head, mut stream| async move {
+        let _ = stream.write_all(STREAM_HEAD).await;
+        send_chunk(&mut stream, FIRST_EVENT.as_bytes()).await;
+        if head.starts_with("GET /stall ") {
+            std::future::pending::<()>().await;
+        }
+    })
+    .await;
+    let proxy = proxy_to(upstream, Seen::default(), granting_stripe, short_timeouts()).await;
+    for path in ["/drop", "/stall"] {
+        let started = Instant::now();
+        let mut response = within(
+            "the answer started",
+            proxy
+                .client
+                .get(proxy.url(path))
+                .header("authorization", format!("Bearer {REF}"))
+                .header(GRANT_HEADER, GRANT)
+                .send(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let mut got = Vec::new();
+        let ended = loop {
+            match within("the body ended", response.chunk()).await {
+                Ok(Some(chunk)) => got.extend_from_slice(&chunk),
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(error),
+            }
+        };
+        assert!(ended.is_err(), "{path}: a clean end");
+        assert!(got.starts_with(b"data: the first event"), "{path}");
+        assert!(
+            got.len() < FIRST_EVENT.len(),
+            "{path}: the held tail is withheld"
+        );
+        if path == "/stall" {
+            assert!(started.elapsed() >= short_timeouts().idle);
+        }
+    }
+}
+
+// A client has its time to send a request: one whose headers stop coming
+// is let go, and one whose body pauses gets a 408 rather than a task held
+// open for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_stops_sending_its_request_is_let_go() {
+    let (upstream, seen) = echo_upstream().await;
+    let proxy = proxy_to(upstream, seen, granting_stripe_and_body, short_timeouts()).await;
+    let address = proxy.base.trim_start_matches("http://").to_string();
+
+    let mut client = TcpStream::connect(&address).await.unwrap();
+    client
+        .write_all(format!("GET /http/{upstream}/v1 HTTP/1.1\r\nhost: proxy\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut answer = Vec::new();
+    within("the connection was closed", client.read_to_end(&mut answer))
+        .await
+        .unwrap();
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+
+    let mut client = TcpStream::connect(&address).await.unwrap();
+    client
+        .write_all(
+            format!(
+                "POST /http/{upstream}/v1 HTTP/1.1\r\nhost: proxy\r\n{GRANT_HEADER}: {BODY_GRANT}\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{{\"key\":"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let head = within("the refusal came", read_head(&mut client)).await;
+    assert!(head.starts_with("HTTP/1.1 408 "), "{head}");
+    assert!(proxy.seen.lock().unwrap().is_empty(), "nothing went out");
+    assert_eq!(proxy.uses_of(BODY_GRANT), 0);
+}
+
+/// Set in the child [`a_failed_accept_does_not_end_the_proxy`] runs itself
+/// in, under a low limit on open files.
+#[cfg(unix)]
+const FEW_FILES_VAR: &str = "ROWEL_TEST_FEW_FILES";
+
+// A connection the proxy cannot accept, every file descriptor in use, does
+// not end the proxy: once descriptors are free again the next connection is
+// accepted and answered. (Whether the one that failed is still there to be
+// accepted is the system's: macOS drops it, Linux keeps it queued.) Run in
+// a child of this test binary under a low limit on open files, so taking
+// every descriptor is quick and no other test runs short of them.
+#[cfg(unix)]
+#[test]
+fn a_failed_accept_does_not_end_the_proxy() {
+    if std::env::var_os(FEW_FILES_VAR).is_some() {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(a_proxy_outlives_running_out_of_descriptors());
+        return;
+    }
+    let (_, name) = module_path!().split_once("::").unwrap();
+    let name = format!("{name}::a_failed_accept_does_not_end_the_proxy");
+    let output = std::process::Command::new("sh")
+        .args(["-c", "ulimit -S -n 64 && exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--test-threads=1"])
+        .env(FEW_FILES_VAR, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "the child ran the test: {stdout}"
+    );
+}
+
+/// The child's half: every descriptor taken but the one a client connects
+/// with, so the proxy's accept fails, then all of them given back and
+/// another client served.
+#[cfg(unix)]
+async fn a_proxy_outlives_running_out_of_descriptors() {
+    let proxy = proxy(granting_stripe).await;
+    let address = proxy.base.trim_start_matches("http://").to_string();
+    let mut held = Vec::new();
+    while let Ok(file) = std::fs::File::open("/dev/null") {
+        held.push(file);
+    }
+    held.pop();
+    let _refused = TcpStream::connect(&address).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(held);
+    let mut client = TcpStream::connect(&address).await.unwrap();
+    client
+        .write_all(b"GET /nowhere HTTP/1.1\r\nhost: proxy\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let head = within("the connection was answered", read_head(&mut client)).await;
+    assert!(head.starts_with("HTTP/1.1 400 "), "{head:?}");
 }

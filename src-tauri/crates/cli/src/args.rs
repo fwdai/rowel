@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::admin::{AdminArgs, AdminCommand, RuleAdd};
 use crate::approve::ApproveArgs;
@@ -26,6 +27,7 @@ usage: rowel-cli <command>
                                       copy stdin to stdout with the values the grant releases replaced
   hook pre|post [--platform <name>]   a coding agent's tool hook: read one event on stdin, answer on stdout
   proxy [--listen 127.0.0.1:7400] [--allow-http]
+        [--connect-timeout <seconds>] [--response-timeout <seconds>] [--idle-timeout <seconds>]
                                       the local HTTP proxy that puts a secret into a request header or body
   serve [--data-dir <path>] [--lockbox <id>] [--config <path>] [--key-file <path> | --key-fd <n>]
         [--ws <addr>] [--no-socket] [--idle-lock <minutes>] [--ask-timeout <seconds>]
@@ -170,6 +172,16 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, Usage> {
                             proxy::listen_address(&value_of(&arg, &mut args)?).map_err(Usage)?
                     }
                     "--allow-http" => args_out.allow_http = true,
+                    "--connect-timeout" => {
+                        args_out.timeouts.connect = Duration::from_secs(number_of(&arg, &mut args)?)
+                    }
+                    "--response-timeout" => {
+                        args_out.timeouts.response =
+                            Duration::from_secs(number_of(&arg, &mut args)?)
+                    }
+                    "--idle-timeout" => {
+                        args_out.timeouts.idle = Duration::from_secs(number_of(&arg, &mut args)?)
+                    }
                     other => return Err(unexpected(other)),
                 }
             }
@@ -422,7 +434,20 @@ mod tests {
             parsed("proxy --listen 127.0.0.1:7500 --allow-http"),
             Ok(Command::Proxy(ProxyArgs {
                 listen: "127.0.0.1:7500".parse().unwrap(),
-                allow_http: true
+                allow_http: true,
+                ..ProxyArgs::default()
+            }))
+        );
+        assert_eq!(
+            parsed("proxy --connect-timeout 5 --response-timeout 600 --idle-timeout 90"),
+            Ok(Command::Proxy(ProxyArgs {
+                timeouts: proxy::Timeouts {
+                    connect: Duration::from_secs(5),
+                    response: Duration::from_secs(600),
+                    idle: Duration::from_secs(90),
+                    ..proxy::Timeouts::default()
+                },
+                ..ProxyArgs::default()
             }))
         );
     }
@@ -626,6 +651,9 @@ mod tests {
             "hook",
             "hook during",
             "hook pre --name x",
+            "proxy --idle-timeout",
+            "proxy --response-timeout soon",
+            "proxy --connect-timeout -1",
         ] {
             assert!(parsed(line).is_err(), "{line:?}");
         }

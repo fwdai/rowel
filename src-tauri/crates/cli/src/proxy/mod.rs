@@ -36,6 +36,14 @@
 //! is in a header, JSON-escaped in a JSON document, form-encoded in a form —
 //! so a value with a quote or an ampersand cannot restructure what carries it.
 //!
+//! The answer streams: its body goes through the redactor a chunk at a time
+//! and on to the agent as it comes, so a server-sent event stream reaches the
+//! agent while it runs and a download is never held whole. Every wait is
+//! bounded ([`Timeouts`]) and none bounds a whole exchange: the upstream
+//! must connect, start answering and keep its body coming, and the client
+//! must send its request, each in its own time; a stream then runs for as
+//! long as it keeps coming.
+//!
 //! Here are the server and what every request shares; `address` reads the
 //! upstream from the path and readdresses a `Location`, `placeholder` finds
 //! placeholders and writes values in their place, `limit` is the per-grant
@@ -52,21 +60,22 @@ use std::convert::Infallible;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{Request, Response, StatusCode};
-use http_body_util::Full;
+use http_body_util::{Either, Full};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::agent::Broker;
 use limit::Buckets;
-use relay::relay;
+use relay::{relay, Relayed};
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7400";
 /// The header that names the grant a request runs under.
@@ -76,6 +85,10 @@ pub const MAX_BODY: usize = 32 * 1024 * 1024;
 /// Requests per minute per grant: a bucket of this many, refilled one a
 /// second, so a looping agent cannot hammer an upstream with a real key.
 pub const RATE_PER_MINUTE: u32 = 60;
+/// How long the accept loop waits after a connection it could not accept
+/// before it accepts again: a failure that lasts (no file descriptor left)
+/// is tried and logged once a second rather than in a spin.
+const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyArgs {
@@ -84,6 +97,7 @@ pub struct ProxyArgs {
     /// dev server on localhost. Off, because a key sent in the clear is a
     /// key given away.
     pub allow_http: bool,
+    pub timeouts: Timeouts,
 }
 
 impl Default for ProxyArgs {
@@ -91,6 +105,40 @@ impl Default for ProxyArgs {
         Self {
             listen: DEFAULT_LISTEN.parse().expect("a valid default"),
             allow_http: false,
+            timeouts: Timeouts::default(),
+        }
+    }
+}
+
+/// How long the proxy waits on each side before it gives up on a request:
+/// each a bound on one wait, none on a whole exchange, so a quick call and an
+/// answer that streams for an hour are both served, and an end that stops
+/// answering never holds a request for longer than one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeouts {
+    /// To connect to the upstream, the TLS handshake included.
+    pub connect: Duration,
+    /// From sending the request to the upstream's status and headers,
+    /// connecting included: as long as an API may think before it answers at
+    /// all, which for a model's completion asked for unstreamed is minutes.
+    pub response: Duration,
+    /// The longest the upstream's body may pause, between its headers and
+    /// its first chunk or between two chunks: a stream that is still alive
+    /// sends something within it.
+    pub idle: Duration,
+    /// The longest a client may take to send a request's headers or pause
+    /// its body, and leave a kept-alive connection idle. The client is a
+    /// process on this machine, which sends at once.
+    pub client: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(10),
+            response: Duration::from_secs(300),
+            idle: Duration::from_secs(300),
+            client: Duration::from_secs(30),
         }
     }
 }
@@ -123,13 +171,14 @@ pub fn run(args: &ProxyArgs, broker: Box<dyn Broker + Send>) -> i32 {
         }
     };
     let outcome = runtime.block_on(async {
-        let state = State::new(broker, args.allow_http)?;
+        let state = State::new(broker, args.allow_http, args.timeouts)?;
         let listener = TcpListener::bind(args.listen).await?;
         eprintln!(
             "rowel proxy: listening on http://{} (call /https/<host>/<path> with X-Rowel-Grant)",
             listener.local_addr()?
         );
-        serve(listener, Arc::new(state)).await
+        serve(listener, Arc::new(state)).await;
+        io::Result::Ok(())
     });
     match outcome {
         Ok(()) => 0,
@@ -141,12 +190,13 @@ pub fn run(args: &ProxyArgs, broker: Box<dyn Broker + Send>) -> i32 {
 }
 
 /// What every request handler shares: the sidecar (sealed calls are one at
-/// a time anyway), the upstream client, and the buckets.
+/// a time anyway), the upstream client, the buckets, and the timeouts.
 pub struct State {
     broker: Mutex<Box<dyn Broker + Send>>,
     upstream: reqwest::Client,
     allow_http: bool,
     buckets: Mutex<Buckets>,
+    timeouts: Timeouts,
 }
 
 impl State {
@@ -156,12 +206,18 @@ impl State {
     /// client follows no redirect (see the module doc) and uses no proxy,
     /// whatever the environment or the system names: whoever starts the
     /// proxy chooses its environment, and a proxy there would be handed
-    /// every request, value and all.
-    pub fn new(broker: Box<dyn Broker + Send>, allow_http: bool) -> io::Result<Self> {
+    /// every request, value and all. Of the timeouts the client keeps only
+    /// the one to connect; the relay holds the upstream to the others.
+    pub fn new(
+        broker: Box<dyn Broker + Send>,
+        allow_http: bool,
+        timeouts: Timeouts,
+    ) -> io::Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let upstream = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
+            .connect_timeout(timeouts.connect)
             .build()
             .map_err(|e| io::Error::other(e.without_url().to_string()))?;
         Ok(Self {
@@ -169,19 +225,35 @@ impl State {
             upstream,
             allow_http,
             buckets: Mutex::new(Buckets::default()),
+            timeouts,
         })
     }
 }
 
 /// Accept connections on `listener` and answer each request through
-/// [`handle`], one task per connection.
-pub async fn serve(listener: TcpListener, state: Arc<State>) -> io::Result<()> {
+/// [`handle`], one task per connection, until the process ends. A
+/// connection that cannot be accepted — no file descriptor left for a
+/// moment — is logged and the loop goes on after [`ACCEPT_PAUSE`]: the
+/// proxy outlives a failure it can wait out. A client has the `client`
+/// timeout to send each request's headers, and a connection idle that long
+/// between requests is closed.
+pub async fn serve(listener: TcpListener, state: Arc<State>) {
     loop {
-        let (stream, _) = listener.accept().await?;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                log::warn!("could not accept a connection: {error}");
+                tokio::time::sleep(ACCEPT_PAUSE).await;
+                continue;
+            }
+        };
         let state = state.clone();
         tokio::spawn(async move {
+            let client = state.timeouts.client;
             let service = service_fn(move |request| handle(request, state.clone()));
             let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(client)
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
         });
@@ -189,17 +261,19 @@ pub async fn serve(listener: TcpListener, state: Arc<State>) -> io::Result<()> {
 }
 
 /// One request: relayed, or refused with a JSON body that names what was
-/// wrong and never a value. One line on stderr either way — method, host
-/// and path (never the query, a header or a body), and the status.
+/// wrong and never a value. One line on stderr either way, once the status
+/// is known — method, host and path (never the query, a header or a body),
+/// and the status; an answer cut short while it streams adds one of its own
+/// (`relay::Redacted`).
 async fn handle(
     request: Request<Incoming>,
     state: Arc<State>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response<Either<Full<Bytes>, Relayed>>, Infallible> {
     let method = request.method().clone();
     let shown = request.uri().path().to_string();
     let response = match relay(request, &state).await {
-        Ok(response) => response,
-        Err(refusal) => refusal.into_response(),
+        Ok(response) => response.map(Either::Right),
+        Err(refusal) => refusal.into_response().map(Either::Left),
     };
     eprintln!("rowel proxy: {method} {shown} -> {}", response.status());
     Ok(response)

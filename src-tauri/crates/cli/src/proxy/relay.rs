@@ -1,7 +1,13 @@
 //! One request carried to its upstream with the values in place, and the
-//! answer brought back with them redacted.
+//! answer brought back with them redacted as it streams.
 
+use std::error::Error;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{ready, Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{
@@ -9,8 +15,8 @@ use http::header::{
     LOCATION,
 };
 use http::{Request, Response, StatusCode};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Incoming;
+use http_body_util::{BodyExt, Limited};
+use hyper::body::{Body, Frame, Incoming, SizeHint};
 use rowel_broker::grant::{ResolveContext, ResolveTarget};
 use rowel_broker::protocol::Code;
 use rowel_broker::reference::Reference;
@@ -23,12 +29,17 @@ use super::{Refusal, State, GRANT_HEADER, MAX_BODY};
 use crate::agent::AgentError;
 use crate::redact::Redactor;
 
+/// The body of a relayed answer: the upstream's, held to the idle timeout
+/// and redacted on its way.
+pub(super) type Relayed = Redacted<Idle<reqwest::Body>>;
+
 /// Resolve what the request carries and send it on, then bring the answer
-/// back with the released values redacted.
+/// back with the released values redacted: the status and headers once the
+/// upstream has sent them, the body as it comes.
 pub(super) async fn relay(
     request: Request<Incoming>,
     state: &Arc<State>,
-) -> Result<Response<Full<Bytes>>, Refusal> {
+) -> Result<Response<Relayed>, Refusal> {
     let (parts, body) = request.into_parts();
     let upstream = upstream_of(&parts.uri, state.allow_http)?;
     let grant = parts
@@ -47,15 +58,27 @@ pub(super) async fn relay(
         .to_string();
     let counted = take_token(state, &grant, false)?;
 
-    let body = Limited::new(body, MAX_BODY)
+    let client = state.timeouts.client;
+    let body = Limited::new(Idle::new(body, client), MAX_BODY)
         .collect()
         .await
-        .map_err(|_| {
-            Refusal::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "body_too_large",
-                format!("the body must be at most {MAX_BODY} bytes"),
-            )
+        .map_err(|error| {
+            if timed_out(&*error) {
+                Refusal::new(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "request_timeout",
+                    format!(
+                        "the body stopped coming for {} seconds before its end",
+                        client.as_secs()
+                    ),
+                )
+            } else {
+                Refusal::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "body_too_large",
+                    format!("the body must be at most {MAX_BODY} bytes"),
+                )
+            }
         })?
         .to_bytes();
 
@@ -148,16 +171,27 @@ pub(super) async fn relay(
         _ => body,
     };
 
-    let response = state
+    // The upstream has the response timeout, connecting included, to send
+    // its status and headers; its body is then held to the idle timeout
+    // alone, however long it runs.
+    let timeouts = state.timeouts;
+    let sent = state
         .upstream
         .request(parts.method.clone(), &upstream.url)
         .headers(headers)
         .body(body)
-        .send()
+        .send();
+    let response = tokio::time::timeout(timeouts.response, sent)
         .await
-        .map_err(bad_gateway)?;
-    let status = response.status();
-    let upstream_headers = response.headers().clone();
+        .map_err(|_| {
+            gateway_timeout(format!(
+                "the upstream did not start answering within {} seconds",
+                timeouts.response.as_secs()
+            ))
+        })?
+        .map_err(|error| bad_gateway(error, timeouts.connect))?;
+    let (head, upstream_body) = http::Response::<reqwest::Body>::from(response).into_parts();
+    let (status, upstream_headers) = (head.status, head.headers);
     if upstream_headers
         .get_all(CONTENT_ENCODING)
         .iter()
@@ -169,10 +203,10 @@ pub(super) async fn relay(
             "the upstream answered with an encoded body, which cannot be redacted",
         ));
     }
-    let upstream_body = response.bytes().await.map_err(bad_gateway)?;
 
     // The answer, with every value this request released redacted from the
-    // headers and the body; the length is the redacted body's.
+    // headers and the body. The redacted body's length is known only at its
+    // end, so none is sent and the body goes chunked.
     let mut redactor = Redactor::new(
         header_values
             .into_iter()
@@ -200,13 +234,24 @@ pub(super) async fn relay(
             reply_headers.append(name.clone(), value);
         }
     }
-    let body = redacted(&mut redactor, &upstream_body);
-    Ok(reply
-        .body(Full::new(Bytes::from(body)))
-        .expect("a well-formed response"))
+    let body = Redacted {
+        upstream: Idle::new(upstream_body, timeouts.idle),
+        redactor,
+        shown: format!("{} {}", parts.method, parts.uri.path()),
+        done: false,
+    };
+    Ok(reply.body(body).expect("a well-formed response"))
 }
 
-fn bad_gateway(error: reqwest::Error) -> Refusal {
+/// The upstream not reached: 502, or 504 when the time to connect ran out —
+/// the one timeout the upstream client keeps.
+fn bad_gateway(error: reqwest::Error, connect: Duration) -> Refusal {
+    if error.is_timeout() {
+        return gateway_timeout(format!(
+            "the upstream could not be connected to within {} seconds",
+            connect.as_secs()
+        ));
+    }
     // reqwest's text would name the URL, which is the agent's own anyway;
     // the error without it is enough and never a value.
     Refusal::new(
@@ -214,6 +259,10 @@ fn bad_gateway(error: reqwest::Error) -> Refusal {
         "upstream",
         format!("the upstream could not be reached: {}", error.without_url()),
     )
+}
+
+fn gateway_timeout(message: String) -> Refusal {
+    Refusal::new(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout", message)
 }
 
 /// Resolve every reference under the grant for `target` — this request, and
@@ -294,6 +343,147 @@ fn redacted(redactor: &mut Redactor, bytes: &[u8]) -> Vec<u8> {
     let _ = redactor.feed(bytes, &mut out);
     let _ = redactor.finish(&mut out);
     out
+}
+
+/// A body that fails, `TimedOut`, once `limit` passes with no frame from the
+/// one it wraps: a bound on how long either end may fall silent mid-body,
+/// never on how long a body may take. Its errors are I/O errors, so a
+/// timeout is told from the rest by its kind ([`timed_out`]).
+pub(super) struct Idle<B> {
+    inner: B,
+    limit: Duration,
+    timer: Pin<Box<tokio::time::Sleep>>,
+}
+
+impl<B> Idle<B> {
+    fn new(inner: B, limit: Duration) -> Self {
+        Self {
+            inner,
+            limit,
+            timer: Box::pin(tokio::time::sleep(limit)),
+        }
+    }
+}
+
+impl<B> Body for Idle<B>
+where
+    B: Body + Unpin,
+    B::Error: Into<Box<dyn Error + Send + Sync>>,
+{
+    type Data = B::Data;
+    type Error = io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<B::Data>, io::Error>>> {
+        let this = self.get_mut();
+        if let Poll::Ready(frame) = Pin::new(&mut this.inner).poll_frame(cx) {
+            let deadline = tokio::time::Instant::now() + this.limit;
+            this.timer.as_mut().reset(deadline);
+            return Poll::Ready(frame.map(|frame| frame.map_err(io::Error::other)));
+        }
+        ready!(this.timer.as_mut().poll(cx));
+        Poll::Ready(Some(Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("nothing came for {} seconds", this.limit.as_secs()),
+        ))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// Whether `error`, from a body wrapped in [`Idle`] or in something that
+/// wraps one, is the idle timeout.
+fn timed_out(error: &(dyn Error + 'static)) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
+}
+
+/// `error` and what caused it, each after a colon: a body error's own text
+/// names only the stage that failed.
+fn with_causes(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(next) = cause {
+        text.push_str(&format!(": {next}"));
+        cause = next.source();
+    }
+    text
+}
+
+/// An upstream's body on its way to the client: each chunk through the
+/// redactor as it comes, and on as soon as the redactor releases it, so the
+/// client reads a stream while it runs. The redactor holds back a constant
+/// tail, fewer bytes than the longest form of a value (`redact`), until more
+/// comes or the body ends: the end of a server-sent event waits for the
+/// next event's first bytes, or the stream's end, and never for a timer,
+/// which would release a value slow to arrive in pieces too short to match.
+/// A body that fails — the upstream gone, or silent past the idle timeout —
+/// fails the client's, the held tail withheld: the status went out with the
+/// headers, so a connection closed before the body's end is how the client
+/// learns its answer was cut short. That is logged, since the request's own
+/// line went out with the status.
+pub(super) struct Redacted<B> {
+    upstream: B,
+    redactor: Redactor,
+    /// The request as its log line names it: method and path.
+    shown: String,
+    done: bool,
+}
+
+impl<B> Body for Redacted<B>
+where
+    B: Body<Data = Bytes, Error = io::Error> + Unpin,
+{
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        let this = self.get_mut();
+        while !this.done {
+            let mut out = Vec::new();
+            match ready!(Pin::new(&mut this.upstream).poll_frame(cx)) {
+                // Trailers, which no redactor has read, are not relayed.
+                Some(Ok(frame)) => {
+                    if let Ok(chunk) = frame.into_data() {
+                        let _ = this.redactor.feed(&chunk, &mut out);
+                    }
+                }
+                Some(Err(error)) => {
+                    this.done = true;
+                    log::warn!(
+                        "{}: the answer was cut short: {}",
+                        this.shown,
+                        with_causes(&error)
+                    );
+                    return Poll::Ready(Some(Err(error)));
+                }
+                None => {
+                    this.done = true;
+                    let _ = this.redactor.finish(&mut out);
+                }
+            }
+            if !out.is_empty() {
+                return Poll::Ready(Some(Ok(Frame::data(Bytes::from(out)))));
+            }
+        }
+        Poll::Ready(None)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.done
+    }
 }
 
 #[cfg(test)]

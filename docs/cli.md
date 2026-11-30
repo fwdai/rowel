@@ -315,6 +315,7 @@ or a child a signal ended, otherwise the child's.
 
 ```
 rowel proxy [--listen 127.0.0.1:7400] [--allow-http]
+            [--connect-timeout <seconds>] [--response-timeout <seconds>] [--idle-timeout <seconds>]
 ```
 
 `header` and `body` mode: a local HTTP proxy that puts a secret into one
@@ -412,14 +413,46 @@ X-Rowel-Grant: <grant id from rowel_request_secret>
   the redactor; an upstream that answers encoded anyway gets a `502`. Status,
   headers and body come back with every value this request released redacted (its placeholder in its place, in headers and
   body alike, through the same redactor as `rowel run`); hop-by-hop headers
-  are dropped and `Content-Length` is the redacted body's.
+  are dropped.
+- **The body streams.** Each chunk goes through the redactor as it arrives
+  and on to you, so a server-sent event stream reaches you while it runs and
+  a large download is never held whole. Redacting can change the length
+  before the end is known, so `Content-Length` is dropped and the body comes
+  chunked. The redactor's constant lag applies ([`rowel redact`](#rowel-redact)):
+  the last bytes read, one fewer than the longest form of a released value
+  (55 for a key of 40 letters and digits, whose base64 is 56), wait until more arrives
+  or the body ends, and nothing flushes them on a timer. For server-sent
+  events that is the tail of each event, its closing blank line included:
+  your client sees an event when the next one starts arriving, and the last
+  when the stream ends. An upstream that fails or falls silent mid-body
+  (`--idle-timeout`) cannot be answered with a status any more, since `200`
+  went out with the headers: the proxy closes the connection before the
+  body's end, so your client reports an incomplete body (curl exits 18)
+  rather than a clean end, the held tail is not sent, and stderr says the
+  answer was cut short and why.
+- **Timeouts** bound each wait, never a whole exchange, so a quick call and
+  a stream that runs for an hour are both served: `--connect-timeout`
+  (default 10 seconds) to connect to the upstream, the TLS handshake
+  included; `--response-timeout` (default 300) from sending the request to
+  the upstream's status and headers, as long as an API may think before it
+  answers at all, which for a model's completion asked for unstreamed is
+  minutes; and
+  `--idle-timeout` (default 300) for the longest pause in the upstream's
+  body, before its first chunk or between two. Running out of either of the
+  first two is a `504` (`upstream_timeout`); of the third, an answer cut
+  short (above). Your side has 30 seconds to send a request's headers, a
+  connection idle that long between requests is closed, and a body that
+  stops coming for that long before its end is refused (`408`).
 - **Limits**: 60 requests a minute per grant (a bucket of 60, refilled one
   a second), so a looping agent cannot hammer an upstream with a real key. A
   bucket is kept only for a grant the app has accepted, from the first
   request whose placeholders resolved under it: a made-up id is refused and
   takes no memory.
 - **Logging**: one line on stderr per request — method, `/https/<host>/<path>`
-  and the status; never the query, a header or a body.
+  and the status, once the status is known; never the query, a header or a
+  body. An answer cut short mid-body adds a line saying why. A connection
+  the proxy cannot accept (no file descriptor left, say) is logged and the
+  proxy goes on, trying again a second later.
 - **Listening**: the loopback address only; a `--listen` on any other address
   is a usage error. The proxy holds the sidecar key and must not be reachable
   from the network.
@@ -435,9 +468,11 @@ placeholder when one is at fault and never a value:
 | 403 | `no_grant` | no `X-Rowel-Grant` |
 | 403 | the broker's code name (`GrantDenied`, `GrantExpired`, …) or `unreachable` | a placeholder the grant does not cover — another host, path or method, or a place in the request the grant was not asked for — or the app not running |
 | 503 | `AuditUnavailable` | the app could not write the `used` row, so it released nothing |
+| 408 | `request_timeout` | a request body that stopped coming for 30 seconds before its end |
 | 413 | `body_too_large` | a body over 32 MiB |
 | 429 | `rate_limited` (with `Retry-After`) | the bucket is empty |
-| 502 | `upstream` | the upstream could not be reached or did not answer |
+| 502 | `upstream` | the upstream could not be reached, or failed before its answer began |
+| 504 | `upstream_timeout` | the upstream not connected to within `--connect-timeout`, or not answering within `--response-timeout` |
 
 ## `rowel redact`
 
