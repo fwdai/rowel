@@ -173,10 +173,11 @@ pub(crate) fn grants_changed(app: &AppHandle) {
     browser::server::hub(app).notify_signals();
 }
 
-/// Every seal ends here — a lock, the auto-lock, a lockbox switch
-/// (`session::announce_ended`, under the session lock): nothing is served from
-/// a locked vault, the switches are read afresh by the next session's first
-/// request, a client that was being slowed down starts afresh, and what
+/// Every seal ends here — a lock, the auto-lock, a lockbox switch, a lockbox
+/// created or restored in the open one's place (`session::announce_ended`,
+/// under the session lock): nothing is served from a locked vault or carried
+/// into another lockbox, the switches are read afresh by the next session's
+/// first request, a client that was being slowed down starts afresh, and what
 /// decided under the session settles no more ([`AgentState::reset`]). The
 /// grant ask up on screen is refused through the slot, after the agents lock
 /// is let go, and its dialog told to close: a sealed vault leaves no dialog

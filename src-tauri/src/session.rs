@@ -372,7 +372,15 @@ pub fn open(
     Some(opened)
 }
 
-/// A created or restored workspace takes over the leased session, announced as an open.
+/// A created or restored workspace takes over the leased session. The lease
+/// is what makes it a continuation — a lock that landed while it was out
+/// wins (`Session::adopt`) — but the lockbox open is another one, so it is
+/// told as a switch tells it: the end of the session the lease was taken
+/// from, then the open of this one. What belonged to the lockbox left goes
+/// with it — its agent grants and switches, the extensions' sign-ins under
+/// them — and none of it is carried into the new one. A rekey of the same
+/// vault hands its lease back with `Session::adopt` alone: the lockbox open
+/// is still the one that was, and what it holds stays.
 #[must_use]
 pub fn continue_lease(
     app: &AppHandle,
@@ -382,12 +390,17 @@ pub fn continue_lease(
     sync_configured: bool,
 ) -> Option<Epoch> {
     let state = app.state::<AppState>();
-    let mut session = state.session.lock().unwrap();
-    if !session.adopt(claim, key, store, sync_configured) {
-        return None;
-    }
-    announce_opened(app);
-    Some(session.epoch())
+    let (opened, ended) = {
+        let mut session = state.session.lock().unwrap();
+        if !session.adopt(claim, key, store, sync_configured) {
+            return None;
+        }
+        let ended = announce_ended(app);
+        announce_opened(app);
+        (session.epoch(), ended)
+    };
+    ended.finish(app);
+    Some(opened)
 }
 
 /// Ends the session under the caller's guard; the caller finishes the [`Ended`].
@@ -872,6 +885,22 @@ mod lock_scope {
         }
         let end = body_of(source, "\nfn end(");
         assert!(at(&end, "announce_ended(app)") < at(&end, "ended.finish(app)"));
+
+        // A lease that comes back as another lockbox is a switch: the
+        // lockbox it was taken from is told it ended — its agent grants and
+        // switches with it — before the new one is told it opened, and the
+        // clipboard is cleared once the guard is let go. A rekey hands its
+        // lease back to the same lockbox, which neither ends nor opens.
+        let lease = body_of(source, "\npub fn continue_lease(");
+        assert!(at(&lease, "session.adopt(") < at(&lease, "announce_ended(app)"));
+        assert!(at(&lease, "announce_ended(app)") < at(&lease, "announce_opened(app)"));
+        assert!(at(&lease, "announce_opened(app)") < at(&lease, "ended.finish(app)"));
+        let rekey = body_of(
+            include_str!("commands/auth.rs"),
+            "pub(crate) async fn rekey_open_workspace(",
+        );
+        at(&rekey, ".adopt(claim, new_key, store, sync_configured)");
+        assert!(!rekey.contains("continue_lease") && !rekey.contains("announce_"));
 
         // What another app hands over is offered to the open session and goes
         // with it. The exchange is told of every open and every end, in the
