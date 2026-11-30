@@ -5,7 +5,9 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
-use crate::actions::{Client, ClientKind, Connection, Hello, Host, Login, Proof, VisibleRef};
+use crate::actions::{
+    Client, ClientKind, Connection, Hello, Host, Login, Proof, Refusal, VisibleRef,
+};
 use crate::client::{Peer, PeerError};
 use crate::frame;
 use crate::grant::{
@@ -450,7 +452,7 @@ impl Host for Recording {
     fn clients(&self) -> Vec<Client> {
         self.inner.clients()
     }
-    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Code> {
+    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Refusal> {
         self.hellos.borrow_mut().push(who.clone());
         self.inner.associate(key, who)
     }
@@ -3216,4 +3218,116 @@ mod server {
         }
         drop(listener);
     }
+}
+
+// --- asks the dialog did not take, and asks withdrawn ------------------------------
+
+#[test]
+fn nobody_answering_has_a_code_of_its_own() {
+    assert_eq!(Code::from_number(48), Some(Code::GrantUnanswered));
+    assert_eq!(
+        Code::GrantUnanswered.message(),
+        "Nobody answered the request in time"
+    );
+}
+
+// An `associate` the dialog could not take is the refusal an older client
+// has always read as a no, with when to ask again beside it in the clear;
+// asked again then, it is put to the user.
+#[test]
+fn an_associate_the_dialog_could_not_take_says_when_to_ask_again() {
+    let (extension, mut connection) = ready();
+    connection.host().associate_busy.set(1);
+    let hello = json!({ "kind": "agent", "platform": "codex" });
+    let message = json!({ "key": extension.public_key(), "idKey": "agent-key", "hello": hello });
+    let busy = extension.send(&mut connection, "associate", message.clone());
+    assert_eq!(error_code(&busy), Code::ActionCancelledOrDenied as u8);
+    assert_eq!(busy["retryAfterMs"], 1);
+    assert!(connection.host().clients.borrow().is_empty());
+
+    let let_in = extension.send(&mut connection, "associate", message);
+    assert_eq!(let_in["id"], "Chrome");
+    assert_eq!(connection.host().clients.borrow().len(), 1);
+}
+
+// A client withdraws its own run's request from a second connection, by its
+// key alone; an extension has no such word, and a stranger is not let in to
+// say it.
+#[test]
+fn a_request_is_withdrawn_by_its_own_client_on_another_connection() {
+    let dialog = std::sync::Arc::new(crate::testing::Dialog::default());
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(Mock {
+        dialog: Some(dialog.clone()),
+        ..Mock::unlocked()
+            .known("Chrome", "id-key")
+            .known_agent("Claude", AGENT_KEY, "claude-code")
+    });
+    extension.exchange(&mut connection);
+    let offered = json!([{ "id": "Claude", "key": AGENT_KEY }]);
+    let reply = extension.send(
+        &mut connection,
+        "withdraw-request",
+        json!({ "runId": "run-1", "keys": offered }),
+    );
+    assert_eq!(reply["ok"], true);
+    assert_eq!(
+        dialog.withdrawals(),
+        [(AGENT_KEY.to_string(), "run-1".to_string())]
+    );
+
+    let nameless = extension.send(
+        &mut connection,
+        "withdraw-request",
+        json!({ "keys": offered }),
+    );
+    assert_eq!(error_code(&nameless), Code::NoValidUuidProvided as u8);
+
+    let mut stranger = Extension::new();
+    let mut fresh = Connection::new(Mock::unlocked().known("Chrome", "id-key"));
+    stranger.exchange(&mut fresh);
+    let unknown = stranger.send(&mut fresh, "withdraw-request", json!({ "runId": "run-1" }));
+    assert_eq!(error_code(&unknown), Code::AssociationFailed as u8);
+    let as_extension = stranger.send(
+        &mut fresh,
+        "withdraw-request",
+        json!({ "runId": "run-1", "keys": [{ "id": "Chrome", "key": "id-key" }] }),
+    );
+    assert_eq!(error_code(&as_extension), Code::NotPermittedForKind as u8);
+}
+
+// The extension's vocabulary ends at `AuditUnavailable`: a fill in agent
+// mode that nobody answered reaches it as the denial it knows, never as a
+// code it has no words for.
+#[test]
+fn the_extension_hears_an_unanswered_fill_as_denied() {
+    let (extension, mut connection) = agent_connection(GrantAnswer::Unanswered);
+    let response = extension.send(
+        &mut connection,
+        "get-logins",
+        json!({ "url": GH_LOGIN, "agentMode": "true" }),
+    );
+    assert_eq!(error_code(&response), Code::GrantDenied as u8);
+
+    let (agent, mut connection) = agent_associated(GrantAnswer::Unanswered);
+    let response = agent.send(&mut connection, "request-grant", grant_request());
+    assert_eq!(error_code(&response), Code::GrantUnanswered as u8);
+}
+
+// A busy slot's pending names no grant on the wire: there is none to wait on
+// or end.
+#[test]
+fn a_pending_that_issued_nothing_names_no_grant() {
+    let (agent, mut connection) = agent_associated(GrantAnswer::Pending(Some(1500)));
+    let reply = agent.send(&mut connection, "request-grant", grant_request());
+    assert_eq!(reply["state"], "pending");
+    assert_eq!(reply["retryAfterMs"], 1500);
+    assert!(reply.get("grantId").is_none(), "{reply}");
+
+    let (agent, mut connection) = agent_associated(GrantAnswer::Pending(None));
+    let routed = agent.send(&mut connection, "request-grant", grant_request());
+    assert_eq!(
+        routed["grantId"], GRANT_ID,
+        "a routed approval names its grant"
+    );
 }

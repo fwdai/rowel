@@ -1,15 +1,17 @@
 //! `rowel-cli status`: the facts a person wants before pointing an agent at
 //! Rowel, one per line — is the app there, is the vault open, where this
-//! machine's two keys live, whether they exist and whether the app knows
-//! them. Nothing here changes anything: a key that is not yet let in is
-//! reported, not associated (reading one does move a file from an earlier
-//! release into the secure store, which is where it now belongs).
+//! machine's keys live — each agent platform's that exists, the one every
+//! agent shared before if nobody has taken it over, and the sidecar's —
+//! whether they exist and whether the app knows them. Nothing here changes
+//! anything: a key that is not yet let in is reported, not associated, and
+//! the shared one is not adopted (reading one does move a file from an
+//! earlier release into the secure store, which is where it now belongs).
 
 use rowel_broker::client::{Peer, PeerError};
 use rowel_broker::protocol::Code;
 
-use crate::agent::test_associate;
-use crate::keys::{Keys, Role};
+use crate::agent::{label, test_associate, KNOWN_PLATFORMS};
+use crate::keys::{ClientKey, Keys, Role};
 use crate::{transport, CLIENT_ID};
 
 /// Print the report. Exit 0 when the broker is reachable, 1 when it is not.
@@ -51,27 +53,62 @@ pub fn run() -> i32 {
     };
     println!("vault:        {vault}");
 
-    for (role, first_use) in [
-        (Role::Agent, "the first tool call"),
-        (Role::Sidecar, "the first rowel run"),
-    ] {
-        let label = format!("{} key:", role.label());
-        let Some(keys) = Keys::for_platform(role) else {
-            println!("{label:<13} no config directory for this user");
-            continue;
-        };
-        let loaded = keys.load();
+    // The records that are there, each with what to call it; a platform
+    // with none yet is not listed, nor the shared record once taken over.
+    let mut records: Vec<(String, Keys, Option<ClientKey>)> = Vec::new();
+    let mut unreadable: Vec<(String, String, String)> = Vec::new();
+    let mut agents = KNOWN_PLATFORMS
+        .iter()
+        .filter_map(|platform| Some((label(platform).to_string(), Keys::for_agent(platform)?)))
+        .collect::<Vec<_>>();
+    if let Some(shared) = Keys::for_platform(Role::Agent) {
+        agents.push(("shared by every agent".to_string(), shared));
+    }
+    for (what, keys) in agents {
+        match keys.load() {
+            Ok(Some(key)) if key.adopted_by.is_some() => {}
+            Ok(Some(key)) => records.push((format!("agent key ({what}):"), keys, Some(key))),
+            Ok(None) => {}
+            Err(error) => unreadable.push((
+                format!("agent key ({what}):"),
+                keys.location(),
+                error.to_string(),
+            )),
+        }
+    }
+    if records.is_empty() && unreadable.is_empty() {
+        let first = Keys::for_platform(Role::Agent).map(|keys| keys.location());
+        match first {
+            Some(where_) => println!(
+                "{:<13} {where_} (not created yet; an agent's first tool call creates its own)",
+                "agent key:"
+            ),
+            None => println!("{:<13} no config directory for this user", "agent key:"),
+        }
+    }
+    match Keys::for_platform(Role::Sidecar) {
+        None => println!("{:<13} no config directory for this user", "sidecar key:"),
+        Some(keys) => match keys.load() {
+            Ok(key) => records.push(("sidecar key:".to_string(), keys, key)),
+            Err(error) => unreadable.push((
+                "sidecar key:".to_string(),
+                keys.location(),
+                error.to_string(),
+            )),
+        },
+    }
+    for (label, where_, error) in unreadable {
+        println!("{label:<13} {where_} (unreadable: {error})");
+    }
+    for (label, keys, key) in records {
         let where_ = keys.location();
-        let key = match loaded {
-            Ok(Some(key)) => key,
-            Ok(None) => {
-                println!("{label:<13} {where_} (not created yet; {first_use} creates it)");
-                continue;
-            }
-            Err(error) => {
-                println!("{label:<13} {where_} (unreadable: {error})");
-                continue;
-            }
+        let first_use = match keys.role() {
+            Role::Agent => "its first tool call",
+            Role::Sidecar => "the first rowel run",
+        };
+        let Some(key) = key else {
+            println!("{label:<13} {where_} (not created yet; {first_use} creates it)");
+            continue;
         };
         let known = match (peer.as_mut(), open) {
             (None, _) => unreachable.clone(),

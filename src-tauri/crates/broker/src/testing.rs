@@ -6,12 +6,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
-use crate::actions::{Client, ClientKind, Connection, Hello, Host, Login, VisibleRef};
+use crate::actions::{Client, ClientKind, Connection, Hello, Host, Login, Refusal, VisibleRef};
 use crate::client::{Channel, ChannelError, Transport};
 use crate::grant::{GrantReply, GrantRequest, Mode, ResolveContext, State, Target, VisibleItem};
 use crate::hub::Hub;
@@ -38,6 +39,9 @@ pub struct Mock {
     pub clients: RefCell<Vec<Client>>,
     /// What the user answers an `associate` with.
     pub consent: Option<String>,
+    /// How many `associate`s find the dialog taken by another ask, and are
+    /// told to ask again after a millisecond, before one is put to the user.
+    pub associate_busy: Cell<u32>,
     /// The app's Agents switch: off, and an agent is refused at the door.
     pub agents_enabled: Cell<bool>,
     /// The yes cannot be kept: the write fails, or the vault changed hands.
@@ -62,6 +66,10 @@ pub struct Mock {
     pub passkey_requests: RefCell<Vec<Client>>,
     /// What the host answers a grant request with.
     pub grant_answer: GrantAnswer,
+    /// The dialog a grant request waits on before `grant_answer` is given,
+    /// when there is one: shared with the hosts of the client's other
+    /// connections, which is where a withdrawal comes from.
+    pub dialog: Option<Arc<Dialog>>,
     /// Every grant request, with the client key it came in under.
     pub grant_requests: RefCell<Vec<(String, GrantRequest)>>,
     /// The grants the host knows, by id — which is what `grant_covers` and
@@ -106,10 +114,117 @@ pub enum GrantAnswer {
     /// first mode asked for.
     Active(String),
     Denied,
-    /// Another ask holds the dialog; retry after this long, when told.
+    /// Pending: with a retry, another ask held the dialog and nothing was
+    /// issued, so the reply names no grant; without one, an approval routed
+    /// elsewhere, under the grant's id.
     Pending(Option<u64>),
+    /// The ask went up and nobody answered it.
+    Unanswered,
     /// Agents are off, as the app answers today.
     Disabled,
+}
+
+/// A grant dialog the scripted host puts up and leaves up until the test
+/// answers it or the client that asked withdraws it — what a real ask looks
+/// like to a client waiting on one. Shared by the hosts of the client's
+/// connections, since a withdrawal comes on a connection of its own.
+#[derive(Default)]
+pub struct Dialog {
+    state: Mutex<DialogState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct DialogState {
+    /// The client key and run id of the ask up, if one is.
+    up: Option<(String, String)>,
+    /// How the ask up came down, once it has.
+    outcome: Option<DialogOutcome>,
+    /// Every withdrawal asked for, client key and run id, whether or not it
+    /// found its ask.
+    withdrawals: Vec<(String, String)>,
+    /// How many asks went up, in all.
+    asked: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DialogOutcome {
+    Answered,
+    Withdrawn,
+}
+
+impl Dialog {
+    fn state(&self) -> MutexGuard<'_, DialogState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Put an ask up for `client_key`'s run `run_id` and block until it comes
+    /// down: whether it was answered, rather than withdrawn.
+    fn ask(&self, client_key: &str, run_id: &str) -> bool {
+        let mut state = self.state();
+        state.up = Some((client_key.to_string(), run_id.to_string()));
+        state.outcome = None;
+        state.asked += 1;
+        self.changed.notify_all();
+        loop {
+            if let Some(outcome) = state.outcome.take() {
+                state.up = None;
+                self.changed.notify_all();
+                return outcome == DialogOutcome::Answered;
+            }
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn withdraw(&self, client_key: &str, run_id: &str) {
+        let mut state = self.state();
+        state
+            .withdrawals
+            .push((client_key.to_string(), run_id.to_string()));
+        let ours = state
+            .up
+            .as_ref()
+            .is_some_and(|(key, run)| key == client_key && run == run_id);
+        if ours && state.outcome.is_none() {
+            state.outcome = Some(DialogOutcome::Withdrawn);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Block until an ask is up, or `within` has passed: whether one is.
+    pub fn wait_until_up(&self, within: Duration) -> bool {
+        let state = self.state();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, within, |s| s.up.is_none() || s.outcome.is_some())
+            .unwrap_or_else(|e| e.into_inner());
+        state.up.is_some()
+    }
+
+    /// Answer the ask up, if one is: the host goes on to its `grant_answer`.
+    pub fn answer(&self) {
+        let mut state = self.state();
+        if state.up.is_some() && state.outcome.is_none() {
+            state.outcome = Some(DialogOutcome::Answered);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Every withdrawal asked for so far.
+    pub fn withdrawals(&self) -> Vec<(String, String)> {
+        self.state().withdrawals.clone()
+    }
+
+    /// How many asks have gone up.
+    pub fn asked(&self) -> u32 {
+        self.state().asked
+    }
+
+    /// Whether an ask is up now.
+    pub fn is_up(&self) -> bool {
+        let state = self.state();
+        state.up.is_some() && state.outcome.is_none()
+    }
 }
 
 /// The id of the grant an `Active` answer issues.
@@ -150,6 +265,7 @@ impl Mock {
             .collect(),
             clients: RefCell::new(Vec::new()),
             consent: Some("Chrome".into()),
+            associate_busy: Cell::new(0),
             agents_enabled: Cell::new(true),
             remember_fails: Cell::new(false),
             seen: RefCell::new(Vec::new()),
@@ -164,6 +280,7 @@ impl Mock {
             passkey_asks: Arc::default(),
             passkey_requests: RefCell::new(Vec::new()),
             grant_answer: GrantAnswer::Disabled,
+            dialog: None,
             grant_requests: RefCell::new(Vec::new()),
             grants: RefCell::new(HashMap::new()),
             ended: RefCell::new(Vec::new()),
@@ -323,13 +440,25 @@ impl Host for Mock {
     fn clients(&self) -> Vec<Client> {
         self.clients.borrow().clone()
     }
-    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Code> {
+    // The real hosts' order: the Agents switch, a key already let in (its
+    // record, nobody asked), a dialog another ask holds, then the user.
+    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Refusal> {
         if who.kind != ClientKind::Extension && !self.agents_enabled.get() {
-            return Err(Code::AgentsDisabled);
+            return Err(Code::AgentsDisabled.into());
+        }
+        if let Some(known) = self.clients.borrow().iter().find(|c| c.key == key) {
+            return Ok(known.clone());
+        }
+        if self.associate_busy.get() > 0 {
+            self.associate_busy.set(self.associate_busy.get() - 1);
+            return Err(Refusal {
+                code: Code::ActionCancelledOrDenied,
+                retry_after_ms: Some(1),
+            });
         }
         let name = self.consent.clone().ok_or(Code::ActionCancelledOrDenied)?;
         if self.remember_fails.get() {
-            return Err(Code::AssociationFailed);
+            return Err(Code::AssociationFailed.into());
         }
         let stored = client(&name, key, who);
         self.clients.borrow_mut().push(stored.clone());
@@ -392,9 +521,15 @@ impl Host for Mock {
     fn request_grant(&self, client: &Client, req: GrantRequest) -> Result<GrantReply, Code> {
         let mode = req.modes.first().copied().unwrap_or(Mode::Fill);
         let targets = req.targets.clone();
+        let run_id = req.run_id.clone().unwrap_or_default();
         self.grant_requests
             .borrow_mut()
             .push((client.key.clone(), req));
+        if let Some(dialog) = &self.dialog {
+            if !dialog.ask(&client.key, &run_id) {
+                return Err(Code::GrantUnanswered);
+            }
+        }
         let reply = |state, retry_after_ms, items| GrantReply {
             grant_id: GRANT_ID.into(),
             state,
@@ -405,8 +540,13 @@ impl Host for Mock {
         };
         match &self.grant_answer {
             GrantAnswer::Disabled => Err(Code::AgentsDisabled),
+            GrantAnswer::Unanswered => Err(Code::GrantUnanswered),
             GrantAnswer::Denied => Ok(reply(State::Denied, None, Vec::new())),
-            GrantAnswer::Pending(retry) => Ok(reply(State::Pending, *retry, Vec::new())),
+            GrantAnswer::Pending(Some(retry)) => Ok(GrantReply {
+                grant_id: String::new(),
+                ..reply(State::Pending, Some(*retry), Vec::new())
+            }),
+            GrantAnswer::Pending(None) => Ok(reply(State::Pending, None, Vec::new())),
             GrantAnswer::Active(item) => {
                 self.grants.borrow_mut().insert(
                     GRANT_ID.into(),
@@ -440,6 +580,11 @@ impl Host for Mock {
         grant.state = State::Revoked;
         self.ended.borrow_mut().push(id.to_string());
         Ok(())
+    }
+    fn withdraw_request(&self, client: &Client, run_id: &str) {
+        if let Some(dialog) = &self.dialog {
+            dialog.withdraw(&client.key, run_id);
+        }
     }
     fn visible_items(
         &self,

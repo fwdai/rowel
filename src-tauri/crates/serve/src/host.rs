@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use rowel_broker::actions::{Client, ClientKind, Hello, Host, Login, VisibleRef};
+use rowel_broker::actions::{Client, ClientKind, Hello, Host, Login, Refusal, VisibleRef};
 use rowel_broker::agents::{
     self, candidates_in, change_under_locks, client_covered, covered, decide, deny_unasked,
     end_grant_in, expire_due, now_ms, reply_for, report_exposure_in, resolved, settle, target_text,
@@ -825,13 +825,17 @@ impl Host for HeadlessHost {
         session.store().map(clients_in).unwrap_or_default()
     }
 
-    // The person is asked with the session lock let go, and the key is
-    // written only if the session that asked is still the one open.
-    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Code> {
+    // A key the lockbox already lets in is its record, with nobody asked.
+    // Otherwise the person is asked with the session lock let go, and the
+    // key is written only if the session that asked is still the one open.
+    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Refusal> {
         self.touch();
         let epoch = {
             let session = self.session();
-            session.store()?;
+            let store = session.store()?;
+            if let Some(known) = clients_in(store).into_iter().find(|c| c.key == key) {
+                return Ok(known);
+            }
             session.epoch
         };
         let kind = AskKind::Associate {
@@ -840,7 +844,7 @@ impl Host for HeadlessHost {
         };
         let name = match self.0.approvals.ask(kind, self.ask_timeout()) {
             Some(Answer::Pairing(Some(name))) => name,
-            _ => return Err(Code::ActionCancelledOrDenied),
+            _ => return Err(Code::ActionCancelledOrDenied.into()),
         };
         let now = now_ms();
         let session = self.session();
@@ -995,6 +999,12 @@ impl Host for HeadlessHost {
             run: asking.grant.run_id.is_some(),
         };
         let timeout = self.ask_timeout();
+        // A request that names its run may be withdrawn by its client.
+        let owner = asking
+            .grant
+            .run_id
+            .clone()
+            .map(|run_id| (client.key.clone(), run_id));
         // Queued under the agents lock, as the app queues under its slot: a
         // switch that moved since the decision means no ask, and one that
         // moves from here on finds the ask in the queue and refuses it
@@ -1007,10 +1017,11 @@ impl Host for HeadlessHost {
                 return self.deny_unasked(client, epoch, &asking, reason);
             }
             held.rate(&client.key).record_ask(now_ms());
-            self.0.approvals.enqueue(kind, timeout)
+            self.0.approvals.enqueue_for(kind, timeout, owner)
         };
         let verdict = match ticket.wait() {
             Some(Answer::Grant(answer)) => Verdict::Answered(answer),
+            Some(Answer::Withdrawn) => Verdict::Withdrawn,
             _ => Verdict::Unanswered,
         };
         self.settle_grant(client, epoch, asking, verdict)
@@ -1072,6 +1083,15 @@ impl Host for HeadlessHost {
             self.0.hub.notify_signals();
         }
         Ok(())
+    }
+
+    // The ask leaves the queue, and its thread settles it as nobody's
+    // answer.
+    fn withdraw_request(&self, client: &Client, run_id: &str) {
+        self.touch();
+        if self.0.approvals.withdraw(&client.key, run_id) {
+            log::info!("rowel serve: {} withdrew its request", client.name);
+        }
     }
 
     // Only the open lockbox has anything to show; a request naming another

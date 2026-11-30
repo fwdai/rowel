@@ -3,7 +3,8 @@
 //! one at a time, the rest wait), each under an id of its own, each
 //! announced once on stderr with the command that answers it, and each
 //! answered through the control socket by `rowel approve`, refused by a
-//! seal, or given up on at its deadline. The connection's thread blocks on
+//! seal, withdrawn by the client that asked (a grant ask), or given up on at
+//! its deadline. The connection's thread blocks on
 //! its own ask with no lock of the host's held, as it does in the app.
 //!
 //! Nothing secret is announced: a grant ask names the client, the items by
@@ -73,6 +74,9 @@ pub enum Answer {
     Grant(Option<GrantAnswer>),
     /// The account picked for a passkey ceremony.
     Account(Option<usize>),
+    /// No answer: the client that asked withdrew the request
+    /// ([`Approvals::withdraw`]).
+    Withdrawn,
 }
 
 /// Why an answer did not land.
@@ -97,6 +101,10 @@ struct Slot {
     ask: PendingAsk,
     /// `Some` once answered: the answer, or `None` for a refusal.
     outcome: Option<Option<Answer>>,
+    /// The client key and run id of the grant request this ask is for, when
+    /// it named a run: who may withdraw it. Not listed: a key is never shown
+    /// whole.
+    owner: Option<(String, String)>,
 }
 
 /// Where a queued ask's announcement goes: stderr in the process, a
@@ -140,6 +148,17 @@ impl Approvals {
     /// under a lock it must not wait under (the agents lock, for the epoch
     /// check a grant ask makes as it goes up).
     pub fn enqueue(&self, kind: AskKind, timeout: Duration) -> Ticket<'_> {
+        self.enqueue_for(kind, timeout, None)
+    }
+
+    /// [`Approvals::enqueue`] for the grant request of client key and run id
+    /// `owner`, which that client may withdraw.
+    pub fn enqueue_for(
+        &self,
+        kind: AskKind,
+        timeout: Duration,
+        owner: Option<(String, String)>,
+    ) -> Ticket<'_> {
         let id = rowel_core::crypto::random_hex_id();
         let now = now_ms();
         let ask = PendingAsk {
@@ -149,7 +168,11 @@ impl Approvals {
             deadline_ms: now.saturating_add(timeout.as_millis() as i64),
         };
         (self.notice)(&announce(&ask));
-        self.slots().push(Slot { ask, outcome: None });
+        self.slots().push(Slot {
+            ask,
+            outcome: None,
+            owner,
+        });
         Ticket {
             approvals: self,
             id,
@@ -200,6 +223,25 @@ impl Approvals {
         slot.outcome = Some(Some(answer));
         self.answered.notify_all();
         Ok(())
+    }
+
+    /// Take down the ask waiting for client key `client_key`'s run `run_id`,
+    /// if one is: its thread wakes with [`Answer::Withdrawn`], and it leaves
+    /// the list `rowel approve` shows. Whether one was there.
+    pub fn withdraw(&self, client_key: &str, run_id: &str) -> bool {
+        let mut slots = self.slots();
+        let Some(slot) = slots.iter_mut().find(|slot| {
+            slot.outcome.is_none()
+                && slot
+                    .owner
+                    .as_ref()
+                    .is_some_and(|(key, run)| key == client_key && run == run_id)
+        }) else {
+            return false;
+        };
+        slot.outcome = Some(Some(Answer::Withdrawn));
+        self.answered.notify_all();
+        true
     }
 
     /// Refuse every ask waiting: a seal. Each wakes with no answer.

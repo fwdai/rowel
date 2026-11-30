@@ -15,7 +15,8 @@ use rowel_broker::reference::Reference;
 use serde_json::{json, Map, Value};
 
 use super::rpc::{self, INVALID_PARAMS};
-use crate::agent::{decided, AgentError, Broker, GrantAsk};
+use super::CALL_BUDGET;
+use crate::agent::{decided, AgentError, Broker, Budget, GrantAsk};
 use crate::authority::authority;
 use crate::command;
 
@@ -36,13 +37,27 @@ const GRANT_FIELDS: &[&str] = &[
     "items",
 ];
 
+/// How long a request call may take, as its description says it: the
+/// server's own bound ([`CALL_BUDGET`]), and the association that comes
+/// first on an agent's first call, which is the app's to time.
+fn waits() -> String {
+    format!(
+        "The call waits while the user decides, for at most {} seconds; on your first call Rowel first asks the user to let you in, which can take up to a minute more.",
+        CALL_BUDGET.as_secs()
+    )
+}
+
+/// What a request call comes back with, in the words the agent acts on.
+const OUTCOMES: &str = "The result is the grant's id and state: active (go ahead), or pending — pending with retryAfterMs and no grantId means another Rowel dialog was on screen and nothing was asked yet: call this tool again after that delay; pending with a grantId is an approval routed to someone else: call rowel_wait. A refusal is a tool error: GrantDenied is a no, from the user or a rule; GrantUnanswered means nobody answered in time — not a refusal: tell the user Rowel is asking and call again when they are ready.";
+
 /// The `tools` of `tools/list`.
 pub fn list() -> Value {
     let text = |description: &str| json!({ "type": "string", "description": description });
+    let waits = waits();
     json!([
         {
             "name": REQUEST_LOGIN,
-            "description": "Ask the user to let you sign in to a website with one of their logins. Rowel's browser extension fills the login on the page itself; you never see the password. The call waits for the user's answer (up to a minute). The result is the grant's id and state: active (go ahead), denied, or pending — pending with retryAfterMs means another Rowel dialog is still on screen: call this tool again after that delay; pending without it is an approval routed to someone else: call rowel_wait.",
+            "description": format!("Ask the user to let you sign in to a website with one of their logins. Rowel's browser extension fills the login on the page itself; you never see the password. {waits} {OUTCOMES}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -54,7 +69,7 @@ pub fn list() -> Value {
         },
         {
             "name": REQUEST_SECRET,
-            "description": "Ask the user to let one command, or requests to one API, use a secret — an API key, a password, a private key, a card number — without you ever seeing it. Name the secret by its placeholder (rowel://<lockbox>/<item>/<field>; items and fields come from rowel_list_visible, or an item's title as a slug) and where it goes: mode \"env\" with target the exact command line (one plain command, no pipes, redirections or `$` expansions), and the result's \"use\" line tells you the rowel run command to execute, which puts the value into that one command's environment; mode \"header\" with target the API as [METHOD[,METHOD] ]https://host/path (a * in the path matches anything; a host may start with *. for the subdomains of one site, never of a shared suffix like *.com or *.github.io), and the \"use\" line tells you how to send the request through rowel proxy, which puts the value into a request header and nowhere else; mode \"body\" only for an API that takes the secret itself as data in a JSON or form body (an OAuth token endpoint, say), with target that one endpoint as [METHOD ]https://host/path (no *), and the proxy puts the value into the body of requests to it and nowhere else. The call waits for the user's answer (up to a minute). The result is the grant's id and state, never the value; pending with retryAfterMs: call again after that delay.",
+            "description": format!("Ask the user to let one command, or requests to one API, use a secret — an API key, a password, a private key, a card number — without you ever seeing it. Name the secret by its placeholder (rowel://<lockbox>/<item>/<field>; items and fields come from rowel_list_visible, or an item's title as a slug) and where it goes: mode \"env\" with target the exact command line (one plain command, no pipes, redirections or `$` expansions), and the result's \"use\" line tells you the rowel run command to execute, which puts the value into that one command's environment; mode \"header\" with target the API as [METHOD[,METHOD] ]https://host/path (a * in the path matches anything; a host may start with *. for the subdomains of one site, never of a shared suffix like *.com or *.github.io), and the \"use\" line tells you how to send the request through rowel proxy, which puts the value into a request header and nowhere else; mode \"body\" only for an API that takes the secret itself as data in a JSON or form body (an OAuth token endpoint, say), with target that one endpoint as [METHOD ]https://host/path (no *), and the proxy puts the value into the body of requests to it and nowhere else. The result never carries the value. {waits} {OUTCOMES}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -68,7 +83,7 @@ pub fn list() -> Value {
         },
         {
             "name": WAIT,
-            "description": "Check on a grant Rowel reported as pending without a retryAfterMs (an approval routed to another person). The result is the grant's id and state as it stands: the desktop app answers at once, and a server holds the call while the approval is routed. Call again while it is still pending. A grant pending with retryAfterMs was never issued: request it again instead.",
+            "description": format!("Check on a grant Rowel reported as pending with a grantId and no retryAfterMs (an approval routed to another person). The result is the grant's id and state as it stands: the desktop app answers at once, and a server holds the call while the approval is routed, for at most {} seconds. Call again while it is still pending. A pending with retryAfterMs has no grant to check: request it again instead.", CALL_BUDGET.as_secs()),
             "inputSchema": {
                 "type": "object",
                 "properties": { "grant_id": text("The grant's id, from rowel_request_login or rowel_request_secret") },
@@ -92,10 +107,15 @@ pub fn list() -> Value {
     ])
 }
 
-/// `tools/call`. The call's own shape is a protocol matter — `params` and
-/// `name` must be there — and anything after that is the tool's answer, an
-/// error included, because it is the agent who has to read it.
-pub fn call(params: &Value, broker: &mut dyn Broker) -> Result<Value, (i64, String)> {
+/// `tools/call`, within `budget`. The call's own shape is a protocol matter
+/// — `params` and `name` must be there — and anything after that is the
+/// tool's answer, an error included, because it is the agent who has to
+/// read it.
+pub fn call(
+    params: &Value,
+    broker: &mut dyn Broker,
+    budget: &Budget,
+) -> Result<Value, (i64, String)> {
     let params = rpc::object_params(params)?;
     let name = params
         .get("name")
@@ -108,9 +128,9 @@ pub fn call(params: &Value, broker: &mut dyn Broker) -> Result<Value, (i64, Stri
         Some(_) => return Err((INVALID_PARAMS, "arguments must be an object".to_string())),
     };
     let outcome = match name {
-        REQUEST_LOGIN => request_login(arguments, broker),
-        REQUEST_SECRET => request_secret(arguments, broker),
-        WAIT => wait(arguments, broker),
+        REQUEST_LOGIN => request_login(arguments, broker, budget),
+        REQUEST_SECRET => request_secret(arguments, broker, budget),
+        WAIT => wait(arguments, broker, budget),
         LIST_VISIBLE => list_visible(broker),
         END => end(arguments, broker),
         _ => Err(ToolError::new(
@@ -121,7 +141,11 @@ pub fn call(params: &Value, broker: &mut dyn Broker) -> Result<Value, (i64, Stri
     Ok(wrap(outcome))
 }
 
-fn request_login(args: &Map<String, Value>, broker: &mut dyn Broker) -> Result<Value, ToolError> {
+fn request_login(
+    args: &Map<String, Value>,
+    broker: &mut dyn Broker,
+    budget: &Budget,
+) -> Result<Value, ToolError> {
     let site = required(args, "site")?;
     let origin = origin_of(site)
         .ok_or_else(|| ToolError::invalid("site must be an http(s) origin or URL"))?;
@@ -131,14 +155,18 @@ fn request_login(args: &Map<String, Value>, broker: &mut dyn Broker) -> Result<V
         targets: vec![Target::Origin(origin)],
         modes: vec![Mode::Fill],
     };
-    Ok(pick(decided(broker, &ask)?, GRANT_FIELDS))
+    Ok(granted(decided(broker, &ask, budget)?))
 }
 
 /// The request names the placeholder's item and the one target the agent
 /// will use it at; the reply is the grant plus the line that uses it. The
 /// agent is told the command or the header to write, with the placeholder
 /// where the value would go, because that is all it needs and all it gets.
-fn request_secret(args: &Map<String, Value>, broker: &mut dyn Broker) -> Result<Value, ToolError> {
+fn request_secret(
+    args: &Map<String, Value>,
+    broker: &mut dyn Broker,
+    budget: &Budget,
+) -> Result<Value, ToolError> {
     let text = required(args, "ref")?;
     let reference = Reference::parse(text)
         .ok_or_else(|| ToolError::invalid("ref must be rowel://<lockbox>/<item>/<field>"))?;
@@ -177,7 +205,7 @@ fn request_secret(args: &Map<String, Value>, broker: &mut dyn Broker) -> Result<
         targets: vec![target],
         modes: vec![mode],
     };
-    let mut result = pick(decided(broker, &ask)?, GRANT_FIELDS);
+    let mut result = granted(decided(broker, &ask, budget)?);
     if result["state"] == "active" {
         if let Some(grant_id) = result["grantId"].as_str() {
             result["use"] = use_hint(grant_id, &reference, mode, &ask.targets[0]).into();
@@ -265,9 +293,16 @@ pub fn http_target(text: &str) -> Option<Target> {
     })
 }
 
-fn wait(args: &Map<String, Value>, broker: &mut dyn Broker) -> Result<Value, ToolError> {
+fn wait(
+    args: &Map<String, Value>,
+    broker: &mut dyn Broker,
+    budget: &Budget,
+) -> Result<Value, ToolError> {
     let grant_id = required(args, "grant_id")?;
-    Ok(pick(broker.wait_grant(grant_id)?, GRANT_FIELDS))
+    Ok(pick(
+        broker.wait_grant(grant_id, budget.remaining())?,
+        GRANT_FIELDS,
+    ))
 }
 
 fn list_visible(broker: &mut dyn Broker) -> Result<Value, ToolError> {
@@ -325,6 +360,20 @@ fn pick(reply: Map<String, Value>, fields: &[&str]) -> Value {
         }
     }
     Value::Object(picked)
+}
+
+/// A grant request's reply as the agent gets it: the grant's fields, and no
+/// grant id on a `pending` with a `retryAfterMs` — the slot was busy and
+/// nothing was issued, so there is no grant to wait on or end, whatever an
+/// older app put there.
+fn granted(reply: Map<String, Value>) -> Value {
+    let mut result = pick(reply, GRANT_FIELDS);
+    if result["state"] == "pending" && result.get("retryAfterMs").is_some() {
+        if let Value::Object(fields) = &mut result {
+            fields.remove("grantId");
+        }
+    }
+    result
 }
 
 /// A tool's answer as MCP carries it: the JSON as text, and whether it is
@@ -479,5 +528,26 @@ mod tests {
             pick(reply, GRANT_FIELDS),
             json!({ "grantId": "g", "state": "active", "items": [] })
         );
+    }
+
+    // A busy slot issued no grant, so the agent is handed no id for one —
+    // whatever an older app put in the reply; a routed
+    // approval's pending, and an active grant, keep theirs.
+    #[test]
+    fn a_pending_that_issued_nothing_carries_no_grant_id() {
+        let object = |value: Value| match value {
+            Value::Object(map) => map,
+            _ => unreachable!(),
+        };
+        let busy =
+            object(json!({ "grantId": "never-issued", "state": "pending", "retryAfterMs": 1500 }));
+        assert_eq!(
+            granted(busy),
+            json!({ "state": "pending", "retryAfterMs": 1500 })
+        );
+        let routed = object(json!({ "grantId": "g", "state": "pending" }));
+        assert_eq!(granted(routed)["grantId"], "g");
+        let active = object(json!({ "grantId": "g", "state": "active", "items": [] }));
+        assert_eq!(granted(active)["grantId"], "g");
     }
 }

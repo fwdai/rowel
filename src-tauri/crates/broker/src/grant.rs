@@ -680,9 +680,13 @@ pub struct VisibleItem {
 /// The answer to a grant request: the grant's id and state, when it ends,
 /// when to ask again if the consent slot was busy, how often it has been used
 /// (`grant-status` fills it; a fresh grant has none) and the items it admits.
+/// A request the busy slot never let reach anyone has no grant, so it has no
+/// id: empty here and not sent, so nothing can wait on or end what was
+/// never issued.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantReply {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub grant_id: String,
     pub state: State,
     pub expires_at_ms: Option<i64>,

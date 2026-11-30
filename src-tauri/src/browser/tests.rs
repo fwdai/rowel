@@ -5,10 +5,10 @@ use serde_json::{json, Map, Value};
 use super::protocol::str_of;
 use super::protocol::Code;
 use super::{
-    client_covered, clients_in, covered, decide, env_var, frame, group_container, group_socket_dir,
-    item_by_name, outcome, resolved, settle, visible_in, Answer, AskKind, Asking, Candidate,
-    Client, ClientKind, GrantAnswer, Lockbox, Locked, NotAsked, Pending, Prepared,
-    SafariSocketError, StepUp, Verdict, IDENTIFIER, SUN_PATH_MAX,
+    busy_refusal, busy_reply, client_covered, clients_in, covered, decide, env_var, frame,
+    group_container, group_socket_dir, item_by_name, outcome, resolved, settle, visible_in, Answer,
+    AskKind, Asking, Busy, Candidate, Client, ClientKind, GrantAnswer, Lockbox, Locked, NotAsked,
+    Pending, Prepared, SafariSocketError, StepUp, Verdict, IDENTIFIER, SUN_PATH_MAX,
 };
 use crate::agents::{self, AccessState, AgentState};
 use crate::crypto::PayloadCipher;
@@ -44,6 +44,61 @@ fn a_taken_slot_reads_as_busy_rather_than_as_no_answer() {
         pending.try_ask_with("b", AskKind::Grant { step_up: false }, up),
         Err(NotAsked::Busy)
     ));
+}
+
+// An `associate` that finds the dialog taken is told to ask again shortly,
+// as a grant request is, rather than refused: the refusal an older client
+// reads as a no, with when to ask again beside it.
+#[test]
+fn a_taken_slot_tells_an_associate_to_ask_again() {
+    let pending: Pending<Answer> = Pending::new();
+    let (_first, _answer) = pending
+        .begin("g", AskKind::Grant { step_up: false }, up)
+        .unwrap();
+    assert!(matches!(
+        pending.ask("a", AskKind::Associate, || panic!("no dialog")),
+        Err(Busy)
+    ));
+    let refusal = busy_refusal();
+    assert_eq!(refusal.code, Code::ActionCancelledOrDenied);
+    assert!(refusal.retry_after_ms.is_some_and(|ms| ms > 0));
+}
+
+// A grant request the busy slot never put to anyone issued no grant, and the
+// reply names none: nothing for `wait-grant` or `end-grant` to be handed.
+#[test]
+fn a_busy_slot_s_pending_names_no_grant() {
+    let reply = serde_json::to_value(busy_reply()).unwrap();
+    assert_eq!(reply["state"], "pending");
+    assert!(reply["retryAfterMs"].as_u64().is_some_and(|ms| ms > 0));
+    assert!(reply.get("grantId").is_none(), "{reply}");
+}
+
+// Only the client that asked, and only for the run its request named, takes
+// its ask down; the request hears it was withdrawn, and the dialog's id
+// comes back for the closed event. An ask nobody owns — an `associate` —
+// stays up.
+#[test]
+fn only_the_asking_client_and_run_withdraw_an_ask() {
+    let pending: Pending<Answer> = Pending::new();
+    assert_eq!(pending.withdraw("agent", "run-1"), None, "nothing up");
+    let owner = Some(("agent".to_string(), "run-1".to_string()));
+    let (_, answer) = pending
+        .begin_for("g", AskKind::Grant { step_up: false }, owner, up)
+        .unwrap();
+    assert_eq!(pending.withdraw("other", "run-1"), None, "another client");
+    assert_eq!(pending.withdraw("agent", "run-2"), None, "another run");
+    assert!(answer.try_recv().is_err(), "still up");
+    assert_eq!(pending.withdraw("agent", "run-1"), Some("g".to_string()));
+    assert!(matches!(answer.try_recv(), Ok(Answer::Withdrawn)));
+
+    let (_, associate) = pending.begin("a", AskKind::Associate, up).unwrap();
+    assert_eq!(pending.withdraw("agent", "run-1"), None);
+    assert!(
+        pending.answer("a", Answer::Pairing(None)),
+        "and is still up"
+    );
+    assert!(matches!(associate.try_recv(), Ok(Answer::Pairing(None))));
 }
 
 // A grant ask whose switches changed since it was decided never goes up:

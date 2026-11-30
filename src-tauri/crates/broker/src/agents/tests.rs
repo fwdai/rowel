@@ -1239,3 +1239,85 @@ fn an_unknown_client_is_named_by_its_key_fingerprint() {
     );
     assert_eq!(client_label(&[], "short"), "short");
 }
+
+// --- an ask nobody answered ----------------------------------------------------------
+
+/// GitHub's login asked for by the agent in run `run-1`, and the ask settled
+/// with `verdict`.
+fn asked_and_settled(
+    store: &SqliteStore,
+    held: &mut AgentState,
+    verdict: Verdict,
+    now: i64,
+) -> std::result::Result<crate::grant::GrantReply, crate::protocol::Code> {
+    let asking = match run_decided(store, held, "agent", Some("run-1"), now) {
+        Prepared::Ask(asking) => *asking,
+        Prepared::Answered(_) => panic!("the baseline asks"),
+    };
+    settle(
+        Locked {
+            store,
+            held,
+            writer: "dev",
+            now,
+        },
+        &client("agent", "agent", ClientKind::Agent),
+        asking,
+        verdict,
+    )
+}
+
+// An ask that ran out, or that the agent withdrew, is nobody's answer: the
+// agent hears `GrantUnanswered`, the log says which, and however many of
+// them there are no cool-down starts. The user's no still counts toward one.
+#[test]
+fn an_ask_nobody_answered_is_not_a_no_and_starts_no_cool_down() {
+    use crate::policy::Limits;
+    use crate::protocol::Code;
+    let (_dir, store, mut held) = run_setup();
+    let mut now = 1_000_000;
+    for verdict in [
+        Verdict::Unanswered,
+        Verdict::Withdrawn,
+        Verdict::Unanswered,
+        Verdict::Withdrawn,
+    ] {
+        let outcome = asked_and_settled(&store, &mut held, verdict, now);
+        assert_eq!(outcome.unwrap_err(), Code::GrantUnanswered);
+        now += 1_000;
+    }
+    assert_eq!(
+        held.rate("agent").retry_after_ms(&Limits::default(), now),
+        None,
+        "no cool-down"
+    );
+    let denials: Vec<Option<String>> = store
+        .audit_rows("dev")
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event == "denied")
+        .map(|row| row.detail)
+        .collect();
+    let reason = |why: &str| Some(format!(r#"{{"reason":"{why}"}}"#));
+    assert_eq!(
+        denials,
+        [
+            reason("timeout"),
+            reason("withdrawn"),
+            reason("timeout"),
+            reason("withdrawn")
+        ]
+    );
+
+    for _ in 0..3 {
+        let outcome = asked_and_settled(&store, &mut held, Verdict::Answered(None), now);
+        assert_eq!(outcome.unwrap_err(), Code::GrantDenied);
+        now += 1_000;
+    }
+    assert!(
+        held.rate("agent")
+            .retry_after_ms(&Limits::default(), now)
+            .is_some(),
+        "three noes start one"
+    );
+}

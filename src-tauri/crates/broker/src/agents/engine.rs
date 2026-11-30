@@ -107,10 +107,12 @@ pub struct Asking {
 
 /// How the ask came down: with the user's answer — a pick, or a refusal — or
 /// without one, which is a minute gone by (or a dialog of another kind
-/// answering by mistake).
+/// answering by mistake), or the client withdrawing the request it no longer
+/// waits on (`Host::withdraw_request`).
 pub enum Verdict {
     Answered(Option<GrantAnswer>),
     Unanswered,
+    Withdrawn,
 }
 
 /// One of the page's logins, as policy sees it and as the dialog shows it:
@@ -571,6 +573,12 @@ pub fn settle(
                 ),
                 now,
             );
+            // An ask that ran out, or that the client withdrew, is nobody's
+            // no: it starts no cool-down, and the client is told nobody
+            // answered, so an agent does not take it for the user's refusal.
+            if matches!(reason, "timeout" | "withdrawn") {
+                return Err(Code::GrantUnanswered);
+            }
             held.rate(client_key).record_denial(now);
             return Err(Code::GrantDenied);
         }
@@ -931,6 +939,7 @@ pub fn outcome<'c>(
         }
         Verdict::Answered(None) => Err("user"),
         Verdict::Unanswered => Err("timeout"),
+        Verdict::Withdrawn => Err("withdrawn"),
     }
 }
 

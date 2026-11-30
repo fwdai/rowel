@@ -5,11 +5,12 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rowel_broker::actions::Connection;
 use rowel_broker::client::Transport;
-use rowel_broker::testing::Mock;
+use rowel_broker::testing::{Dialog, GrantAnswer, Mock};
 
 use crate::agent::Agent;
 use crate::keys::{ClientKey, Keys, Role};
@@ -66,10 +67,7 @@ pub fn harness(mock: Mock, role: Role, known: bool) -> Harness {
     };
     if known {
         Keys::in_file(role, key_path.clone())
-            .save(&ClientKey {
-                key: key.into(),
-                name: name.into(),
-            })
+            .save(&ClientKey::new(key, name))
             .unwrap();
     }
     let link = Shared(Arc::new(Mutex::new(Connection::new(mock))));
@@ -96,4 +94,41 @@ pub fn known_sidecar(mock: Mock) -> Harness {
         Role::Sidecar,
         true,
     )
+}
+
+/// A known agent whose grant requests wait on `dialog` until the test
+/// answers it, then are answered `answer`. Its first connection is the
+/// harness's; every later one — a withdrawal's, opened while the first is
+/// blocked on the dialog — reaches a host of its own that knows the same
+/// agent and shares the dialog, as a real app's connections share its slot.
+pub fn waiting_agent(answer: GrantAnswer, dialog: &Arc<Dialog>) -> Harness {
+    let known = || Mock::unlocked().known_agent(AGENT_NAME, AGENT_KEY, "claude-code");
+    let mut harness = harness(
+        Mock {
+            grant_answer: answer,
+            dialog: Some(dialog.clone()),
+            ..known()
+        },
+        Role::Agent,
+        true,
+    );
+    let side = Shared(Arc::new(Mutex::new(Connection::new(Mock {
+        dialog: Some(dialog.clone()),
+        ..known()
+    }))));
+    let main = harness.link.clone();
+    let first = AtomicBool::new(true);
+    harness.agent = Agent::new(
+        Box::new(move || {
+            Ok(if first.swap(false, Ordering::SeqCst) {
+                main.clone()
+            } else {
+                side.clone()
+            })
+        }),
+        harness.keys(),
+        "claude-code".into(),
+        AGENT_NAME.into(),
+    );
+    harness
 }
