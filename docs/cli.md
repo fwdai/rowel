@@ -70,25 +70,40 @@ A placeholder is not a capability: knowing the name of a secret buys nothing
 without a grant that covers it. What makes a grant is the user's answer to
 Rowel's dialog (or a standing rule they wrote by answering "for N days").
 
-## The two keys
+## The keys
 
-The first tool call of `rowel mcp` creates this machine's **agent key**; the
-first request of `rowel run`, `rowel redact`, `rowel hook post` or `rowel
-proxy` creates the **sidecar key**. Each
-record is the public key and the name the app gave the client, and each asks
-the app to let it in once — Rowel shows the dialog and you give the client a
-name. Two keys because the host refuses `resolve` to any client that is not a
-sidecar: the model-facing surface (`rowel mcp`) holds a key that cannot
-resolve, whatever it is asked to do.
+The first request of `rowel run`, `rowel redact`, `rowel hook post` or `rowel
+proxy` creates this machine's **sidecar key**; the first tool call of `rowel
+mcp` creates an **agent key** for the agent platform that launched it —
+Claude Code, Codex and Cursor each get their own, with their own name, standing
+rules and audit rows, so whichever was connected first does not lend the
+others its name or its rules. Each record is the public key and the name the
+app gave the client, and each asks the app to let it in once — Rowel shows the
+dialog and you give the client a name. Agent and sidecar keys are apart
+because the host refuses `resolve` to any client that is not a sidecar: the
+model-facing surface (`rowel mcp`) holds a key that cannot resolve, whatever
+it is asked to do.
 
 Where they live:
 
-- **macOS**: two generic passwords in the login keychain, service
-  `app.rowel.cli`, accounts `agent` and `sidecar`.
-- **Windows**: two Credential Manager entries under the same names.
-- **Linux and everything else**: files readable by you alone,
-  `~/.config/rowel/agent.json` and `sidecar.json` (`$XDG_CONFIG_HOME` when
-  set).
+- **macOS**: generic passwords in the login keychain, service
+  `app.rowel.cli`, accounts `agent-claude-code`, `agent-codex`,
+  `agent-cursor` (`agent-<platform>` for any other) and `sidecar`.
+- **Windows**: Credential Manager entries under the same names.
+- **Linux and everything else**: files readable by you alone, in
+  `~/.config/rowel/` (`$XDG_CONFIG_HOME` when set): `agent-<platform>.json`
+  and `sidecar.json`. A file is replaced whole, never rewritten in place, so a
+  crash mid-write leaves the previous record.
+
+Releases before one key per platform kept a single agent key (account or file
+`agent`) that every platform shared. It is not thrown away: the first platform
+to run `rowel mcp` after the upgrade takes it over — key, name, association
+and standing rules — unless its name is another platform's default (still
+"Claude Code", say, when Codex runs first), in which case it is left for that
+one. Each other platform is asked for once, as on first use. The old record
+is marked as taken (`adoptedBy`), which an older `rowel-cli` ignores and goes
+on using the key. Two processes creating a key at the same moment take turns
+on a lock file beside the records (`keys.lock`) and end with one.
 
 The key is only a public one, but it is the credential: whoever presents it
 is this client. The secure store is not gated by Touch ID or Hello — the CLI
@@ -134,7 +149,7 @@ a `rowel serve` ([`serve.md`](serve.md)) on a CI runner or a dev VM:
 
 Any other value is refused by every command with a message naming the
 variable and the forms it takes. The channel is the same sealed one whichever
-way it goes, and so are the two keys: the broker asks to let each one in the
+way it goes, and so are the keys: the broker asks to let each one in the
 first time it sees it, as the app does. `rowel status` says which it tried
 (`app:` or `broker: … at ws://…`).
 
@@ -210,10 +225,12 @@ sidecar that proves its workload identity (below), over the API in
 ## `rowel status`
 
 One line per fact: whether the app is reachable, whether the vault is open,
-and for each of the two keys where it lives (`in the login keychain`, `in
-Credential Manager`, or the file's path), whether it exists and whether the
-app has let it in. Exits 0 when the app is reachable, 1 when it is not. It
-changes nothing — a key the app does not know yet is reported, not associated.
+and for each key there is — each agent platform's, the shared agent key of an
+earlier release if no platform has taken it over yet, and the sidecar's —
+where it lives (`in the login keychain`, `in Credential Manager`, or the
+file's path) and whether the app has let it in. Exits 0 when the app is
+reachable, 1 when it is not. It changes nothing — a key the app does not know
+yet is reported, not associated, and the shared key is not taken over.
 
 ## `rowel mcp`
 
@@ -225,7 +242,7 @@ the sidecar.
 
 | tool | asks for | returns |
 | --- | --- | --- |
-| `rowel_request_login { site, reason? }` | to sign in to `site` with one of the user's logins (`site` is an origin or a URL; only its origin is sent); the call waits for the user's answer | the grant: `grantId`, `state` (`active`, `pending`, `denied`), `expiresAtMs`, `retryAfterMs` when pending, `items` as `{ id, title, username }` |
+| `rowel_request_login { site, reason? }` | to sign in to `site` with one of the user's logins (`site` is an origin or a URL; only its origin is sent); the call waits for the user's answer | the grant: `grantId`, `state` (`active` or `pending`), `expiresAtMs`, `retryAfterMs` when pending because the dialog was busy (and then no `grantId`), `items` as `{ id, title, username }` |
 | `rowel_request_secret { ref, mode, target, reason? }` | to use the secret `ref` names (a placeholder) in `mode` `env` — `target` is the full command line, exactly as it will run — or `header` — `target` is `[METHOD[,METHOD] ]https://host/path-glob`, e.g. `GET,POST https://api.stripe.com/v1/*`, never a query string, and a host may start with `*.` only above one registrable domain (`*.stripe.com`, never `*.com` or `*.github.io`) — or `body` — `target` is the one endpoint that takes the secret as data, `[METHOD ]https://host/path` with no `*`, e.g. `POST https://oauth2.googleapis.com/token`; the call waits for the user's answer | the grant as above, plus `use`: the one line that uses it — for env, `rowel run --grant <id> --env NAME=<ref> -- <command>`; for header and body, the `X-Rowel-Grant: <id>` header and the placeholder to send through `rowel proxy`, and where in the request it goes |
 | `rowel_wait { grant_id }` | the state of a grant left `pending` without a `retryAfterMs` (an approval routed to someone else); the desktop app answers at once, a server holds the call while the approval is routed; call again while it is still pending | the grant as it stands |
 | `rowel_list_visible {}` | what the user has made visible to this agent | `items` as `{ ref, title, kind, fields }` |
@@ -245,24 +262,50 @@ that runs it — `rowel run` for env, `rowel proxy` for header and body.
 
 A `pending` *with* `retryAfterMs` means Rowel's one consent dialog was busy
 with something else (another extension's ask, a passkey) and the request was
-never put to the user, so no grant was issued. The server asks again on the
-agent's behalf after that delay, for up to a minute; a `pending` the agent
-still gets back is one to request again, not one to wait on.
+never put to the user, so no grant was issued and the reply names none. The
+server asks again on the agent's behalf after that delay, while the call's
+time lasts; a `pending` the agent still gets back is one to request again,
+not one to wait on. An agent's first `associate` that finds the dialog busy
+is sent again the same way, for up to a minute.
 
 A refusal is a tool error (`isError: true`) whose text is `{ error, message }`
 — `error` is the broker's code name (`AgentsDisabled`, `GrantDenied`,
 `DatabaseNotOpened`, …) or `unreachable` when the app is not running.
+`GrantDenied` is a no — the user's, or a rule's. `GrantUnanswered` means the
+dialog went up and nobody answered it in time: it is not a refusal, does not
+count toward the cool-down that repeated refusals start, and the message
+says so, so a model asks again once the user is there rather than giving up.
 `AuditUnavailable` means the app could not write the audit row the release
 stood on, so it released nothing; it is the host's trouble, not the grant's,
 and the same request may succeed once the log takes rows again.
 
+How long a call takes. A request waits while the user decides, for at most 50
+seconds from when the server read it — under the 60 seconds Codex documents as
+its default `tool_timeout_sec` and Cursor's command-line agent allows a tool
+call; Claude Code's default is hours — after which a dialog still up is
+withdrawn and the agent is told `GrantUnanswered`. An agent's first call is
+let in first, which is its own dialog of up to a minute that this does not cut
+short. The server reads the next message while a call waits: `ping`,
+`tools/list` and the handshake are answered at once, tool calls are served one
+after another, and a call the client cancels (`notifications/cancelled`) is
+answered with nothing — dropped if it has not started, and if it is waiting on
+the dialog, the dialog is withdrawn from a second connection
+(`withdraw-request`). An app from before that action cannot withdraw a dialog:
+the call then ends when the dialog does. Nor can the dialog that lets an agent
+in on its first call be withdrawn — the client is not in yet, so it has no
+standing to — and it runs its course; a yes there still lets the agent in for
+its next call.
+
 `initialize` and `tools/list` work with the app closed; a tool call needs it
 running and the vault unlocked.
 
-`rowel mcp` tells the app what launched it: `--platform claude-code|codex|cursor|…`
-(default: `$ROWEL_PLATFORM`, else detected from the environment the agent
-launches it in, else `cli`) and `--name` for the name it introduces itself as
-until the dialog gives it one (default: the platform's label).
+`rowel mcp` tells the app what launched it, which is also which agent key it
+uses: `--platform claude-code|codex|cursor|…` (default: `$ROWEL_PLATFORM`,
+else what the MCP client calls itself in `initialize` — Claude Code says
+`claude-code`, Codex `codex-mcp-client`, Cursor `cursor-vscode` — else the
+variables the agent sets in what it launches, which Codex does not pass to an
+MCP server at all, else `cli`) and `--name` for the name it introduces itself
+as until the dialog gives it one (default: the platform's label).
 
 ## `rowel run`
 

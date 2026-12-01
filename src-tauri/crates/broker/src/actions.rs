@@ -65,9 +65,8 @@ impl ClientKind {
             "get-databasehash" | "generate-password" | "lock-database" => true,
             "get-logins" | "get-totp" | "set-login" | "passkeys-register" | "passkeys-get"
             | "get-signals" | "report-exposure" => self == ClientKind::Extension,
-            "request-grant" | "wait-grant" | "end-grant" | "grant-status" | "list-visible" => {
-                self != ClientKind::Extension
-            }
+            "request-grant" | "wait-grant" | "end-grant" | "grant-status" | "list-visible"
+            | "withdraw-request" => self != ClientKind::Extension,
             "resolve" => self == ClientKind::Sidecar,
             _ => false,
         }
@@ -193,13 +192,18 @@ pub trait Host {
     fn clients(&self) -> Vec<Client>;
     /// Ask the user whether the client holding `key`, which says it is `who`,
     /// may be let in, and let it into the open vault if they say so: the
-    /// record as stored. A refusal or no answer is `ActionCancelledOrDenied`;
-    /// an agent is refused with `AgentsDisabled` while the app's Agents switch
-    /// is off, without a dialog; a yes that could not be kept — the write
-    /// failed, or the vault that asked is no longer the one open — is
-    /// `AssociationFailed`, so the client is never told it is in when the next
-    /// request will find it is not.
-    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Code>;
+    /// record as stored. A key the open vault already lets in is its record,
+    /// with nobody asked — the client lost its own copy of the name, or holds
+    /// the name another lockbox gave it — since presenting the key is all any
+    /// request needs to be admitted (`require_association`). A refusal or no
+    /// answer is `ActionCancelledOrDenied`; the same with a `retry_after_ms`
+    /// is an ask that never went up because another held the dialog, for the
+    /// client to make again then. An agent is refused with `AgentsDisabled`
+    /// while the app's Agents switch is off, without a dialog; a yes that
+    /// could not be kept — the write failed, or the vault that asked is no
+    /// longer the one open — is `AssociationFailed`, so the client is never
+    /// told it is in when the next request will find it is not.
+    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Refusal>;
     /// [`Host::associate`], told the session key the channel was opened
     /// with: what the connection calls. A Rowel Server needs it, since a
     /// workload proof is bound to the channel by that key and a token lifted
@@ -211,7 +215,7 @@ pub trait Host {
         _session_key: &str,
         key: &str,
         who: &Hello,
-    ) -> Result<Client, Code> {
+    ) -> Result<Client, Refusal> {
         self.associate(key, who)
     }
     /// A known client proved itself again (`test-associate`): the host notes
@@ -259,6 +263,16 @@ pub trait Host {
     fn grant_status(&self, client: &Client, id: &str) -> Result<GrantReply, Code>;
     /// The client is done with grant `id`: revoke it and sign out of its sites.
     fn end_grant(&self, client: &Client, id: &str) -> Result<(), Code>;
+    /// The client withdraws the grant request of its run `run_id` that is
+    /// still waiting on a person — whoever asked it stopped waiting — from a
+    /// connection of its own, the one that asked being blocked on the answer.
+    /// The ask comes down as nobody's answer would ([`Code::GrantUnanswered`]
+    /// to the request, no denial on the client's record) and its dialog
+    /// closes. Only the client's own ask, and only that run's: a run id is
+    /// the client's word, and another client's ask is not its to take down.
+    /// Nothing waiting is nothing to do. The default does nothing, so the ask
+    /// of a host that cannot withdraw one runs its course.
+    fn withdraw_request(&self, _client: &Client, _run_id: &str) {}
     /// The items `client` may ask for by name: those its own rules and active
     /// grants admit, in `lockbox` or the open one. Never the whole vault.
     /// A closed vault or either disabled agent-access switch is an explicit
@@ -317,12 +331,13 @@ pub trait Host {
 }
 
 /// A refusal as `dispatch` raises one: the code, and — for a grant that is
-/// still pending because another ask holds the dialog — when to ask again.
-/// Rides in the clear beside `errorCode`, where the extension reads only the
-/// fields it knows.
-struct Refusal {
-    code: Code,
-    retry_after_ms: Option<u64>,
+/// still pending, or an `associate` not yet put to anyone, because another
+/// ask holds the dialog — when to ask again. Rides in the clear beside
+/// `errorCode`, where the extension reads only the fields it knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: Code,
+    pub retry_after_ms: Option<u64>,
 }
 
 impl From<Code> for Refusal {
@@ -486,7 +501,15 @@ impl<H: Host> Connection<H> {
                         run_id: None,
                         reason: None,
                     };
-                    let reply = self.host.request_grant(&client, request)?;
+                    // The extension knows no code past `AuditUnavailable`:
+                    // an ask nobody answered is a fill it does not get.
+                    let reply =
+                        self.host
+                            .request_grant(&client, request)
+                            .map_err(|code| match code {
+                                Code::GrantUnanswered => Code::GrantDenied,
+                                code => code,
+                            })?;
                     match reply.state {
                         State::Active => {}
                         State::Pending => {
@@ -677,6 +700,17 @@ impl<H: Host> Connection<H> {
                 let client = self.admit(action, message)?;
                 let grant_id = grant_id_of(message)?;
                 self.host.end_grant(&client, grant_id)?;
+                Ok(params(json!({ "ok": true })))
+            }
+            // Sent on a second connection while the first waits on the ask:
+            // this one answers at once, whether or not an ask was there to
+            // come down, and the first hears how its ask ended.
+            "withdraw-request" => {
+                let client = self.admit(action, message)?;
+                let run_id = Some(str_of(message, "runId"))
+                    .filter(|id| !id.is_empty() && id.chars().count() <= MAX_RUN_ID_CHARS)
+                    .ok_or(Code::NoValidUuidProvided)?;
+                self.host.withdraw_request(&client, run_id);
                 Ok(params(json!({ "ok": true })))
             }
             "list-visible" => {

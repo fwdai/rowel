@@ -1,13 +1,16 @@
 //! A client at the app's door: who this process says it is, how it is let in
-//! under one of the machine's two client keys, and what it may say once it
-//! is. The MCP server speaks as an agent — grants, never a value — and
-//! `rowel run`, `rowel redact` and the post-tool hook speak as the sidecar,
-//! the one client that resolves a placeholder under a grant (`spec/04`).
-//! Both speak to the app only through [`Broker`], so their tests can speak to
-//! the broker's scripted host instead.
+//! under one of the machine's client keys, and what it may say once it is.
+//! The MCP server speaks as an agent — grants, never a value — under the key
+//! of the agent platform that launched it, and `rowel run`, `rowel redact`
+//! and the post-tool hook speak as the sidecar, the one client that resolves
+//! a placeholder under a grant (`spec/04`). Both speak to the app only
+//! through [`Broker`], so their tests can speak to the broker's scripted
+//! host instead.
 
 use std::fmt;
 use std::io;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use rowel_broker::actions::{Hello, Proof};
 use rowel_broker::client::{ChannelError, Peer, PeerError, Refused, Transport};
@@ -22,27 +25,69 @@ use crate::keys::{ClientKey, Keys, Role};
 use crate::workload;
 use crate::CLIENT_ID;
 
-/// What this process is, for the app's dialog and its record of the client.
-/// `$ROWEL_PLATFORM` names it outright; otherwise the variables the coding
-/// agents set in the processes they launch say which one is running us.
+/// The agent platforms Rowel knows by name, each with a key of its own.
+pub const KNOWN_PLATFORMS: [&str; 3] = ["claude-code", "codex", "cursor"];
+
+/// What this process is, for the app's dialog and its record of the client,
+/// from the environment alone: `$ROWEL_PLATFORM` names it outright;
+/// otherwise the variables an agent sets in what it launches say which one
+/// is running us — Claude Code sets `CLAUDECODE` for its shell commands and
+/// its MCP servers alike; Codex launches an MCP server with only a short
+/// list of variables, none of them its own; Cursor's are known for its
+/// shells. What `rowel hook` goes by; the MCP server asks its client first
+/// ([`mcp_platform`]).
 pub fn detect_platform() -> String {
-    if let Some(platform) = std::env::var("ROWEL_PLATFORM")
+    named_platform()
+        .or_else(|| marked_platform().map(String::from))
+        .unwrap_or_else(|| "cli".to_string())
+}
+
+/// `$ROWEL_PLATFORM`, when it names one.
+pub fn named_platform() -> Option<String> {
+    std::env::var("ROWEL_PLATFORM")
         .ok()
         .filter(|p| !p.trim().is_empty())
-    {
-        return platform;
-    }
+}
+
+/// The platform the environment's markers say launched us, if any does.
+fn marked_platform() -> Option<&'static str> {
     let any_set = |names: &[&str]| names.iter().any(|name| std::env::var_os(name).is_some());
     if any_set(&["CLAUDECODE", "CLAUDE_CODE"]) {
-        "claude-code"
+        Some("claude-code")
     } else if any_set(&["CURSOR_TRACE_ID", "CURSOR"]) {
-        "cursor"
+        Some("cursor")
     } else if any_set(&["CODEX_SANDBOX", "CODEX"]) {
-        "codex"
+        Some("codex")
     } else {
-        "cli"
+        None
     }
-    .to_string()
+}
+
+/// The platform an MCP client names itself as in `initialize`'s
+/// `clientInfo.name`: `claude-code`, `codex-mcp-client`, `cursor-vscode`.
+pub fn platform_of_client(name: &str) -> Option<&'static str> {
+    let name = name.trim().to_ascii_lowercase();
+    if name.starts_with("claude-code") {
+        Some("claude-code")
+    } else if name.starts_with("codex") {
+        Some("codex")
+    } else if name.starts_with("cursor") {
+        Some("cursor")
+    } else {
+        None
+    }
+}
+
+/// What the MCP server speaks as: `$ROWEL_PLATFORM` when set, else what the
+/// client said it is (`client`, its `clientInfo.name`) — the one statement
+/// that reaches a server whatever environment its client gives it — else
+/// the environment's markers, else `cli`. `--platform` wins over all of it,
+/// and is the caller's.
+pub fn mcp_platform(client: Option<&str>) -> String {
+    named_platform()
+        .or_else(|| client.and_then(platform_of_client).map(String::from))
+        .or_else(|| marked_platform().map(String::from))
+        .unwrap_or_else(|| "cli".to_string())
 }
 
 /// The platform's name as a person reads it, which is what a fresh agent
@@ -81,7 +126,13 @@ pub struct GrantAsk {
 /// the sidecar is the same code under another key.
 pub trait Broker {
     fn request_grant(&mut self, ask: &GrantAsk) -> Result<Map<String, Value>, AgentError>;
-    fn wait_grant(&mut self, grant_id: &str) -> Result<Map<String, Value>, AgentError>;
+    /// The grant's state once it is settled, or as it stands after `within`
+    /// (at most [`WAIT_MS`]).
+    fn wait_grant(
+        &mut self,
+        grant_id: &str,
+        within: Duration,
+    ) -> Result<Map<String, Value>, AgentError>;
     fn end_grant(&mut self, grant_id: &str) -> Result<Map<String, Value>, AgentError>;
     fn list_visible(&mut self) -> Result<Map<String, Value>, AgentError>;
     fn resolve(
@@ -90,34 +141,233 @@ pub trait Broker {
         reference: &Reference,
         ctx: &ResolveContext,
     ) -> Result<Zeroizing<String>, AgentError>;
+    /// What withdraws, from another thread, the grant request this broker
+    /// has waiting on a person while `request_grant` blocks on it; `None`
+    /// for a broker that has no way to.
+    fn withdrawal(&self) -> Option<Box<dyn Withdraw + Send>> {
+        None
+    }
 }
 
-/// How long a `wait-grant` asks the host to hold the request for a pending
-/// grant before answering with its state as it stands.
+impl<B: Broker + ?Sized> Broker for &mut B {
+    fn request_grant(&mut self, ask: &GrantAsk) -> Result<Map<String, Value>, AgentError> {
+        (**self).request_grant(ask)
+    }
+    fn wait_grant(
+        &mut self,
+        grant_id: &str,
+        within: Duration,
+    ) -> Result<Map<String, Value>, AgentError> {
+        (**self).wait_grant(grant_id, within)
+    }
+    fn end_grant(&mut self, grant_id: &str) -> Result<Map<String, Value>, AgentError> {
+        (**self).end_grant(grant_id)
+    }
+    fn list_visible(&mut self) -> Result<Map<String, Value>, AgentError> {
+        (**self).list_visible()
+    }
+    fn resolve(
+        &mut self,
+        grant_id: &str,
+        reference: &Reference,
+        ctx: &ResolveContext,
+    ) -> Result<Zeroizing<String>, AgentError> {
+        (**self).resolve(grant_id, reference, ctx)
+    }
+    fn withdrawal(&self) -> Option<Box<dyn Withdraw + Send>> {
+        (**self).withdrawal()
+    }
+}
+
+/// Taking down this process's grant request that is waiting on a person,
+/// from beside the call that waits on it.
+pub trait Withdraw {
+    /// Withdraw the request, if one is waiting: `false` once it is clear
+    /// the host cannot (an older one, without the action), so there is no use in
+    /// asking it again.
+    fn withdraw(&mut self) -> bool;
+}
+
+/// The longest a `wait-grant` asks the host to hold the request for a
+/// pending grant before answering with its state as it stands; the MCP
+/// server asks for no longer than its call has left.
 pub const WAIT_MS: u64 = 60_000;
 
-/// How long a request keeps asking while the app's consent slot is busy
-/// before the caller is handed the `pending` as it stands.
+/// How long `rowel run` keeps asking while the app's consent slot is busy,
+/// and how long any client keeps re-sending an `associate` the busy slot
+/// turned away, before the caller is handed the answer as it stands.
 pub const PENDING_BUDGET_MS: u64 = 60_000;
 
+/// The shortest wait between two asks of a busy slot, whatever
+/// `retryAfterMs` said: a host that said `0` is asked again shortly, not in
+/// a loop.
+const MIN_RETRY_MS: u64 = 100;
+
+/// How long a request may keep its caller waiting, and whether the caller
+/// still waits at all: what [`decided`] keeps asking within, what the MCP
+/// server calls off when its client cancels the call, and what the call's
+/// watcher withdraws the ask on once it runs out. The deadline is the wall
+/// clock's and runs from when the request was read, so a request's own
+/// round trips count against it, and so does its wait behind another: one
+/// whose time runs out before it is begun is never begun ([`Budget::begin`],
+/// [`Budget::lapses`]).
+pub struct Budget {
+    deadline: Instant,
+    state: Mutex<Waiting>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Waiting {
+    called_off: bool,
+    begun: bool,
+    lapsed: bool,
+    ended: bool,
+}
+
+impl Budget {
+    pub fn new(within: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            deadline: now.checked_add(within).unwrap_or(now),
+            state: Mutex::new(Waiting::default()),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, Waiting> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The time left before the deadline.
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    /// The caller stopped waiting: nothing more is asked, and the answer is
+    /// nobody's.
+    pub fn call_off(&self) {
+        self.state().called_off = true;
+        self.changed.notify_all();
+    }
+
+    pub fn is_called_off(&self) -> bool {
+        self.state().called_off
+    }
+
+    /// The request is taken up: whether there is anyone to do it for — it
+    /// was not called off, and its time did not run out while it waited its
+    /// turn. One that begins is its doer's to answer from here on; one out
+    /// of time is [`Budget::lapses`]'s to answer, whichever of the two saw
+    /// the deadline pass first.
+    pub fn begin(&self) -> bool {
+        let mut state = self.state();
+        if state.called_off || state.lapsed || self.remaining().is_zero() {
+            return false;
+        }
+        state.begun = true;
+        self.changed.notify_all();
+        true
+    }
+
+    /// Block until the request is begun or called off, or its time runs
+    /// out with neither: whether it lapsed, waiting its turn. True once at
+    /// most — for whoever then answers that nobody was asked. That the
+    /// request has ended does not settle it: one passed by for being out of
+    /// time ([`Budget::begin`]) has ended with no answer, and is answered
+    /// from here.
+    pub fn lapses(&self) -> bool {
+        let mut state = self.state();
+        loop {
+            if state.begun || state.called_off || state.lapsed {
+                return false;
+            }
+            let left = self.remaining();
+            if left.is_zero() {
+                state.lapsed = true;
+                return true;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// The request is over, answered or not: whoever watches it stops.
+    pub fn end(&self) {
+        self.state().ended = true;
+        self.changed.notify_all();
+    }
+
+    /// Wait `pause`, unless the request is called off first: whether the
+    /// whole pause went by.
+    pub fn pause(&self, pause: Duration) -> bool {
+        let state = self.state();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, pause, |s| !s.called_off)
+            .unwrap_or_else(|e| e.into_inner());
+        !state.called_off
+    }
+
+    /// Block until the request ends, is called off, or runs out of time:
+    /// whether it is still going — called off or out of time, with an ask
+    /// that may be up for nobody.
+    pub fn watch(&self) -> bool {
+        let mut state = self.state();
+        loop {
+            if state.ended {
+                return false;
+            }
+            let left = self.remaining();
+            if state.called_off || left.is_zero() {
+                return true;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// Wait up to `pause` for the request to end: whether it has.
+    pub fn wait_ended(&self, pause: Duration) -> bool {
+        let state = self.state();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, pause, |s| !s.ended)
+            .unwrap_or_else(|e| e.into_inner());
+        state.ended
+    }
+}
+
 /// A grant request, asked again while the answer is `pending` with a
-/// `retryAfterMs`. In Tier 1 that reply means the app's one consent slot was
-/// taken by another dialog and the request was never put to the user — the
-/// grant it names was not issued, so nothing waits on it and `wait-grant`
-/// cannot settle it; asking again once that dialog has closed is what
-/// settles it. The host is asked again as long as the waits fit the budget;
-/// a `pending` that will not, or one without a `retryAfterMs` (a routed
-/// approval, Tier 2), is the caller's to wait on. The reply comes back as
-/// the host sent it; the MCP tools pick their fields from it.
-pub fn decided(broker: &mut dyn Broker, ask: &GrantAsk) -> Result<Map<String, Value>, AgentError> {
-    let mut spent_ms = 0;
+/// `retryAfterMs`. That reply means the app's one consent slot was taken by
+/// another dialog and the request was never put to the user — no grant was
+/// issued, so nothing waits on it and `wait-grant` cannot settle it; asking
+/// again once that dialog has closed is what settles it. The host is asked
+/// again as long as the wait fits what is left of `budget` and the budget is
+/// not called off; a `pending` that will not, or one without a
+/// `retryAfterMs` (a routed approval, Tier 2), is the caller's to act on.
+/// The reply comes back as the host sent it; the MCP tools pick their
+/// fields from it.
+pub fn decided(
+    broker: &mut dyn Broker,
+    ask: &GrantAsk,
+    budget: &Budget,
+) -> Result<Map<String, Value>, AgentError> {
     loop {
         let reply = broker.request_grant(ask)?;
         let retry_after_ms = reply.get("retryAfterMs").and_then(Value::as_u64);
         match (str_of(&reply, "state"), retry_after_ms) {
-            ("pending", Some(ms)) if spent_ms + ms <= PENDING_BUDGET_MS => {
-                std::thread::sleep(std::time::Duration::from_millis(ms));
-                spent_ms += ms;
+            ("pending", Some(ms)) => {
+                let pause = Duration::from_millis(ms.max(MIN_RETRY_MS));
+                if pause > budget.remaining() || !budget.pause(pause) {
+                    return Ok(reply);
+                }
             }
             _ => return Ok(reply),
         }
@@ -126,6 +376,10 @@ pub fn decided(broker: &mut dyn Broker, ask: &GrantAsk) -> Result<Map<String, Va
 
 /// The message that turns `AgentsDisabled` into the one thing to do about it.
 pub const AGENTS_DISABLED: &str = "Turn on Agents in Rowel › Settings › Browser & agents";
+
+/// The message that keeps `GrantUnanswered` from reading as a refusal.
+pub const UNANSWERED: &str =
+    "Nobody answered Rowel's dialog in time. This is not a refusal: the user may not have seen it. Ask again once they are ready to answer.";
 
 /// Why an action got no answer: the app was not there, the key file could
 /// not be read or written, the workload token the environment offered could
@@ -178,6 +432,9 @@ impl fmt::Display for AgentError {
             AgentError::Refused(r) if r.code == Some(Code::AgentsDisabled) => {
                 f.write_str(AGENTS_DISABLED)
             }
+            AgentError::Refused(r) if r.code == Some(Code::GrantUnanswered) => {
+                f.write_str(UNANSWERED)
+            }
             AgentError::Refused(r) => f.write_str(&r.message),
         }
     }
@@ -196,7 +453,11 @@ pub fn test_associate<T: Transport>(peer: &mut Peer<T>, key: &ClientKey) -> Resu
 /// asked — or, with a `proof`, a Rowel Server verifies who this is instead —
 /// and the name given comes back as the reply's `id`. The capabilities name
 /// what this binary can do with a grant, so a host can tell a sidecar that
-/// resolves from an agent that only asks.
+/// resolves from an agent that only asks. An `associate` the app turned away
+/// because another dialog held its one slot — a refusal with a
+/// `retryAfterMs` — is sent again after that wait, for as long as the waits
+/// fit in [`PENDING_BUDGET_MS`]: two clients let in at the same moment are
+/// asked one after the other, not the second refused.
 pub fn associate<T: Transport>(
     peer: &mut Peer<T>,
     key: &ClientKey,
@@ -215,28 +476,50 @@ pub fn associate<T: Transport>(
         capabilities,
         proof,
     };
-    let reply = peer.call(
-        "associate",
-        json!({ "key": peer.public_key(), "idKey": key.key, "hello": hello }),
-    )?;
-    Ok(str_of(&reply, "id").to_string())
+    let message = json!({ "key": peer.public_key(), "idKey": key.key, "hello": hello });
+    let budget = Budget::new(Duration::from_millis(PENDING_BUDGET_MS));
+    loop {
+        match peer.call("associate", message.clone()) {
+            Ok(reply) => return Ok(str_of(&reply, "id").to_string()),
+            Err(PeerError::Refused(refused)) => {
+                let pause = refused
+                    .retry_after_ms
+                    .filter(|_| refused.code == Some(Code::ActionCancelledOrDenied))
+                    .map(|ms| Duration::from_millis(ms.max(MIN_RETRY_MS)));
+                match pause {
+                    Some(pause) if pause <= budget.remaining() => std::thread::sleep(pause),
+                    _ => return Err(PeerError::Refused(refused)),
+                }
+            }
+            Err(other) => return Err(other),
+        }
+    }
 }
 
 /// What connects an [`Agent`] to the app: the socket, or in a test the
-/// broker's own `Connection`. `Send`, so the proxy can hold its sidecar
-/// behind a mutex and reach it from any of the runtime's threads.
-pub type Connector<T> = Box<dyn FnMut() -> io::Result<T> + Send>;
+/// broker's own `Connection`. Shareable across threads, so the proxy can hold
+/// its sidecar behind a mutex and reach it from any of the runtime's threads,
+/// and an agent's withdrawal can open a connection of its own beside the one
+/// a request waits on.
+pub type Connector<T> = Box<dyn Fn() -> io::Result<T> + Send + Sync>;
 
 /// A client of either role over one connection, made and let in at the first
 /// action — so the MCP handshake works with the app closed — and made again
-/// after an I/O error, which is the app having restarted since.
+/// when it no longer serves: after an I/O error, which is the app having
+/// restarted since; after `AssociationFailed`, which is the user having
+/// forgotten the client in Settings or switched to a lockbox that does not
+/// know its key, and is let in again there; after a reply the channel makes
+/// no sense of, since the connection may be out of step.
 pub struct Agent<T: Transport> {
-    connect: Connector<T>,
+    connect: Arc<dyn Fn() -> io::Result<T> + Send + Sync>,
     keys: Keys,
     platform: String,
     name: String,
     run_id: String,
     peer: Option<Peer<T>>,
+    /// The key the connection was let in under, once it was: what a
+    /// withdrawal proves itself with on a connection of its own.
+    known: Arc<Mutex<Option<ClientKey>>>,
 }
 
 impl<T: Transport> Agent<T> {
@@ -244,12 +527,13 @@ impl<T: Transport> Agent<T> {
     /// introducing itself as `name` until the app's dialog gives it one.
     pub fn new(connect: Connector<T>, keys: Keys, platform: String, name: String) -> Self {
         Self {
-            connect,
+            connect: Arc::from(connect),
             keys,
             platform,
             name,
             run_id: fresh_run_id(),
             peer: None,
+            known: Arc::default(),
         }
     }
 
@@ -269,14 +553,31 @@ impl<T: Transport> Agent<T> {
     }
 
     /// One action on an associated connection. A connection the app has
-    /// dropped is made again once; any other failure is the answer.
+    /// dropped, or one whose association no longer holds, is made and let in
+    /// again, once; a reply out of step drops the connection, for the next
+    /// action to start afresh; any other failure is the answer.
     fn call(&mut self, action: &str, message: Value) -> Result<Map<String, Value>, AgentError> {
-        match self.associated()?.call(action, message.clone()) {
-            Err(PeerError::Io(_)) => {
+        let mut again = true;
+        loop {
+            let error = match self.associated()?.call(action, message.clone()) {
+                Ok(reply) => return Ok(reply),
+                Err(error) => error,
+            };
+            let (stale, retry) = match &error {
+                PeerError::Io(_) => (true, true),
+                PeerError::Refused(refused) => {
+                    let lost = refused.code == Some(Code::AssociationFailed);
+                    (lost, lost)
+                }
+                PeerError::Channel(_) => (true, false),
+            };
+            if stale {
                 self.peer = None;
-                Ok(self.associated()?.call(action, message)?)
             }
-            outcome => Ok(outcome?),
+            if !(retry && again) {
+                return Err(error.into());
+            }
+            again = false;
         }
     }
 
@@ -296,13 +597,22 @@ impl<T: Transport> Agent<T> {
         Ok(self.peer.as_mut().expect("connected above"))
     }
 
+    /// `test-associate` under the record's name, then `associate` when the
+    /// open lockbox does not know the key under it. An app that already lets
+    /// the key in under another name — another lockbox's — answers that
+    /// `associate` with the record it has and asks nobody, and the name it
+    /// gives is kept, so the next connection to this lockbox is let straight
+    /// in.
     fn let_in(&mut self, peer: &mut Peer<T>) -> Result<(), AgentError> {
         let mut key = self
             .keys
             .load_or_mint(&self.name)
             .map_err(AgentError::Keys)?;
         match test_associate(peer, &key) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                *lock(&self.known) = Some(key);
+                return Ok(());
+            }
             Err(PeerError::Refused(refused)) if refused.code == Some(Code::AssociationFailed) => {}
             Err(other) => return Err(other.into()),
         }
@@ -314,11 +624,58 @@ impl<T: Transport> Agent<T> {
             key.name = name;
             self.keys.save(&key).map_err(AgentError::Keys)?;
         }
+        *lock(&self.known) = Some(key);
         Ok(())
     }
 }
 
-impl<T: Transport> Broker for Agent<T> {
+/// [`Withdraw`] for an [`Agent`]'s requests: a connection of its own, made
+/// when first needed, on which the agent's key is offered beside the
+/// request (`keys`, as the extension offers its own), so no second
+/// association is asked for.
+pub struct Withdrawal<T: Transport> {
+    connect: Arc<dyn Fn() -> io::Result<T> + Send + Sync>,
+    known: Arc<Mutex<Option<ClientKey>>>,
+    run_id: String,
+    peer: Option<Peer<T>>,
+}
+
+impl<T: Transport> Withdraw for Withdrawal<T> {
+    fn withdraw(&mut self) -> bool {
+        // Not let in yet: no ask of this client's can be up.
+        let Some(key) = lock(&self.known).clone() else {
+            return true;
+        };
+        if self.peer.is_none() {
+            let connected = (self.connect)()
+                .map_err(PeerError::Io)
+                .and_then(|transport| Peer::connect(transport, CLIENT_ID));
+            match connected {
+                Ok(peer) => self.peer = Some(peer),
+                Err(_) => return true,
+            }
+        }
+        let peer = self.peer.as_mut().expect("connected above");
+        let message = json!({
+            "runId": self.run_id,
+            "keys": [{ "id": key.name, "key": key.key }],
+        });
+        match peer.call("withdraw-request", message) {
+            Ok(_) => true,
+            Err(PeerError::Refused(refused)) => refused.code != Some(Code::IncorrectAction),
+            Err(_) => {
+                self.peer = None;
+                true
+            }
+        }
+    }
+}
+
+fn lock<V>(mutex: &Mutex<V>) -> MutexGuard<'_, V> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl<T: Transport + Send + 'static> Broker for Agent<T> {
     fn request_grant(&mut self, ask: &GrantAsk) -> Result<Map<String, Value>, AgentError> {
         let mut message =
             serde_json::to_value(ask).map_err(|_| AgentError::Channel(ChannelError::Sealing))?;
@@ -326,10 +683,17 @@ impl<T: Transport> Broker for Agent<T> {
         self.call("request-grant", message)
     }
 
-    fn wait_grant(&mut self, grant_id: &str) -> Result<Map<String, Value>, AgentError> {
+    fn wait_grant(
+        &mut self,
+        grant_id: &str,
+        within: Duration,
+    ) -> Result<Map<String, Value>, AgentError> {
+        let timeout_ms = u64::try_from(within.as_millis())
+            .unwrap_or(u64::MAX)
+            .min(WAIT_MS);
         self.call(
             "wait-grant",
-            json!({ "grantId": grant_id, "timeoutMs": WAIT_MS }),
+            json!({ "grantId": grant_id, "timeoutMs": timeout_ms }),
         )
     }
 
@@ -360,6 +724,15 @@ impl<T: Transport> Broker for Agent<T> {
             Some(Value::String(value)) => Ok(Zeroizing::new(value)),
             _ => Err(AgentError::Channel(ChannelError::BadReply)),
         }
+    }
+
+    fn withdrawal(&self) -> Option<Box<dyn Withdraw + Send>> {
+        Some(Box::new(Withdrawal {
+            connect: self.connect.clone(),
+            known: self.known.clone(),
+            run_id: self.run_id.clone(),
+            peer: None,
+        }))
     }
 }
 
@@ -438,7 +811,11 @@ mod tests {
             self.asked += 1;
             Ok(answer)
         }
-        fn wait_grant(&mut self, _grant_id: &str) -> Result<Map<String, Value>, AgentError> {
+        fn wait_grant(
+            &mut self,
+            _grant_id: &str,
+            _within: Duration,
+        ) -> Result<Map<String, Value>, AgentError> {
             Ok(Map::new())
         }
         fn end_grant(&mut self, _grant_id: &str) -> Result<Map<String, Value>, AgentError> {
@@ -461,6 +838,10 @@ mod tests {
         value.as_object().unwrap().clone()
     }
 
+    fn budget() -> Budget {
+        Budget::new(Duration::from_millis(PENDING_BUDGET_MS))
+    }
+
     fn login_ask() -> GrantAsk {
         GrantAsk {
             reason: None,
@@ -481,7 +862,7 @@ mod tests {
             answers: vec![busy.clone(), busy, active],
             asked: 0,
         };
-        let result = decided(&mut broker, &login_ask()).unwrap();
+        let result = decided(&mut broker, &login_ask(), &budget()).unwrap();
         assert_eq!(result["state"], "active");
         assert_eq!(broker.asked, 3);
     }
@@ -498,7 +879,7 @@ mod tests {
             answers: vec![long],
             asked: 0,
         };
-        let result = decided(&mut broker, &login_ask()).unwrap();
+        let result = decided(&mut broker, &login_ask(), &budget()).unwrap();
         assert_eq!(result["state"], "pending");
         assert_eq!(result["retryAfterMs"], PENDING_BUDGET_MS + 1);
         assert_eq!(broker.asked, 1);
@@ -508,8 +889,234 @@ mod tests {
             answers: vec![routed],
             asked: 0,
         };
-        let result = decided(&mut broker, &login_ask()).unwrap();
+        let result = decided(&mut broker, &login_ask(), &budget()).unwrap();
         assert_eq!(result["state"], "pending");
         assert_eq!(broker.asked, 1);
+    }
+
+    // A host that says `retryAfterMs: 0` is asked again after a short pause,
+    // not in a loop, and only while the budget lasts; a wait too long to fit
+    // — however long — ends the asking without arithmetic that overflows.
+    #[test]
+    fn a_retry_of_zero_does_not_spin_and_a_huge_one_does_not_overflow() {
+        let now = reply(json!({ "state": "pending", "retryAfterMs": 0 }));
+        let mut broker = Scripted {
+            answers: vec![now],
+            asked: 0,
+        };
+        let started = Instant::now();
+        let result = decided(
+            &mut broker,
+            &login_ask(),
+            &Budget::new(Duration::from_millis(350)),
+        )
+        .unwrap();
+        assert_eq!(result["state"], "pending");
+        assert!(
+            (2..=4).contains(&broker.asked),
+            "asked {} times",
+            broker.asked
+        );
+        assert!(started.elapsed() >= Duration::from_millis(MIN_RETRY_MS));
+
+        let short = reply(json!({ "state": "pending", "retryAfterMs": 1 }));
+        let huge = reply(json!({ "state": "pending", "retryAfterMs": u64::MAX }));
+        let mut broker = Scripted {
+            answers: vec![short, huge],
+            asked: 0,
+        };
+        let result = decided(&mut broker, &login_ask(), &budget()).unwrap();
+        assert_eq!(result["retryAfterMs"], u64::MAX);
+        assert_eq!(broker.asked, 2);
+    }
+
+    // Once whoever asked stops waiting, the slot is asked no more.
+    #[test]
+    fn a_called_off_request_is_asked_no_more() {
+        let busy = reply(json!({ "state": "pending", "retryAfterMs": 1 }));
+        let mut broker = Scripted {
+            answers: vec![busy],
+            asked: 0,
+        };
+        let budget = budget();
+        budget.call_off();
+        let result = decided(&mut broker, &login_ask(), &budget).unwrap();
+        assert_eq!(result["state"], "pending");
+        assert_eq!(broker.asked, 1);
+    }
+
+    // A request passed by for being out of time has ended with no answer:
+    // its lapse is still there to report, once, whoever looked first.
+    #[test]
+    fn a_request_passed_by_out_of_time_still_lapses_once() {
+        let budget = Budget::new(Duration::ZERO);
+        assert!(!budget.begin());
+        budget.end();
+        assert!(budget.lapses());
+        assert!(!budget.lapses());
+    }
+
+    #[test]
+    fn an_mcp_client_names_its_platform() {
+        assert_eq!(platform_of_client("claude-code"), Some("claude-code"));
+        assert_eq!(platform_of_client("codex-mcp-client"), Some("codex"));
+        assert_eq!(platform_of_client("cursor-vscode"), Some("cursor"));
+        assert_eq!(platform_of_client("Cursor"), Some("cursor"));
+        assert_eq!(platform_of_client("some-inspector"), None);
+    }
+
+    use crate::testing::{harness, AGENT_KEY, AGENT_NAME};
+    use rowel_broker::testing::Mock;
+
+    fn listed(agent: &mut Agent<crate::testing::Shared>) -> Result<Map<String, Value>, AgentError> {
+        agent.list_visible()
+    }
+
+    // The user forgets the agent in Settings: its next action is let in
+    // again — the dialog, as on first use — rather than failing until the
+    // process is restarted.
+    #[test]
+    fn a_forgotten_agent_is_let_in_again_at_its_next_action() {
+        let mut harness = harness(
+            Mock {
+                consent: Some("Claude again".into()),
+                ..Mock::unlocked().known_agent(AGENT_NAME, AGENT_KEY, "claude-code")
+            },
+            Role::Agent,
+            true,
+        );
+        listed(&mut harness.agent).unwrap();
+        harness.host().host().clients.borrow_mut().clear();
+
+        listed(&mut harness.agent).unwrap();
+        let connection = harness.host();
+        let clients = connection.host().clients.borrow();
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].key, AGENT_KEY);
+        assert_eq!(clients[0].name, "Claude again");
+        drop(clients);
+        drop(connection);
+        assert_eq!(harness.keys().load().unwrap().unwrap().name, "Claude again");
+    }
+
+    // A refusal to let it in again is the answer, not a loop: one dialog per
+    // action.
+    #[test]
+    fn a_forgotten_agent_refused_at_the_dialog_is_told_so_once() {
+        let mut harness = harness(
+            Mock {
+                consent: None,
+                ..Mock::unlocked().known_agent(AGENT_NAME, AGENT_KEY, "claude-code")
+            },
+            Role::Agent,
+            true,
+        );
+        listed(&mut harness.agent).unwrap();
+        harness.host().host().clients.borrow_mut().clear();
+        let error = listed(&mut harness.agent).unwrap_err();
+        assert_eq!(error.kind(), "ActionCancelledOrDenied");
+    }
+
+    // A switch to a lockbox the key was never let into asks there; back in
+    // one that knows the key under another name — another lockbox's — a new
+    // process is let in with nobody asked, and keeps that lockbox's name.
+    #[test]
+    fn a_lockbox_switch_asks_once_where_the_key_is_new_and_never_where_it_is_known() {
+        let mut harness = harness(
+            Mock {
+                consent: Some("Claude (work)".into()),
+                ..Mock::unlocked().known_agent(AGENT_NAME, AGENT_KEY, "claude-code")
+            },
+            Role::Agent,
+            true,
+        );
+        listed(&mut harness.agent).unwrap();
+        let home = harness.host().host().clients.replace(Vec::new());
+        listed(&mut harness.agent).unwrap();
+        assert_eq!(
+            harness.keys().load().unwrap().unwrap().name,
+            "Claude (work)"
+        );
+
+        *harness.host().host().clients.borrow_mut() = home;
+        let link = harness.link.clone();
+        let mut next_process = Agent::new(
+            Box::new(move || Ok(link.clone())),
+            harness.keys(),
+            "claude-code".into(),
+            AGENT_NAME.into(),
+        );
+        harness.host().host().associate_busy.set(u32::MAX);
+        listed(&mut next_process).unwrap();
+        assert_eq!(harness.keys().load().unwrap().unwrap().name, AGENT_NAME);
+    }
+
+    /// The broker's connection, but one that falls a reply behind once
+    /// `lag` is set — what a socket does after a reply was lost — and stays
+    /// behind for as long as it is used.
+    struct Lagging {
+        inner: crate::testing::Shared,
+        lag: Arc<std::sync::atomic::AtomicBool>,
+        late: Option<Vec<u8>>,
+    }
+
+    impl Transport for Lagging {
+        fn roundtrip(&mut self, request: &[u8]) -> io::Result<Vec<u8>> {
+            let reply = self.inner.roundtrip(request)?;
+            if self.late.is_none() && !self.lag.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Ok(reply);
+            }
+            Ok(self.late.replace(reply).unwrap_or_else(|| b"{}".to_vec()))
+        }
+    }
+
+    // A reply the channel makes no sense of drops the connection: the next
+    // action starts on a fresh one rather than staying a reply behind.
+    #[test]
+    fn a_reply_out_of_step_drops_the_connection() {
+        let harness = harness(
+            Mock::unlocked().known_agent(AGENT_NAME, AGENT_KEY, "claude-code"),
+            Role::Agent,
+            true,
+        );
+        let lag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (link, trigger) = (harness.link.clone(), lag.clone());
+        let mut agent = Agent::new(
+            Box::new(move || {
+                Ok(Lagging {
+                    inner: link.clone(),
+                    lag: trigger.clone(),
+                    late: None,
+                })
+            }),
+            harness.keys(),
+            "claude-code".into(),
+            AGENT_NAME.into(),
+        );
+        agent.list_visible().unwrap();
+        lag.store(true, std::sync::atomic::Ordering::SeqCst);
+        let error = agent.list_visible().unwrap_err();
+        assert_eq!(error.kind(), "protocol");
+        agent.list_visible().unwrap();
+        agent.list_visible().unwrap();
+    }
+
+    // Two clients let in at the same moment: the second finds the dialog
+    // taken, waits as told, and is asked once the first has been answered.
+    #[test]
+    fn an_associate_that_finds_the_dialog_taken_is_sent_again() {
+        let mut harness = harness(
+            Mock {
+                consent: Some("Claude Code".into()),
+                ..Mock::unlocked()
+            },
+            Role::Agent,
+            false,
+        );
+        harness.host().host().associate_busy.set(2);
+        listed(&mut harness.agent).unwrap();
+        let connection = harness.host();
+        assert_eq!(connection.host().associate_busy.get(), 0);
+        assert_eq!(connection.host().clients.borrow().len(), 1);
     }
 }

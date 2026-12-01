@@ -19,7 +19,7 @@ use rowel_broker::protocol::str_of;
 use rowel_broker::reference::{Reference, SCHEME};
 use zeroize::Zeroizing;
 
-use crate::agent::{decided, Broker, GrantAsk};
+use crate::agent::{decided, Broker, Budget, GrantAsk, PENDING_BUDGET_MS};
 use crate::command;
 use crate::redact::Redactor;
 
@@ -254,7 +254,8 @@ fn request(
         targets: vec![Target::Command(line.to_string())],
         modes: vec![Mode::Env],
     };
-    let reply = decided(broker, &ask).map_err(|error| error.to_string())?;
+    let budget = Budget::new(std::time::Duration::from_millis(PENDING_BUDGET_MS));
+    let reply = decided(broker, &ask, &budget).map_err(|error| error.to_string())?;
     match str_of(&reply, "state") {
         "active" => Some(str_of(&reply, "grantId"))
             .filter(|id| !id.is_empty())
