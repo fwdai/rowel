@@ -1,11 +1,12 @@
 import { memo, useId } from 'react'
 
 // A soft ellipse round the figure, centred a little under it so the light
-// reaches the controls below, and small enough to fade out well inside the
-// smallest window — a halo needs the ground around it to read as one. Its
+// reaches the controls below. Tight on purpose: the light is white at its
+// heart and gone within a few hundred pixels, and it is that fall — not the
+// brightness, which has nowhere to go — that makes it read as a halo. Its
 // strength at each stop is the theme's (`--ground-glow-*`).
-const POOL = { rx: 430, ry: 350, below: 36 }
-const STOPS = [0, 0.32, 0.68, 1]
+const POOL = { rx: 360, ry: 300, below: 26 }
+const STOPS = [0, 0.3, 0.65, 1]
 
 // The halo the mascot stands in: the one bright place on the grey ground, so
 // the eye lands on the figure and the controls under it.
