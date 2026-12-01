@@ -3,7 +3,9 @@
 //! runs, the desktop app's `AppHost` and a headless broker alike, over the
 //! open store and what the host holds for it. Nothing here knows a window, a
 //! session or a timer: the host takes its locks, calls in, and does what
-//! follows a change on its own side.
+//! follows a change on its own side — through [`host`], which takes them in
+//! the one order over what the host lends it ([`host::AgentHost`]), so the
+//! choreography around each call is written once for every host.
 //!
 //! Grants live in memory, on the host's [`AgentState`], and nowhere else. A
 //! grant is good for minutes and only while the vault is open — every lock
@@ -55,6 +57,7 @@
 
 mod audit;
 mod engine;
+pub mod host;
 mod state;
 #[cfg(test)]
 mod tests;
