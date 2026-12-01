@@ -678,8 +678,10 @@ fn approve_for_the_run_serves_that_run_and_asks_any_other() {
     assert!(nameless.join().unwrap().is_err());
 }
 
+// A no is a refusal; an ask nobody answered is not, and the agent is told
+// which it was.
 #[test]
-fn a_deny_and_a_timed_out_ask_are_refused_with_their_reasons() {
+fn a_deny_is_refused_and_a_timed_out_ask_is_unanswered_each_with_its_reason() {
     let data = seeded();
     let host = data.host_with(
         &Notices::default(),
@@ -719,7 +721,7 @@ fn a_deny_and_a_timed_out_ask_are_refused_with_their_reasons() {
     let started = Instant::now();
     let outcome = agent.call("request-grant", header_request("two"));
     assert!(started.elapsed() >= Duration::from_millis(300));
-    assert_eq!(refused(outcome.unwrap_err()), Code::GrantDenied);
+    assert_eq!(refused(outcome.unwrap_err()), Code::GrantUnanswered);
     assert_eq!(data.rows()[3], row("denied", r#"{"reason":"timeout"}"#));
     assert!(host.pending().is_empty(), "the slot is taken back");
 }
@@ -1402,5 +1404,75 @@ fn an_answer_of_the_wrong_kind_does_not_land() {
     assert_eq!(
         approvals.answer(&id, Answer::Account(None)),
         Err(crate::approvals::AnswerError::NotFound)
+    );
+}
+
+// --- a key already let in, and a request withdrawn ----------------------------------
+
+// A client that holds a key the lockbox already lets in — under a name its
+// record no longer has, say another lockbox's — is let in with nobody asked
+// and told the name this lockbox knows it by.
+#[test]
+fn a_key_the_lockbox_lets_in_is_let_in_again_without_an_ask() {
+    let data = seeded();
+    let notices = Notices::default();
+    let host = data.host(&notices);
+    let mut peer = Peer::connect(Connection::new(host.clone()), "rowel-mcp").unwrap();
+    let stale = peer.call(
+        "test-associate",
+        json!({ "id": "Claude (work)", "key": AGENT_KEY }),
+    );
+    assert_eq!(refused(stale.unwrap_err()), Code::AssociationFailed);
+    let hello = json!({ "kind": "agent", "platform": "claude-code" });
+    let reply = peer
+        .call(
+            "associate",
+            json!({ "key": peer.public_key(), "idKey": AGENT_KEY, "hello": hello }),
+        )
+        .unwrap();
+    assert_eq!(reply["id"], "Claude Code");
+    assert!(
+        host.pending().is_empty() && notices.lines().is_empty(),
+        "nobody was asked"
+    );
+    assert!(data.rows().is_empty(), "nothing new to record");
+    peer.call("list-visible", json!({})).unwrap();
+}
+
+// The agent stops waiting and withdraws its run's request from a second
+// connection: the ask leaves the queue, the request waiting on it hears
+// nobody answered — on record as withdrawn — and another run's withdrawal
+// takes down nothing.
+#[test]
+fn a_withdrawn_request_leaves_the_queue_and_is_unanswered() {
+    let data = seeded();
+    let host = data.host(&Notices::default());
+    let asked = {
+        let host = host.clone();
+        thread::spawn(move || {
+            let mut agent = peer(&host, AGENT_KEY);
+            agent.call("request-grant", header_request("balance"))
+        })
+    };
+    pending_id(&host);
+    let mut other = peer(&host, AGENT_KEY);
+    other
+        .call("withdraw-request", json!({ "runId": "run-2" }))
+        .unwrap();
+    assert_eq!(host.pending().len(), 1, "another run's withdrawal");
+    other
+        .call("withdraw-request", json!({ "runId": "run-1" }))
+        .unwrap();
+    assert_eq!(
+        refused(asked.join().unwrap().unwrap_err()),
+        Code::GrantUnanswered
+    );
+    assert!(host.pending().is_empty());
+    assert_eq!(
+        data.rows(),
+        vec![
+            ("requested".to_string(), None),
+            row("denied", r#"{"reason":"withdrawn"}"#)
+        ]
     );
 }

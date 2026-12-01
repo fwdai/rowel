@@ -292,7 +292,7 @@ section. In short:
   tool's keys are keychain items, and another program reading them makes
   macOS prompt you; Windows's Credential Manager hands them to any program
   running as you without asking, and on Linux they are files readable by you
-  ([details](./cli.md#the-two-keys)).
+  ([details](./cli.md#the-keys)).
 
 On a machine with no desktop, the same broker runs from the command line as
 `rowel serve`, unlocked from a terminal or a key file, with standing rules in

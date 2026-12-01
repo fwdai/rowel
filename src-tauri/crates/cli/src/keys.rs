@@ -5,10 +5,27 @@
 //! beside it is the one the app's dialog gave the client, which
 //! `test-associate` has to repeat.
 //!
-//! There are two keys because there are two kinds of client in one binary
-//! (`spec/04`): `rowel mcp` is an agent and can never resolve a value; `rowel
-//! run` and `rowel proxy` are sidecars and can. Each keeps its own record,
-//! so the model-facing surface holds nothing that would let it resolve.
+//! There are two kinds of key because there are two kinds of client in one
+//! binary (`spec/04`): `rowel mcp` is an agent and can never resolve a value;
+//! `rowel run` and `rowel proxy` are sidecars and can. Each keeps its own
+//! record, so the model-facing surface holds nothing that would let it
+//! resolve. The sidecar is one, the CLI's own. Agents are one per platform —
+//! Claude Code, Codex and Cursor each have a key, a name, rules and audit
+//! rows of their own (`agent-<platform>`) — so whichever associates first
+//! does not lend the others its name and its standing rules.
+//!
+//! The record `agent` is the one key every platform shared in the releases
+//! that kept a single agent key. It is adopted, key and name, by the first
+//! platform to need a record — its association and standing rules go on
+//! working, for that platform — unless its name is another known platform's
+//! label (the dialog's default for whoever first associated it), in which
+//! case it is left for that one. Adopting marks it (`adoptedBy`) before the
+//! key is written as the platform's own, so a run cut short in between
+//! leaves a key only that platform can finish taking, and every other
+//! platform mints its own, so each new platform is asked for once. An older
+//! release reads the mark as nothing and goes on using the key.
+//! Minting and adopting happen under a lock file beside the records, so two
+//! first runs at once end with one key, not two.
 //!
 //! Where a record lives (Q9): in the OS secure store where the platform has
 //! one — a generic password in the login keychain on macOS, a Credential
@@ -20,18 +37,23 @@
 //! record written as a file by an earlier release is moved into the store
 //! the first time it is read, the file left as a note saying so, and a store
 //! that refuses (anything but "not there") is stood in for by the file for
-//! that run, so a broken keychain never strands an association. Everything
-//! goes through one [`Keys`] per role, so the tests can keep to the file
-//! backend and a developer's keychain is never touched.
+//! that run, so a broken keychain never strands an association. A file is
+//! replaced whole (`atomic_write_private`), never truncated and rewritten,
+//! so a crash mid-write leaves the old record. Everything goes through one
+//! [`Keys`] per record, so the tests can keep to the file backend and a
+//! developer's keychain is never touched.
 
 use std::cell::Cell;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use rowel_broker::actions::ClientKind;
 use rowel_broker::client::Channel;
+use rowel_broker::reference::slug;
 use serde::{Deserialize, Serialize};
+
+use crate::agent::{label, KNOWN_PLATFORMS};
 
 /// Which of the two clients a key identifies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -53,6 +75,9 @@ impl Role {
         }
     }
 
+    /// The file of the role's one record: the sidecar's, and for an agent
+    /// the record every platform shared before each had its own
+    /// ([`agent_file`]).
     pub fn file_name(self) -> &'static str {
         match self {
             Role::Agent => "agent.json",
@@ -60,8 +85,7 @@ impl Role {
         }
     }
 
-    /// The word `status` and error messages call the key by, and the account
-    /// the secure store's item is filed under.
+    /// The word `status` and error messages call the key by.
     pub fn label(self) -> &'static str {
         match self {
             Role::Agent => "agent",
@@ -70,35 +94,109 @@ impl Role {
     }
 }
 
+/// The platform as its agent record names it: a slug (`reference::slug`) of
+/// at most 64 characters, `cli` for one that leaves nothing — so
+/// `Claude Code` and `claude-code` are one platform, and no name reaches
+/// outside the config directory.
+pub fn platform_id(platform: &str) -> String {
+    let mut id = slug(platform);
+    rowel_broker::actions::clamp(&mut id, 64);
+    let id = id.trim_end_matches('-');
+    if id.is_empty() { "cli" } else { id }.to_string()
+}
+
+/// The file of the agent record of `platform`: `agent-<platform id>.json`.
+pub fn agent_file(platform: &str) -> String {
+    format!("agent-{}.json", platform_id(platform))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClientKey {
     /// The X25519 public key, base64, as the protocol carries it.
     pub key: String,
     /// The name the app knows this key under, once it does.
     pub name: String,
+    /// On the record every agent shared before each platform had its own:
+    /// the platform that took it over. An older release ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted_by: Option<String>,
 }
 
-/// `<config dir>/rowel/<agent|sidecar>.json`: under `~/Library/Application
-/// Support/rowel/` on macOS, `$XDG_CONFIG_HOME/rowel/` on Linux,
-/// `%APPDATA%\rowel\` on Windows. The file backend's place, and where a
-/// record from before the secure store is looked for.
+impl ClientKey {
+    pub fn new(key: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            name: name.into(),
+            adopted_by: None,
+        }
+    }
+}
+
+/// `<config dir>/rowel/<file>`: under `~/Library/Application Support/rowel/`
+/// on macOS, `$XDG_CONFIG_HOME/rowel/` on Linux, `%APPDATA%\rowel\` on
+/// Windows. The file backend's place, and where a record from before the
+/// secure store is looked for.
+fn config_path(file: &str) -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("rowel").join(file))
+}
+
+/// Where the file of `role`'s one record is ([`Role::file_name`]).
 pub fn path_for(role: Role) -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("rowel").join(role.file_name()))
+    config_path(role.file_name())
 }
 
-/// The OS secure store as the keys use it: one record per role, read and
-/// written whole. `Ok(None)` is a store with no record; an `Err` is a store
-/// that could not answer, which the file then stands in for.
+/// The agent platforms that may have a record, by their ids: the ones this
+/// tool knows by name, whose records are looked for whatever the directory
+/// says, and then every other the directory names, in order. A record
+/// leaves a file beside the others — the record itself, or the note that it
+/// is in the secure store, which a read puts back when it is missing
+/// ([`Keys::load`]) — so the directory lists the platforms a `--platform`
+/// named, and a known platform's record is found even without its note.
+pub fn agent_platforms() -> Vec<String> {
+    let dir = dirs::config_dir().map(|dir| dir.join("rowel"));
+    agent_platforms_in(dir.as_deref())
+}
+
+fn agent_platforms_in(dir: Option<&Path>) -> Vec<String> {
+    let mut named: Vec<String> = dir
+        .and_then(|dir| fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let platform = name
+                .to_str()?
+                .strip_prefix("agent-")?
+                .strip_suffix(".json")?;
+            (!KNOWN_PLATFORMS.contains(&platform)).then(|| platform.to_string())
+        })
+        .collect();
+    named.sort();
+    let mut platforms: Vec<String> = KNOWN_PLATFORMS.iter().map(|p| p.to_string()).collect();
+    platforms.extend(named);
+    platforms
+}
+
+/// The file that serialises minting and adopting, beside the records.
+const LOCK_FILE: &str = "keys.lock";
+
+/// The OS secure store as the keys use it: one record per account — the
+/// record's name, `sidecar`, `agent-claude-code`, `agent` — read and written
+/// whole. `Ok(None)` is a store with no record; an `Err` is a store that
+/// could not answer, which the file then stands in for.
 pub trait SecureStore {
-    fn read(&self, role: Role) -> io::Result<Option<Vec<u8>>>;
-    fn write(&self, role: Role, raw: &[u8]) -> io::Result<()>;
+    fn read(&self, account: &str) -> io::Result<Option<Vec<u8>>>;
+    fn write(&self, account: &str, raw: &[u8]) -> io::Result<()>;
     /// Where the record is, in words, for `status`.
     fn name(&self) -> &'static str;
 }
 
-/// The place one role's key record is kept: the secure store when the
-/// platform has one, with the file as the record's old home and the
-/// fallback; the file alone otherwise.
+/// The place one key record is kept: the secure store when the platform has
+/// one, with the file as the record's old home and the fallback; the file
+/// alone otherwise. The record's name is its file's stem, and the store's
+/// account.
 pub struct Keys {
     role: Role,
     file: PathBuf,
@@ -106,6 +204,9 @@ pub struct Keys {
     /// Set the first time the store refuses: from then on, for this process,
     /// the file is read and written instead, and the refusal was said once.
     store_failed: Cell<bool>,
+    /// For an agent platform's record: the platform, and the record every
+    /// platform shared before, which it may adopt ([`Keys::load_or_mint`]).
+    shared: Option<(String, Box<Keys>)>,
 }
 
 impl Keys {
@@ -117,6 +218,7 @@ impl Keys {
             file,
             store,
             store_failed: Cell::new(false),
+            shared: None,
         }
     }
 
@@ -126,15 +228,46 @@ impl Keys {
         Self::new(role, file, None)
     }
 
-    /// Where this platform keeps the record of `role`, or `None` when there
-    /// is no config directory for this user.
+    /// Where this platform keeps the one record of `role` ([`path_for`]), or
+    /// `None` when there is no config directory for this user.
     pub fn for_platform(role: Role) -> Option<Self> {
         let file = path_for(role)?;
         Some(Self::new(role, file, platform_store()))
     }
 
+    /// Where this platform keeps the agent record of the agent `platform`
+    /// ([`agent_file`]), which may adopt the record every agent shared
+    /// before; `None` when there is no config directory for this user.
+    pub fn for_agent(platform: &str) -> Option<Self> {
+        let own = Self::new(
+            Role::Agent,
+            config_path(&agent_file(platform))?,
+            platform_store(),
+        );
+        let shared = Self::for_platform(Role::Agent)?;
+        Some(own.adopting(platform, shared))
+    }
+
+    /// This record, for the agent `platform`, adopting `shared` when it has
+    /// none of its own and `shared` is free to take.
+    pub fn adopting(mut self, platform: &str, shared: Keys) -> Self {
+        self.shared = Some((platform_id(platform), Box::new(shared)));
+        self
+    }
+
     pub fn role(&self) -> Role {
         self.role
+    }
+
+    /// What this record goes by — `sidecar`, `agent-claude-code`, `agent`:
+    /// its file's stem. Messages name the record by it, and the secure store
+    /// files the record under it as the item's account. A label, never the
+    /// key or anything of the user's.
+    fn record_name(&self) -> String {
+        self.file
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.role.label().to_string())
     }
 
     /// Where the record is kept, in words: the store's name, or the file's
@@ -149,17 +282,24 @@ impl Keys {
     /// The record, or `None` when there is none yet. A record that is there
     /// but does not read is an error, not a missing one: minting over it
     /// would silently orphan an association the user already approved. A
-    /// file left by an earlier release is moved into the store here.
+    /// file left by an earlier release is moved into the store here, and a
+    /// record in the store with no note beside it gets its note back.
     pub fn load(&self) -> io::Result<Option<ClientKey>> {
         let Some(store) = self.store() else {
             return load_file(&self.file);
         };
-        match store.read(self.role) {
-            Ok(Some(raw)) => parse(
-                &raw,
-                &format!("the {} key in {}", self.role.label(), store.name()),
-            )
-            .map(Some),
+        let name = self.record_name();
+        match store.read(&name) {
+            Ok(Some(raw)) => {
+                let key = parse(&raw, &format!("the {name} key in {}", store.name()))?;
+                // The note is how the record is found without the store's
+                // answer (`agent_platforms`, a store that will not read):
+                // one that went missing, or never wrote, is put back.
+                if !self.file.exists() {
+                    self.leave_store_note(store);
+                }
+                Ok(Some(key))
+            }
             Ok(None) => {
                 if is_store_note(&self.file) {
                     return Ok(None);
@@ -167,7 +307,7 @@ impl Keys {
                 let Some(key) = load_file(&self.file)? else {
                     return Ok(None);
                 };
-                match store.write(self.role, &serde_json::to_vec_pretty(&key)?) {
+                match store.write(&name, &serde_json::to_vec_pretty(&key)?) {
                     Ok(()) => self.leave_store_note(store),
                     Err(error) => self.fall_back(error),
                 }
@@ -176,8 +316,7 @@ impl Keys {
             // The file says the record is in the store, which cannot be read
             // now: there is one, so minting another would orphan it.
             Err(error) if is_store_note(&self.file) => Err(io::Error::other(format!(
-                "the {} key is kept in {}, which could not be read ({error}); unlock it and try again",
-                self.role.label(),
+                "the {name} key is kept in {}, which could not be read ({error}); unlock it and try again",
                 store.name()
             ))),
             Err(error) => {
@@ -187,17 +326,72 @@ impl Keys {
         }
     }
 
-    /// The record, minted under `name` when there is none yet.
+    /// The record — the shared one adopted, for an agent platform that has
+    /// none of its own and may take it — or one minted under `name` when
+    /// there is none yet. Under the lock file, so a second process doing the
+    /// same at the same moment waits and then finds what the first made.
     pub fn load_or_mint(&self, name: &str) -> io::Result<ClientKey> {
+        let _held = self.lock()?;
         if let Some(key) = self.load()? {
             return Ok(key);
         }
-        let key = ClientKey {
-            key: Channel::new().public_key(),
-            name: name.to_string(),
-        };
+        if let Some(key) = self.adopt()? {
+            return Ok(key);
+        }
+        let key = ClientKey::new(Channel::new().public_key(), name);
         self.save(&key)?;
         Ok(key)
+    }
+
+    /// The shared record's key and name, made this platform's own, when the
+    /// shared record is there and free to take: nobody has taken it, and its
+    /// name is not another known platform's label. The shared record is
+    /// marked as this platform's first, and only then is the key written as
+    /// its own: a run cut short between the two leaves a key that is marked
+    /// and nobody else's to take, and this platform's next run finds the
+    /// mark with its own name on it and finishes. The other order could
+    /// leave the key written for one platform and still free for a second.
+    /// A mark that will not write is the error, and nothing is taken.
+    fn adopt(&self) -> io::Result<Option<ClientKey>> {
+        let Some((platform, shared)) = &self.shared else {
+            return Ok(None);
+        };
+        let Some(mut record) = shared.load()? else {
+            return Ok(None);
+        };
+        match &record.adopted_by {
+            Some(by) if by != platform => return Ok(None),
+            Some(_) => {}
+            None => {
+                let anothers = KNOWN_PLATFORMS
+                    .iter()
+                    .any(|known| known != platform && label(known) == record.name);
+                if anothers {
+                    return Ok(None);
+                }
+                record.adopted_by = Some(platform.clone());
+                shared.save(&record)?;
+            }
+        }
+        let key = ClientKey::new(record.key, record.name);
+        self.save(&key)?;
+        Ok(Some(key))
+    }
+
+    /// The lock file beside the record, held until the guard drops.
+    fn lock(&self) -> io::Result<fs::File> {
+        let dir = self
+            .file
+            .parent()
+            .ok_or_else(|| io::Error::other("the key record has no directory"))?;
+        private_dir(dir)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join(LOCK_FILE))?;
+        file.lock()?;
+        Ok(file)
     }
 
     /// Write the record where it lives. The file is readable by its owner
@@ -206,7 +400,7 @@ impl Keys {
     pub fn save(&self, key: &ClientKey) -> io::Result<()> {
         let raw = serde_json::to_vec_pretty(key)?;
         if let Some(store) = self.store() {
-            match store.write(self.role, &raw) {
+            match store.write(&self.record_name(), &raw) {
                 Ok(()) => {
                     self.leave_store_note(store);
                     return Ok(());
@@ -225,7 +419,7 @@ impl Keys {
         if let Err(error) = save_file(&self.file, note.as_bytes()) {
             eprintln!(
                 "rowel-cli: the {} key is in {} but {} could not be updated: {error}",
-                self.role.label(),
+                self.record_name(),
                 store.name(),
                 self.file.display()
             );
@@ -248,7 +442,7 @@ impl Keys {
         let name = self.store.as_ref().map_or("the secure store", |s| s.name());
         eprintln!(
             "rowel-cli: {name} could not be used for the {} key ({error}); using {} for now",
-            self.role.label(),
+            self.record_name(),
             self.file.display()
         );
     }
@@ -263,7 +457,6 @@ fn parse(raw: &[u8], what: &str) -> io::Result<ClientKey> {
     })
 }
 
-/// The key file at `path`, or `None` when there is none.
 /// The first words of the note [`Keys::leave_store_note`] writes.
 const STORE_NOTE: &str = "rowel-cli: this key is kept in";
 
@@ -271,6 +464,7 @@ fn is_store_note(path: &Path) -> bool {
     fs::read(path).is_ok_and(|raw| raw.starts_with(STORE_NOTE.as_bytes()))
 }
 
+/// The key file at `path`, or `None` when there is none.
 fn load_file(path: &Path) -> io::Result<Option<ClientKey>> {
     let raw = match fs::read(path) {
         Ok(raw) => raw,
@@ -280,11 +474,13 @@ fn load_file(path: &Path) -> io::Result<Option<ClientKey>> {
     parse(&raw, &path.display().to_string()).map(Some)
 }
 
+/// Replace the file at `path` whole, owner-only, in a directory that is the
+/// owner's alone.
 fn save_file(path: &Path, raw: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         private_dir(dir)?;
     }
-    private_file(path)?.write_all(raw)
+    rowel_core::atomic::atomic_write_private(path, raw).map_err(|e| io::Error::other(e.to_string()))
 }
 
 #[cfg(unix)]
@@ -295,17 +491,6 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-#[cfg(unix)]
-fn private_file(path: &Path) -> io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-}
-
 // Windows has no mode bits; a file under `%APPDATA%` is the user's by the
 // profile's own ACL, which is what the owner-only mode means on Unix.
 #[cfg(not(unix))]
@@ -313,13 +498,8 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)
 }
 
-#[cfg(not(unix))]
-fn private_file(path: &Path) -> io::Result<fs::File> {
-    fs::File::create(path)
-}
-
 /// The service both platforms' items are filed under; the account is the
-/// role's label.
+/// record's name ([`Keys`]).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const SERVICE: &str = "app.rowel.cli";
 
@@ -348,7 +528,7 @@ mod keychain {
 
     use security_framework::passwords::{generic_password, set_generic_password, PasswordOptions};
 
-    use super::{Role, SecureStore, SERVICE};
+    use super::{SecureStore, SERVICE};
 
     // errSecItemNotFound — no such keychain item.
     const ERR_ITEM_NOT_FOUND: i32 = -25300;
@@ -356,17 +536,16 @@ mod keychain {
     pub struct Keychain;
 
     impl SecureStore for Keychain {
-        fn read(&self, role: Role) -> io::Result<Option<Vec<u8>>> {
-            match generic_password(PasswordOptions::new_generic_password(SERVICE, role.label())) {
+        fn read(&self, account: &str) -> io::Result<Option<Vec<u8>>> {
+            match generic_password(PasswordOptions::new_generic_password(SERVICE, account)) {
                 Ok(raw) => Ok(Some(raw)),
                 Err(e) if e.code() == ERR_ITEM_NOT_FOUND => Ok(None),
                 Err(e) => Err(io::Error::other(e.to_string())),
             }
         }
 
-        fn write(&self, role: Role, raw: &[u8]) -> io::Result<()> {
-            set_generic_password(SERVICE, role.label(), raw)
-                .map_err(|e| io::Error::other(e.to_string()))
+        fn write(&self, account: &str, raw: &[u8]) -> io::Result<()> {
+            set_generic_password(SERVICE, account, raw).map_err(|e| io::Error::other(e.to_string()))
         }
 
         fn name(&self) -> &'static str {
@@ -383,25 +562,25 @@ mod credential_manager {
 
     use keyring::{Entry, Error};
 
-    use super::{Role, SecureStore, SERVICE};
+    use super::{SecureStore, SERVICE};
 
     pub struct CredentialManager;
 
-    fn entry(role: Role) -> io::Result<Entry> {
-        Entry::new(SERVICE, role.label()).map_err(|e| io::Error::other(e.to_string()))
+    fn entry(account: &str) -> io::Result<Entry> {
+        Entry::new(SERVICE, account).map_err(|e| io::Error::other(e.to_string()))
     }
 
     impl SecureStore for CredentialManager {
-        fn read(&self, role: Role) -> io::Result<Option<Vec<u8>>> {
-            match entry(role)?.get_secret() {
+        fn read(&self, account: &str) -> io::Result<Option<Vec<u8>>> {
+            match entry(account)?.get_secret() {
                 Ok(raw) => Ok(Some(raw)),
                 Err(Error::NoEntry) => Ok(None),
                 Err(e) => Err(io::Error::other(e.to_string())),
             }
         }
 
-        fn write(&self, role: Role, raw: &[u8]) -> io::Result<()> {
-            entry(role)?
+        fn write(&self, account: &str, raw: &[u8]) -> io::Result<()> {
+            entry(account)?
                 .set_secret(raw)
                 .map_err(|e| io::Error::other(e.to_string()))
         }
@@ -435,10 +614,7 @@ mod tests {
         assert_eq!(keys.load().unwrap(), Some(minted.clone()));
         assert_eq!(keys.load_or_mint("Other").unwrap(), minted);
 
-        let renamed = ClientKey {
-            name: "Claude".into(),
-            ..minted
-        };
+        let renamed = ClientKey::new(minted.key.clone(), "Claude");
         keys.save(&renamed).unwrap();
         assert_eq!(keys.load().unwrap(), Some(renamed));
         assert_eq!(keys.location(), keys.file.display().to_string());
@@ -482,32 +658,35 @@ mod tests {
     /// refuse.
     #[derive(Clone, Default)]
     struct Fake {
-        items: Arc<Mutex<HashMap<Role, Vec<u8>>>>,
+        items: Arc<Mutex<HashMap<String, Vec<u8>>>>,
         broken: Arc<Mutex<bool>>,
     }
 
     impl Fake {
-        fn item(&self, role: Role) -> Option<ClientKey> {
+        fn item(&self, account: &str) -> Option<ClientKey> {
             self.items
                 .lock()
                 .unwrap()
-                .get(&role)
+                .get(account)
                 .map(|raw| serde_json::from_slice(raw).unwrap())
         }
     }
 
     impl SecureStore for Fake {
-        fn read(&self, role: Role) -> io::Result<Option<Vec<u8>>> {
+        fn read(&self, account: &str) -> io::Result<Option<Vec<u8>>> {
             if *self.broken.lock().unwrap() {
                 return Err(io::Error::other("the keychain is locked"));
             }
-            Ok(self.items.lock().unwrap().get(&role).cloned())
+            Ok(self.items.lock().unwrap().get(account).cloned())
         }
-        fn write(&self, role: Role, raw: &[u8]) -> io::Result<()> {
+        fn write(&self, account: &str, raw: &[u8]) -> io::Result<()> {
             if *self.broken.lock().unwrap() {
                 return Err(io::Error::other("the keychain is locked"));
             }
-            self.items.lock().unwrap().insert(role, raw.to_vec());
+            self.items
+                .lock()
+                .unwrap()
+                .insert(account.to_string(), raw.to_vec());
             Ok(())
         }
         fn name(&self) -> &'static str {
@@ -524,10 +703,7 @@ mod tests {
     }
 
     fn key(name: &str) -> ClientKey {
-        ClientKey {
-            key: format!("{name}-key"),
-            name: name.into(),
-        }
+        ClientKey::new(format!("{name}-key"), name)
     }
 
     #[test]
@@ -540,11 +716,7 @@ mod tests {
 
         save_file(&keys.file, &serde_json::to_vec(&key("from-file")).unwrap()).unwrap();
         assert_eq!(keys.load().unwrap(), Some(key("from-file")));
-        assert_eq!(
-            store.item(Role::Sidecar),
-            Some(key("from-file")),
-            "moved in"
-        );
+        assert_eq!(store.item("sidecar"), Some(key("from-file")), "moved in");
         assert!(is_store_note(&keys.file), "and the file says so");
 
         save_file(&keys.file, &serde_json::to_vec(&key("stale-file")).unwrap()).unwrap();
@@ -556,7 +728,7 @@ mod tests {
         assert!(!is_store_note(&keys.file), "which is left alone by a read");
 
         keys.save(&key("renamed")).unwrap();
-        assert_eq!(store.item(Role::Sidecar), Some(key("renamed")));
+        assert_eq!(store.item("sidecar"), Some(key("renamed")));
         assert!(is_store_note(&keys.file), "a save goes to the store");
     }
 
@@ -573,7 +745,7 @@ mod tests {
         assert_eq!(keys.location(), keys.file.display().to_string());
         keys.save(&key("renamed")).unwrap();
         assert_eq!(load_file(&keys.file).unwrap(), Some(key("renamed")));
-        assert_eq!(store.item(Role::Sidecar), None);
+        assert_eq!(store.item("sidecar"), None);
 
         *store.broken.lock().unwrap() = false;
         assert_eq!(
@@ -581,12 +753,12 @@ mod tests {
             Some(key("renamed")),
             "still the file this run"
         );
-        assert_eq!(store.item(Role::Sidecar), None);
+        assert_eq!(store.item("sidecar"), None);
 
         let next_run = with_store(dir.path(), &store);
         assert_eq!(next_run.load().unwrap(), Some(key("renamed")));
         assert_eq!(
-            store.item(Role::Sidecar),
+            store.item("sidecar"),
             Some(key("renamed")),
             "moved on the next run"
         );
@@ -599,7 +771,7 @@ mod tests {
         let store = Fake::default();
         let keys = with_store(dir.path(), &store);
         let minted = keys.load_or_mint("Rowel CLI").unwrap();
-        assert_eq!(store.item(Role::Sidecar), Some(minted.clone()));
+        assert_eq!(store.item("sidecar"), Some(minted.clone()));
         assert!(is_store_note(&keys.file));
 
         // The store refuses on a later run: there is a key in it, so this is
@@ -611,5 +783,242 @@ mod tests {
         assert!(is_store_note(&later.file));
         *store.broken.lock().unwrap() = false;
         assert_eq!(with_store(dir.path(), &store).load().unwrap(), Some(minted));
+    }
+
+    #[test]
+    fn each_agent_platform_has_a_record_of_its_own_named_safely() {
+        assert_eq!(agent_file("claude-code"), "agent-claude-code.json");
+        assert_eq!(agent_file("codex"), "agent-codex.json");
+        assert_eq!(agent_file("Some Agent!"), "agent-some-agent.json");
+        assert_eq!(agent_file("../../etc/passwd"), "agent-etc-passwd.json");
+        assert_eq!(agent_file(""), "agent-cli.json");
+        assert_eq!(agent_file("///"), "agent-cli.json");
+        let long = agent_file(&"x".repeat(500));
+        assert!(long.len() <= "agent-.json".len() + 64, "{long}");
+        if let (Some(dir), Some(shared)) = (dirs::config_dir(), path_for(Role::Agent)) {
+            let own = config_path(&agent_file("codex")).unwrap();
+            assert_eq!(own.parent(), shared.parent());
+            assert!(own.starts_with(dir));
+        }
+    }
+
+    /// The agent records of `platform` and the shared one, as files in `dir`.
+    fn agent_keys(dir: &Path, platform: &str) -> Keys {
+        Keys::in_file(Role::Agent, dir.join(agent_file(platform)))
+            .adopting(platform, Keys::in_file(Role::Agent, dir.join("agent.json")))
+    }
+
+    // The record every platform shared goes, key and name, to the first
+    // platform that needs one, and is marked so; the next platform mints
+    // its own — one approval for it, none for the first — and an older
+    // release still reads the shared record as the key it was.
+    #[test]
+    fn the_shared_agent_record_is_adopted_once_and_the_next_platform_mints_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Keys::in_file(Role::Agent, dir.path().join("agent.json"));
+        shared.save(&key("Claude at work")).unwrap();
+
+        let codex = agent_keys(dir.path(), "codex")
+            .load_or_mint("Codex")
+            .unwrap();
+        assert_eq!(codex, key("Claude at work"), "adopted, name and all");
+        let marked = shared.load().unwrap().unwrap();
+        assert_eq!(marked.adopted_by.as_deref(), Some("codex"));
+        let raw = fs::read(&shared.file).unwrap();
+        let before: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(
+            before["key"], "Claude at work-key",
+            "still the key to an older reader"
+        );
+
+        let cursor = agent_keys(dir.path(), "cursor")
+            .load_or_mint("Cursor")
+            .unwrap();
+        assert_ne!(cursor.key, codex.key, "a key of its own");
+        assert_eq!(cursor.name, "Cursor");
+        assert_eq!(
+            agent_keys(dir.path(), "codex")
+                .load_or_mint("Codex")
+                .unwrap(),
+            codex,
+            "and the adopter keeps what it took"
+        );
+    }
+
+    // An adoption cut short after the mark and before the key was written
+    // as the platform's own is finished by that platform's next run, and is
+    // nobody else's to take meanwhile: the key never ends up two platforms'.
+    #[test]
+    fn an_adoption_cut_short_is_finished_by_its_platform_and_left_by_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Keys::in_file(Role::Agent, dir.path().join("agent.json"));
+        shared
+            .save(&ClientKey {
+                adopted_by: Some("codex".into()),
+                ..key("Claude at work")
+            })
+            .unwrap();
+
+        let cursor = agent_keys(dir.path(), "cursor")
+            .load_or_mint("Cursor")
+            .unwrap();
+        assert_ne!(cursor.key, key("Claude at work").key, "not the marked key");
+
+        let codex = agent_keys(dir.path(), "codex")
+            .load_or_mint("Codex")
+            .unwrap();
+        assert_eq!(codex, key("Claude at work"), "its own to finish taking");
+        assert_eq!(
+            shared.load().unwrap().unwrap().adopted_by.as_deref(),
+            Some("codex")
+        );
+    }
+
+    // A mark that cannot be written takes nothing: the key stays shared and
+    // unwritten elsewhere, rather than one platform's with nothing saying so.
+    #[cfg(unix)]
+    #[test]
+    fn a_mark_that_will_not_write_takes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let held = dir.path().join("held");
+        fs::create_dir(&held).unwrap();
+        let shared = Keys::in_file(Role::Agent, held.join("agent.json"));
+        shared.save(&key("Claude at work")).unwrap();
+        fs::set_permissions(&held, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let codex = Keys::in_file(Role::Agent, dir.path().join(agent_file("codex")))
+            .adopting("codex", Keys::in_file(Role::Agent, held.join("agent.json")));
+        let taken = codex.load_or_mint("Codex");
+        fs::set_permissions(&held, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(taken.is_err());
+        assert_eq!(codex.load().unwrap(), None);
+        assert_eq!(shared.load().unwrap().unwrap().adopted_by, None);
+    }
+
+    // The platforms looked for are the ones this tool knows by name, with or
+    // without a file, and every other the directory names, so one named by
+    // `--platform` is listed beside them.
+    #[test]
+    fn the_platforms_looked_for_are_the_known_ones_and_the_agent_files_in_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        for platform in ["cursor", "browser-use", "cli"] {
+            Keys::in_file(Role::Agent, dir.path().join(agent_file(platform)))
+                .save(&key(platform))
+                .unwrap();
+        }
+        Keys::in_file(Role::Agent, dir.path().join("agent.json"))
+            .save(&key("shared"))
+            .unwrap();
+        Keys::in_file(Role::Sidecar, dir.path().join("sidecar.json"))
+            .save(&key("sidecar"))
+            .unwrap();
+        fs::write(dir.path().join(LOCK_FILE), b"").unwrap();
+        assert_eq!(
+            agent_platforms_in(Some(dir.path())),
+            ["claude-code", "codex", "cursor", "browser-use", "cli"],
+            "the known ones whatever is there, then the others in order"
+        );
+        let known: Vec<String> = KNOWN_PLATFORMS.iter().map(|p| p.to_string()).collect();
+        assert_eq!(agent_platforms_in(Some(&dir.path().join("absent"))), known);
+        assert_eq!(agent_platforms_in(None), known);
+    }
+
+    // A record in the secure store whose note is gone — it could not be
+    // written, or was deleted — still reads, and the read puts the note
+    // back, so the record is found by the directory again.
+    #[test]
+    fn a_record_in_the_store_gets_its_missing_note_back_when_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Fake::default();
+        let keys = with_store(dir.path(), &store);
+        let minted = keys.load_or_mint("Rowel CLI").unwrap();
+        fs::remove_file(&keys.file).unwrap();
+
+        let later = with_store(dir.path(), &store);
+        assert_eq!(later.load().unwrap(), Some(minted));
+        assert!(is_store_note(&later.file));
+    }
+
+    // A shared record that still carries the dialog's default name for one
+    // platform is that platform's: another one mints rather than take it.
+    #[test]
+    fn a_shared_record_named_for_another_platform_is_left_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Keys::in_file(Role::Agent, dir.path().join("agent.json"));
+        shared.save(&key("Claude Code")).unwrap();
+
+        let codex = agent_keys(dir.path(), "codex")
+            .load_or_mint("Codex")
+            .unwrap();
+        assert_ne!(codex.key, "Claude Code-key");
+        assert_eq!(shared.load().unwrap().unwrap().adopted_by, None);
+
+        let claude = agent_keys(dir.path(), "claude-code")
+            .load_or_mint("Claude Code")
+            .unwrap();
+        assert_eq!(claude, key("Claude Code"));
+        assert_eq!(
+            shared.load().unwrap().unwrap().adopted_by.as_deref(),
+            Some("claude-code")
+        );
+    }
+
+    // Two first runs at once end with one key: the second waits on the lock
+    // and finds what the first minted.
+    #[test]
+    fn first_runs_at_the_same_moment_mint_one_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rowel").join("sidecar.json");
+        let start = Arc::new(std::sync::Barrier::new(8));
+        let minted: Vec<String> = (0..8)
+            .map(|_| {
+                let (path, start) = (path.clone(), start.clone());
+                std::thread::spawn(move || {
+                    let keys = Keys::in_file(Role::Sidecar, path);
+                    start.wait();
+                    keys.load_or_mint("Rowel CLI").unwrap().key
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect();
+        assert!(minted.iter().all(|key| *key == minted[0]), "{minted:?}");
+    }
+
+    // A record is replaced whole, never opened and truncated in place: a
+    // file whose mode forbids writing it is still replaced, as a rename
+    // replaces it, and nothing is left beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_is_replaced_whole_not_rewritten_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::in_file(Role::Sidecar, dir.path().join("rowel").join("sidecar.json"));
+        keys.save(&key("first")).unwrap();
+        fs::set_permissions(&keys.file, fs::Permissions::from_mode(0o400)).unwrap();
+        keys.save(&key("second")).unwrap();
+        assert_eq!(keys.load().unwrap(), Some(key("second")));
+        let names: Vec<String> = fs::read_dir(keys.file.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != LOCK_FILE)
+            .collect();
+        assert_eq!(names, ["sidecar.json"]);
+    }
+
+    #[test]
+    fn a_store_files_each_record_under_its_own_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Fake::default();
+        let codex = Keys::new(
+            Role::Agent,
+            dir.path().join(agent_file("codex")),
+            Some(Box::new(store.clone())),
+        );
+        codex.save(&key("Codex")).unwrap();
+        assert_eq!(store.item("agent-codex"), Some(key("Codex")));
+        assert_eq!(store.item("agent"), None);
     }
 }

@@ -74,12 +74,18 @@ pub enum Code {
     /// The audit row a release stands on would not write, so nothing was
     /// released (`agents::record`).
     AuditUnavailable = 47,
+    /// The ask went up and nobody answered it before it came down — its
+    /// time ran out, or the client withdrew it. Not a refusal: the user said
+    /// nothing, and the request may be made again. Said to agents and
+    /// sidecars only; the extension, whose vocabulary ends above, is told
+    /// `GrantDenied` (`actions`).
+    GrantUnanswered = 48,
 }
 
 impl Code {
     /// Every code, so a client reading `errorCode` off the wire can name the
     /// refusal it was sent (`from_number`).
-    const ALL: [Code; 30] = [
+    const ALL: [Code; 31] = [
         Code::DatabaseNotOpened,
         Code::ClientPublicKeyNotReceived,
         Code::CannotDecryptMessage,
@@ -110,6 +116,7 @@ impl Code {
         Code::RateLimited,
         Code::AgentsDisabled,
         Code::AuditUnavailable,
+        Code::GrantUnanswered,
     ];
 
     /// The code numbered `n`, or `None` for a number this host never raises —
@@ -152,6 +159,7 @@ impl Code {
             Code::AuditUnavailable => {
                 "Rowel could not write its activity log, so nothing was released"
             }
+            Code::GrantUnanswered => "Nobody answered the request in time",
         }
     }
 }

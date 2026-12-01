@@ -101,10 +101,7 @@ impl Sandbox {
 fn minted(config_home: &Path, role: Role, name: &str) -> String {
     let key = Channel::new().public_key();
     Keys::in_file(role, config_home.join("rowel").join(role.file_name()))
-        .save(&ClientKey {
-            key: key.clone(),
-            name: name.into(),
-        })
+        .save(&ClientKey::new(key.clone(), name))
         .unwrap();
     key
 }

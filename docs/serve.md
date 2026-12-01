@@ -280,8 +280,9 @@ agent's side set `ROWEL_BROKER=wss://host:port` (and `ROWEL_BROKER_CA` for a
 CA of your own), or `ws://localhost:port` for a broker on the agent's own
 machine — the CLI refuses `ws://` to any other host, since the channel's key
 exchange is not authenticated — before `rowel mcp`, `rowel run`, `rowel proxy` — see
-[`cli.md`](cli.md#reaching-a-broker). The two keys are let in the first time
-each is seen, through an association ask answered with `rowel approve`.
+[`cli.md`](cli.md#reaching-a-broker). Each key — the sidecar's, and each
+agent platform's — is let in the first time it is seen, through an
+association ask answered with `rowel approve`.
 
 Anyone who can reach the port can open a connection and hold an association
 ask for its timeout, so what a stranger can cost the broker is bounded:

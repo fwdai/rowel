@@ -44,7 +44,7 @@ pub use rowel_broker::socket::{root_dir, socket_name, IDENTIFIER, SOCKET_FILE, S
 pub use rowel_broker::{actions, frame, manifest, passkeys, protocol};
 
 pub use self::actions::Client;
-use self::actions::{ClientKind, Hello, Host, Login, VisibleRef};
+use self::actions::{ClientKind, Hello, Host, Login, Refusal, VisibleRef};
 use self::passkeys::{Assertion, CeremonyLog, Registration};
 use self::protocol::Code;
 use crate::error::Result;
@@ -153,7 +153,8 @@ pub fn group_container(home: &Path) -> PathBuf {
 // One security decision at a time: an `associate` or a passkey ceremony
 // waits on the user in the one slot, and a second ask of either kind while
 // one is up is refused, not queued, so two connections cannot put two dialogs
-// on screen. The connection thread parks on the receiving end; the frontend's
+// on screen — a grant request or an `associate` is told to ask again
+// shortly. The connection thread parks on the receiving end; the frontend's
 // answer arrives through `respond` / `respond_passkey`, from the command its
 // dialog invokes. An ask is held under a tag — an id of its own, whichever
 // kind — and an answer names the tag it is for and the kind it answers: a
@@ -177,12 +178,15 @@ enum AskKind {
 }
 
 /// An ask waiting on the user: its tag, its number — by which the asker tells
-/// its own slot from a later ask's — what it is for, and the way back to it.
+/// its own slot from a later ask's — what it is for, the way back to it, and
+/// for a grant request that named its run, the client key and run id that
+/// may withdraw it.
 struct Ask<T> {
     serial: u64,
     tag: String,
     kind: AskKind,
     sender: SyncSender<T>,
+    owner: Option<(String, String)>,
 }
 
 struct Pending<T> {
@@ -211,15 +215,23 @@ impl<T> Pending<T> {
     }
 
     /// Put the question (`emit`) to the user under `tag` and block for the
-    /// answer, up to [`CONSENT_TIMEOUT`]. A second question while one is up is
-    /// refused rather than queued: `None`, as no answer is.
-    fn ask(&self, tag: &str, kind: AskKind, emit: impl FnOnce()) -> Option<T> {
+    /// answer, up to [`CONSENT_TIMEOUT`]: `None` when nobody answered. A
+    /// second question while one is up is refused rather than queued:
+    /// [`Busy`], for the asker to ask again once the dialog up has closed.
+    fn ask(
+        &self,
+        tag: &str,
+        kind: AskKind,
+        emit: impl FnOnce(),
+    ) -> std::result::Result<Option<T>, Busy> {
         self.try_ask_with(tag, kind, || {
             emit();
             Ok::<(), std::convert::Infallible>(())
         })
-        .ok()
-        .flatten()
+        .map_err(|not_asked| match not_asked {
+            NotAsked::Busy => Busy,
+            NotAsked::Refused(never) => match never {},
+        })
     }
 
     /// [`Pending::ask`] with the question put up by `prepare`, under the slot
@@ -231,15 +243,27 @@ impl<T> Pending<T> {
     /// ask is up — refused, and its dialog told to close after it was told
     /// to open. A slot another ask holds is `Busy`, told apart from an ask
     /// nobody answered: a grant request answers the first with "ask again
-    /// shortly" and the second with a refusal. The wait is outside the lock,
-    /// as ever.
+    /// shortly" and the second with `GrantUnanswered`. The wait is outside
+    /// the lock, as ever.
     fn try_ask_with<E>(
         &self,
         tag: &str,
         kind: AskKind,
         prepare: impl FnOnce() -> std::result::Result<(), E>,
     ) -> std::result::Result<Option<T>, NotAsked<E>> {
-        let (serial, receiver) = self.begin(tag, kind, prepare)?;
+        self.try_ask_for(tag, kind, None, prepare)
+    }
+
+    /// [`Pending::try_ask_with`] for an ask `owner` — a client key and the
+    /// run id its request named — may withdraw ([`Pending::withdraw`]).
+    fn try_ask_for<E>(
+        &self,
+        tag: &str,
+        kind: AskKind,
+        owner: Option<(String, String)>,
+        prepare: impl FnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Option<T>, NotAsked<E>> {
+        let (serial, receiver) = self.begin_for(tag, kind, owner, prepare)?;
         let answer = receiver.recv_timeout(CONSENT_TIMEOUT).ok();
         self.end(serial);
         Ok(answer)
@@ -248,10 +272,22 @@ impl<T> Pending<T> {
     /// Take the slot for an ask under `tag`, if `prepare` lets it go up: its
     /// number, and the end its answer arrives on. `prepare` runs under the
     /// slot lock (see [`Pending::try_ask_with`]).
+    #[cfg(test)]
     fn begin<E>(
         &self,
         tag: &str,
         kind: AskKind,
+        prepare: impl FnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<(u64, Receiver<T>), NotAsked<E>> {
+        self.begin_for(tag, kind, None, prepare)
+    }
+
+    /// [`Pending::begin`] for an ask `owner` may withdraw.
+    fn begin_for<E>(
+        &self,
+        tag: &str,
+        kind: AskKind,
+        owner: Option<(String, String)>,
         prepare: impl FnOnce() -> std::result::Result<(), E>,
     ) -> std::result::Result<(u64, Receiver<T>), NotAsked<E>> {
         let mut slot = self.slot();
@@ -266,6 +302,7 @@ impl<T> Pending<T> {
             tag: tag.to_string(),
             kind,
             sender,
+            owner,
         });
         Ok((serial, receiver))
     }
@@ -314,6 +351,24 @@ impl Pending<Answer> {
         let _ = ask.sender.send(Answer::Grant(None));
         Some(ask.tag)
     }
+
+    /// Take down the ask up for client key `client_key`'s run `run_id`, if
+    /// it is the one up: it is told [`Answer::Withdrawn`], and its tag comes
+    /// back for its dialog to be told it is over. Any other ask is left up.
+    fn withdraw(&self, client_key: &str, run_id: &str) -> Option<String> {
+        let mut slot = self.slot();
+        let ours = slot
+            .as_ref()?
+            .owner
+            .as_ref()
+            .is_some_and(|(key, run)| key == client_key && run == run_id);
+        if !ours {
+            return None;
+        }
+        let ask = slot.take().expect("checked above");
+        let _ = ask.sender.send(Answer::Withdrawn);
+        Some(ask.tag)
+    }
 }
 
 /// What the user answered, in the terms of the ask it is for. An answer of
@@ -327,6 +382,8 @@ enum Answer {
     Account(Option<usize>),
     /// The item an agent may use, and for how long, or `None` for a refusal.
     Grant(Option<GrantAnswer>),
+    /// No answer: the client withdrew the grant request it asked with.
+    Withdrawn,
 }
 
 static CONSENT: Pending<Answer> = Pending::new();
@@ -394,6 +451,34 @@ pub fn refuse_grant_ask() -> Option<String> {
 #[derive(Debug)]
 pub struct Busy;
 
+/// How long a client whose ask found the dialog taken is told to wait before
+/// asking again.
+const BUSY_RETRY_MS: u64 = 1500;
+
+/// A grant request whose ask found the dialog taken: pending, with when to
+/// ask again — and no grant id, since nothing was issued that could be
+/// waited on or ended.
+fn busy_reply() -> GrantReply {
+    GrantReply {
+        grant_id: String::new(),
+        state: State::Pending,
+        expires_at_ms: None,
+        retry_after_ms: Some(BUSY_RETRY_MS),
+        uses: 0,
+        items: Vec::new(),
+    }
+}
+
+/// An `associate` whose ask found the dialog taken: `ActionCancelledOrDenied`,
+/// which a client that does not read `retryAfterMs` takes as a no, with when
+/// to ask again beside it for one that does.
+fn busy_refusal() -> Refusal {
+    Refusal {
+        code: Code::ActionCancelledOrDenied,
+        retry_after_ms: Some(BUSY_RETRY_MS),
+    }
+}
+
 /// A grant ask a Rowel Server routed to this member (`org::approvals`), put
 /// to the person through the one consent slot as the app's own grant asks
 /// are: `emit` puts the dialog up under `id` and the window comes forward,
@@ -422,21 +507,22 @@ pub fn ask_remote_grant(
 }
 
 /// Ask the user whether the client holding `key`, which says it is `who`, may
-/// connect: their answer, or `None`. Blocks the calling thread (see
+/// connect: their answer, or `None`; [`Busy`] when another decision holds the
+/// dialog and nothing was asked. Blocks the calling thread (see
 /// [`Pending::ask`]). The ask is tagged with an id of its own rather than
 /// with the key: the same client asks again after a timeout, under the same
 /// key, and a dialog left up from the first ask must not be the yes to the
 /// second.
-pub fn ask(app: &AppHandle, key: &str, who: &Hello) -> Option<Pairing> {
+pub fn ask(app: &AppHandle, key: &str, who: &Hello) -> std::result::Result<Option<Pairing>, Busy> {
     let id = crate::crypto::random_hex_id();
     let answer = CONSENT.ask(&id, AskKind::Associate, || {
         events::browser_associate(app, &id, key, who.kind, who.platform.as_deref());
         window::raise(app);
-    });
-    match answer {
+    })?;
+    Ok(match answer {
         Some(Answer::Pairing(pairing)) => pairing,
         _ => None,
-    }
+    })
 }
 
 /// The user's answer to the ask up under `id`, or `None` for a refusal.
@@ -462,7 +548,7 @@ pub fn ask_passkey(
         window::raise(app);
     });
     match answer {
-        Some(Answer::Account(account)) => account,
+        Ok(Some(Answer::Account(account))) => account,
         _ => None,
     }
 }
@@ -630,15 +716,32 @@ impl Host for AppHost {
     // it was given for is closed, and the one now open was never asked for.
     // An agent is refused at the door while the Agents switch is off, with
     // no dialog: the switch is where the user says whether agents exist for
-    // this app at all, and a dialog would be asking them again.
-    fn associate(&self, key: &str, who: &Hello) -> std::result::Result<Client, Code> {
+    // this app at all, and a dialog would be asking them again. A key the
+    // vault already lets in is its record, with no dialog either: the user
+    // answered for it once. A dialog another ask holds is "ask again
+    // shortly", as it is for a grant.
+    fn associate(&self, key: &str, who: &Hello) -> std::result::Result<Client, Refusal> {
         let app = &self.0;
         if who.kind != ClientKind::Extension && !settings::current(app).browser.agents.enabled {
-            return Err(Code::AgentsDisabled);
+            return Err(Code::AgentsDisabled.into());
         }
         let state = app.state::<AppState>();
         let epoch = commands::unlocked_epoch(&state).map_err(|_| Code::DatabaseNotOpened)?;
-        let pairing = ask(app, key, who).ok_or(Code::ActionCancelledOrDenied)?;
+        let known = {
+            let session = state.session.lock().unwrap();
+            let store = session
+                .store_at(epoch)
+                .map_err(|_| Code::DatabaseNotOpened)?;
+            clients_in(store).into_iter().find(|c| c.key == key)
+        };
+        if let Some(known) = known {
+            return Ok(known);
+        }
+        let pairing = match ask(app, key, who) {
+            Ok(Some(pairing)) => pairing,
+            Ok(None) => return Err(Code::ActionCancelledOrDenied.into()),
+            Err(Busy) => return Err(busy_refusal()),
+        };
         let writer = storage::install_id(app);
         let now = agents::now_ms();
         let session = state.session.lock().unwrap();
@@ -815,7 +918,13 @@ impl Host for AppHost {
         let mode = asking.grant.modes.first().copied().unwrap_or(Mode::Fill);
         let default_standing_days = settings::current(app).browser.agents.default_standing_days;
         let state = app.state::<AppState>();
-        let asked = CONSENT.try_ask_with(&ask_id, AskKind::Grant { step_up }, || {
+        // A request that names its run may be withdrawn by its client.
+        let owner = asking
+            .grant
+            .run_id
+            .clone()
+            .map(|run_id| (client.key.clone(), run_id));
+        let asked = CONSENT.try_ask_for(&ask_id, AskKind::Grant { step_up }, owner, || {
             // Under the slot, before the dialog goes up: a switch that moved
             // since the decision means no dialog, and one that moves from
             // here on finds the ask in the slot and refuses it there. The
@@ -861,20 +970,12 @@ impl Host for AppHost {
         let answer = match asked {
             // Another decision is on screen. Not a refusal: the client asks
             // again once that dialog has closed.
-            Err(NotAsked::Busy) => {
-                return Ok(GrantReply {
-                    grant_id: asking.grant.id.clone(),
-                    state: State::Pending,
-                    expires_at_ms: None,
-                    retry_after_ms: Some(1500),
-                    uses: 0,
-                    items: Vec::new(),
-                })
-            }
+            Err(NotAsked::Busy) => return Ok(busy_reply()),
             Err(NotAsked::Refused(reason)) => {
                 return self.deny_unasked(&writer, client, epoch, &asking, reason)
             }
             Ok(Some(Answer::Grant(answer))) => Verdict::Answered(answer),
+            Ok(Some(Answer::Withdrawn)) => Verdict::Withdrawn,
             Ok(_) => Verdict::Unanswered,
         };
         self.settle_grant(&writer, client, epoch, asking, answer)
@@ -926,6 +1027,15 @@ impl Host for AppHost {
             Ok(true) => Ok(()),
             Ok(false) => Err(Code::GrantDenied),
             Err(_) => Err(Code::DatabaseNotOpened),
+        }
+    }
+
+    // Through the slot, as a change of the switches refuses the ask up: the
+    // request blocked on it settles as nobody's answer, and its dialog is
+    // told to close.
+    fn withdraw_request(&self, client: &Client, run_id: &str) {
+        if let Some(ask_id) = CONSENT.withdraw(&client.key, run_id) {
+            events::agent_grant_closed(&self.0, &ask_id);
         }
     }
 
