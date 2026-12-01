@@ -984,7 +984,7 @@ html {
    * line with a lit twin just under it, so it reads as a groove. `grain` is
    * how strongly the noise is laid over all of it.
    */
-  --ground: radial-gradient(130% 100% at 50% 42%, #ecedef 0%, #e6e7ea 52%, #dcdde1 100%);
+  --ground: radial-gradient(130% 100% at 50% 42%, #e8e9ec 0%, #e1e2e6 52%, #d5d6db 100%);
   --ground-glow: radial-gradient(
     closest-side,
     rgba(255, 255, 255, 0.92) 0%,

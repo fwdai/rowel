@@ -41,10 +41,12 @@ export default function MascotStage({
       style={{ width: size * 1.2, height: size * 1.2 }}
     >
       {/* Centred a little under the figure, so the light falls towards what
-          the screen asks for. */}
+          the screen asks for, and small enough to fade out inside the
+          smallest window: a pool of light needs the darker ground around it
+          to read as one. */}
       <div
         aria-hidden
-        className="pointer-events-none absolute left-1/2 top-1/2 -z-1 -mt-[500px] -ml-[750px] h-[1100px] w-[1500px] bg-ground-glow"
+        className="pointer-events-none absolute left-1/2 top-1/2 -z-1 -mt-[320px] -ml-[500px] h-[740px] w-[1000px] bg-ground-glow"
       />
       <Rings />
       {children}
