@@ -32,7 +32,7 @@
     --c-warn: #b7761a;
     --c-bad: #c9453a;
     --c-bad-hover: #b33e34;
-    --c-lockfield: #3b5bdb;
+    --c-lockfield: #4f5bd5;
     --menu-line: rgba(20, 24, 34, 0.1);
     --menu-shadow: 0 18px 40px -10px rgba(22, 28, 48, 0.28), 0 4px 12px rgba(22, 28, 48, 0.08), 0 0 0 0.5px rgba(22, 28, 48, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
     --shadow: 0 24px 60px rgba(24, 26, 30, 0.16), 0 1px 3px rgba(24, 26, 30, 0.1);
@@ -50,7 +50,7 @@
     --c-good-rgb: 30, 156, 110;
     --c-warn-rgb: 183, 118, 26;
     --c-bad-rgb: 201, 69, 58;
-    --c-lockfield-rgb: 59, 91, 219;
+    --c-lockfield-rgb: 79, 91, 213;
     --rowel-check-mark: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2020%2020'%3E%3Cpath%20fill%3D'none'%20stroke%3D'%23ffffff'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%20stroke-width%3D'3'%20d%3D'm6%2010%203%203%206-6'%2F%3E%3C%2Fsvg%3E");
     --rowel-radio-dot: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'-4%20-4%208%208'%3E%3Ccircle%20r%3D'2'%20fill%3D'%23ffffff'%2F%3E%3C%2Fsvg%3E");
     --rowel-switch-knob: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'-4%20-4%208%208'%3E%3Ccircle%20r%3D'3'%20fill%3D'%23ffffff'%2F%3E%3C%2Fsvg%3E");
@@ -85,7 +85,7 @@
         --c-warn: #e0a94e;
         --c-bad: #e4685d;
         --c-bad-hover: #d65c51;
-        --c-lockfield: #5b78e8;
+        --c-lockfield: #8e97ff;
         --menu-line: rgba(255, 255, 255, 0.11);
         --menu-shadow: 0 18px 40px -8px rgba(0, 0, 0, 0.6), 0 4px 12px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.07);
         --shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
@@ -103,7 +103,7 @@
         --c-good-rgb: 76, 192, 143;
         --c-warn-rgb: 224, 169, 78;
         --c-bad-rgb: 228, 104, 93;
-        --c-lockfield-rgb: 91, 120, 232;
+        --c-lockfield-rgb: 142, 151, 255;
         --rowel-check-mark: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2020%2020'%3E%3Cpath%20fill%3D'none'%20stroke%3D'%2315161a'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%20stroke-width%3D'3'%20d%3D'm6%2010%203%203%206-6'%2F%3E%3C%2Fsvg%3E");
         --rowel-radio-dot: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'-4%20-4%208%208'%3E%3Ccircle%20r%3D'2'%20fill%3D'%2315161a'%2F%3E%3C%2Fsvg%3E");
         --rowel-switch-knob: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'-4%20-4%208%208'%3E%3Ccircle%20r%3D'3'%20fill%3D'%2315161a'%2F%3E%3C%2Fsvg%3E");
@@ -138,7 +138,7 @@
     --c-warn: #e0a94e;
     --c-bad: #e4685d;
     --c-bad-hover: #d65c51;
-    --c-lockfield: #5b78e8;
+    --c-lockfield: #8e97ff;
     --menu-line: rgba(255, 255, 255, 0.11);
     --menu-shadow: 0 18px 40px -8px rgba(0, 0, 0, 0.6), 0 4px 12px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.07);
     --shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
@@ -156,7 +156,7 @@
     --c-good-rgb: 76, 192, 143;
     --c-warn-rgb: 224, 169, 78;
     --c-bad-rgb: 228, 104, 93;
-    --c-lockfield-rgb: 91, 120, 232;
+    --c-lockfield-rgb: 142, 151, 255;
     --rowel-check-mark: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2020%2020'%3E%3Cpath%20fill%3D'none'%20stroke%3D'%2315161a'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%20stroke-width%3D'3'%20d%3D'm6%2010%203%203%206-6'%2F%3E%3C%2Fsvg%3E");
     --rowel-radio-dot: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'-4%20-4%208%208'%3E%3Ccircle%20r%3D'2'%20fill%3D'%2315161a'%2F%3E%3C%2Fsvg%3E");
     --rowel-switch-knob: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'-4%20-4%208%208'%3E%3Ccircle%20r%3D'3'%20fill%3D'%2315161a'%2F%3E%3C%2Fsvg%3E");
@@ -189,7 +189,7 @@
     --c-warn: #b7761a;
     --c-bad: #c9453a;
     --c-bad-hover: #b33e34;
-    --c-lockfield: #3b5bdb;
+    --c-lockfield: #4f5bd5;
     --menu-line: rgba(20, 24, 34, 0.1);
     --menu-shadow: 0 18px 40px -10px rgba(22, 28, 48, 0.28), 0 4px 12px rgba(22, 28, 48, 0.08), 0 0 0 0.5px rgba(22, 28, 48, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
     --shadow: 0 24px 60px rgba(24, 26, 30, 0.16), 0 1px 3px rgba(24, 26, 30, 0.1);
@@ -207,7 +207,7 @@
     --c-good-rgb: 30, 156, 110;
     --c-warn-rgb: 183, 118, 26;
     --c-bad-rgb: 201, 69, 58;
-    --c-lockfield-rgb: 59, 91, 219;
+    --c-lockfield-rgb: 79, 91, 213;
     --rowel-check-mark: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2020%2020'%3E%3Cpath%20fill%3D'none'%20stroke%3D'%23ffffff'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%20stroke-width%3D'3'%20d%3D'm6%2010%203%203%206-6'%2F%3E%3C%2Fsvg%3E");
     --rowel-radio-dot: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'-4%20-4%208%208'%3E%3Ccircle%20r%3D'2'%20fill%3D'%23ffffff'%2F%3E%3C%2Fsvg%3E");
     --rowel-switch-knob: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'-4%20-4%208%208'%3E%3Ccircle%20r%3D'3'%20fill%3D'%23ffffff'%2F%3E%3C%2Fsvg%3E");
