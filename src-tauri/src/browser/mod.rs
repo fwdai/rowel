@@ -17,15 +17,15 @@
 //! identification key, kept inside that vault, is what it proves itself with
 //! — to that vault, and to no other workspace on the device.
 //!
-//! The app's side of it: the vault as the protocol's host (`host`), the one
-//! consent slot every ask waits in (`consent`), the clients let in
-//! (`pairing`), the passkey vault a ceremony runs over (`passkey_vault`), and
-//! where the Safari extension's socket is (`safari`).
+//! The app's side of it: the vault as the protocol's host (`host`), over the
+//! broker's host shell (`rowel_broker::agents::host`); the one consent slot
+//! every ask waits in, and the prompt a passkey ceremony asks through
+//! (`consent`); the clients let in (`pairing`); and where the Safari
+//! extension's socket is (`safari`).
 
 mod consent;
 mod host;
 mod pairing;
-mod passkey_vault;
 mod safari;
 pub mod server;
 #[cfg(test)]
@@ -58,9 +58,11 @@ pub use self::safari::{group_container, group_socket_dir, safari_socket_dir, Saf
 #[cfg(test)]
 use self::actions::ClientKind;
 #[cfg(test)]
-use self::consent::{busy_refusal, busy_reply, Answer, AskKind, NotAsked, Pending};
+use self::consent::{busy_refusal, Answer, AskKind, NotAsked, Pending};
 #[cfg(test)]
 use self::host::ask_target;
+#[cfg(test)]
+use rowel_broker::agents::host::busy_reply;
 
 // --- the browsers' manifests --------------------------------------------------------
 

@@ -5,7 +5,9 @@
 //! to, the one expiry timer, the consent slot a grant ask waits in, and the
 //! events that keep Settings' lists current. Each function takes the locks
 //! in the engine's order (`workspace_lock` → session → `AppState::agents` →
-//! settings), calls in, and does the follow-ups with the locks let go. The
+//! settings) — itself, or through the broker's host shell over `AppHost`
+//! (`rowel_broker::agents::host`) — calls in, and does the follow-ups with
+//! the locks let go. The
 //! state, the rows, the rules and what Settings lists are the engine's, and
 //! are reached here under the names they had.
 
@@ -13,17 +15,16 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 
-pub use rowel_broker::agents::{
-    change_under_locks, draft, expire_due, note, now_ms, site_origin, AccessState, AgentState,
-    GrantRow, RuleRow,
-};
-use rowel_broker::agents::{
-    end_grant_in, list_grants_in, list_rules_in, revoke_rule_in, GrantEnd, Locked,
-};
+use rowel_broker::agents::host;
+use rowel_broker::agents::{list_grants_in, list_rules_in, revoke_rule_in, GrantEnd, Locked};
+pub use rowel_broker::agents::{now_ms, site_origin, AccessState, AgentState, GrantRow, RuleRow};
+// The engine's switch and expiry sections, which the tests drive directly.
+#[cfg(test)]
+pub use rowel_broker::agents::{change_under_locks, expire_due};
 pub use rowel_broker::lockbox::titles_in;
 
-use crate::browser;
-use crate::error::Result;
+use crate::browser::{self, AppHost};
+use crate::error::{Error, Result};
 use crate::state::AppState;
 use crate::{events, settings, storage, workspace};
 
@@ -72,40 +73,18 @@ pub fn initialise(app: &AppHandle) {
 /// change, on or off, of any lockbox's access, so a request caught in
 /// between is refused once and asks again — and, when the open lockbox is
 /// cut off by it, every active grant ends with a `revoked` row naming
-/// `reason` (`change_under_locks`). Then, with the locks let go, the grant
+/// `reason` (`host::change_access`). Then, with the locks let go, the grant
 /// ask up on screen is refused through the consent slot and its dialog told
 /// to close: its settle would find the epoch moved, and a dialog the user
-/// can no longer complete should not stay up. A `persist` that fails changes
-/// nothing: the file and the session's copy never disagree.
+/// can no longer complete should not stay up (`AppHost`'s `Change::Access`).
+/// A `persist` that fails changes nothing: the file and the session's copy
+/// never disagree.
 pub fn change_access<T>(
     app: &AppHandle,
     reason: &'static str,
     persist: impl FnOnce(&mut Option<AccessState>) -> Result<(T, bool)>,
 ) -> Result<T> {
-    let state = app.state::<AppState>();
-    let now = now_ms();
-    let writer_id = storage::install_id(app);
-    let (value, changed) = {
-        let session = state.session.lock().unwrap();
-        let mut held = state.agents.lock().unwrap();
-        change_under_locks(
-            session.store().ok(),
-            &mut held,
-            &writer_id,
-            reason,
-            now,
-            persist,
-        )?
-    };
-    if changed {
-        if let Some(ask_id) = browser::refuse_grant_ask() {
-            events::agent_grant_closed(app, &ask_id);
-        }
-        events::agents_changed(app);
-        rearm(app);
-        browser::server::hub(app).notify_signals();
-    }
-    Ok(value)
+    host::change_access(&AppHost(app.clone()), reason, persist)
 }
 
 // --- expiry -----------------------------------------------------------------------
@@ -145,18 +124,10 @@ fn expiry_wait(at: i64, now: i64) -> Duration {
 
 // The timer came due, or its wait reached the cap: expire what is due by the
 // wall clock, write an `ended` row for each grant that flipped and tell the
-// extensions, let the lists know, and arm for the next one.
+// extensions (`host::tick`), let the lists know, and arm for the next one.
 fn on_expiry(app: &AppHandle) {
-    let state = app.state::<AppState>();
     let now = now_ms();
-    let writer_id = storage::install_id(app);
-    let changed = {
-        let session = state.session.lock().unwrap();
-        let mut agents = state.agents.lock().unwrap();
-        let flipped = expire_due(session.store().ok(), &mut agents, &writer_id, now);
-        let pruned = agents.prune(now);
-        flipped || pruned
-    };
+    let changed = host::tick(&AppHost(app.clone()), now);
     if changed {
         events::agents_changed(app);
         browser::server::hub(app).notify_signals();
@@ -192,48 +163,17 @@ pub fn clear(app: &AppHandle) {
     events::agents_changed(app);
 }
 
-/// The user ended grant `id` from Settings.
-pub fn end_grant(app: &AppHandle, id: &str) -> Result<()> {
-    if end_grant_by(app, id, None, r#"{"reason":"user"}"#)? {
-        Ok(())
-    } else {
-        Err(crate::error::Error::NotFound)
-    }
-}
-
-/// End grant `id` before its window closes, with `detail` on its `revoked`
-/// row (`end_grant_in`): from Settings, which may end any grant (`owner` is
-/// `None`), or by the client that holds it, which may end its own and hears
-/// of no other. Whether the grant was found (and, for an owner, was theirs);
-/// the lists, the timer and the extensions follow only an end that changed
+/// The user ended grant `id` from Settings, which may end any grant, with
+/// `{"reason":"user"}` on its `revoked` row (`host::end_grant_by`). A grant
+/// that had already ended is left as it ended and is still found; the
+/// lists, the timer and the extensions follow only an end that changed
 /// something.
-pub(crate) fn end_grant_by(
-    app: &AppHandle,
-    id: &str,
-    owner: Option<&str>,
-    detail: &str,
-) -> Result<bool> {
-    let state = app.state::<AppState>();
-    let now = now_ms();
-    let writer_id = storage::install_id(app);
-    {
-        let session = state.session.lock().unwrap();
-        let store = session.store()?;
-        let mut agents = state.agents.lock().unwrap();
-        let ctx = Locked {
-            store,
-            held: &mut agents,
-            writer: &writer_id,
-            now,
-        };
-        match end_grant_in(ctx, id, owner, detail) {
-            GrantEnd::NotFound => return Ok(false),
-            GrantEnd::AlreadyOver => return Ok(true),
-            GrantEnd::Ended => {}
-        }
+pub fn end_grant(app: &AppHandle, id: &str) -> Result<()> {
+    match host::end_grant_by(&AppHost(app.clone()), id, None, r#"{"reason":"user"}"#) {
+        Some(GrantEnd::Ended | GrantEnd::AlreadyOver) => Ok(()),
+        Some(GrantEnd::NotFound) => Err(Error::NotFound),
+        None => Err(Error::Locked),
     }
-    grants_changed(app);
-    Ok(true)
 }
 
 // --- rules --------------------------------------------------------------------------

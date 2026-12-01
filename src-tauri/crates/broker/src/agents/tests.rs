@@ -1,3 +1,6 @@
+use std::sync::{Mutex, MutexGuard};
+
+use super::host::{AgentHost, Change, Unasked};
 use super::*;
 use crate::actions::{Client, ClientKind};
 use crate::audit::ActorKind;
@@ -5,7 +8,8 @@ use crate::grant::{
     Approval, CreatedBy, GrantRequest, ItemSelector, Mode, ResolveTarget, Target, Terms,
 };
 use crate::lockbox::{write_clients, CLIENTS_META};
-use crate::policy::defaults;
+use crate::policy::{defaults, RateState};
+use rowel_core::crypto::PayloadCipher;
 use rowel_core::store::VaultStore;
 
 fn active(id: &str, now_ms: i64, ttl_ms: i64) -> Grant {
@@ -1700,5 +1704,178 @@ fn a_row_holds_neither_the_query_nor_the_user_name_of_the_place_a_client_named()
         audit_target("https://evil.example\\@github.com/"),
         "https://evil.example\\@github.com/",
         "the host a client reads stays on the row"
+    );
+}
+
+// --- the host shell ------------------------------------------------------------------
+
+/// What the person behind [`Scripted`] does with a grant ask.
+enum Asked {
+    /// Nothing: another ask holds the dialog.
+    Busy,
+    /// Nothing: a switch moves before the ask goes up.
+    SwitchMoves,
+    /// Says yes, while the session moves on with a lockbox open behind it.
+    SessionMoves,
+    /// Says yes.
+    Yes,
+}
+
+/// A host for the shell over the lockbox `run_setup` makes: the session it
+/// is open in, the agents' state, a person who does what `asked` says, and
+/// every change the shell reported.
+struct Scripted {
+    session: Mutex<(u64, SqliteStore)>,
+    held: Mutex<AgentState>,
+    asked: Asked,
+    changes: Mutex<Vec<Change>>,
+}
+
+impl Scripted {
+    fn new(asked: Asked) -> (tempfile::TempDir, Self) {
+        let (dir, store, held) = run_setup();
+        let scripted = Self {
+            session: Mutex::new((1, store)),
+            held: Mutex::new(held),
+            asked,
+            changes: Mutex::new(Vec::new()),
+        };
+        (dir, scripted)
+    }
+
+    /// GitHub's login, asked for by the agent through the shell.
+    fn request(&self) -> std::result::Result<crate::grant::GrantReply, crate::protocol::Code> {
+        host::request_grant(
+            self,
+            "lb",
+            &[],
+            &client("Claude Code", "agent", ClientKind::Agent),
+            run_request("agent", None),
+        )
+    }
+
+    fn rows(&self) -> Vec<String> {
+        let session = self.session.lock().unwrap();
+        let rows = session.1.audit_rows("dev").unwrap();
+        rows.into_iter()
+            .map(|r| format!("{} {}", r.event, r.detail.unwrap_or_default()))
+            .collect()
+    }
+}
+
+impl AgentHost for Scripted {
+    type Epoch = u64;
+
+    fn with_session<T>(&self, op: impl FnOnce(u64, Option<&SqliteStore>) -> T) -> T {
+        let session = self.session.lock().unwrap();
+        op(session.0, Some(&session.1))
+    }
+
+    // Nothing here unseals.
+    fn with_vault<T>(
+        &self,
+        _at: Option<u64>,
+        op: impl FnOnce(Result<(&SqliteStore, &PayloadCipher)>) -> T,
+    ) -> T {
+        op(Err(Error::Locked))
+    }
+
+    fn agents(&self) -> MutexGuard<'_, AgentState> {
+        self.held.lock().unwrap()
+    }
+
+    fn initialise(&self, _held: &mut AgentState) {}
+
+    fn writer_id(&self) -> String {
+        "dev".into()
+    }
+
+    fn ask_grant(
+        &self,
+        _client: &Client,
+        _asking: &Asking,
+        going_up: impl FnOnce(&mut AgentState) -> std::result::Result<(), &'static str>,
+    ) -> std::result::Result<Verdict, Unasked> {
+        match self.asked {
+            Asked::Busy => return Err(Unasked::Busy),
+            Asked::SwitchMoves => self.agents().bump_access(),
+            Asked::SessionMoves | Asked::Yes => {}
+        }
+        going_up(&mut self.agents()).map_err(Unasked::Refused)?;
+        if matches!(self.asked, Asked::SessionMoves) {
+            self.session.lock().unwrap().0 += 1;
+        }
+        Ok(Verdict::Answered(Some(GrantAnswer {
+            item_id: "gh".into(),
+            standing_days: None,
+            for_run: false,
+        })))
+    }
+
+    fn changed(&self, change: Change) {
+        self.changes.lock().unwrap().push(change);
+    }
+}
+
+// An ask the host could not put up — another holds its dialog — is pending
+// with when to ask again, and leaves nothing behind: no grant, no row, no
+// follow-up, and no ask on the client's record, so asking again once the
+// dialog has closed costs it nothing.
+#[test]
+fn a_busy_ask_is_pending_and_counts_nothing_against_the_client() {
+    let (_dir, scripted) = Scripted::new(Asked::Busy);
+    let reply = scripted.request().unwrap();
+    assert_eq!(reply.state, State::Pending);
+    assert_eq!(reply.retry_after_ms, Some(host::BUSY_RETRY_MS));
+    assert!(reply.grant_id.is_empty(), "nothing was issued");
+    let held = scripted.agents();
+    assert!(held.grants.is_empty());
+    assert_eq!(held.rates.get("agent"), Some(&RateState::default()));
+    drop(held);
+    assert!(scripted.rows().is_empty());
+    assert!(scripted.changes.lock().unwrap().is_empty());
+}
+
+// A switch that moves between the decision and the ask keeps the ask from
+// going up: the request is refused on record in the session that decided
+// it — a `denied` row naming the switch, and no `requested` row, since
+// nothing reached a person.
+#[test]
+fn an_ask_the_switches_moved_under_never_goes_up_and_is_refused_on_record() {
+    let (_dir, scripted) = Scripted::new(Asked::SwitchMoves);
+    assert_eq!(scripted.request(), Err(crate::protocol::Code::GrantDenied));
+    assert_eq!(scripted.rows(), [r#"denied {"reason":"switch"}"#]);
+    assert!(scripted.agents().grants.is_empty());
+    assert!(scripted.changes.lock().unwrap().is_empty());
+}
+
+// The epoch check: a yes given while the session moved on — a lock and an
+// unlock, a lockbox switch — is nobody's, even with a lockbox open behind
+// it. Nothing is issued and nothing is written to the lockbox now open. The
+// same yes in the session that asked issues the grant, with the ask on the
+// client's record and the follow-up waking the extensions for an agent's
+// grant.
+#[test]
+fn a_yes_from_a_session_that_moved_on_issues_nothing() {
+    let (_dir, moved) = Scripted::new(Asked::SessionMoves);
+    assert_eq!(moved.request(), Err(crate::protocol::Code::GrantDenied));
+    assert!(moved.agents().grants.is_empty());
+    assert!(moved.rows().is_empty());
+    assert!(moved.changes.lock().unwrap().is_empty());
+
+    let (_dir, kept) = Scripted::new(Asked::Yes);
+    assert_eq!(kept.request().unwrap().state, State::Active);
+    assert_eq!(kept.agents().grants.len(), 1);
+    assert_eq!(kept.rows().len(), 3, "requested, granted, used");
+    assert_ne!(
+        kept.agents().rates.get("agent"),
+        Some(&RateState::default()),
+        "the ask that went up is on the record"
+    );
+    assert_eq!(
+        *kept.changes.lock().unwrap(),
+        [Change::Grants {
+            wake_extensions: true
+        }]
     );
 }

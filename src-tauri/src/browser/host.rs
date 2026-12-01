@@ -1,6 +1,10 @@
 //! The app as a [`Host`]: the open vault behind the broker's protocol, its
 //! asks put to the user through the consent slot, and the app's lists and
-//! timers told of what changed.
+//! timers told of what changed. The locks around the grant engine are taken
+//! by the broker's host shell (`rowel_broker::agents::host`), over what the
+//! app lends it here ([`AgentHost`]).
+
+use std::sync::MutexGuard;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -9,25 +13,22 @@ use zeroize::Zeroizing;
 
 use super::actions::{Client, ClientKind, Hello, Host, Login, Refusal, VisibleRef};
 use super::consent::{
-    ask, busy_refusal, busy_reply, Answer, AskKind, Busy, NotAsked, StepUp, CONSENT,
+    ask, busy_refusal, refuse_grant_ask, Answer, AskKind, AskUser, Busy, NotAsked, StepUp, CONSENT,
 };
-use super::passkey_vault::{AskUser, OpenVault};
-use super::passkeys::{self, Assertion, CeremonyLog, Registration};
+use super::passkeys::{Assertion, Registration};
 use super::protocol::Code;
-use super::{
-    client_covered, clients, clients_in, covered, decide, logins_in, resolved, server, settle,
-    visible_in, Asking, Lockbox, Locked, Prepared, Verdict,
-};
+use super::{clients, clients_in, logins_in, server, Asking, Lockbox, Verdict};
+use crate::crypto::PayloadCipher;
+use crate::error::Result;
 use crate::models::{EntryMetaDto, GeneratorOptions};
 use crate::session::Epoch;
 use crate::state::AppState;
+use crate::store::SqliteStore;
 use crate::{agents, commands, events, session, settings, storage, window, workspace};
-use rowel_broker::agents::{
-    candidates_in, deny_unasked, reply_for, report_exposure_in, visible_access, GrantEnd,
-};
-use rowel_broker::audit::Event;
+use rowel_broker::agents::host::{self, AgentHost, Change, Unasked};
+use rowel_broker::agents::AgentState;
 use rowel_broker::grant::{Approval, GrantReply, GrantRequest, Mode, ResolveContext, Target};
-use rowel_broker::lockbox::{mark_seen, save_failed, save_login_in, totp_in, write_clients};
+use rowel_broker::lockbox::{mark_seen, save_failed, save_login_in, totp_in};
 use rowel_broker::policy::defaults;
 use rowel_broker::reference::Reference;
 use rowel_broker::Signal;
@@ -62,15 +63,15 @@ impl Host for AppHost {
 
     // The user is asked with the session lock let go — they may take a
     // minute — so the vault that asked is remembered by its epoch, and the
-    // key is written only if that is still the vault open when they answer.
-    // A workspace switch in between makes the approval nobody's: the vault
-    // it was given for is closed, and the one now open was never asked for.
-    // An agent is refused at the door while the Agents switch is off, with
-    // no dialog: the switch is where the user says whether agents exist for
-    // this app at all, and a dialog would be asking them again. A key the
-    // vault already lets in is its record, with no dialog either: the user
-    // answered for it once. A dialog another ask holds is "ask again
-    // shortly", as it is for a grant.
+    // key is written only if that is still the vault open when they answer
+    // (`host::remember_client`). A workspace switch in between makes the
+    // approval nobody's: the vault it was given for is closed, and the one
+    // now open was never asked for. An agent is refused at the door while
+    // the Agents switch is off, with no dialog: the switch is where the user
+    // says whether agents exist for this app at all, and a dialog would be
+    // asking them again. A key the vault already lets in is its record, with
+    // no dialog either: the user answered for it once. A dialog another ask
+    // holds is "ask again shortly", as it is for a grant.
     fn associate(&self, key: &str, who: &Hello) -> std::result::Result<Client, Refusal> {
         let app = &self.0;
         if who.kind != ClientKind::Extension && !settings::current(app).browser.agents.enabled {
@@ -93,43 +94,9 @@ impl Host for AppHost {
             Ok(None) => return Err(Code::ActionCancelledOrDenied.into()),
             Err(Busy) => return Err(busy_refusal()),
         };
-        let writer = storage::install_id(app);
-        let now = agents::now_ms();
-        let session = state.session.lock().unwrap();
-        let store = session.store_at(epoch).map_err(|_| {
-            log::warn!("browser host: the vault changed hands while the user was asked");
-            Code::AssociationFailed
-        })?;
-        let mut clients = clients_in(store);
-        // A key already in — the client lost its own record of the answer
-        // and asked again — is the record it has, not a second one.
-        if let Some(known) = clients.iter().find(|c| c.key == key) {
-            return Ok(known.clone());
-        }
-        let client = Client {
-            name: pairing.name,
-            key: key.to_string(),
-            kind: who.kind,
-            platform: who.platform.clone(),
-            created_at_ms: now,
-            last_seen_at_ms: Some(now),
-            agent_id: None,
-            driven_by_agent: pairing.driven_by_agent && who.kind == ClientKind::Extension,
-        };
-        clients.push(client.clone());
-        write_clients(store, &clients).map_err(|e| {
-            log::warn!("browser host: could not remember the client: {e}");
-            Code::AssociationFailed
-        })?;
-        agents::note(
-            store,
-            &writer,
-            agents::draft(Event::Associated, key, &clients),
-            now,
-        );
-        // Settings › Browser & agents, if it is open, lists it now.
-        events::browser_clients(app);
-        Ok(client)
+        let driven_by_agent = pairing.driven_by_agent && who.kind == ClientKind::Extension;
+        host::remember_client(self, epoch, key, who, pairing.name, driven_by_agent)
+            .map_err(Refusal::from)
     }
 
     fn client_seen(&self, key: &str) {
@@ -204,11 +171,8 @@ impl Host for AppHost {
         client: &Client,
         registration: Registration,
     ) -> std::result::Result<Value, Code> {
-        let vault = self.open_vault(client, &registration.origin)?;
-        let epoch = vault.epoch;
         let consent = self.ask_user(&registration.origin, client);
-        let outcome = passkeys::register(&vault, consent, registration);
-        let credential = vault.settle(outcome)?;
+        let (credential, epoch) = host::passkey_register(self, client, registration, consent)?;
         // The passkey is on a login — a new one, or the one for the site.
         let entries = {
             let state = self.0.state::<AppState>();
@@ -225,10 +189,8 @@ impl Host for AppHost {
         client: &Client,
         assertion: Assertion,
     ) -> std::result::Result<Value, Code> {
-        let vault = self.open_vault(client, &assertion.origin)?;
         let consent = self.ask_user(&assertion.origin, client);
-        let outcome = passkeys::assert(&vault, consent, assertion);
-        vault.settle(outcome)
+        host::passkey_get(self, client, assertion, consent)
     }
 
     fn lock(&self) {
@@ -243,7 +205,7 @@ impl Host for AppHost {
     // under the session lock, the lock let go for the minute the user may
     // take, and the lockbox's epoch checked again before anything the answer
     // decides is written — a lock or a lockbox switch in between makes the
-    // yes nobody's.
+    // yes nobody's (`host::request_grant`).
     fn request_grant(
         &self,
         client: &Client,
@@ -255,20 +217,166 @@ impl Host for AppHost {
         // under the locks by every release below.
         agents::initialise(app);
         let lockbox = workspace::active_id(app);
-        let writer = storage::install_id(app);
-        let (prepared, epoch) = self.decide_grant(&lockbox, &writer, client, req)?;
-        let asking = match prepared {
-            Prepared::Answered(reply) => return Ok(reply),
-            Prepared::Ask(asking) => *asking,
-        };
+        // The app's rules are all in the lockbox; it holds none beside it.
+        host::request_grant(self, &lockbox, &[], client, req)
+    }
 
+    fn wait_grant(
+        &self,
+        client: &Client,
+        id: &str,
+        _timeout_ms: u64,
+    ) -> std::result::Result<GrantReply, Code> {
+        self.grant_status(client, id)
+    }
+
+    fn grant_status(&self, client: &Client, id: &str) -> std::result::Result<GrantReply, Code> {
+        agents::initialise(&self.0);
+        host::grant_status(self, client, id)
+    }
+
+    fn end_grant(&self, client: &Client, id: &str) -> std::result::Result<(), Code> {
+        agents::initialise(&self.0);
+        host::end_grant(self, client, id)
+    }
+
+    // Through the slot, as a change of the switches refuses the ask up: the
+    // request blocked on it settles as nobody's answer, and its dialog is
+    // told to close.
+    fn withdraw_request(&self, client: &Client, run_id: &str) {
+        if let Some(ask_id) = CONSENT.withdraw(&client.key, run_id) {
+            events::agent_grant_closed(&self.0, &ask_id);
+        }
+    }
+
+    // Only the open lockbox has anything to show: one is open at a time in
+    // Tier 1, and the others are sealed.
+    fn visible_items(
+        &self,
+        client: &Client,
+        lockbox: Option<&str>,
+    ) -> std::result::Result<Vec<VisibleRef>, Code> {
+        let app = &self.0;
+        agents::initialise(app);
+        let open = workspace::active_id(app);
+        host::visible_items(self, &open, client, lockbox)
+    }
+
+    fn take_signals(&self, client: &Client) -> Vec<Signal> {
+        agents::initialise(&self.0);
+        host::take_signals(self, client)
+    }
+
+    // A predicate with a side effect, on purpose: a yes here is the login or
+    // its code about to be served, so it is a use of the grant — counted on
+    // it and written as a `used` row — and this is the one place the grant is
+    // in hand to say so. The targets are not checked again: the TOTP step
+    // comes with no URL, and the grant was narrowed to its page when it was
+    // issued.
+    fn grant_covers(
+        &self,
+        client: &Client,
+        grant_id: &str,
+        item_id: &str,
+        mode: Mode,
+    ) -> std::result::Result<bool, Code> {
+        agents::initialise(&self.0);
+        host::grant_covers(self, client, grant_id, item_id, mode)
+    }
+
+    fn client_grant_covers(
+        &self,
+        client: &Client,
+        item_id: &str,
+        mode: Mode,
+    ) -> std::result::Result<bool, Code> {
+        agents::initialise(&self.0);
+        host::client_grant_covers(self, client, item_id, mode)
+    }
+
+    fn report_exposure(&self, client: &Client, grant_id: &str) {
+        agents::initialise(&self.0);
+        host::report_exposure(self, client, grant_id);
+    }
+
+    // The lockbox's registry name is read first, under `workspace_lock`,
+    // which is the outer lock and must not be taken inside the session's.
+    fn resolve(
+        &self,
+        client: &Client,
+        grant_id: &str,
+        reference: &Reference,
+        ctx: &ResolveContext,
+    ) -> std::result::Result<Zeroizing<String>, Code> {
+        let app = &self.0;
+        agents::initialise(app);
+        let lockbox = Lockbox {
+            id: workspace::active_id(app),
+            name: workspace::active_name(app),
+        };
+        host::resolve(self, &lockbox, client, grant_id, reference, ctx)
+    }
+}
+
+// The app's locks, in the engine's order: `workspace_lock` — taken before
+// any of these, by `agents::initialise` — then the session, then
+// `AppState::agents`, then the settings.
+impl AgentHost for AppHost {
+    type Epoch = Epoch;
+
+    fn with_session<T>(&self, op: impl FnOnce(Epoch, Option<&SqliteStore>) -> T) -> T {
+        let state = self.0.state::<AppState>();
+        let session = state.session.lock().unwrap();
+        op(session.epoch(), session.store().ok())
+    }
+
+    fn with_vault<T>(
+        &self,
+        at: Option<Epoch>,
+        op: impl FnOnce(Result<(&SqliteStore, &PayloadCipher)>) -> T,
+    ) -> T {
+        let state = self.0.state::<AppState>();
+        let session = state.session.lock().unwrap();
+        let store = match at {
+            Some(epoch) => session.store_at(epoch),
+            None => session.store(),
+        };
+        match store.and_then(|store| Ok((store, session.payload_cipher()?))) {
+            Ok((store, cipher)) => op(Ok((store, &cipher))),
+            Err(e) => op(Err(e)),
+        }
+    }
+
+    fn agents(&self) -> MutexGuard<'_, AgentState> {
+        self.0.state::<AppState>().inner().agents.lock().unwrap()
+    }
+
+    // Read before any lock is taken, by `agents::initialise` at the start of
+    // every `Host` method that reaches the agents' state: the open lockbox's
+    // access is read under `workspace_lock`, which must not be taken under
+    // this one.
+    fn initialise(&self, _held: &mut AgentState) {}
+
+    fn writer_id(&self) -> String {
+        storage::install_id(&self.0)
+    }
+
+    // Through the one consent slot, as an `associate` is asked: the dialog
+    // goes up under the slot lock, once `going_up` has let it, and the wait
+    // is outside it. Another decision on screen is `Busy`.
+    fn ask_grant(
+        &self,
+        client: &Client,
+        asking: &Asking,
+        going_up: impl FnOnce(&mut AgentState) -> std::result::Result<(), &'static str>,
+    ) -> std::result::Result<Verdict, Unasked> {
+        let app = &self.0;
         let ask_id = crate::crypto::random_hex_id();
         let step_up = asking.grant.approval == Approval::StepUp;
         let verify = step_up.then(StepUp::current);
         let targets: Vec<events::AskTarget> = asking.grant.targets.iter().map(ask_target).collect();
         let mode = asking.grant.modes.first().copied().unwrap_or(Mode::Fill);
         let default_standing_days = settings::current(app).browser.agents.default_standing_days;
-        let state = app.state::<AppState>();
         // A request that names its run may be withdrawn by its client.
         let owner = asking
             .grant
@@ -276,19 +384,12 @@ impl Host for AppHost {
             .clone()
             .map(|run_id| (client.key.clone(), run_id));
         let asked = CONSENT.try_ask_for(&ask_id, AskKind::Grant { step_up }, owner, || {
-            // Under the slot, before the dialog goes up: a switch that moved
-            // since the decision means no dialog, and one that moves from
-            // here on finds the ask in the slot and refuses it there. The
-            // ask goes on the client's record here and nowhere earlier,
-            // because the limit is on asks that reach a person: a slot
-            // another dialog holds never gets this far, so asking again
-            // once it closes — which is what "ask again shortly" invites —
-            // is not counted against the client.
-            {
-                let mut held = state.agents.lock().unwrap();
-                held.access_since(asking.access_epoch)?;
-                held.rate(&client.key).record_ask(agents::now_ms());
-            }
+            // Under the slot, before the dialog goes up: the epoch checked
+            // and the ask put on the client's record under the agents lock,
+            // which is let go before the dialog is drawn. A change of the
+            // switches from here on finds the ask in the slot and refuses it
+            // there.
+            going_up(&mut self.agents())?;
             events::agent_grant(
                 app,
                 events::AgentGrantAsk {
@@ -318,366 +419,50 @@ impl Host for AppHost {
             window::raise(app);
             Ok(())
         });
-        let answer = match asked {
-            // Another decision is on screen. Not a refusal: the client asks
-            // again once that dialog has closed.
-            Err(NotAsked::Busy) => return Ok(busy_reply()),
-            Err(NotAsked::Refused(reason)) => {
-                return self.deny_unasked(&writer, client, epoch, &asking, reason)
+        match asked {
+            Err(NotAsked::Busy) => Err(Unasked::Busy),
+            Err(NotAsked::Refused(reason)) => Err(Unasked::Refused(reason)),
+            Ok(Some(Answer::Grant(answer))) => Ok(Verdict::Answered(answer)),
+            Ok(Some(Answer::Withdrawn)) => Ok(Verdict::Withdrawn),
+            Ok(_) => Ok(Verdict::Unanswered),
+        }
+    }
+
+    fn changed(&self, change: Change) {
+        let app = &self.0;
+        match change {
+            Change::Grants {
+                wake_extensions: true,
+            } => agents::grants_changed(app),
+            Change::Grants {
+                wake_extensions: false,
+            } => {
+                agents::rearm(app);
+                events::agents_changed(app);
             }
-            Ok(Some(Answer::Grant(answer))) => Verdict::Answered(answer),
-            Ok(Some(Answer::Withdrawn)) => Verdict::Withdrawn,
-            Ok(_) => Verdict::Unanswered,
-        };
-        self.settle_grant(&writer, client, epoch, asking, answer)
-    }
-
-    fn wait_grant(
-        &self,
-        client: &Client,
-        id: &str,
-        _timeout_ms: u64,
-    ) -> std::result::Result<GrantReply, Code> {
-        self.grant_status(client, id)
-    }
-
-    // The state as the log says it: what is due to expire does so first, with
-    // its row and its signal, so the reply never says `active` of a grant the
-    // next use would find expired.
-    fn grant_status(&self, client: &Client, id: &str) -> std::result::Result<GrantReply, Code> {
-        let app = &self.0;
-        agents::initialise(app);
-        let writer = storage::install_id(app);
-        let state = app.state::<AppState>();
-        let now = agents::now_ms();
-        let (reply, flipped) = {
-            let session = state.session.lock().unwrap();
-            let store = session.store().map_err(|_| Code::DatabaseNotOpened)?;
-            let mut held = state.agents.lock().unwrap();
-            let flipped = agents::expire_due(Some(store), &mut held, &writer, now);
-            let grant = held
-                .grants
-                .iter()
-                .find(|g| g.id == id && g.client_key == client.key)
-                .ok_or(Code::GrantDenied)?;
-            let items = candidates_in(store, &grant.items)
-                .into_iter()
-                .map(|c| c.visible)
-                .collect();
-            (reply_for(grant, items), flipped)
-        };
-        if flipped {
-            agents::grants_changed(app);
-        }
-        Ok(reply)
-    }
-
-    fn end_grant(&self, client: &Client, id: &str) -> std::result::Result<(), Code> {
-        agents::initialise(&self.0);
-        match agents::end_grant_by(&self.0, id, Some(&client.key), r#"{"reason":"agent"}"#) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(Code::GrantDenied),
-            Err(_) => Err(Code::DatabaseNotOpened),
-        }
-    }
-
-    // Through the slot, as a change of the switches refuses the ask up: the
-    // request blocked on it settles as nobody's answer, and its dialog is
-    // told to close.
-    fn withdraw_request(&self, client: &Client, run_id: &str) {
-        if let Some(ask_id) = CONSENT.withdraw(&client.key, run_id) {
-            events::agent_grant_closed(&self.0, &ask_id);
-        }
-    }
-
-    // Only the open lockbox has anything to show: one is open at a time in
-    // Tier 1, and the others are sealed. A request naming another lockbox
-    // is answered with nothing rather than with the open one's items under
-    // the wrong name.
-    fn visible_items(
-        &self,
-        client: &Client,
-        lockbox: Option<&str>,
-    ) -> std::result::Result<Vec<VisibleRef>, Code> {
-        let app = &self.0;
-        agents::initialise(app);
-        let state = app.state::<AppState>();
-        let now = agents::now_ms();
-        let open = workspace::active_id(app);
-        let session = state.session.lock().unwrap();
-        let store = session.store().map_err(|_| Code::DatabaseNotOpened)?;
-        let held = state.agents.lock().unwrap();
-        visible_access(&held)?;
-        if lockbox.is_some_and(|named| named != open) {
-            return Ok(Vec::new());
-        }
-        visible_in(store, &held, client, &open, now)
-    }
-
-    fn take_signals(&self, client: &Client) -> Vec<Signal> {
-        agents::initialise(&self.0);
-        let state = self.0.state::<AppState>();
-        let mut held = state.agents.lock().unwrap();
-        held.signals.remove(&client.key).unwrap_or_default()
-    }
-
-    // A predicate with a side effect, on purpose: a yes here is the login or
-    // its code about to be served, so it is a use of the grant — counted on
-    // it and written as a `used` row — and this is the one place the grant is
-    // in hand to say so. The targets are not checked again: the TOTP step
-    // comes with no URL, and the grant was narrowed to its page when it was
-    // issued.
-    fn grant_covers(
-        &self,
-        client: &Client,
-        grant_id: &str,
-        item_id: &str,
-        mode: Mode,
-    ) -> std::result::Result<bool, Code> {
-        self.with_locked(|ctx| covered(ctx, &client.key, grant_id, item_id, mode))
-    }
-
-    fn client_grant_covers(
-        &self,
-        client: &Client,
-        item_id: &str,
-        mode: Mode,
-    ) -> std::result::Result<bool, Code> {
-        self.with_locked(|ctx| client_covered(ctx, &client.key, item_id, mode))
-    }
-
-    // The page showed what was filled: the grant ends now, whatever was left
-    // of its window, the log says why, and every extension signs out of the
-    // site — when the reporter is the grant's client or the extension served
-    // under it, and once (`report_exposure_in`). With the vault locked there
-    // is no grant left to end.
-    fn report_exposure(&self, client: &Client, grant_id: &str) {
-        let app = &self.0;
-        agents::initialise(app);
-        let writer = storage::install_id(app);
-        let state = app.state::<AppState>();
-        let now = agents::now_ms();
-        let end = {
-            let session = state.session.lock().unwrap();
-            let Ok(store) = session.store() else {
-                return;
-            };
-            let mut held = state.agents.lock().unwrap();
-            report_exposure_in(
-                Locked {
-                    store,
-                    held: &mut held,
-                    writer: &writer,
-                    now,
-                },
-                grant_id,
-                &client.key,
-            )
-        };
-        match end {
-            GrantEnd::Ended => agents::grants_changed(app),
-            GrantEnd::AlreadyOver => {}
-            GrantEnd::NotFound => {
-                log::debug!("browser host: exposure reported for {grant_id}, not the reporter's")
+            // The grant ask up on screen is refused through the slot and its
+            // dialog told to close: its settle would find the epoch moved,
+            // and a dialog the user can no longer complete should not stay
+            // up.
+            Change::Access => {
+                if let Some(ask_id) = refuse_grant_ask() {
+                    events::agent_grant_closed(app, &ask_id);
+                }
+                agents::grants_changed(app);
             }
+            // Settings › Browser & agents, if it is open, lists it now.
+            Change::Clients => events::browser_clients(app),
         }
-    }
-
-    // The one reply that carries a value to something other than an
-    // extension, made in the same critical section every other release is
-    // made in: the switches, the grant, the item and the field are checked
-    // and the value unsealed under the session and agents locks, so a switch
-    // going off cannot interleave with it. The lockbox's registry name is
-    // read first, under `workspace_lock`, which is the outer lock and must
-    // not be taken inside the session's.
-    fn resolve(
-        &self,
-        client: &Client,
-        grant_id: &str,
-        reference: &Reference,
-        ctx: &ResolveContext,
-    ) -> std::result::Result<Zeroizing<String>, Code> {
-        let app = &self.0;
-        agents::initialise(app);
-        let lockbox = Lockbox {
-            id: workspace::active_id(app),
-            name: workspace::active_name(app),
-        };
-        let writer = storage::install_id(app);
-        let state = app.state::<AppState>();
-        let now = agents::now_ms();
-        let session = state.session.lock().unwrap();
-        let store = session.store().map_err(|_| Code::DatabaseNotOpened)?;
-        let cipher = session
-            .payload_cipher()
-            .map_err(|_| Code::DatabaseNotOpened)?;
-        let mut held = state.agents.lock().unwrap();
-        resolved(
-            Locked {
-                store,
-                held: &mut held,
-                writer: &writer,
-                now,
-            },
-            &cipher,
-            &lockbox,
-            client,
-            grant_id,
-            reference,
-            ctx,
-        )
     }
 }
 
 impl AppHost {
-    /// The open vault for a ceremony `client` runs for the page at `origin`.
-    fn open_vault(&self, client: &Client, origin: &str) -> std::result::Result<OpenVault, Code> {
-        let state = self.0.state::<AppState>();
-        let epoch = commands::unlocked_epoch(&state).map_err(|_| Code::DatabaseNotOpened)?;
-        Ok(OpenVault {
-            app: self.0.clone(),
-            epoch,
-            log: CeremonyLog::new(&storage::install_id(&self.0), client, origin),
-        })
-    }
-
     fn ask_user(&self, origin: &str, client: &Client) -> AskUser {
         AskUser {
             app: self.0.clone(),
             origin: origin.to_string(),
             client: client.clone(),
         }
-    }
-
-    // `check` under the session and agents locks, over the open store, once
-    // the session has read the switches; false while locked.
-    fn with_locked(
-        &self,
-        check: impl FnOnce(Locked<'_>) -> std::result::Result<bool, Code>,
-    ) -> std::result::Result<bool, Code> {
-        let app = &self.0;
-        agents::initialise(app);
-        let writer = storage::install_id(app);
-        let state = app.state::<AppState>();
-        let now = agents::now_ms();
-        let session = state.session.lock().unwrap();
-        let Ok(store) = session.store() else {
-            return Ok(false);
-        };
-        let mut held = state.agents.lock().unwrap();
-        check(Locked {
-            store,
-            held: &mut held,
-            writer: &writer,
-            now,
-        })
-    }
-
-    // Everything a grant request decides before anyone is asked, under the
-    // session and agents locks (`decide`): the rate, a grant already held,
-    // the rules, policy — and the grant itself when policy allows without
-    // asking. Whatever was served, the list and the timer follow, and the
-    // extensions are woken for a fill grant an agent now holds. The session
-    // it was decided in comes back beside it: the engine knows no sessions,
-    // and an ask settles only in the one that asked.
-    fn decide_grant(
-        &self,
-        lockbox: &str,
-        writer: &str,
-        client: &Client,
-        req: GrantRequest,
-    ) -> std::result::Result<(Prepared, Epoch), Code> {
-        let app = &self.0;
-        let state = app.state::<AppState>();
-        let now = agents::now_ms();
-        let session = state.session.lock().unwrap();
-        let store = session.store().map_err(|_| Code::DatabaseNotOpened)?;
-        let epoch = session.epoch();
-        let mut held = state.agents.lock().unwrap();
-        let prepared = decide(
-            Locked {
-                store,
-                held: &mut held,
-                writer,
-                now,
-            },
-            lockbox,
-            client,
-            req,
-            // The app's rules are all in the lockbox; it holds none beside it.
-            &[],
-        )?;
-        drop(held);
-        drop(session);
-        if matches!(prepared, Prepared::Answered(_)) {
-            agents::rearm(app);
-            events::agents_changed(app);
-            if client.kind != ClientKind::Extension {
-                server::hub(app).notify_signals();
-            }
-        }
-        Ok((prepared, epoch))
-    }
-
-    // A grant decided but never asked about: the switches moved between the
-    // decision and the dialog. The refusal goes on record in the session
-    // that decided it (`deny_unasked`), and nowhere if that session is gone.
-    fn deny_unasked(
-        &self,
-        writer: &str,
-        client: &Client,
-        epoch: Epoch,
-        asking: &Asking,
-        reason: &str,
-    ) -> std::result::Result<GrantReply, Code> {
-        let state = self.0.state::<AppState>();
-        let now = agents::now_ms();
-        let session = state.session.lock().unwrap();
-        if let Ok(store) = session.store_at(epoch) {
-            deny_unasked(store, writer, client, asking, reason, now);
-        }
-        Err(Code::GrantDenied)
-    }
-
-    // The user has answered (or not): under the session lock again, and only
-    // if it is still the session that asked, the grant is settled (`settle`)
-    // — active for the one item picked, or denied.
-    fn settle_grant(
-        &self,
-        writer: &str,
-        client: &Client,
-        epoch: Epoch,
-        asking: Asking,
-        verdict: Verdict,
-    ) -> std::result::Result<GrantReply, Code> {
-        let app = &self.0;
-        let state = app.state::<AppState>();
-        let now = agents::now_ms();
-        let session = state.session.lock().unwrap();
-        let store = session.store_at(epoch).map_err(|_| {
-            log::warn!("browser host: the vault changed hands while the user decided on a grant");
-            Code::GrantDenied
-        })?;
-        let mut held = state.agents.lock().unwrap();
-        let reply = settle(
-            Locked {
-                store,
-                held: &mut held,
-                writer,
-                now,
-            },
-            client,
-            asking,
-            verdict,
-        )?;
-        drop(held);
-        drop(session);
-        agents::rearm(app);
-        events::agents_changed(app);
-        if client.kind != ClientKind::Extension {
-            server::hub(app).notify_signals();
-        }
-        Ok(reply)
     }
 
     /// A write from the extension is in, in the session `epoch` names.

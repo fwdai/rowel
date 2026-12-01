@@ -1,7 +1,7 @@
 //! The headless broker as a `Host`: the app's `AppHost` method by method,
-//! with the broker's engine doing the deciding over a lockbox this process
-//! opened itself, and the asks going to a queue a terminal answers rather
-//! than to a dialog.
+//! with the broker's host shell taking the locks (`agents::host`) and its
+//! engine doing the deciding over a lockbox this process opened itself, and
+//! the asks going to a queue a terminal answers rather than to a dialog.
 //!
 //! What the host holds: the session (the open lockbox, or nothing), the
 //! agents' state the engine runs over, the approvals queue, and the files
@@ -36,26 +36,20 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use rowel_broker::actions::{Client, ClientKind, Hello, Host, Login, Refusal, VisibleRef};
-use rowel_broker::agents::{
-    self, candidates_in, change_under_locks, client_covered, covered, decide, deny_unasked,
-    end_grant_in, expire_due, now_ms, reply_for, report_exposure_in, resolved, settle, target_text,
-    visible_access, visible_in, AccessState, AgentState, Asking, GrantEnd, Locked, Prepared,
-    Verdict,
-};
-use rowel_broker::audit::Event;
+use rowel_broker::actions::{Client, Hello, Host, Login, Refusal, VisibleRef};
+use rowel_broker::agents::host::{self, AgentHost, Change, Unasked};
+use rowel_broker::agents::{self, now_ms, target_text, AccessState, AgentState, Asking, Verdict};
 use rowel_broker::grant::{Approval, GrantReply, GrantRequest, Mode, ResolveContext, VisibleItem};
 use rowel_broker::hub::Hub;
 use rowel_broker::lockbox::{
-    clients_in, logins_in, mark_seen, save_failed, save_login_in, totp_in, write_clients,
+    clients_in, logins_in, mark_seen, save_failed, save_login_in, totp_in,
 };
-use rowel_broker::passkeys::{self, Assertion, CeremonyLog, Registration};
+use rowel_broker::passkeys::{Assertion, Registration};
 use rowel_broker::protocol::Code;
 use rowel_broker::reference::Reference;
 use rowel_broker::Signal;
+use rowel_core::crypto::PayloadCipher;
 use rowel_core::error::Result as CoreResult;
-use rowel_core::models::Passkey;
-use rowel_core::passkey::store::{PasskeyVault, SessionVault, Stored};
 use rowel_core::passkey::{Ceremony, UserConsent};
 use rowel_core::store::SqliteStore;
 use rowel_core::workspace::{self, Registry};
@@ -107,13 +101,6 @@ impl Session {
             .as_ref()
             .map(|o| &o.store)
             .ok_or(Code::DatabaseNotOpened)
-    }
-
-    fn store_at(&self, epoch: u64) -> Result<&SqliteStore, Code> {
-        if self.epoch != epoch {
-            return Err(Code::DatabaseNotOpened);
-        }
-        self.store()
     }
 }
 
@@ -275,10 +262,6 @@ impl HeadlessHost {
         self.0.session.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn agents(&self) -> MutexGuard<'_, AgentState> {
-        self.0.agents.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     fn settings(&self) -> MutexGuard<'_, Settings> {
         self.0.settings.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -373,7 +356,7 @@ impl HeadlessHost {
 
     /// Read the config and the registry again if either changed, and act on
     /// a change of the lockbox's flag: the one path the switch moves through
-    /// (`change_under_locks`), which bumps the epoch, revokes active grants
+    /// (`host::change_access`), which bumps the epoch, revokes active grants
     /// when the lockbox is cut off, and — with the locks let go — refuses
     /// the grant asks waiting, as the app closes the dialog.
     pub fn refresh(&self) {
@@ -408,46 +391,17 @@ impl HeadlessHost {
         let Some(on) = flag else {
             return;
         };
-        let changed = {
-            let session = self.session();
-            let mut held = self.agents();
-            let outcome = change_under_locks(
-                session.store().ok(),
-                &mut held,
-                &self.0.writer_id,
-                "lockbox",
-                now_ms(),
-                |access| -> CoreResult<((), bool)> {
-                    match access {
-                        Some(access) if access.lockbox_on != on => {
-                            access.lockbox_on = on;
-                            Ok(((), true))
-                        }
-                        // Not read yet this session: the next request reads
-                        // the flag as it stands now.
-                        _ => Ok(((), false)),
-                    }
-                },
-            );
-            outcome.is_ok_and(|(_, changed)| changed)
-        };
-        if changed {
-            self.0.approvals.refuse_grants();
-            self.0.hub.notify_signals();
-        }
-    }
-
-    /// The session's first look at the switches, under the agents lock the
-    /// caller holds: the lockbox's flag as the registry last said it, and
-    /// the Agents switch on — this process is the broker.
-    fn initialise(&self, held: &mut AgentState) {
-        if held.access.is_some() {
-            return;
-        }
-        let lockbox_on = self.settings().lockbox_on;
-        held.initialise(AccessState {
-            enabled: true,
-            lockbox_on,
+        // Never fails: the flag is not written from here, only applied.
+        let _ = host::change_access(self, "lockbox", |access| -> CoreResult<((), bool)> {
+            match access {
+                Some(access) if access.lockbox_on != on => {
+                    access.lockbox_on = on;
+                    Ok(((), true))
+                }
+                // Not read yet this session: the next request reads the flag
+                // as it stands now.
+                _ => Ok(((), false)),
+            }
         });
     }
 
@@ -462,13 +416,7 @@ impl HeadlessHost {
     /// idle lock sealed it.
     pub fn tick(&self) -> bool {
         let now = now_ms();
-        let changed = {
-            let session = self.session();
-            let mut held = self.agents();
-            let flipped = expire_due(session.store().ok(), &mut held, &self.0.writer_id, now);
-            let pruned = held.prune(now);
-            flipped || pruned
-        };
+        let changed = host::tick(self, now);
         if changed {
             self.0.hub.notify_signals();
         }
@@ -596,167 +544,6 @@ impl HeadlessHost {
         let held = opened.key.sqlcipher_key();
         Ok(bool::from(candidate.sqlcipher_key()[..].ct_eq(&held[..])))
     }
-
-    // --- the grant flow's three phases -------------------------------------------------
-
-    /// `check` under the session and agents locks, over the open store, once
-    /// the session has read the switches; false while sealed.
-    fn with_locked(
-        &self,
-        check: impl FnOnce(Locked<'_>) -> Result<bool, Code>,
-    ) -> Result<bool, Code> {
-        let now = now_ms();
-        let session = self.session();
-        let Ok(store) = session.store() else {
-            return Ok(false);
-        };
-        let mut held = self.agents();
-        self.initialise(&mut held);
-        check(Locked {
-            store,
-            held: &mut held,
-            writer: &self.0.writer_id,
-            now,
-        })
-    }
-
-    /// Everything a grant request decides before anyone is asked, under the
-    /// session and agents locks, with the config's rules beside the
-    /// lockbox's; the session it was decided in comes back beside it.
-    fn decide_grant(&self, client: &Client, req: GrantRequest) -> Result<(Prepared, u64), Code> {
-        let extra = self.settings().config.rules.clone();
-        let now = now_ms();
-        let session = self.session();
-        let store = session.store()?;
-        let epoch = session.epoch;
-        let mut held = self.agents();
-        self.initialise(&mut held);
-        let prepared = decide(
-            Locked {
-                store,
-                held: &mut held,
-                writer: &self.0.writer_id,
-                now,
-            },
-            &self.0.lockbox.id,
-            client,
-            req,
-            &extra,
-        )?;
-        drop(held);
-        drop(session);
-        if matches!(prepared, Prepared::Answered(_)) && client.kind != ClientKind::Extension {
-            self.0.hub.notify_signals();
-        }
-        Ok((prepared, epoch))
-    }
-
-    /// A grant decided but never asked about: the switches moved between
-    /// the decision and the queue. On record in the session that decided
-    /// it, and nowhere if that session is gone.
-    fn deny_unasked(
-        &self,
-        client: &Client,
-        epoch: u64,
-        asking: &Asking,
-        reason: &str,
-    ) -> Result<GrantReply, Code> {
-        let session = self.session();
-        if let Ok(store) = session.store_at(epoch) {
-            deny_unasked(store, &self.0.writer_id, client, asking, reason, now_ms());
-        }
-        Err(Code::GrantDenied)
-    }
-
-    /// The person has answered (or not): under the locks again, and only if
-    /// it is still the session that asked, the grant is settled.
-    fn settle_grant(
-        &self,
-        client: &Client,
-        epoch: u64,
-        asking: Asking,
-        verdict: Verdict,
-    ) -> Result<GrantReply, Code> {
-        let now = now_ms();
-        let session = self.session();
-        let store = session.store_at(epoch).map_err(|_| {
-            log::warn!("the lockbox was sealed while the ask was waiting");
-            Code::GrantDenied
-        })?;
-        let mut held = self.agents();
-        let reply = settle(
-            Locked {
-                store,
-                held: &mut held,
-                writer: &self.0.writer_id,
-                now,
-            },
-            client,
-            asking,
-            verdict,
-        )?;
-        drop(held);
-        drop(session);
-        if client.kind != ClientKind::Extension {
-            self.0.hub.notify_signals();
-        }
-        Ok(reply)
-    }
-
-    // --- passkeys ------------------------------------------------------------------
-
-    /// The open lockbox for a ceremony `client` runs for the page at
-    /// `origin`.
-    fn open_vault(&self, client: &Client, origin: &str) -> Result<OpenVault, Code> {
-        let session = self.session();
-        session.store()?;
-        Ok(OpenVault {
-            host: self.clone(),
-            epoch: session.epoch,
-            log: CeremonyLog::new(&self.0.writer_id, client, origin),
-        })
-    }
-}
-
-/// The open lockbox's passkeys, reached one operation at a time under the
-/// session lock and pinned to the session the ceremony began in, as the
-/// app's `OpenVault` is: a seal while the person decides fails the write.
-/// Every write commits with the ceremony's `used` row ([`CeremonyLog`]).
-struct OpenVault {
-    host: HeadlessHost,
-    epoch: u64,
-    log: CeremonyLog,
-}
-
-impl OpenVault {
-    fn with<T>(&self, op: impl FnOnce(&SessionVault<'_>) -> CoreResult<T>) -> CoreResult<T> {
-        let session = self.host.session();
-        let opened = session
-            .opened
-            .as_ref()
-            .filter(|_| session.epoch == self.epoch)
-            .ok_or(rowel_core::error::Error::Locked)?;
-        self.log.vault(&opened.store, &opened.cipher, op)
-    }
-
-    /// The ceremony's `outcome` as it may go out, and what it leaves on the
-    /// log, in the session it began in (`CeremonyLog::settle`).
-    fn settle(&self, outcome: Result<Value, Code>) -> Result<Value, Code> {
-        let session = self.host.session();
-        self.log.settle(session.store_at(self.epoch).ok(), outcome)
-    }
-}
-
-impl PasskeyVault for OpenVault {
-    fn find(&self, rp_id: &str) -> CoreResult<Vec<Stored>> {
-        self.with(|vault| vault.find(rp_id))
-    }
-    fn insert(&self, passkey: &Passkey) -> CoreResult<()> {
-        self.with(|vault| vault.insert(passkey))
-    }
-    fn update(&self, entry_id: &str, passkey: &Passkey) -> CoreResult<()> {
-        self.with(|vault| vault.update(entry_id, passkey))
-    }
 }
 
 /// The prompt a ceremony asks through: the approvals queue, told which page
@@ -827,7 +614,8 @@ impl Host for HeadlessHost {
 
     // A key the lockbox already lets in is its record, with nobody asked.
     // Otherwise the person is asked with the session lock let go, and the
-    // key is written only if the session that asked is still the one open.
+    // key is written only if the session that asked is still the one open
+    // (`host::remember_client`).
     fn associate(&self, key: &str, who: &Hello) -> Result<Client, Refusal> {
         self.touch();
         let epoch = {
@@ -846,38 +634,7 @@ impl Host for HeadlessHost {
             Some(Answer::Pairing(Some(name))) => name,
             _ => return Err(Code::ActionCancelledOrDenied.into()),
         };
-        let now = now_ms();
-        let session = self.session();
-        let store = session.store_at(epoch).map_err(|_| {
-            log::warn!("the lockbox was sealed while the association waited");
-            Code::AssociationFailed
-        })?;
-        let mut clients = clients_in(store);
-        if let Some(known) = clients.iter().find(|c| c.key == key) {
-            return Ok(known.clone());
-        }
-        let client = Client {
-            name,
-            key: key.to_string(),
-            kind: who.kind,
-            platform: who.platform.clone(),
-            created_at_ms: now,
-            last_seen_at_ms: Some(now),
-            agent_id: None,
-            driven_by_agent: false,
-        };
-        clients.push(client.clone());
-        write_clients(store, &clients).map_err(|e| {
-            log::warn!("could not remember the client: {e}");
-            Code::AssociationFailed
-        })?;
-        agents::note(
-            store,
-            &self.0.writer_id,
-            agents::draft(Event::Associated, key, &clients),
-            now,
-        );
-        Ok(client)
+        host::remember_client(self, epoch, key, who, name, false).map_err(Refusal::from)
     }
 
     fn client_seen(&self, key: &str) {
@@ -939,26 +696,23 @@ impl Host for HeadlessHost {
 
     fn passkey_register(&self, client: &Client, registration: Registration) -> Result<Value, Code> {
         self.touch();
-        let vault = self.open_vault(client, &registration.origin)?;
         let consent = AskUser {
             host: self.clone(),
             origin: registration.origin.clone(),
             client: client.clone(),
         };
-        let outcome = passkeys::register(&vault, consent, registration);
-        vault.settle(outcome)
+        host::passkey_register(self, client, registration, consent)
+            .map(|(credential, _)| credential)
     }
 
     fn passkey_get(&self, client: &Client, assertion: Assertion) -> Result<Value, Code> {
         self.touch();
-        let vault = self.open_vault(client, &assertion.origin)?;
         let consent = AskUser {
             host: self.clone(),
             origin: assertion.origin.clone(),
             client: client.clone(),
         };
-        let outcome = passkeys::assert(&vault, consent, assertion);
-        vault.settle(outcome)
+        host::passkey_get(self, client, assertion, consent)
     }
 
     // A client's lock is one someone decided, as `rowel admin lock` is.
@@ -973,16 +727,147 @@ impl Host for HeadlessHost {
         log::debug!("a client asked for the lockbox to be unlocked");
     }
 
-    // The app's three phases: policy under the locks, the ask with them let
-    // go, the settle under them again if it is still the session that asked.
+    // The app's three phases (`host::request_grant`), with the config's
+    // rules beside the lockbox's.
     fn request_grant(&self, client: &Client, req: GrantRequest) -> Result<GrantReply, Code> {
         self.touch();
         self.refresh();
-        let (prepared, epoch) = self.decide_grant(client, req)?;
-        let asking = match prepared {
-            Prepared::Answered(reply) => return Ok(reply),
-            Prepared::Ask(asking) => *asking,
-        };
+        let extra = self.settings().config.rules.clone();
+        host::request_grant(self, &self.0.lockbox.id, &extra, client, req)
+    }
+
+    fn wait_grant(&self, client: &Client, id: &str, _timeout_ms: u64) -> Result<GrantReply, Code> {
+        self.grant_status(client, id)
+    }
+
+    fn grant_status(&self, client: &Client, id: &str) -> Result<GrantReply, Code> {
+        self.touch();
+        host::grant_status(self, client, id)
+    }
+
+    fn end_grant(&self, client: &Client, id: &str) -> Result<(), Code> {
+        self.touch();
+        host::end_grant(self, client, id)
+    }
+
+    // The ask leaves the queue, and its thread settles it as nobody's
+    // answer.
+    fn withdraw_request(&self, client: &Client, run_id: &str) {
+        self.touch();
+        if self.0.approvals.withdraw(&client.key, run_id) {
+            log::info!("rowel serve: {} withdrew its request", client.name);
+        }
+    }
+
+    // Only the open lockbox has anything to show.
+    fn visible_items(
+        &self,
+        client: &Client,
+        lockbox: Option<&str>,
+    ) -> Result<Vec<VisibleRef>, Code> {
+        self.touch();
+        self.refresh();
+        host::visible_items(self, &self.0.lockbox.id, client, lockbox)
+    }
+
+    fn take_signals(&self, client: &Client) -> Vec<Signal> {
+        host::take_signals(self, client)
+    }
+
+    fn grant_covers(
+        &self,
+        client: &Client,
+        grant_id: &str,
+        item_id: &str,
+        mode: Mode,
+    ) -> Result<bool, Code> {
+        self.touch();
+        host::grant_covers(self, client, grant_id, item_id, mode)
+    }
+
+    fn client_grant_covers(
+        &self,
+        client: &Client,
+        item_id: &str,
+        mode: Mode,
+    ) -> Result<bool, Code> {
+        self.touch();
+        host::client_grant_covers(self, client, item_id, mode)
+    }
+
+    fn report_exposure(&self, client: &Client, grant_id: &str) {
+        self.touch();
+        host::report_exposure(self, client, grant_id);
+    }
+
+    fn resolve(
+        &self,
+        client: &Client,
+        grant_id: &str,
+        reference: &Reference,
+        ctx: &ResolveContext,
+    ) -> Result<Zeroizing<String>, Code> {
+        self.touch();
+        self.refresh();
+        host::resolve(self, &self.0.lockbox, client, grant_id, reference, ctx)
+    }
+}
+
+// The broker's locks, in the engine's order: session → agents → approvals,
+// the settings cell innermost.
+impl AgentHost for HeadlessHost {
+    type Epoch = u64;
+
+    fn with_session<T>(&self, op: impl FnOnce(u64, Option<&SqliteStore>) -> T) -> T {
+        let session = self.session();
+        op(session.epoch, session.store().ok())
+    }
+
+    fn with_vault<T>(
+        &self,
+        at: Option<u64>,
+        op: impl FnOnce(CoreResult<(&SqliteStore, &PayloadCipher)>) -> T,
+    ) -> T {
+        let session = self.session();
+        let opened = session
+            .opened
+            .as_ref()
+            .filter(|_| at.is_none_or(|epoch| epoch == session.epoch))
+            .map(|opened| (&opened.store, &opened.cipher))
+            .ok_or(rowel_core::error::Error::Locked);
+        op(opened)
+    }
+
+    fn agents(&self) -> MutexGuard<'_, AgentState> {
+        self.0.agents.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // The lockbox's flag as the registry last said it, and the Agents switch
+    // on — this process is the broker.
+    fn initialise(&self, held: &mut AgentState) {
+        if held.access.is_some() {
+            return;
+        }
+        let lockbox_on = self.settings().lockbox_on;
+        held.initialise(AccessState {
+            enabled: true,
+            lockbox_on,
+        });
+    }
+
+    fn writer_id(&self) -> String {
+        self.0.writer_id.clone()
+    }
+
+    // Queued under the agents lock, as the app queues under its slot, once
+    // `going_up` has let it; the wait is with no lock held. A queue is never
+    // busy.
+    fn ask_grant(
+        &self,
+        client: &Client,
+        asking: &Asking,
+        going_up: impl FnOnce(&mut AgentState) -> Result<(), &'static str>,
+    ) -> Result<Verdict, Unasked> {
         let step_up = asking.grant.approval == Approval::StepUp;
         let kind = AskKind::Grant {
             client_name: asking.client_name.clone(),
@@ -1005,204 +890,33 @@ impl Host for HeadlessHost {
             .run_id
             .clone()
             .map(|run_id| (client.key.clone(), run_id));
-        // Queued under the agents lock, as the app queues under its slot: a
-        // switch that moved since the decision means no ask, and one that
-        // moves from here on finds the ask in the queue and refuses it
-        // there. The ask goes on the client's rate record here and nowhere
-        // earlier, because the limit is on asks that reach a person.
         let ticket = {
             let mut held = self.agents();
-            if let Err(reason) = held.access_since(asking.access_epoch) {
-                drop(held);
-                return self.deny_unasked(client, epoch, &asking, reason);
-            }
-            held.rate(&client.key).record_ask(now_ms());
+            going_up(&mut held).map_err(Unasked::Refused)?;
             self.0.approvals.enqueue_for(kind, timeout, owner)
         };
-        let verdict = match ticket.wait() {
+        Ok(match ticket.wait() {
             Some(Answer::Grant(answer)) => Verdict::Answered(answer),
             Some(Answer::Withdrawn) => Verdict::Withdrawn,
             _ => Verdict::Unanswered,
-        };
-        self.settle_grant(client, epoch, asking, verdict)
+        })
     }
 
-    fn wait_grant(&self, client: &Client, id: &str, _timeout_ms: u64) -> Result<GrantReply, Code> {
-        self.grant_status(client, id)
-    }
-
-    // What is due to expire does so first, with its row and its signal, so
-    // the reply never says `active` of a grant the next use would find
-    // expired.
-    fn grant_status(&self, client: &Client, id: &str) -> Result<GrantReply, Code> {
-        self.touch();
-        let now = now_ms();
-        let (reply, flipped) = {
-            let session = self.session();
-            let store = session.store()?;
-            let mut held = self.agents();
-            self.initialise(&mut held);
-            let flipped = expire_due(Some(store), &mut held, &self.0.writer_id, now);
-            let grant = held
-                .grants
-                .iter()
-                .find(|g| g.id == id && g.client_key == client.key)
-                .ok_or(Code::GrantDenied)?;
-            let items = candidates_in(store, &grant.items)
-                .into_iter()
-                .map(|c| c.visible)
-                .collect();
-            (reply_for(grant, items), flipped)
-        };
-        if flipped {
-            self.0.hub.notify_signals();
-        }
-        Ok(reply)
-    }
-
-    fn end_grant(&self, client: &Client, id: &str) -> Result<(), Code> {
-        self.touch();
-        let ended = {
-            let session = self.session();
-            let store = session.store()?;
-            let mut held = self.agents();
-            self.initialise(&mut held);
-            let ctx = Locked {
-                store,
-                held: &mut held,
-                writer: &self.0.writer_id,
-                now: now_ms(),
-            };
-            match end_grant_in(ctx, id, Some(&client.key), r#"{"reason":"agent"}"#) {
-                GrantEnd::NotFound => return Err(Code::GrantDenied),
-                GrantEnd::AlreadyOver => false,
-                GrantEnd::Ended => true,
+    fn changed(&self, change: Change) {
+        match change {
+            Change::Grants { wake_extensions } => {
+                if wake_extensions {
+                    self.0.hub.notify_signals();
+                }
             }
-        };
-        if ended {
-            self.0.hub.notify_signals();
-        }
-        Ok(())
-    }
-
-    // The ask leaves the queue, and its thread settles it as nobody's
-    // answer.
-    fn withdraw_request(&self, client: &Client, run_id: &str) {
-        self.touch();
-        if self.0.approvals.withdraw(&client.key, run_id) {
-            log::info!("rowel serve: {} withdrew its request", client.name);
-        }
-    }
-
-    // Only the open lockbox has anything to show; a request naming another
-    // is answered with nothing rather than with this one's items under the
-    // wrong name.
-    fn visible_items(
-        &self,
-        client: &Client,
-        lockbox: Option<&str>,
-    ) -> Result<Vec<VisibleRef>, Code> {
-        self.touch();
-        self.refresh();
-        let session = self.session();
-        let store = session.store()?;
-        let mut held = self.agents();
-        self.initialise(&mut held);
-        visible_access(&held)?;
-        if lockbox.is_some_and(|named| named != self.0.lockbox.id) {
-            return Ok(Vec::new());
-        }
-        visible_in(store, &held, client, &self.0.lockbox.id, now_ms())
-    }
-
-    fn take_signals(&self, client: &Client) -> Vec<Signal> {
-        let mut held = self.agents();
-        self.initialise(&mut held);
-        held.signals.remove(&client.key).unwrap_or_default()
-    }
-
-    fn grant_covers(
-        &self,
-        client: &Client,
-        grant_id: &str,
-        item_id: &str,
-        mode: Mode,
-    ) -> Result<bool, Code> {
-        self.touch();
-        self.with_locked(|ctx| covered(ctx, &client.key, grant_id, item_id, mode))
-    }
-
-    fn client_grant_covers(
-        &self,
-        client: &Client,
-        item_id: &str,
-        mode: Mode,
-    ) -> Result<bool, Code> {
-        self.touch();
-        self.with_locked(|ctx| client_covered(ctx, &client.key, item_id, mode))
-    }
-
-    // The page showed what was filled: the grant ends now, the log says
-    // why, and every extension signs out of the site — when the reporter is
-    // the grant's client or the extension served under it, and once.
-    fn report_exposure(&self, client: &Client, grant_id: &str) {
-        self.touch();
-        let end = {
-            let session = self.session();
-            let Ok(store) = session.store() else {
-                return;
-            };
-            let mut held = self.agents();
-            report_exposure_in(
-                Locked {
-                    store,
-                    held: &mut held,
-                    writer: &self.0.writer_id,
-                    now: now_ms(),
-                },
-                grant_id,
-                &client.key,
-            )
-        };
-        match end {
-            GrantEnd::Ended => self.0.hub.notify_signals(),
-            GrantEnd::AlreadyOver => {}
-            GrantEnd::NotFound => {
-                log::debug!("exposure reported for {grant_id}, not the reporter's")
+            // The grant asks waiting are refused, as the app closes its
+            // dialog.
+            Change::Access => {
+                self.0.approvals.refuse_grants();
+                self.0.hub.notify_signals();
             }
+            // No list of clients to keep current.
+            Change::Clients => {}
         }
-    }
-
-    // The one reply that carries a value to something other than an
-    // extension, in the same critical section every other release is made
-    // in.
-    fn resolve(
-        &self,
-        client: &Client,
-        grant_id: &str,
-        reference: &Reference,
-        ctx: &ResolveContext,
-    ) -> Result<Zeroizing<String>, Code> {
-        self.touch();
-        self.refresh();
-        let now = now_ms();
-        let session = self.session();
-        let opened = session.opened.as_ref().ok_or(Code::DatabaseNotOpened)?;
-        let mut held = self.agents();
-        self.initialise(&mut held);
-        resolved(
-            Locked {
-                store: &opened.store,
-                held: &mut held,
-                writer: &self.0.writer_id,
-                now,
-            },
-            &opened.cipher,
-            &self.0.lockbox,
-            client,
-            grant_id,
-            reference,
-            ctx,
-        )
     }
 }

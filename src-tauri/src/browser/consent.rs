@@ -25,9 +25,9 @@ use tauri::AppHandle;
 use super::actions::{Client, Hello, Refusal};
 use super::protocol::Code;
 use super::{GrantAnswer, Verdict};
-use crate::passkey::Ceremony;
+use crate::passkey::{Ceremony, UserConsent};
 use crate::{events, window};
-use rowel_broker::grant::{GrantReply, State};
+use rowel_broker::agents::host::BUSY_RETRY_MS;
 
 /// How long an `associate` or a passkey ceremony waits for the user's answer
 /// before it is refused.
@@ -319,24 +319,6 @@ pub fn refuse_grant_ask() -> Option<String> {
 #[derive(Debug)]
 pub struct Busy;
 
-/// How long a client whose ask found the dialog taken is told to wait before
-/// asking again.
-const BUSY_RETRY_MS: u64 = 1500;
-
-/// A grant request whose ask found the dialog taken: pending, with when to
-/// ask again — and no grant id, since nothing was issued that could be
-/// waited on or ended.
-pub(super) fn busy_reply() -> GrantReply {
-    GrantReply {
-        grant_id: String::new(),
-        state: State::Pending,
-        expires_at_ms: None,
-        retry_after_ms: Some(BUSY_RETRY_MS),
-        uses: 0,
-        items: Vec::new(),
-    }
-}
-
 /// An `associate` whose ask found the dialog taken: `ActionCancelledOrDenied`,
 /// which a client that does not read `retryAfterMs` takes as a no, with when
 /// to ask again beside it for one that does.
@@ -425,4 +407,18 @@ pub fn ask_passkey(
 /// `None` for a refusal. Returns whether that ask was waiting for it.
 pub fn respond_passkey(id: &str, account: Option<usize>) -> bool {
     CONSENT.answer(id, Answer::Account(account))
+}
+
+/// The prompt a ceremony from the extension asks through: the app's dialog,
+/// told which page is asking and through which client.
+pub(super) struct AskUser {
+    pub(super) app: AppHandle,
+    pub(super) origin: String,
+    pub(super) client: Client,
+}
+
+impl UserConsent for AskUser {
+    fn approve(&self, ceremony: Ceremony<'_>) -> Option<usize> {
+        ask_passkey(&self.app, &self.origin, ceremony, &self.client)
+    }
 }
