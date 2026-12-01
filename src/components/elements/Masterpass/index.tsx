@@ -166,10 +166,11 @@ export default function Masterpass({
           if (!event.currentTarget.contains(event.relatedTarget)) within.current = false
         }}
         className={cx(
-          // In-card icon buttons (reveal, Touch ID) share a softened hover
-          // wash; the ! outranks IconButton's own hover:bg-hover, in this one
-          // place instead of at every button.
-          'relative grid h-[50px] grid-cols-[52px_minmax(0,1fr)_52px] items-center rounded-[15px] bg-lockfield-well inset-ring transition-all duration-300 [&_button:hover]:bg-hover/60!',
+          // In-card buttons (reveal, Touch ID, the idle arrow) share a
+          // softened hover wash while they can be pressed; the ! outranks
+          // IconButton's own hover:bg-hover, in this one place instead of at
+          // every button.
+          'relative grid h-[50px] grid-cols-[52px_minmax(0,1fr)_52px] items-center rounded-[15px] bg-lockfield-well inset-ring transition-all duration-300 [&_button:enabled:hover]:bg-hover/60!',
           // The inset shadow is the cut. It, the edge (inset ring) and the
           // state halo (ring) are all box-shadow, so Tailwind composes them.
           'shadow-lockfield focus-within:shadow-lockfield-focus',
@@ -242,9 +243,12 @@ export default function Masterpass({
               <Biometric biometry={biometry} enter={value === ''} onClick={onBiometric} />
             ) : (
               <Submit
-                armed={value !== ''}
+                // A lockout holds a passphrase the card will not take, so
+                // the arrow goes back to waiting rather than offering it.
+                armed={value !== '' && !disabled}
                 pending={pending}
                 success={success}
+                disabled={inert}
                 onClick={() => doSubmit(value)}
               />
             )}

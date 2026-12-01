@@ -235,6 +235,8 @@ describe('Auth', () => {
 
     expect(await screen.findByText(/Try again in 2s/)).toBeInTheDocument()
     expect(screen.getByPlaceholderText('Master Password')).toBeDisabled()
+    // The arrow still holds a passphrase, and must not offer to send it.
+    expect(screen.getByTestId('masterpass-submit')).toBeDisabled()
   })
 
   it('unlocks with biometrics', async () => {

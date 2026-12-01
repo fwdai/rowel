@@ -7,6 +7,8 @@ interface Props {
   armed: boolean
   pending?: boolean
   success?: boolean
+  /** The card takes no input right now: verifying, opening, or locked out. */
+  disabled?: boolean
   onClick: () => void
 }
 
@@ -14,8 +16,8 @@ interface Props {
 // arrow that waits pale while the field is empty and fills with the field's
 // own indigo once there is something to send. It then tells the attempt's
 // story in place — a spinner while the passphrase is verified, a check when it
-// opened the vault.
-export default function Submit({ armed, pending, success, onClick }: Props) {
+// opened the vault — and is disabled whenever a click would do nothing.
+export default function Submit({ armed, pending, success, disabled, onClick }: Props) {
   const { t } = useTranslation()
 
   return (
@@ -23,9 +25,10 @@ export default function Submit({ armed, pending, success, onClick }: Props) {
       type="button"
       aria-label={t('Continue')}
       data-testid="masterpass-submit"
+      disabled={disabled}
       onClick={onClick}
       className={cx(
-        'animate-fade pointer-events-auto grid h-[34px] w-[34px] cursor-pointer place-items-center rounded-[9px] transition-[color,box-shadow,transform] active:scale-[0.93]',
+        'animate-fade pointer-events-auto grid h-[34px] w-[34px] place-items-center rounded-[9px] transition-[color,box-shadow,transform] enabled:cursor-pointer enabled:active:scale-[0.93]',
         armed
           ? 'bg-lockfield-submit text-white shadow-lockfield-submit'
           : 'text-text3/60'

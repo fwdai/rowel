@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { cx } from '@/utils/cx'
 import type { MascotState } from '../Mascot'
-import Rings from './Rings'
+import Backdrop from './Backdrop'
 
 interface Props {
   /** The figure's measure. The stage stands a tenth of it clear on each side. */
@@ -13,11 +13,9 @@ interface Props {
   children: ReactNode
 }
 
-// Where the mascot stands on an auth screen: the light pooled behind it, the
-// rings raked into the ground around it, and the shadow it hovers over. The
-// glow and the rings are painted behind everything (`-z-1`) and run far past
-// the stage, so the ground under it has to isolate and clip them — AuthShell
-// does both.
+// Where the mascot stands on an auth screen: the light pooled behind it and
+// the rings raked into the ground around it (see Backdrop), and the shadow it
+// hovers over.
 //
 // The shadow sits just under the figure and moves with it: it narrows and
 // fades as the mascot rises on its hover or its cheer, and holds still while
@@ -40,15 +38,7 @@ export default function MascotStage({
       className="relative grid flex-none place-items-center"
       style={{ width: size * 1.2, height: size * 1.2 }}
     >
-      {/* Centred a little under the figure, so the light falls towards what
-          the screen asks for, and small enough to fade out inside the
-          smallest window: a pool of light needs the darker ground around it
-          to read as one. */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute left-1/2 top-1/2 -z-1 -mt-[320px] -ml-[500px] h-[740px] w-[1000px] bg-ground-glow"
-      />
-      <Rings />
+      <Backdrop />
       {children}
       {shadow && (
         <div

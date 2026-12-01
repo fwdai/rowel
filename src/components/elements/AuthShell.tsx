@@ -45,7 +45,8 @@ const GRAIN =
 // The shared full-height, centered auth ground: a soft vignette (`bg-ground`,
 // themed for light and dark) under a film of grain, with a max-560px centered
 // column on it. The light pooled behind the mascot and the rings raked around
-// it are the mascot's own (see MascotStage) and are painted on this ground.
+// it are the mascot's own (see MascotStage) and are painted on this ground,
+// between its fill and the grain.
 // "Back" sits top-left, where every stepped flow puts it, clear of the content
 // it steps away from; the footer strip is opt-in. Reused by the lock, setup
 // and restore screens.
@@ -72,12 +73,12 @@ export default function AuthShell({ children, onBack, footer, fill, style, ref }
         screen (the one with a footer) keeps clear of the traffic lights above
         and the footer below, which sets it a touch over the window's centre.
 
-        It clips rather than scrolls: the mascot's glow and rings run far past
-        the window, and must not give the scroller anything to scroll to.
+        Nothing here clips: a menu dropped from the column (the lockbox
+        picker's) may run past the bottom, and the scroller has to reach it.
       */}
       <div
         className={cx(
-          'relative flex min-h-full flex-col items-center overflow-clip px-5 pt-[calc(var(--safe-top)+2.75rem)] md:px-10',
+          'relative flex min-h-full flex-col items-center px-5 pt-[calc(var(--safe-top)+2.75rem)] md:px-10',
           footer
             ? 'pb-[calc(var(--safe-bottom)+3.25rem)] md:pt-[52px] md:pb-[76px]'
             : 'pb-(--safe-bottom) md:pt-0 md:pb-0'

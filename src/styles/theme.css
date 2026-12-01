@@ -516,11 +516,10 @@ html {
   --background-image-lockfield-submit: var(--lockfield-submit);
   /*
    * The auth ground (see elements/AuthShell and MascotStage): the vignette
-   * every auth screen is painted on, the light pooled behind the mascot, the
-   * shadow it stands over, and the glass chip that names the lockbox.
+   * every auth screen is painted on, the shadow the mascot stands over, and
+   * the glass chip that names the lockbox.
    */
   --background-image-ground: var(--ground);
-  --background-image-ground-glow: var(--ground-glow);
   --background-image-mascot-shadow: var(--mascot-shadow);
   --color-chip: var(--chip);
   --color-chip-hover: var(--chip-hover);
@@ -979,19 +978,17 @@ html {
   --topglow: rgba(255, 255, 255, 0.7);
   /*
    * The auth ground. `ground` is the window: lightest a little above centre,
-   * falling off to the corners. `ground-glow` is the light pooled behind the
-   * mascot, and the rings are raked into the ground around it — each a dark
-   * line with a lit twin just under it, so it reads as a groove. `grain` is
-   * how strongly the noise is laid over all of it.
+   * falling off to the corners. `ground-glow-*` is how strong the light
+   * pooled behind the mascot is at its centre, a third and two thirds of the
+   * way out (see MascotStage/Backdrop, which draws it and fades it to nothing
+   * at its edge), and the rings are raked into the ground around it — each a
+   * dark line with a lit twin just under it, so it reads as a groove. `grain`
+   * is how strongly the noise is laid over all of it.
    */
   --ground: radial-gradient(130% 100% at 50% 42%, #e8e9ec 0%, #e1e2e6 52%, #d5d6db 100%);
-  --ground-glow: radial-gradient(
-    closest-side,
-    rgba(255, 255, 255, 0.92) 0%,
-    rgba(255, 255, 255, 0.6) 32%,
-    rgba(255, 255, 255, 0.18) 68%,
-    rgba(255, 255, 255, 0) 100%
-  );
+  --ground-glow-0: 0.92;
+  --ground-glow-1: 0.6;
+  --ground-glow-2: 0.18;
   --ground-ring: rgba(16, 18, 30, 0.06);
   --ground-ring-lit: rgba(255, 255, 255, 0.8);
   --ground-grain: 0.5;
@@ -1194,12 +1191,9 @@ html {
   --glass: rgba(40, 42, 46, 0.72);
   --topglow: rgba(255, 255, 255, 0.06);
   --ground: radial-gradient(130% 100% at 50% 42%, #18191c 0%, #121316 52%, #0c0d0f 100%);
-  --ground-glow: radial-gradient(
-    closest-side,
-    rgba(255, 255, 255, 0.075) 0%,
-    rgba(255, 255, 255, 0.04) 35%,
-    rgba(255, 255, 255, 0) 100%
-  );
+  --ground-glow-0: 0.075;
+  --ground-glow-1: 0.043;
+  --ground-glow-2: 0.02;
   --ground-ring: rgba(0, 0, 0, 0.5);
   --ground-ring-lit: rgba(255, 255, 255, 0.05);
   --ground-grain: 0.3;
