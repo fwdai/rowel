@@ -1,0 +1,69 @@
+name: Rust setup
+description: >-
+  What every job that compiles the crate needs first: the pinned toolchain, the
+  Tauri system libraries on Linux, the cargo cache and a stub frontend. Run it
+  after actions/checkout.
+
+inputs:
+  targets:
+    description: Extra rustup targets to add, space-separated (a mobile cross-compile).
+    default: ''
+  linux-system-deps:
+    description: >-
+      Install the WebKitGTK/GTK development libraries on a Linux runner. 'false'
+      for a job that only cross-compiles and never builds for Linux itself.
+    default: 'true'
+  nextest:
+    description: Install cargo-nextest, for a job that runs tests.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux system dependencies
+      if: runner.os == 'Linux' && inputs.linux-system-deps == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+
+    - name: Install pinned Rust toolchain (from rust-toolchain.toml)
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        rustup toolchain install
+        if [ -n "$TARGETS" ]; then
+          # Unquoted on purpose: one argument per target.
+          rustup target add $TARGETS
+        fi
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: src-tauri
+        # Restore everywhere, save only on push. A PR run that also saved
+        # wrote a second ~1 GB copy of every cache under refs/pull/N/merge;
+        # that doubled storage past the 10 GB repo limit, GitHub evicted by
+        # LRU, and PRs then restored nothing at all ("No cache found." ->
+        # ~14 min of cold compile, worst on Windows). Push runs on the trunk
+        # keep one authoritative copy per job that every PR, from any branch,
+        # restores. The key carries the calling job's id, so each job that
+        # uses this action is one cache: a new one is another ~1 GB against
+        # that limit.
+        save-if: ${{ github.event_name == 'push' }}
+
+    # A prebuilt binary, checked against the checksum the action ships for
+    # this version.
+    - name: Install cargo-nextest
+      if: inputs.nextest == 'true'
+      uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      with:
+        tool: cargo-nextest@0.9.152
+
+    # generate_context! only needs `../dist` to exist. Debug builds load the
+    # frontend from `devUrl` and never embed it, so a stub replaces the full
+    # `bun install` + `bun run build` (that was ~2 min on Windows). A job that
+    # builds the real frontend afterwards overwrites it.
+    - name: Stub frontend dist
+      shell: bash
+      run: mkdir -p dist && echo '<!doctype html>' > dist/index.html

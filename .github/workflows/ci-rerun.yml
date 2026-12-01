@@ -1,0 +1,63 @@
+# Re-runs the jobs of a CI run that GitHub cancelled on its own.
+#
+# A job GitHub cannot place on a hosted runner (the macOS ones, in practice) is
+# cancelled after about fifteen minutes in the queue with "The job was not
+# acquired by Runner of type hosted even after multiple attempts", and the run
+# is recorded as failed although nothing in the commit was tested. That is the
+# shape this looks for: a run that concluded `failure` and has a `cancelled`
+# job in it. A run somebody cancelled, or one a newer push superseded,
+# concludes `cancelled` instead and is left alone, and so is a run whose jobs
+# only failed.
+name: CI rerun
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Re-run jobs GitHub cancelled
+    # Two re-runs at most, so a runner shortage that outlasts them ends in a
+    # failed run rather than a loop.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # Nothing from the run is checked out or executed here: this job holds a
+      # token that can write to Actions, and the run may come from a fork.
+      #
+      # The cancelled jobs are named to GitHub rather than left to "re-run
+      # failed jobs", whose documentation does not say whether a cancelled job
+      # counts as a failed one. One cancelled job (the usual case, the macOS
+      # one) is re-run by itself, with the jobs that depend on it. A run takes
+      # one re-run request at a time, so several cancelled jobs mean re-running
+      # the whole run.
+      - name: Re-run what GitHub cancelled
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          cancelled=$(gh api \
+            "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled") | "\(.id) \(.name)"')
+          if [ -z "$cancelled" ]; then
+            echo "No cancelled job in run $RUN_ID: its failures are its own."
+            exit 0
+          fi
+          echo "Cancelled by GitHub in run $RUN_ID (attempt $RUN_ATTEMPT):"
+          echo "$cancelled"
+          if [ "$(echo "$cancelled" | wc -l)" -eq 1 ]; then
+            gh run rerun --job "${cancelled%% *}"
+          else
+            gh run rerun "$RUN_ID"
+          fi
