@@ -568,13 +568,17 @@ jobs:
         working-directory: src-tauri
         run: cargo build --locked
 
+      # Kept for a week, not for the length of the run: re-running a failed
+      # shard later does not re-run this job, so the shard needs the artifact
+      # to still be there. Past that, re-run all jobs rather than the failed
+      # ones.
       - name: Upload the debug binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rowel-linux-debug
           path: src-tauri/target/debug/rowel
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   e2e:
     # Specs run one at a time against a single app instance (the in-app
