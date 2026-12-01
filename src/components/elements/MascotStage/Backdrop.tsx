@@ -1,14 +1,14 @@
 import { memo, useId } from 'react'
 
-// An ellipse centred a little under the figure, so the light falls towards
-// what the screen asks for, and small enough to fade out inside the smallest
-// window — a pool needs the ground around it to read as one. Its strength at
-// each stop is the theme's (`--ground-glow-*`).
-const POOL = { rx: 500, ry: 370, below: 50 }
+// A soft ellipse round the figure, centred a little under it so the light
+// reaches the controls below, and small enough to fade out well inside the
+// smallest window — a halo needs the ground around it to read as one. Its
+// strength at each stop is the theme's (`--ground-glow-*`).
+const POOL = { rx: 430, ry: 350, below: 36 }
 const STOPS = [0, 0.32, 0.68, 1]
 
-// The pool of light the mascot stands in: the one bright place on the grey
-// ground, so the eye lands on the figure and the controls under it.
+// The halo the mascot stands in: the one bright place on the grey ground, so
+// the eye lands on the figure and the controls under it.
 //
 // Drawn as the overflow of a 1px svg pinned to the centre of its positioned
 // parent, on purpose: what an svg paints past its own box is paint only, so a

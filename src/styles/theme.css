@@ -977,31 +977,22 @@ html {
   --glass: rgba(255, 255, 255, 0.8);
   --topglow: rgba(255, 255, 255, 0.7);
   /*
-   * The auth ground. `ground` is the window, and stays grey: a satin silver.
-   * Bottom up, a diagonal from near-white at the top left to a deep cool
-   * silver at the bottom right — one hue throughout (a warm grey at the foot
-   * read as dirt on it), and far enough apart to be seen as a gradient and
-   * not a fill; a slight draw-in at the edges; light pooled in the top-left
-   * corner; and a broad, soft band of sheen across the diagonal, the way
-   * brushed metal catches a window. `ground-glow-*` is how strong
+   * The auth ground. `ground` is the window, and stays grey: one cool silver
+   * that falls from light at the top to deep at the foot (a warm grey there
+   * read as dirt on it), far enough apart to be seen as a gradient and not a
+   * fill, and drawn in a little at the edges. Nothing else is lit, so the
+   * halo round the mascot is the one bright place on it. `ground-glow-*` is how strong
    * the white pooled behind the mascot is at its centre, a third and two
    * thirds of the way out (see MascotStage/Backdrop). `grain` is how strongly
    * the noise is laid over all of it, which is also what keeps gradients this
    * soft from banding.
    */
   --ground:
-    linear-gradient(
-      118deg,
-      rgba(255, 255, 255, 0) 26%,
-      rgba(255, 255, 255, 0.42) 46%,
-      rgba(255, 255, 255, 0) 66%
-    ),
-    radial-gradient(80% 65% at 16% 0%, rgba(255, 255, 255, 0.7) 0%, rgba(255, 255, 255, 0) 70%),
-    radial-gradient(125% 105% at 50% 38%, rgba(24, 30, 52, 0) 45%, rgba(24, 30, 52, 0.1) 100%),
-    linear-gradient(160deg, #eef0f4 0%, #dde1e8 48%, #c8ced9 100%);
-  --ground-glow-0: 0.92;
-  --ground-glow-1: 0.6;
-  --ground-glow-2: 0.18;
+    radial-gradient(125% 105% at 50% 38%, rgba(24, 30, 52, 0) 45%, rgba(24, 30, 52, 0.08) 100%),
+    linear-gradient(180deg, #e5e8ed 0%, #d8dce3 50%, #c3c9d5 100%);
+  --ground-glow-0: 0.95;
+  --ground-glow-1: 0.62;
+  --ground-glow-2: 0.16;
   --ground-grain: 0.5;
   --mascot-shadow: radial-gradient(closest-side, rgba(20, 22, 32, 0.2), rgba(20, 22, 32, 0));
   --press: 0 1px 0 rgba(255, 255, 255, 0.85);
@@ -1202,17 +1193,10 @@ html {
   --glass: rgba(40, 42, 46, 0.72);
   --topglow: rgba(255, 255, 255, 0.06);
   --ground:
-    linear-gradient(
-      118deg,
-      rgba(255, 255, 255, 0) 26%,
-      rgba(255, 255, 255, 0.035) 46%,
-      rgba(255, 255, 255, 0) 66%
-    ),
-    radial-gradient(80% 65% at 16% 0%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 70%),
-    radial-gradient(125% 105% at 50% 38%, rgba(0, 0, 0, 0) 45%, rgba(0, 0, 0, 0.42) 100%),
-    linear-gradient(160deg, #20222a 0%, #15171c 48%, #0c0d11 100%);
-  --ground-glow-0: 0.075;
-  --ground-glow-1: 0.043;
+    radial-gradient(125% 105% at 50% 38%, rgba(0, 0, 0, 0) 45%, rgba(0, 0, 0, 0.4) 100%),
+    linear-gradient(180deg, #22242c 0%, #15171c 50%, #0b0c0f 100%);
+  --ground-glow-0: 0.11;
+  --ground-glow-1: 0.06;
   --ground-glow-2: 0.02;
   --ground-grain: 0.3;
   --mascot-shadow: radial-gradient(closest-side, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
