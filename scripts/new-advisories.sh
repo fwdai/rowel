@@ -37,9 +37,11 @@ bun_ids() {
 # line. Its diagnostics are JSON lines on stderr, closed by a summary once the
 # check has run. An error that carries no advisory (the index or the advisory
 # database could not be loaded, say) is cargo-deny failing, not a finding.
+# The config path is relative to the checkout, so each side is audited under
+# its own policy.
 deny_ids() {
   local out status=0 errors other ids
-  out=$(cd "$1" && cargo deny --format json --manifest-path src-tauri/Cargo.toml check advisories 2>&1 >/dev/null) || status=$?
+  out=$(cd "$1" && cargo deny --format json --manifest-path src-tauri/Cargo.toml --config src-tauri/deny.toml check advisories 2>&1 >/dev/null) || status=$?
   jq -es 'any(.[]; .type == "summary")' >/dev/null 2>&1 <<<"$out" ||
     fail "cargo-deny did not complete in '$1' (exit $status): no summary in its output."
   errors=$(jq -c 'select(.type == "diagnostic" and .fields.severity == "error")' <<<"$out")

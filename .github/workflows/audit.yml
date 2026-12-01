@@ -79,11 +79,13 @@ jobs:
         run: bun audit --audit-level=high
 
       # RustSec advisories. The documented exceptions live in
-      # src-tauri/deny.toml (found next to the manifest).
+      # src-tauri/deny.toml, named here rather than left to cargo-deny's
+      # lookup: its documented default is a deny.toml in the directory it
+      # runs from.
       - name: cargo-deny (advisories)
         id: deny
         continue-on-error: ${{ github.event_name == 'pull_request' }}
-        run: cargo deny --manifest-path src-tauri/Cargo.toml check advisories
+        run: cargo deny --manifest-path src-tauri/Cargo.toml --config src-tauri/deny.toml check advisories
 
       # The base is audited with its own lockfiles and its own deny.toml.
       - name: Check out the PR's base
