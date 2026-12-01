@@ -42,10 +42,10 @@ interface Props {
 const GRAIN =
   "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 1'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)'/%3E%3C/svg%3E\")"
 
-// The shared full-height, centered auth ground: a cool silver that deepens
-// towards the bottom right under a soft light (`bg-ground`, themed for
-// light and dark), a film of grain over it, and a max-560px centered column
-// on it. The white pooled behind the mascot is the mascot's own (see
+// The shared full-height, centered auth ground: a satin silver, lit from the
+// top left and deepening to the bottom right, with a soft band of sheen
+// across it (`bg-ground`, themed for light and dark), a film of grain over
+// it, and a max-560px centered column on it. The white pooled behind the mascot is the mascot's own (see
 // MascotStage) and is painted on this ground, under the grain.
 // "Back" sits top-left, where every stepped flow puts it, clear of the content
 // it steps away from; the footer strip is opt-in. Reused by the lock, setup
