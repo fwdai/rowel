@@ -177,6 +177,27 @@
     transform: scaleX(1.06);
   }
 }
+/*
+ * The auth ground's aurora (see elements/Aurora): each field of colour swells
+ * and wanders a little and comes back, on a path of its own. Start and end
+ * are the resting place, so a reader who asked for less motion sees the
+ * fields where they were composed.
+ */
+@keyframes aurora-a {
+  50% {
+    transform: translate(7%, 9%) scale(1.14);
+  }
+}
+@keyframes aurora-b {
+  50% {
+    transform: translate(-8%, -6%) scale(1.1);
+  }
+}
+@keyframes aurora-c {
+  50% {
+    transform: translate(-6%, 10%) scale(1.18);
+  }
+}
 @keyframes blink {
   0%,
   93%,
@@ -844,6 +865,18 @@ html {
  * Busy text: the muted ink with a brighter band sweeping through the glyphs.
  * Gradient is clipped to the text, so it re-themes via the ink tokens.
  */
+@utility aurora-field {
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    var(--field) 0%,
+    color-mix(in srgb, var(--field) 58%, transparent) 36%,
+    color-mix(in srgb, var(--field) 18%, transparent) 68%,
+    transparent 100%
+  );
+  will-change: transform;
+}
+
 @utility shimmer-text {
   background: linear-gradient(
     90deg,
@@ -977,21 +1010,25 @@ html {
   --glass: rgba(255, 255, 255, 0.8);
   --topglow: rgba(255, 255, 255, 0.7);
   /*
-   * The auth ground. `ground` is the window: lightest a little above centre,
-   * falling off to the corners. `ground-glow-*` is how strong the light
-   * pooled behind the mascot is at its centre, a third and two thirds of the
-   * way out (see MascotStage/Backdrop, which draws it and fades it to nothing
-   * at its edge), and the rings are raked into the ground around it — each a
-   * dark line with a lit twin just under it, so it reads as a groove. `grain`
-   * is how strongly the noise is laid over all of it.
+   * The auth ground. `ground` is the window: a near-white paper, lightest a
+   * little above centre. `aurora-*` are the four fields of colour that drift
+   * in its corners (see elements/Aurora): the field's indigo top left, the
+   * fingerprint's rose bottom right, a sky and a peach between them — on dark
+   * the rose leans to plum and the peach to violet, which glow where a warm
+   * hue would only look muddy. `ground-glow-*` is how strong the white pooled
+   * behind the mascot is at its centre, a third and two thirds of the way out
+   * (see MascotStage/Backdrop). `grain` is how strongly the noise is laid over
+   * all of it, which is also what keeps gradients this soft from banding.
    */
-  --ground: radial-gradient(130% 100% at 50% 42%, #e8e9ec 0%, #e1e2e6 52%, #d5d6db 100%);
+  --ground: radial-gradient(120% 90% at 50% 40%, #f6f7f9 0%, #eff0f4 55%, #e7e8ed 100%);
   --ground-glow-0: 0.92;
   --ground-glow-1: 0.6;
   --ground-glow-2: 0.18;
-  --ground-ring: rgba(16, 18, 30, 0.06);
-  --ground-ring-lit: rgba(255, 255, 255, 0.8);
   --ground-grain: 0.5;
+  --aurora-1: rgba(99, 112, 230, 0.36);
+  --aurora-2: rgba(240, 98, 128, 0.27);
+  --aurora-3: rgba(86, 186, 236, 0.26);
+  --aurora-4: rgba(247, 170, 110, 0.24);
   --mascot-shadow: radial-gradient(closest-side, rgba(20, 22, 32, 0.2), rgba(20, 22, 32, 0));
   --press: 0 1px 0 rgba(255, 255, 255, 0.85);
   /* The lock screen's lockbox chip: glass lifted a hair off the ground. */
@@ -1190,13 +1227,15 @@ html {
   --chrome: rgba(15, 16, 17, 0.82);
   --glass: rgba(40, 42, 46, 0.72);
   --topglow: rgba(255, 255, 255, 0.06);
-  --ground: radial-gradient(130% 100% at 50% 42%, #18191c 0%, #121316 52%, #0c0d0f 100%);
+  --ground: radial-gradient(120% 90% at 50% 40%, #16171b 0%, #101114 55%, #0a0b0d 100%);
   --ground-glow-0: 0.075;
   --ground-glow-1: 0.043;
   --ground-glow-2: 0.02;
-  --ground-ring: rgba(0, 0, 0, 0.5);
-  --ground-ring-lit: rgba(255, 255, 255, 0.05);
   --ground-grain: 0.3;
+  --aurora-1: rgba(110, 122, 255, 0.36);
+  --aurora-2: rgba(226, 92, 182, 0.22);
+  --aurora-3: rgba(70, 180, 235, 0.2);
+  --aurora-4: rgba(132, 96, 236, 0.2);
   --mascot-shadow: radial-gradient(closest-side, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
   --press: 0 -1px 0 rgba(0, 0, 0, 0.5);
   --chip: rgba(255, 255, 255, 0.06);

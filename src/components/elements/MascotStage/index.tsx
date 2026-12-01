@@ -13,9 +13,8 @@ interface Props {
   children: ReactNode
 }
 
-// Where the mascot stands on an auth screen: the light pooled behind it and
-// the rings raked into the ground around it (see Backdrop), and the shadow it
-// hovers over.
+// Where the mascot stands on an auth screen: the pool of light behind it
+// (see Backdrop) and the shadow it hovers over.
 //
 // The shadow sits just under the figure and moves with it: it narrows and
 // fades as the mascot rises on its hover or its cheer, and holds still while

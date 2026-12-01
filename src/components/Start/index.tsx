@@ -229,8 +229,8 @@ export function Start() {
 
   return (
     <AuthShell ref={shell} onBack={stack.length > 1 ? back : undefined}>
-      {/* One stage for every step, so the light and the rings on the ground
-          hold still while what stands on them changes. */}
+      {/* One stage for every step, so the light on the ground holds still
+          while what stands in it changes. */}
       <div className="mb-4 flex justify-center">
         <MascotStage state={mood} shadow={screen !== 'biometric'}>
           {/* The last question is about the device's own gate, so that is
