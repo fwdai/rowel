@@ -12,16 +12,15 @@ interface Props {
   onClick?: () => void
 }
 
-// Biometrics are the card's own end segment: a taller divider than the reveal
-// tier, and the glyph in the macOS Touch ID rose, sized to nearly fill the 28px
-// button. Which glyph and name — Touch ID or Face ID — is `lib/biometry`'s
-// call, from what the device reports.
+// Biometrics in the card's end slot: the glyph in the macOS Touch ID rose,
+// on a button a size up from the reveal tier. Which glyph and name — Touch ID
+// or Face ID — is `lib/biometry`'s call, from what the device reports.
 export default function Biometric({ biometry, enter, onClick }: Props) {
   const { t } = useTranslation()
   const label = t(biometryLabel(biometry))
 
   const button = (
-    <IconButton label={label} onClick={onClick}>
+    <IconButton label={label} size={36} className="pointer-events-auto" onClick={onClick}>
       {/* Child span so the rose survives IconButton's hover ink. */}
       <span className="text-touchid">
         <BiometryGlyph type={biometry} size={22} />
@@ -29,25 +28,17 @@ export default function Biometric({ biometry, enter, onClick }: Props) {
     </IconButton>
   )
 
+  if (isMobile) return button
   return (
-    <>
-      <span aria-hidden className="my-auto h-7 w-px bg-line" />
-      <div className="mx-1.5 flex items-center">
-        {isMobile ? (
-          button
-        ) : (
-          <Tooltip
-            content={
-              <span className="flex items-center gap-2">
-                {label}
-                {enter && <span className="opacity-60">⏎</span>}
-              </span>
-            }
-          >
-            {button}
-          </Tooltip>
-        )}
-      </div>
-    </>
+    <Tooltip
+      content={
+        <span className="flex items-center gap-2">
+          {label}
+          {enter && <span className="opacity-60">⏎</span>}
+        </span>
+      }
+    >
+      {button}
+    </Tooltip>
   )
 }

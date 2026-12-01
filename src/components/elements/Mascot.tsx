@@ -19,6 +19,9 @@ interface Props {
   // theme.css); a vault-personalization setting will feed this eventually.
   color?: string
   size?: number
+  // Hover in place between reactions, where it has a stage to hover over
+  // (see MascotStage, which draws the shadow that moves with it).
+  float?: boolean
 }
 
 const BRAND_INK = 'var(--c-brand)'
@@ -31,8 +34,9 @@ const RIGHT_EYE = { cx: 37.2, cy: 26.8 }
 const EYE_RX = 3.5
 
 // The Rowel mascot: the brand asterisk (a secret value, redacted) with eyes.
-// It sits still and blinks every once in a while, follows typing with its
-// gaze, cheers when the vault opens and shakes its head at a bad passphrase.
+// It blinks every once in a while, follows typing with its gaze, cheers when
+// the vault opens and shakes its head at a bad passphrase; on a stage it also
+// hovers, and elsewhere it sits still.
 // Memoized: the filtered SVG is the priciest thing on the lock screen, and
 // most parent re-renders (keystrokes past the gaze sweep) don't change it.
 function Mascot({
@@ -40,7 +44,8 @@ function Mascot({
   gaze = 0,
   joy = 0,
   color = BRAND_INK,
-  size = 96
+  size = 96,
+  float = false
 }: Props) {
   const ok = state === 'success'
   const bad = state === 'error'
@@ -55,7 +60,9 @@ function Mascot({
     ? 'animate-[cheer_780ms_var(--ease-swift)_both]'
     : bad
       ? 'animate-[deny_540ms_ease_both]'
-      : undefined
+      : float
+        ? 'origin-[50%_60%] animate-[float_5.2s_ease-in-out_infinite]'
+        : undefined
 
   // Eyes track the caret while typing, dip slightly toward the field, and
   // snap back to center for a reaction or while concentrating.

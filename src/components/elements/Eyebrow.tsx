@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { LABEL_TYPE } from './tokens'
+import { cx } from '@/utils/cx'
 
 type Tone = 'muted' | 'warn' | 'bad'
 
@@ -17,8 +17,9 @@ interface Props {
   testid?: string
 }
 
-// Small, uppercase, letter-spaced status line. Shared by every auth screen
-// (lock / setup / restore) as its eyebrow; the tone alone carries state.
+// Small, uppercase, widely spaced status line, pressed into the auth ground.
+// Shared by every auth screen (lock / setup / restore) as its eyebrow; the
+// tone alone carries state.
 export default function Eyebrow({
   children,
   tone = 'muted',
@@ -28,10 +29,12 @@ export default function Eyebrow({
   const text = TONES[tone]
 
   return (
-    <div className={`flex items-center justify-center ${LABEL_TYPE}`}>
+    <div className="flex items-center justify-center text-xs leading-[14px] font-medium tracking-[0.2em] uppercase">
       {/* The shimmer gradient IS the ink — the solid ink class would paint
-          over it (color beats background-clip), so they're exclusive. */}
-      <span data-testid={testid} className={busy ? 'shimmer-text' : text}>
+          over it (color beats background-clip), so they're exclusive. The
+          pressed edge goes with the solid ink: a text shadow is painted over
+          a clipped background, and would sit on the shimmer. */}
+      <span data-testid={testid} className={busy ? 'shimmer-text' : cx(text, 'text-shadow-press')}>
         {children}
       </span>
     </div>

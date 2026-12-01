@@ -25,15 +25,16 @@ export function Auth({ biometric, biometry = 'touch' }: Props) {
   return (
     <AuthShell footer>
       <Brand state={mascot.state} gaze={mascot.gaze} />
-      <WorkspacePicker busy={field.pending || field.success} />
+      <WorkspacePicker className="mb-[26px]" busy={field.pending || field.success} />
       <Eyebrow tone={eyebrow.tone} busy={eyebrow.busy} testid={eyebrow.testid}>
         {eyebrow.text}
       </Eyebrow>
       {/* One field alone on a wide ground: capped so it reads as a card, not a
           bar. */}
-      <div className="mx-auto mt-8 max-w-[380px]">
+      <div className="mx-auto mt-4 max-w-[384px]">
         <Masterpass
           key={field.vault}
+          submit
           biometric={biometric}
           biometry={biometry}
           testid="unlock-password-input"

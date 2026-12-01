@@ -283,11 +283,28 @@ describe('Auth', () => {
     await userEvent.hover(screen.getByLabelText('Touch ID'))
     expect(await screen.findByRole('tooltip', { hidden: true })).toHaveTextContent('Touch ID⏎')
 
-    await userEvent.type(screen.getByPlaceholderText('Master Password'), 'a')
-    await userEvent.hover(screen.getByLabelText('Touch ID'))
-    await waitFor(() =>
-      expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent(/^Touch ID$/)
-    )
+  })
+
+  it('swaps the biometric button for the submit arrow once something is typed', async () => {
+    mockCommand('unlock', () => ({ entries: [], syncConfigured: false }))
+    render(<Auth biometric />)
+    expect(screen.queryByTestId('masterpass-submit')).not.toBeInTheDocument()
+
+    await userEvent.type(screen.getByPlaceholderText('Master Password'), 'secret')
+    expect(screen.queryByLabelText('Touch ID')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('masterpass-submit'))
+
+    expect(calls('unlock')).toHaveLength(1)
+    expect(calls('unlock_biometric')).toHaveLength(0)
+  })
+
+  it('offers the submit arrow from the start without an enrollment, inert while empty', async () => {
+    render(<Auth biometric={false} />)
+
+    await userEvent.click(screen.getByTestId('masterpass-submit'))
+
+    expect(calls('unlock')).toHaveLength(0)
+    expect(calls('unlock_biometric')).toHaveLength(0)
   })
 
   it('takes the caret back when the window comes to the front', () => {

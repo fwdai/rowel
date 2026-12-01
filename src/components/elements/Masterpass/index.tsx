@@ -14,6 +14,7 @@ import { EyeGlyph, EyeOffGlyph } from '@/components/Main/icons'
 import type { BiometryType } from '@/api/types'
 import { verbatimInput } from '../inputProps'
 import Biometric from './Biometric'
+import Submit from './Submit'
 
 interface Props {
   // Rendered under the card, in the field's own red. The lock screen says its
@@ -25,6 +26,10 @@ interface Props {
   // fingerprint is the default because it is the only kind every non-Apple
   // platform has, and what this card said before the type was asked for.
   biometry?: BiometryType
+  // Draw the arrow button in the end slot: the lock screen's, where the card
+  // is the whole form. Once something is typed it takes the slot over from
+  // the biometric glyph — the passphrase is the way in the user chose.
+  submit?: boolean
   // The field genuinely must not accept input (lockout countdown); dims it.
   disabled?: boolean
   placeholder?: string
@@ -58,19 +63,25 @@ interface Props {
 // in the mono tier. Both are tracked to one pitch (see `tracking-masked`), so
 // the eye swaps each asterisk for its character where it stands.
 //
-// Deliberately unlike every other field in the app: a white card set gently
+// Deliberately unlike every other field in the app: a white well set gently
 // into the window ground (see --lockfield-shadow) with its centered asterisks,
-// whose border + halo carry the state — its own blue on focus (`lockfield`
+// whose edge + halo carry the state — its own indigo on focus (`lockfield`
 // tokens, not the user's accent: this control's states are its character),
 // red (plus a shake) on a bad passphrase, green while a successful unlock
-// lands — while focus also cuts a touch deeper. Its only chrome is Touch ID (primary, when offered) and
-// reveal (secondary, only once there is something to reveal) on the right
-// edge. It fills its container: the caller decides how wide a card reads
-// right on its screen.
+// lands.
+//
+// It is three columns: a 52px slot at each end and the text between them, so
+// the passphrase is centred on the card whatever the slots hold. The start
+// slot is reveal (secondary, only once there is something to reveal); the end
+// slot, behind a short rule, is Touch ID when offered and the submit arrow
+// where the caller asks for one. The input itself lies under all three, so a
+// click anywhere on the card that is not a button lands in it. It fills its
+// container: the caller decides how wide a card reads right on its screen.
 export default function Masterpass({
   error,
   biometric,
   biometry = 'touch',
+  submit,
   disabled,
   placeholder,
   testid,
@@ -140,6 +151,12 @@ export default function Masterpass({
     if (event.key === 'Enter' && !event.repeat) doSubmit(event.currentTarget.value)
   }
 
+  // The end slot holds one thing: the arrow once there is a passphrase to
+  // send (or when there is no faster way in to offer), the biometric glyph
+  // otherwise.
+  const arrow = !!submit && (value !== '' || !biometric)
+  const touch = !!biometric && !arrow
+
   return (
     <div className="w-full">
       <div
@@ -152,73 +169,86 @@ export default function Masterpass({
           // In-card icon buttons (reveal, Touch ID) share a softened hover
           // wash; the ! outranks IconButton's own hover:bg-hover, in this one
           // place instead of at every button.
-          'relative flex h-12 items-stretch rounded-xl border bg-detail transition-all duration-300 [&_button:hover]:bg-hover/60!',
-          // The inset shadow is the cut; focus goes a touch deeper. It and the
-          // state halo (ring) are both box-shadow, so Tailwind composes them.
-          'shadow-lockfield focus-within:shadow-lockfield-deep',
+          'relative grid h-[50px] grid-cols-[52px_minmax(0,1fr)_52px] items-center rounded-[15px] bg-lockfield-well inset-ring transition-all duration-300 [&_button:hover]:bg-hover/60!',
+          // The inset shadow is the cut. It, the edge (inset ring) and the
+          // state halo (ring) are all box-shadow, so Tailwind composes them.
+          'shadow-lockfield focus-within:shadow-lockfield-focus',
           bad
-            ? 'border-bad/60 ring-4 ring-bad/10 animate-[nudge_420ms_ease_both]'
+            ? 'inset-ring-bad/60 ring-4 ring-bad/12 animate-[nudge_420ms_ease_both]'
             : success
-              ? 'border-good/50 ring-4 ring-good/15'
+              ? 'inset-ring-good/50 ring-4 ring-good/15'
               : pending
-                ? 'border-lockfield-line'
-                : 'border-text/12 focus-within:border-lockfield-line focus-within:ring-4 focus-within:ring-lockfield-soft',
+                ? 'inset-ring-lockfield-line'
+                : 'inset-ring-lockfield-edge focus-within:inset-ring-lockfield-line focus-within:ring-4 focus-within:ring-lockfield-soft',
           disabled && 'opacity-60'
         )}
       >
-        {/* While verifying, a soft comet of light orbits the border (the
+        {/* While verifying, a soft comet of light orbits the edge (the
             orbit-ring utility owns the whole effect). */}
         {pending && (
           <span
             aria-hidden
-            className="orbit-ring pointer-events-none absolute -inset-px rounded-xl"
+            className="orbit-ring pointer-events-none absolute inset-0 rounded-[15px]"
           />
         )}
-        <div className="relative flex-1">
-          <input
-            ref={inputRef}
-            type={reveal ? 'text' : 'password'}
-            className={cx(
-              // The side padding keeps the text clear of the reveal button, and
-              // is mirrored on the left so the row stays centered in the card.
-              // An engine dims a disabled input on its own; the card decides
-              // that here.
-              'absolute inset-0 w-full rounded-xl border-0 bg-transparent px-10 text-center text-md caret-lockfield outline-none selection:bg-lockfield-soft disabled:opacity-100',
-              'placeholder:font-sans placeholder:tracking-secret placeholder:text-text2',
-              reveal ? 'font-mono tracking-revealed' : 'font-mask tracking-masked',
-              // The shimmer's gradient is the ink, so it and a solid ink are
-              // exclusive (see Eyebrow).
-              pending ? 'shimmer-text' : reveal ? 'text-text' : 'text-text/75'
-            )}
-            placeholder={placeholder || t('Master Password')}
-            // The passphrase is stored exactly as typed, including while
-            // revealed — when `type` is `text` and nothing else would hold the
-            // OS off.
-            {...verbatimInput}
-            disabled={inert}
-            data-testid={testid}
-            autoFocus={autoFocus}
-            value={value}
-            onChange={handleChange}
-            onKeyDown={handleKeyDown}
-          />
-          {/* Reveal is a secondary modifier of what you're typing, so it only
-              appears once there is something to reveal, small and dim. The
-              crossed eye alone carries the on state — no persistent wash. */}
-          {value.length > 0 && (
-            <IconButton
-              label={t(reveal ? 'Hide passphrase' : 'Reveal passphrase')}
-              className="animate-fade absolute right-1.5 top-1/2 -translate-y-1/2"
-              muted
-              onClick={() => setReveal(r => !r)}
-            >
-              {reveal ? <EyeOffGlyph size={15} /> : <EyeGlyph size={15} />}
-            </IconButton>
+        <input
+          ref={inputRef}
+          type={reveal ? 'text' : 'password'}
+          className={cx(
+            // Under the whole card, padded clear of both slots: the text
+            // stays centred between them, and the slots' bare ground is the
+            // input's to be clicked. An engine dims a disabled input on its
+            // own; the card decides that here.
+            'col-span-full row-start-1 h-full w-full min-w-0 rounded-[15px] border-0 bg-transparent px-[52px] text-center text-md caret-lockfield outline-none selection:bg-lockfield-soft disabled:opacity-100',
+            'placeholder:font-sans placeholder:tracking-[0.035em] placeholder:text-text3',
+            reveal ? 'font-mono tracking-revealed' : 'font-mask tracking-masked',
+            // The shimmer's gradient is the ink, so it and a solid ink are
+            // exclusive (see Eyebrow).
+            pending ? 'shimmer-text' : reveal ? 'text-text' : 'text-text/75'
           )}
-        </div>
+          placeholder={placeholder || t('Master Password')}
+          // The passphrase is stored exactly as typed, including while
+          // revealed — when `type` is `text` and nothing else would hold the
+          // OS off.
+          {...verbatimInput}
+          disabled={inert}
+          data-testid={testid}
+          autoFocus={autoFocus}
+          value={value}
+          onChange={handleChange}
+          onKeyDown={handleKeyDown}
+        />
+        {/* Reveal is a secondary modifier of what you're typing, so it only
+            appears once there is something to reveal, small and dim. The
+            crossed eye alone carries the on state — no persistent wash. After
+            the input in the document, so the keyboard reaches it from the
+            passphrase rather than before it. */}
+        {value.length > 0 && (
+          <IconButton
+            label={t(reveal ? 'Hide passphrase' : 'Reveal passphrase')}
+            size={32}
+            className="animate-fade col-start-1 row-start-1 justify-self-center"
+            muted
+            onClick={() => setReveal(r => !r)}
+          >
+            {reveal ? <EyeOffGlyph size={17} /> : <EyeGlyph size={17} />}
+          </IconButton>
+        )}
 
-        {biometric && (
-          <Biometric biometry={biometry} enter={value === ''} onClick={onBiometric} />
+        {(touch || arrow) && (
+          <div className="pointer-events-none relative col-start-3 row-start-1 grid h-full place-items-center">
+            <span aria-hidden className="absolute inset-y-[13px] left-0 w-px bg-line" />
+            {touch ? (
+              <Biometric biometry={biometry} enter={value === ''} onClick={onBiometric} />
+            ) : (
+              <Submit
+                armed={value !== ''}
+                pending={pending}
+                success={success}
+                onClick={() => doSubmit(value)}
+              />
+            )}
+          </div>
         )}
       </div>
       <Error error={error} />

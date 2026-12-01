@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
 import { cx } from '@/utils/cx'
 
-const SIZE: Record<28 | 32, string> = {
+const SIZE: Record<28 | 32 | 36, string> = {
   28: 'h-7 w-7',
-  32: 'h-8 w-8'
+  32: 'h-8 w-8',
+  36: 'h-9 w-9'
 }
 
 export default function IconButton({
@@ -26,7 +27,7 @@ export default function IconButton({
   muted?: boolean
   expanded?: boolean
   disabled?: boolean
-  size?: 28 | 32
+  size?: 28 | 32 | 36
   className?: string
   testid?: string
   children: ReactNode

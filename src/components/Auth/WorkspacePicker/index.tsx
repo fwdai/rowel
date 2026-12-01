@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { useApp, selectWorkspaces, selectActiveWorkspace, switchWorkspace } from '@/store'
+import { cx } from '@/utils/cx'
 import Chip from './Chip'
 import Menu from './Menu'
 import { useWorkspaceShortcuts } from './useWorkspaceShortcuts'
@@ -12,12 +13,14 @@ interface Props {
    * enter with its rows after the backend had moved to another one.
    */
   busy?: boolean
+  /** The gap to whatever follows, which is the screen's to set. */
+  className?: string
 }
 
 // Which vault the lock screen is about to open, and the way to another: a chip
 // naming the current one over a menu of them all. Drawn only when there is a
 // choice to make.
-export default function WorkspacePicker({ busy = false }: Props) {
+export default function WorkspacePicker({ busy = false, className = 'mb-5' }: Props) {
   const list = useApp(selectWorkspaces)
   const active = useApp(selectActiveWorkspace)
   const [open, setOpen] = useState(false)
@@ -45,7 +48,7 @@ export default function WorkspacePicker({ busy = false }: Props) {
   const current = list.find(workspace => workspace.id === active) ?? list[0]
 
   return (
-    <div data-testid="workspace-picker" className="relative mb-5 flex justify-center">
+    <div data-testid="workspace-picker" className={cx('relative flex justify-center', className)}>
       <Chip
         ref={chip}
         workspace={current}

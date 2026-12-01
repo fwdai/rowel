@@ -30,14 +30,13 @@ export default function Chip({ workspace, open, onClick, ref }: Props) {
       title={t('Switch lockbox')}
       onClick={onClick}
       className={cx(
-        // Concentric with the tile it holds: the tile's 7px corner (30% of 24)
-        // plus the 5px inset is 12 — one step under the menu's 14, so the chip
-        // and the panel it drops read as the same family of shapes.
-        'relative flex h-[34px] cursor-pointer items-center gap-2 rounded-lg pl-[5px] pr-2.5 text-[14px] font-medium tracking-[-0.01em] text-text transition-[background-color,box-shadow]',
+        // A pill of glass lifted a hair off the ground: a hairline edge, a
+        // short drop and a lit top, all in `shadow-chip`.
+        'relative flex h-[34px] cursor-pointer items-center gap-[9px] rounded-full pl-[5px] pr-3 text-[14px] font-medium tracking-[-0.012em] text-text shadow-chip transition-colors',
         // A finger gets the phone's 44px target, reaching past the drawn chip
         // rather than growing it: the chip looks the same on every device.
         "any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:-inset-y-[5px] any-pointer-coarse:before:content-['']",
-        open ? 'bg-tile shadow-[inset_0_0_0_0.5px_var(--c-line2)]' : 'bg-hover hover:bg-tile'
+        open ? 'bg-chip-hover' : 'bg-chip hover:bg-chip-hover'
       )}
     >
       <Monogram name={label} seed={workspace.id} color={workspace.color} size={24} />

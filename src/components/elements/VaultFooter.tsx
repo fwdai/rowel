@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { useVaultMeta } from '@/hooks/useAuthMeta'
 import { cx } from '@/utils/cx'
-import { META_TYPE } from './tokens'
 import SyncIndicator from './SyncIndicator'
 
 interface Props {
@@ -15,16 +14,17 @@ interface Props {
   onCheckUpdates?: () => void
 }
 
-// Where the vault lives, as a glyph, and the bare version: the footer of the
-// lock screen and of the settings nav.
+// Where the vault lives, as a glyph, and the bare version, set a size up from
+// the meta tier and lightly spaced so it holds its own beside the glyph: the
+// footer of the lock screen and of the settings nav.
 export default function VaultFooter({ className, sync = true, onCheckUpdates }: Props) {
   const { t } = useTranslation()
   const meta = useVaultMeta()
   if (!meta) return null
 
-  const version = `${META_TYPE} text-text2`
+  const version = 'text-sm tabular-nums tracking-[0.04em] text-text2'
   return (
-    <div className={cx('flex items-center gap-1.5', className)}>
+    <div className={cx('flex items-center gap-[7px]', className)}>
       {sync && <SyncIndicator side="top" />}
       {meta.version &&
         (onCheckUpdates ? (
