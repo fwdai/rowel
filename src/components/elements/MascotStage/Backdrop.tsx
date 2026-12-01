@@ -7,9 +7,8 @@ import { memo, useId } from 'react'
 const POOL = { rx: 500, ry: 370, below: 50 }
 const STOPS = [0, 0.32, 0.68, 1]
 
-// The pool of light the mascot stands in: it keeps the figure, and the
-// controls under it, on clean ground while the aurora colours the rest of the
-// window (see Aurora).
+// The pool of light the mascot stands in: the one bright place on the grey
+// ground, so the eye lands on the figure and the controls under it.
 //
 // Drawn as the overflow of a 1px svg pinned to the centre of its positioned
 // parent, on purpose: what an svg paints past its own box is paint only, so a
