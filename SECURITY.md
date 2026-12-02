@@ -1,20 +1,22 @@
 # Security Policy
 
-Rowel is an offline-first password manager. Your vault lives on your own device
-as an encrypted SQLite database (SQLCipher), with each entry's secrets sealed in
-an additional application-level AEAD layer, and the app has no backend that holds
-your secrets. We take reports about the encryption, key derivation and handling,
-update channel, and platform integration seriously.
+Rowel is a local-first secrets manager for macOS, Windows, Linux and iOS. Your
+vault lives on your own devices as encrypted SQLite databases (SQLCipher), with
+each item's secrets sealed in an additional application-level AEAD layer. No
+backend holds the lockboxes you make or their keys. Optional sync uploads only
+ciphertext to your own Google Drive, Dropbox or iCloud. The one exception is an
+org lockbox handed to you by a company's Rowel Server: that server stores it
+and holds its key, by design.
 
 ## Supported Versions
 
 Security fixes land in the latest released version. Older versions are not
 patched; please update before reporting.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.0.x   | :white_check_mark: |
-| < 1.0   | :x:                |
+| Version            | Supported          |
+| ------------------ | ------------------ |
+| The latest release | :white_check_mark: |
+| Anything older     | :x:                |
 
 ## Reporting a Vulnerability
 
@@ -24,8 +26,8 @@ security problem.**
 Preferred channel — GitHub private security advisories:
 
 1. Go to <https://github.com/fwdai/rowel/security/advisories/new>.
-2. Describe the issue, the affected version and platform (macOS / Windows /
-   Linux), and steps to reproduce. A proof of concept helps.
+2. Describe the issue, the affected version and platform (macOS, Windows,
+   Linux or iOS), and steps to reproduce. A proof of concept helps.
 3. We triage from there and, if needed, invite you into the advisory thread.
 
 If you cannot use GitHub advisories, email the maintainers at
@@ -51,10 +53,20 @@ What to include:
 
 ## Scope
 
-In scope: the desktop app and its Rust core — the SQLCipher at-rest encryption
-and the per-entry application AEAD layer, key derivation and lifecycle, the
-`.swftx` import path, the OS keychain / biometric integration, the Tauri command
-surface and capabilities, the webview CSP, and the signed updater.
+In scope, on every released platform:
+
+- the SQLCipher at-rest encryption and the per-item application AEAD layer;
+- key derivation and the key's lifecycle, including the OS keychain and
+  biometric integration;
+- cloud sync (Google Drive, Dropbox, iCloud), nearby sync and sharing by link;
+- backup, restore and import paths (`.rowel`, `.swftx`, other managers'
+  exports);
+- the Tauri command surface and capabilities, and the webview CSP;
+- the browser extension in `extension/` and its native messaging host;
+- the iOS AutoFill extension;
+- the `rowel` command line tool and the agent broker (grants, the proxy, the
+  audit log, `rowel serve`);
+- the signed updater.
 
 Out of scope: issues that require an already-compromised operating system,
 physical access to an unlocked device, malware running with the user's

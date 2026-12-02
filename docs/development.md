@@ -11,8 +11,8 @@ The command line tool ships only with the packaged app, as a Tauri sidecar: the 
 - **Vault** — everything Rowel keeps on a device: one lock, one master
   password, "Lock vault", Vault Health.
 - **Lockbox** — a compartment inside the vault (Personal, Family, Work, a
-  client). Each is its own SQLCipher file and syncs to Google Drive as its own
-  pack; its sync identity is `vault_id` in the code (`store::identity`).
+  client). Each is its own SQLCipher file and syncs to a cloud account as its
+  own pack; its sync identity is `vault_id` in the code (`store::identity`).
 - **Item** (or secret) — what goes in a lockbox: a login, card, note, identity
   or document, SSH key, API key or env file. The code calls it an `Entry`.
 - The code still calls a lockbox a **workspace**: `src-tauri/src/workspace.rs`,
