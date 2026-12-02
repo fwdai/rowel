@@ -26,8 +26,9 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   non-secret metadata for the list and one decrypted item when the user opens
   it. Its CSP allows no remote origin, so it makes no network request.
 - **The session.** The vault locks after 60 seconds of inactivity by default,
-  and on desktop whenever the OS locks, sleeps or switches user. A lock clears
-  a secret Rowel put on the clipboard.
+  and on desktop whenever the OS locks, sleeps or switches user. On desktop a
+  lock also clears a secret Rowel put on the clipboard. On iOS it does not:
+  see "What is not protected".
 - **Sync.** Optional. A lockbox is uploaded to the user's own Google Drive,
   Dropbox or iCloud as one encrypted file. The provider never receives the
   password or a key, and a file written without the key fails authentication.
@@ -55,7 +56,9 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   trust. There is no second factor on the encryption. Against a stolen
   database, the only bound on guessing is Argon2id's cost per guess.
 - **The clipboard while a secret is on it.** Other apps can read it until it
-  is cleared.
+  is cleared. On iOS a lock does not clear it: a copied secret stays until
+  the expiry set when it was copied, which is the chosen timeout, or 24
+  hours when the timeout is "Never".
 - **Physical memory attacks** (cold boot, DMA) against an unlocked session.
 - **An org lockbox, from the company's Rowel Server.** A company that runs a
   Rowel Server can hand its members org lockboxes. The server stores them
@@ -103,13 +106,15 @@ Each of these is described in the section named.
   data. Output redaction is best effort. ([Agents](#agents))
 - **The audit log is unsigned.** Whoever holds the lockbox key can rewrite a
   writer's chain and recompute it. ([The audit log](#the-audit-log))
-- **Two requests reveal something about the vault's contents.** A favicon is
-  fetched from each saved website's own host, and a passport item fetches its
-  cover emblem from `rowel.app` by issuing country.
+- **Two requests reveal something about the vault's contents.** A favicon
+  lookup contacts each saved website's host and any host that site names for
+  its icon or redirects to, and a passport item fetches its cover emblem
+  from `rowel.app` by issuing country.
   ([Outside hosts](#outside-hosts))
 - **Platform gaps.** On Windows the database file has no access-control list
   of its own. On Linux a copied secret carries no concealment marker and
-  there is no biometric unlock. ([What sits on disk](#what-sits-on-disk),
+  there is no biometric unlock. On iOS a lock does not clear a copied
+  secret. ([What sits on disk](#what-sits-on-disk),
   [Lock](#lock))
 
 ### Outside hosts
@@ -120,7 +125,7 @@ makes the request, over HTTPS.
 | Host | When | What it receives |
 | --- | --- | --- |
 | `github.com` and the hosts it redirects release downloads to | Desktop: two seconds after launch, and on a manual update check | A request for `latest.json`, then for the signed update. Nothing about the vault. |
-| The host of each saved website | While unlocked, once per host per lockbox; a miss is cached for 7 days. No setting turns it off. | A request for the page and its icon. Never sent to an IP literal, a local-only name or an address that is not public. |
+| The host of each saved website, and any public HTTPS host that site's page names for its icon or redirects to (a CDN, for example) | While unlocked, once per saved host per lockbox; a miss is cached for 7 days. No setting turns it off. | A request for the page, then for an icon, with the User-Agent `Rowel-Password-Manager`. Never sent to an IP literal, a local-only name or an address that is not public. |
 | `rowel.app` | While unlocked, when a passport item is drawn: the emblem set's `version.json` at most every 6 hours, and one emblem per issuing country, then cached in the lockbox | The issuing country's three-letter code, in the URL path |
 | `api.pwnedpasswords.com` | Only with Breach monitoring on in Vault Health (off by default), each time the audit runs | The first 5 hex characters of each distinct password's SHA-1 hash, with response padding requested |
 | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` | Only when a lockbox is connected to Google Drive, a share is made, or a share link is opened | OAuth sign-in and token refresh, encrypted packs, encrypted shares. Opening a share sends the file id and a public API key. |
@@ -616,17 +621,20 @@ never to lock or sleep still cannot keep the vault open indefinitely. That
 setting applies only while the OS listener is running. Where it could not
 start or was lost, the previously chosen timeout applies.
 
-**The clipboard.** Every lock, a lockbox switch included, clears the
-clipboard if it still holds a secret the app copied, even with the clipboard
-timeout set to "Never".
+**The clipboard.** On desktop every lock, a lockbox switch included, clears
+the clipboard if it still holds a secret the app copied, even with the
+clipboard timeout set to "Never" (`clear_on_lock` in
+`commands/clipboard.rs`).
 
 - **macOS and Windows:** the copy carries the platform's concealed marker.
-- **iOS:** the clear is an expiry on the pasteboard item, because reading the
-  pasteboard back to compare would raise the system paste banner. Every write
-  carries one: what the user chose, or 24 hours when they chose "Never"
-  (`IOS_MAX_PASTEBOARD_TTL`).
-- **Linux:** the copy carries no concealed marker (`commands/clipboard.rs`
-  falls back to a plain write), so a clipboard manager may record the value.
+- **Linux:** the copy carries no concealed marker (the write falls back to a
+  plain one), so a clipboard manager may record the value.
+- **iOS: a lock does not clear the pasteboard.** `clear_on_lock` does nothing
+  there, because reading the pasteboard back to compare would raise the
+  system paste banner. The only clear is the expiry each write carries: what
+  the user chose, or 24 hours when they chose "Never"
+  (`IOS_MAX_PASTEBOARD_TTL`). A secret copied on iOS can therefore outlive
+  the session it was copied in by up to 24 hours.
 
 **A sync run in flight outlives a lock.** `SessionVault::capture` copies the
 SQLCipher key into the run's vault handle (`sync/engine.rs`), and the run's
@@ -972,9 +980,17 @@ answering fails the operation. Response bodies are capped as they arrive:
 256 MiB for a pack, 2 MiB for a share, 1 MiB for a breach-check range, 512
 KiB for a page read for its icon, 256 KiB for an icon.
 
-**Favicons** (`favicon.rs`). An icon is fetched from the host the item
-already points at, never through a third-party icon service.
+**Favicons** (`favicon.rs`). Rowel uses no icon service: a lookup starts at
+the host the item already points at. It does not end there. The site decides
+where its icon is, so a lookup can contact other hosts.
 
+- **Where requests go.** First `https://<host>/`. Then the icon URLs that
+  page declares, in order until one yields an icon; they may be on another
+  host, such as a CDN. If none does, `https://<host>/favicon.ico`. Each of
+  these is followed through redirects for at most 5 hops in all
+  (`MAX_REDIRECTS`), to any host that passes the rules below. Every host
+  contacted sees a request from the device's address with the User-Agent
+  `Rowel-Password-Manager`.
 - Only while the vault is unlocked, and only over HTTPS.
 - Never to an IP literal or a local-only name (`.local`, `.lan`,
   `.internal`, `.home.arpa`, `.localhost`).
@@ -2161,9 +2177,11 @@ Android Keystore, which never releases it.
   is no second factor on the encryption.
 - **The clipboard window.** Copied secrets go to the system clipboard. Rowel
   marks them as concealed where the platform has a marker, and clears them
-  after a timeout and on lock. Other apps can read the clipboard during that
-  window. On Linux there is no marker, so a clipboard manager may keep a
-  copy that no clear reaches.
+  after a timeout and, on desktop, on lock. Other apps can read the
+  clipboard during that window. On iOS a lock does not clear the pasteboard,
+  and the window is the expiry set at copy time: up to 24 hours when the
+  timeout is "Never". On Linux there is no marker, so a clipboard manager
+  may keep a copy that no clear reaches.
 - **Physical memory attacks.** Cold-boot or DMA attacks against an unlocked
   session are out of scope.
 
