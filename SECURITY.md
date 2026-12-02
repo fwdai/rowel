@@ -3,8 +3,10 @@
 Rowel is a local-first secrets manager for macOS, Windows, Linux and iOS. Your
 vault lives on your own devices as encrypted SQLite databases (SQLCipher), with
 each item's secrets sealed in an additional application-level AEAD layer. No
-backend holds your secrets. Optional sync uploads only ciphertext to your own
-Google Drive, Dropbox or iCloud.
+backend holds the lockboxes you make or their keys. Optional sync uploads only
+ciphertext to your own Google Drive, Dropbox or iCloud. The one exception is an
+org lockbox handed to you by a company's Rowel Server: that server stores it
+and holds its key, by design.
 
 ## Supported Versions
 

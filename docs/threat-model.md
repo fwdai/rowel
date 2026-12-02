@@ -37,8 +37,10 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
 - **Agents.** An AI agent never receives a secret value. Each use needs a
   grant that a person approved or a standing rule covers, limited to one item,
   one place and one mode, and is written to a hash-chained log.
-- **No backend.** There is no account, no account server and no telemetry.
-  Every host the app contacts is listed [below](#outside-hosts).
+- **No backend for the lockboxes a user makes.** They need no account, and
+  no server holds them or their keys. Org lockboxes are the exception, listed
+  under "What is not protected". There is no telemetry. Every host the app
+  contacts is listed [below](#outside-hosts).
 
 ### What is not protected
 
@@ -55,6 +57,12 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
 - **The clipboard while a secret is on it.** Other apps can read it until it
   is cleared.
 - **Physical memory attacks** (cold boot, DMA) against an unlocked session.
+- **An org lockbox, from the company's Rowel Server.** A company that runs a
+  Rowel Server can hand its members org lockboxes. The server stores them
+  and holds their keys, so it can read them, and a breach of it exposes
+  them. A member signs in to that server with a company account. This is by
+  design and is said in the app when one is added. It never applies to a
+  lockbox the user made. ([Org lockboxes](#org-lockboxes))
 
 Details are in [What Rowel does not defend against](#what-rowel-does-not-defend-against).
 
@@ -95,9 +103,6 @@ Each of these is described in the section named.
   data. Output redaction is best effort. ([Agents](#agents))
 - **The audit log is unsigned.** Whoever holds the lockbox key can rewrite a
   writer's chain and recompute it. ([The audit log](#the-audit-log))
-- **Org lockboxes are readable by the company's Rowel Server**, which holds
-  their keys by design. Lockboxes a user makes are not.
-  ([Org lockboxes](#org-lockboxes))
 - **Two requests reveal something about the vault's contents.** A favicon is
   fetched from each saved website's own host, and a passport item fetches its
   cover emblem from `rowel.app` by issuing country.
@@ -189,8 +194,10 @@ item.
 
 The vault is a set of encrypted SQLite databases under the OS app-data
 directory, one per lockbox. On iOS they are in the App Group container (see
-[iOS AutoFill](#ios-autofill)). There is no account server and no backend that
-holds user secrets.
+[iOS AutoFill](#ios-autofill)). For a lockbox the user makes there is no
+account and no backend that holds it or its key. An org lockbox is the
+exception: a company's Rowel Server stores it and holds its key (see
+[Org lockboxes](#org-lockboxes)).
 
 ### The webview
 
@@ -1028,8 +1035,11 @@ reporting.
   stalled connection fails the run instead of holding the `syncing` flag,
   and with it manual sync and lockbox switching, until the process exits.
   The OAuth loopback listener gives up after five minutes.
-- **A server breach.** There is no Rowel server that holds user secrets, and
-  no account.
+- **A server breach, for lockboxes the user makes.** No server holds them or
+  their keys, and there is no account. This does not cover an org lockbox: a
+  breach of the company's Rowel Server, with its root key file, exposes
+  every org lockbox that server holds (see
+  [The Rowel Server](#the-rowel-server)).
 - **The app-switcher snapshot.** While the unlocked vault is on screen but
   the window is not in front, an opaque cover is drawn over it
   (`src/components/elements/PrivacyScreen`). iOS snapshots the webview for
@@ -1413,7 +1423,7 @@ code is not in this repository.
 
 ### Two properties of a lockbox
 
-Rowel's claim is that no backend holds the user's secrets: a lockbox is
+Rowel's claim is that no backend holds a lockbox the user makes: it is
 sealed under a key derived from the master password. An unattended agent
 conflicts with that claim, because something other than the user would have
 to open an item while nobody is present. Two properties of a lockbox are
