@@ -70,12 +70,14 @@ interface Props {
 // red (plus a shake) on a bad passphrase, green while a successful unlock
 // lands.
 //
-// Across the card: the input, and a 52px slot at its end. The input is
-// padded 52px at its start to match, so the passphrase is centred on the card
-// whatever either end holds. Reveal (secondary, only once there is something
-// to reveal) sits in that padding; the end slot, behind a short rule, is Touch
-// ID when offered and the submit arrow where the caller asks for one. It
-// fills its container: the caller decides how wide a card reads right on its
+// Across the card: the input, and — when there is something to put in it — a
+// 52px slot at its end. The input is padded 52px at its start to match, and
+// at its end too when it has the card to itself, so the passphrase is centred
+// on the card either way and every part of the card that is not a control
+// takes the caret. Reveal (secondary, only once there is something to reveal)
+// sits in the start padding; the end slot, behind a short rule, is Touch ID
+// when offered and the submit arrow where the caller asks for one. It fills
+// its container: the caller decides how wide a card reads right on its
 // screen.
 export default function Masterpass({
   error,
@@ -201,6 +203,7 @@ export default function Masterpass({
               // centred on the card and clear of the reveal button. An engine
               // dims a disabled input on its own; the card decides that here.
               'absolute inset-0 w-full border-0 bg-transparent pl-[52px] text-center text-md caret-lockfield outline-none selection:bg-lockfield-soft disabled:opacity-100',
+              !(touch || arrow) && 'pr-[52px]',
               'placeholder:font-sans placeholder:tracking-[0.035em] placeholder:text-text3',
               reveal ? 'font-mono tracking-revealed' : 'font-mask tracking-masked',
               // The shimmer's gradient is the ink, so it and a solid ink are
@@ -235,23 +238,24 @@ export default function Masterpass({
           )}
         </div>
 
-        <div className="relative grid w-[52px] flex-none place-items-center">
-          {(touch || arrow) && (
+        {(touch || arrow) && (
+          <div className="relative grid w-[52px] flex-none place-items-center">
             <span aria-hidden className="absolute inset-y-[13px] left-0 w-px bg-line" />
-          )}
-          {touch && <Biometric biometry={biometry} enter={value === ''} onClick={onBiometric} />}
-          {arrow && (
-            <Submit
-              // A lockout holds a passphrase the card will not take, so the
-              // arrow goes back to waiting rather than offering it.
-              armed={value !== '' && !disabled}
-              pending={pending}
-              success={success}
-              disabled={inert}
-              onClick={() => doSubmit(value)}
-            />
-          )}
-        </div>
+            {touch ? (
+              <Biometric biometry={biometry} enter={value === ''} onClick={onBiometric} />
+            ) : (
+              <Submit
+                // A lockout holds a passphrase the card will not take, so
+                // the arrow goes back to waiting rather than offering it.
+                armed={value !== '' && !disabled}
+                pending={pending}
+                success={success}
+                disabled={inert}
+                onClick={() => doSubmit(value)}
+              />
+            )}
+          </div>
+        )}
       </div>
       <Error error={error} />
     </div>
