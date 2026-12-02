@@ -24,7 +24,7 @@ export default function VaultFooter({ className, sync = true, onCheckUpdates }: 
 
   const version = 'text-sm tabular-nums tracking-[0.04em] text-text2'
   return (
-    <div className={cx('flex items-center gap-[7px]', className)}>
+    <div className={cx('flex items-center gap-1.5', className)}>
       {sync && <SyncIndicator side="top" />}
       {meta.version &&
         (onCheckUpdates ? (

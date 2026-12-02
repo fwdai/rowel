@@ -12,15 +12,15 @@ interface Props {
   onClick?: () => void
 }
 
-// Biometrics in the card's end slot: the glyph in the macOS Touch ID rose,
-// on a button a size up from the reveal tier. Which glyph and name — Touch ID
-// or Face ID — is `lib/biometry`'s call, from what the device reports.
+// Biometrics in the card's end slot: the glyph in the macOS Touch ID rose, on
+// a button the reveal's size. Which glyph and name — Touch ID or Face ID — is
+// `lib/biometry`'s call, from what the device reports.
 export default function Biometric({ biometry, enter, onClick }: Props) {
   const { t } = useTranslation()
   const label = t(biometryLabel(biometry))
 
   const button = (
-    <IconButton label={label} size={36} className="pointer-events-auto" onClick={onClick}>
+    <IconButton label={label} size={32} className="pointer-events-auto" onClick={onClick}>
       {/* Child span so the rose survives IconButton's hover ink. */}
       <span className="text-touchid">
         <BiometryGlyph type={biometry} size={22} />

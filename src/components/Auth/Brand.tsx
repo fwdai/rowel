@@ -1,5 +1,4 @@
 import Mascot, { type MascotState } from '@/components/elements/Mascot'
-import MascotStage from '@/components/elements/MascotStage'
 import Wordmark from '@/components/elements/Wordmark'
 import { cx } from '@/utils/cx'
 
@@ -16,18 +15,16 @@ interface Props {
   className?: string
 }
 
-// The lock screen's masthead: the mascot on its stage with the wordmark under
-// it. The gap between them holds the mascot's shadow, but stays well under
-// the gap to whatever follows (42px), so the two group as one mark rather
-// than as a figure and a caption. The mascot's hover, cheer and shake happen
-// above the name, which never moves.
+// The lock screen's masthead: the mascot with the wordmark under it. The gap
+// between them holds the mascot's shadow, but stays well under the gap to
+// whatever follows (42px), so the two group as one mark rather than as a
+// figure and a caption. The mascot's hover, cheer and shake happen above the
+// name, which never moves.
 export default function Brand({ state, gaze, size = 100, className = 'mb-[42px]' }: Props) {
   return (
     <div className={cx('flex flex-col items-center', className)}>
-      <MascotStage size={size} state={state}>
-        <Mascot float state={state} gaze={gaze} size={size} />
-      </MascotStage>
-      <Wordmark className="mt-3" />
+      <Mascot float state={state} gaze={gaze} size={size} />
+      <Wordmark className="mt-[22px]" />
     </div>
   )
 }

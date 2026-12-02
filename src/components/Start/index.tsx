@@ -6,7 +6,6 @@ import { claimOpenedFile, connectAccount, enterMain, forgetAccount, useApp } fro
 import { isRestorableFile } from '@/lib/backup'
 import AuthShell from '@/components/elements/AuthShell'
 import Mascot, { type MascotState } from '@/components/elements/Mascot'
-import MascotStage from '@/components/elements/MascotStage'
 import BiometryGlyph from '@/components/elements/BiometryGlyph'
 import Welcome from './Welcome'
 import CloudPicker from './CloudPicker'
@@ -229,20 +228,16 @@ export function Start() {
 
   return (
     <AuthShell ref={shell} onBack={stack.length > 1 ? back : undefined}>
-      {/* One stage for every step, so the light on the ground holds still
-          while what stands in it changes. */}
-      <div className="mb-4 flex justify-center">
-        <MascotStage state={mood} shadow={screen !== 'biometric'}>
-          {/* The last question is about the device's own gate, so that is
-              what sits above it — the mascot has seen the user through. */}
-          {screen === 'biometric' ? (
-            <span className="grid h-16 w-16 place-items-center rounded-xl bg-tile text-touchid">
-              <BiometryGlyph type={biometry} size={30} />
-            </span>
-          ) : (
-            <Mascot float state={mood} joy={JOY[screen]} size={100} />
-          )}
-        </MascotStage>
+      <div className="mb-6 flex justify-center">
+        {/* The last question is about the device's own gate, so that is what
+            sits above it — the mascot has seen the user through. */}
+        {screen === 'biometric' ? (
+          <span className="grid h-16 w-16 place-items-center rounded-xl bg-tile text-touchid">
+            <BiometryGlyph type={biometry} size={30} />
+          </span>
+        ) : (
+          <Mascot float state={mood} joy={JOY[screen]} />
+        )}
       </div>
       {/* Keyed on the screen: a new key is a fresh element, which is what
           runs the arrival animation. Content changing within a screen (the

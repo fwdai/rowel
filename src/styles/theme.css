@@ -140,9 +140,8 @@
  * Lock-screen mascot motion (from the Lock v3 prototype): a slow occasional
  * blink while idle, a cheer bounce on unlock, and a deny shake on a bad
  * passphrase. `blink` runs on the eye group; the other two on the body.
- * On its stage (see elements/MascotStage) it also hovers — `float` — over a
- * shadow that answers each move: narrower and fainter the higher the body is
- * (`float-shadow` under the hover, `cheer-shadow` under the cheer).
+ * Where asked to it also hovers — `float` — over a shadow that narrows and
+ * fades as the body rises (`float-shadow`).
  */
 @keyframes float {
   0%,
@@ -162,19 +161,6 @@
   50% {
     transform: scaleX(0.74);
     opacity: 0.55;
-  }
-}
-@keyframes cheer-shadow {
-  0%,
-  100% {
-    transform: scaleX(1);
-  }
-  32% {
-    transform: scaleX(0.55);
-    opacity: 0.35;
-  }
-  66% {
-    transform: scaleX(1.06);
   }
 }
 @keyframes blink {
@@ -514,18 +500,14 @@ html {
   --shadow-lockfield-focus: var(--lockfield-shadow-focus);
   --shadow-lockfield-submit: var(--lockfield-submit-shadow);
   --background-image-lockfield-submit: var(--lockfield-submit);
-  /*
-   * The auth ground (see elements/AuthShell and MascotStage): the vignette
-   * every auth screen is painted on, the shadow the mascot stands over, and
-   * the glass chip that names the lockbox.
-   */
-  --background-image-ground: var(--ground);
+  /* The lock screen's own pieces: the shadow the mascot hovers over and the
+   * glass chip that names the lockbox. */
   --background-image-mascot-shadow: var(--mascot-shadow);
   --color-chip: var(--chip);
   --color-chip-hover: var(--chip-hover);
   --shadow-chip: var(--chip-shadow);
-  /* Lettering pressed into the ground: a lit lower edge on light, a shaded
-   * upper one on dark. */
+  /* Lettering pressed into the auth ground: a lit lower edge on light, a
+   * shaded upper one on dark. */
   --text-shadow-press: var(--press);
   --shadow-push: var(--push-shadow);
   /*
@@ -976,24 +958,6 @@ html {
    * under (the compact tab bar), so it is thinner and wants a backdrop blur. */
   --glass: rgba(255, 255, 255, 0.8);
   --topglow: rgba(255, 255, 255, 0.7);
-  /*
-   * The auth ground. `ground` is the window, and stays grey: one cool silver
-   * that falls from light at the top to deep at the foot (a warm grey there
-   * read as dirt on it), far enough apart to be seen as a gradient and not a
-   * fill, and drawn in a little at the edges. Nothing else is lit, so the
-   * halo round the mascot is the one bright place on it. `ground-glow-*` is how strong
-   * the white pooled behind the mascot is at its centre, a third and two
-   * thirds of the way out (see MascotStage/Backdrop). `grain` is how strongly
-   * the noise is laid over all of it, which is also what keeps gradients this
-   * soft from banding.
-   */
-  --ground:
-    radial-gradient(125% 105% at 50% 38%, rgba(24, 30, 52, 0) 45%, rgba(24, 30, 52, 0.08) 100%),
-    linear-gradient(180deg, #e5e8ed 0%, #d8dce3 50%, #c3c9d5 100%);
-  --ground-glow-0: 0.95;
-  --ground-glow-1: 0.62;
-  --ground-glow-2: 0.16;
-  --ground-grain: 0.5;
   --mascot-shadow: radial-gradient(closest-side, rgba(20, 22, 32, 0.2), rgba(20, 22, 32, 0));
   --press: 0 1px 0 rgba(255, 255, 255, 0.85);
   /* The lock screen's lockbox chip: glass lifted a hair off the ground. */
@@ -1192,13 +1156,6 @@ html {
   --chrome: rgba(15, 16, 17, 0.82);
   --glass: rgba(40, 42, 46, 0.72);
   --topglow: rgba(255, 255, 255, 0.06);
-  --ground:
-    radial-gradient(125% 105% at 50% 38%, rgba(0, 0, 0, 0) 45%, rgba(0, 0, 0, 0.4) 100%),
-    linear-gradient(180deg, #22242c 0%, #15171c 50%, #0b0c0f 100%);
-  --ground-glow-0: 0.11;
-  --ground-glow-1: 0.06;
-  --ground-glow-2: 0.02;
-  --ground-grain: 0.3;
   --mascot-shadow: radial-gradient(closest-side, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
   --press: 0 -1px 0 rgba(0, 0, 0, 0.5);
   --chip: rgba(255, 255, 255, 0.06);

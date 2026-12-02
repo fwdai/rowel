@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { cx } from '@/utils/cx'
 import { useTween } from '@/hooks/useTween'
 import AsteriskBody from './Asterisk'
 import { smileEye } from './mascotEyes'
@@ -19,8 +20,9 @@ interface Props {
   // theme.css); a vault-personalization setting will feed this eventually.
   color?: string
   size?: number
-  // Hover in place between reactions, where it has a stage to hover over
-  // (see MascotStage, which draws the shadow that moves with it).
+  // Hover in place between reactions, over a shadow of its own that narrows
+  // and fades as it rises. The shadow hangs just under the figure's box, in
+  // the gap to whatever follows, so the figure takes no more room for it.
   float?: boolean
 }
 
@@ -35,8 +37,8 @@ const EYE_RX = 3.5
 
 // The Rowel mascot: the brand asterisk (a secret value, redacted) with eyes.
 // It blinks every once in a while, follows typing with its gaze, cheers when
-// the vault opens and shakes its head at a bad passphrase; on a stage it also
-// hovers, and elsewhere it sits still.
+// the vault opens and shakes its head at a bad passphrase; where asked to
+// (`float`) it also hovers, and elsewhere it sits still.
 // Memoized: the filtered SVG is the priciest thing on the lock screen, and
 // most parent re-renders (keystrokes past the gaze sweep) don't change it.
 function Mascot({
@@ -73,7 +75,7 @@ function Mascot({
   // step forward is seen to brighten it.
   const cheer = useTween(Math.max(0, Math.min(1, joy)), 360)
 
-  return (
+  const figure = (
     <svg
       width={size}
       height={size}
@@ -131,6 +133,27 @@ function Mascot({
         </g>
       </g>
     </svg>
+  )
+  if (!float) return figure
+
+  return (
+    <div className="relative" style={{ width: size, height: size }}>
+      {figure}
+      <div
+        aria-hidden
+        className={cx(
+          'pointer-events-none absolute left-1/2 rounded-[50%] bg-mascot-shadow',
+          // In step with the hover; still while the figure reacts.
+          !ok && !bad && 'animate-[float-shadow_5.2s_ease-in-out_infinite]'
+        )}
+        style={{
+          top: size * 1.03,
+          width: size * 0.58,
+          height: size * 0.08,
+          marginLeft: size * -0.29
+        }}
+      />
+    </div>
   )
 }
 

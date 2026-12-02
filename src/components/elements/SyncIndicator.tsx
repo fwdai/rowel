@@ -59,7 +59,7 @@ export default function SyncIndicator({ side = 'bottom' }: Props) {
       >
         {provider ? (
           <>
-            <ProviderMark provider={provider} size={16} />
+            <ProviderMark provider={provider} size={15} />
             <span
               aria-hidden
               className={cx(
@@ -69,7 +69,7 @@ export default function SyncIndicator({ side = 'bottom' }: Props) {
             />
           </>
         ) : (
-          <DiskGlyph size={16} />
+          <DiskGlyph size={15} />
         )}
       </span>
     </Tooltip>
