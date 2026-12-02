@@ -41,8 +41,8 @@ function measureField() {
     const field = document.querySelector<HTMLInputElement>(
       '[data-testid="unlock-password-input"]',
     )!;
-    // The input fills this frame, under the reveal button in its start slot
-    // and the submit arrow in its end slot.
+    // The input fills this frame, with the reveal button over its start; the
+    // submit arrow stands in the slot after it.
     const frame = field.parentElement!;
     const box = frame.getBoundingClientRect();
     const spills = Array.from(frame.querySelectorAll("*")).some((el) => {
@@ -52,7 +52,7 @@ function measureField() {
     const style = getComputedStyle(field);
     const rect = field.getBoundingClientRect();
     const edge = (selector: string) =>
-      frame.querySelector(selector)!.getBoundingClientRect();
+      document.querySelector(selector)!.getBoundingClientRect();
     const overflow = field.scrollWidth - field.clientWidth;
     return {
       spills,

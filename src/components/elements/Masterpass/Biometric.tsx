@@ -20,7 +20,7 @@ export default function Biometric({ biometry, enter, onClick }: Props) {
   const label = t(biometryLabel(biometry))
 
   const button = (
-    <IconButton label={label} size={32} className="pointer-events-auto" onClick={onClick}>
+    <IconButton label={label} size={32} onClick={onClick}>
       {/* Child span so the rose survives IconButton's hover ink. */}
       <span className="text-touchid">
         <BiometryGlyph type={biometry} size={22} />

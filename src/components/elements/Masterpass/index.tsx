@@ -70,13 +70,13 @@ interface Props {
 // red (plus a shake) on a bad passphrase, green while a successful unlock
 // lands.
 //
-// It is three columns: a 52px slot at each end and the text between them, so
-// the passphrase is centred on the card whatever the slots hold. The start
-// slot is reveal (secondary, only once there is something to reveal); the end
-// slot, behind a short rule, is Touch ID when offered and the submit arrow
-// where the caller asks for one. The input itself lies under all three, so a
-// click anywhere on the card that is not a button lands in it. It fills its
-// container: the caller decides how wide a card reads right on its screen.
+// Across the card: the input, and a 52px slot at its end. The input is
+// padded 52px at its start to match, so the passphrase is centred on the card
+// whatever either end holds. Reveal (secondary, only once there is something
+// to reveal) sits in that padding; the end slot, behind a short rule, is Touch
+// ID when offered and the submit arrow where the caller asks for one. It
+// fills its container: the caller decides how wide a card reads right on its
+// screen.
 export default function Masterpass({
   error,
   biometric,
@@ -170,7 +170,7 @@ export default function Masterpass({
           // softened hover wash while they can be pressed; the ! outranks
           // IconButton's own hover:bg-hover, in this one place instead of at
           // every button.
-          'relative grid h-[50px] grid-cols-[52px_minmax(0,1fr)_52px] items-center rounded-[15px] bg-lockfield-well inset-ring transition-all duration-300 [&_button:enabled:hover]:bg-hover/60!',
+          'relative flex h-[50px] items-stretch rounded-[15px] bg-lockfield-well inset-ring transition-all duration-300 [&_button:enabled:hover]:bg-hover/60!',
           // The inset shadow is the cut. It, the edge (inset ring) and the
           // state halo (ring) are all box-shadow, so Tailwind composes them.
           'shadow-lockfield focus-within:shadow-lockfield-focus',
@@ -192,68 +192,66 @@ export default function Masterpass({
             className="orbit-ring pointer-events-none absolute inset-0 rounded-[15px]"
           />
         )}
-        <input
-          ref={inputRef}
-          type={reveal ? 'text' : 'password'}
-          className={cx(
-            // Under the whole card, padded clear of both slots: the text
-            // stays centred between them, and the slots' bare ground is the
-            // input's to be clicked. An engine dims a disabled input on its
-            // own; the card decides that here.
-            'col-span-full row-start-1 h-full w-full min-w-0 rounded-[15px] border-0 bg-transparent px-[52px] text-center text-md caret-lockfield outline-none selection:bg-lockfield-soft disabled:opacity-100',
-            'placeholder:font-sans placeholder:tracking-[0.035em] placeholder:text-text3',
-            reveal ? 'font-mono tracking-revealed' : 'font-mask tracking-masked',
-            // The shimmer's gradient is the ink, so it and a solid ink are
-            // exclusive (see Eyebrow).
-            pending ? 'shimmer-text' : reveal ? 'text-text' : 'text-text/75'
-          )}
-          placeholder={placeholder || t('Master Password')}
-          // The passphrase is stored exactly as typed, including while
-          // revealed — when `type` is `text` and nothing else would hold the
-          // OS off.
-          {...verbatimInput}
-          disabled={inert}
-          data-testid={testid}
-          autoFocus={autoFocus}
-          value={value}
-          onChange={handleChange}
-          onKeyDown={handleKeyDown}
-        />
-        {/* Reveal is a secondary modifier of what you're typing, so it only
-            appears once there is something to reveal, small and dim. The
-            crossed eye alone carries the on state — no persistent wash. After
-            the input in the document, so the keyboard reaches it from the
-            passphrase rather than before it. */}
-        {value.length > 0 && (
-          <IconButton
-            label={t(reveal ? 'Hide passphrase' : 'Reveal passphrase')}
-            size={32}
-            className="animate-fade col-start-1 row-start-1 justify-self-center"
-            muted
-            onClick={() => setReveal(r => !r)}
-          >
-            {reveal ? <EyeOffGlyph size={17} /> : <EyeGlyph size={17} />}
-          </IconButton>
-        )}
-
-        {(touch || arrow) && (
-          <div className="pointer-events-none relative col-start-3 row-start-1 grid h-full place-items-center">
-            <span aria-hidden className="absolute inset-y-[13px] left-0 w-px bg-line" />
-            {touch ? (
-              <Biometric biometry={biometry} enter={value === ''} onClick={onBiometric} />
-            ) : (
-              <Submit
-                // A lockout holds a passphrase the card will not take, so
-                // the arrow goes back to waiting rather than offering it.
-                armed={value !== '' && !disabled}
-                pending={pending}
-                success={success}
-                disabled={inert}
-                onClick={() => doSubmit(value)}
-              />
+        <div className="relative min-w-0 flex-1">
+          <input
+            ref={inputRef}
+            type={reveal ? 'text' : 'password'}
+            className={cx(
+              // Padded at the start by the end slot's width, so the text is
+              // centred on the card and clear of the reveal button. An engine
+              // dims a disabled input on its own; the card decides that here.
+              'absolute inset-0 w-full border-0 bg-transparent pl-[52px] text-center text-md caret-lockfield outline-none selection:bg-lockfield-soft disabled:opacity-100',
+              'placeholder:font-sans placeholder:tracking-[0.035em] placeholder:text-text3',
+              reveal ? 'font-mono tracking-revealed' : 'font-mask tracking-masked',
+              // The shimmer's gradient is the ink, so it and a solid ink are
+              // exclusive (see Eyebrow).
+              pending ? 'shimmer-text' : reveal ? 'text-text' : 'text-text/75'
             )}
-          </div>
-        )}
+            placeholder={placeholder || t('Master Password')}
+            // The passphrase is stored exactly as typed, including while
+            // revealed — when `type` is `text` and nothing else would hold the
+            // OS off.
+            {...verbatimInput}
+            disabled={inert}
+            data-testid={testid}
+            autoFocus={autoFocus}
+            value={value}
+            onChange={handleChange}
+            onKeyDown={handleKeyDown}
+          />
+          {/* Reveal is a secondary modifier of what you're typing, so it only
+              appears once there is something to reveal, small and dim. The
+              crossed eye alone carries the on state — no persistent wash. */}
+          {value.length > 0 && (
+            <IconButton
+              label={t(reveal ? 'Hide passphrase' : 'Reveal passphrase')}
+              size={32}
+              className="animate-fade absolute left-2.5 top-1/2 -translate-y-1/2"
+              muted
+              onClick={() => setReveal(r => !r)}
+            >
+              {reveal ? <EyeOffGlyph size={17} /> : <EyeGlyph size={17} />}
+            </IconButton>
+          )}
+        </div>
+
+        <div className="relative grid w-[52px] flex-none place-items-center">
+          {(touch || arrow) && (
+            <span aria-hidden className="absolute inset-y-[13px] left-0 w-px bg-line" />
+          )}
+          {touch && <Biometric biometry={biometry} enter={value === ''} onClick={onBiometric} />}
+          {arrow && (
+            <Submit
+              // A lockout holds a passphrase the card will not take, so the
+              // arrow goes back to waiting rather than offering it.
+              armed={value !== '' && !disabled}
+              pending={pending}
+              success={success}
+              disabled={inert}
+              onClick={() => doSubmit(value)}
+            />
+          )}
+        </div>
       </div>
       <Error error={error} />
     </div>

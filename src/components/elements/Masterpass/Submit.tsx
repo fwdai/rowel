@@ -28,7 +28,7 @@ export default function Submit({ armed, pending, success, disabled, onClick }: P
       disabled={disabled}
       onClick={onClick}
       className={cx(
-        'animate-fade pointer-events-auto grid h-[34px] w-[34px] place-items-center rounded-[9px] transition-[color,box-shadow,transform] enabled:cursor-pointer enabled:active:scale-[0.93]',
+        'animate-fade grid h-[34px] w-[34px] place-items-center rounded-[9px] transition-[color,box-shadow,transform] enabled:cursor-pointer enabled:active:scale-[0.93]',
         armed
           ? 'bg-lockfield-submit text-white shadow-lockfield-submit'
           : 'text-text3/60'
