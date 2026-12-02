@@ -52,14 +52,17 @@ export default function AuthShell({ children, onBack, footer, fill, style, ref }
     // indicator by the footer's height when there is one. The column then
     // centers with `my-auto` rather than `justify-center`, which keeps it
     // scrollable instead of clipped when it still does not fit. At md: — the
-    // same 768px the shell switches on — every one of those is off again and
-    // the wide layout is what it was.
+    // same 768px the shell switches on — the gutters widen, and the lock
+    // screen (the one with a footer) keeps clear of the traffic lights above
+    // and the footer below, which sets it a touch over the window's centre.
     <div
       ref={ref}
       style={style}
       className={cx(
-        'relative flex h-full flex-col items-center overflow-x-hidden overflow-y-auto overscroll-contain bg-app px-5 pt-[calc(var(--safe-top)+2.75rem)] text-text select-none md:px-10 md:pt-0 md:pb-0',
-        footer ? 'pb-[calc(var(--safe-bottom)+3.25rem)]' : 'pb-(--safe-bottom)'
+        'relative flex h-full flex-col items-center overflow-x-hidden overflow-y-auto overscroll-contain bg-app px-5 pt-[calc(var(--safe-top)+2.75rem)] text-text select-none md:px-10',
+        footer
+          ? 'pb-[calc(var(--safe-bottom)+3.25rem)] md:pt-[52px] md:pb-[76px]'
+          : 'pb-(--safe-bottom) md:pt-0 md:pb-0'
       )}
     >
       <div
@@ -109,8 +112,8 @@ export default function AuthShell({ children, onBack, footer, fill, style, ref }
       {footer && (
         // Over a home indicator, as the compact tab bar is, but above a
         // navigation bar with buttons on it. At md: the root already stands
-        // clear of both.
-        <div className="absolute inset-x-0 bottom-(--bar-bottom) flex h-13 items-center justify-center md:bottom-0">
+        // clear of both, and the strip lifts off the window's edge.
+        <div className="absolute inset-x-0 bottom-(--bar-bottom) flex h-13 items-center justify-center text-shadow-press md:bottom-[18px] md:h-7">
           <VaultFooter />
         </div>
       )}

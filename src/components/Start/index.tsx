@@ -236,7 +236,7 @@ export function Start() {
             <BiometryGlyph type={biometry} size={30} />
           </span>
         ) : (
-          <Mascot state={mood} joy={JOY[screen]} />
+          <Mascot float state={mood} joy={JOY[screen]} />
         )}
       </div>
       {/* Keyed on the screen: a new key is a fresh element, which is what

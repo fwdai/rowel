@@ -81,11 +81,12 @@ export default function LockScreen({ biometric, biometry = 'touch' }: Props) {
             {eyebrow.text}
           </Eyebrow>
           {password ? (
-            <div className="mt-5 w-full max-w-[380px]">
+            <div className="mt-5 w-full max-w-[384px]">
               {/* The card keeps its own biometric segment, so revealing the
                   passphrase never takes the faster way out away. */}
               <Masterpass
                 key={field.vault}
+                submit
                 biometric={biometric}
                 biometry={biometry}
                 testid="unlock-password-input"

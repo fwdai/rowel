@@ -41,19 +41,27 @@ function measureField() {
     const field = document.querySelector<HTMLInputElement>(
       '[data-testid="unlock-password-input"]',
     )!;
-    // The input fills this frame, and the reveal button sits inside it.
+    // The input fills this frame, with the reveal button over its start; the
+    // submit arrow stands in the slot after it.
     const frame = field.parentElement!;
     const box = frame.getBoundingClientRect();
     const spills = Array.from(frame.querySelectorAll("*")).some((el) => {
       const rect = el.getBoundingClientRect();
       return rect.left < box.left - 1 || rect.right > box.right + 1;
     });
-    const padding = parseFloat(getComputedStyle(field).paddingRight);
+    const style = getComputedStyle(field);
+    const rect = field.getBoundingClientRect();
+    const edge = (selector: string) =>
+      document.querySelector(selector)!.getBoundingClientRect();
     const overflow = field.scrollWidth - field.clientWidth;
     return {
       spills,
-      textRight: field.getBoundingClientRect().right - padding,
-      revealLeft: frame.querySelector("button")!.getBoundingClientRect().left,
+      // The text's own box, inside the input's padding, and the inner edge of
+      // the control on each side of it.
+      textLeft: rect.left + parseFloat(style.paddingLeft),
+      textRight: rect.right - parseFloat(style.paddingRight),
+      revealRight: edge('[aria-label$="passphrase"]').right,
+      submitLeft: edge('[data-testid="masterpass-submit"]').left,
       // How much text the field holds beyond what it shows, and how much of
       // that still lies past its right edge.
       overflow,
@@ -62,7 +70,7 @@ function measureField() {
   });
 }
 
-/** Submit with Enter — the lock screen has no submit button of its own. */
+/** Submit with Enter, as the keyboard does; the arrow button is the pointer's. */
 async function submit(): Promise<void> {
   await browser.keys(ENTER);
 }
@@ -99,7 +107,8 @@ describe("unlocking a vault", () => {
 
     const masked = await measureField();
     expect(masked.spills).toBe(false);
-    expect(masked.textRight).toBeLessThanOrEqual(masked.revealLeft);
+    expect(masked.textLeft).toBeGreaterThanOrEqual(masked.revealRight);
+    expect(masked.textRight).toBeLessThanOrEqual(masked.submitLeft);
     // The text scrolls instead, and has followed the caret to its end.
     expect(masked.overflow).toBeGreaterThan(0);
     expect(masked.pastTheEnd).toBeLessThanOrEqual(1);
@@ -112,7 +121,8 @@ describe("unlocking a vault", () => {
 
     const revealed = await measureField();
     expect(revealed.spills).toBe(false);
-    expect(revealed.textRight).toBeLessThanOrEqual(revealed.revealLeft);
+    expect(revealed.textLeft).toBeGreaterThanOrEqual(revealed.revealRight);
+    expect(revealed.textRight).toBeLessThanOrEqual(revealed.submitLeft);
     expect(revealed.overflow).toBeGreaterThan(0);
   });
 

@@ -140,7 +140,29 @@
  * Lock-screen mascot motion (from the Lock v3 prototype): a slow occasional
  * blink while idle, a cheer bounce on unlock, and a deny shake on a bad
  * passphrase. `blink` runs on the eye group; the other two on the body.
+ * Where asked to it also hovers — `float` — over a shadow that narrows and
+ * fades as the body rises (`float-shadow`).
  */
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(2deg);
+  }
+}
+@keyframes float-shadow {
+  0%,
+  100% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scaleX(0.74);
+    opacity: 0.55;
+  }
+}
 @keyframes blink {
   0%,
   93%,
@@ -475,18 +497,32 @@ html {
   --color-popover-line: var(--popover-line);
   --shadow-popover: var(--popover-shadow);
   --shadow-lockfield: var(--lockfield-shadow);
-  --shadow-lockfield-deep: var(--lockfield-shadow-deep);
+  --shadow-lockfield-focus: var(--lockfield-shadow-focus);
+  --shadow-lockfield-submit: var(--lockfield-submit-shadow);
+  --background-image-lockfield-submit: var(--lockfield-submit);
+  /* The lock screen's own pieces: the shadow the mascot hovers over and the
+   * glass chip that names the lockbox. */
+  --background-image-mascot-shadow: var(--mascot-shadow);
+  --color-chip: var(--chip);
+  --color-chip-hover: var(--chip-hover);
+  --shadow-chip: var(--chip-shadow);
+  /* Lettering pressed into the auth ground: a lit lower edge on light, a
+   * shaded upper one on dark. */
+  --text-shadow-press: var(--press);
   --shadow-push: var(--push-shadow);
   /*
    * The lock field's own state ink (see elements/Masterpass): a fixed blue
    * that does not follow the user's accent. The field is the one bespoke
    * control in the app, with its own cut, halo, caret and orbit, and those
    * states are its character rather than the chrome's. `lockfield` is the
-   * caret, `-soft` the halo and the selection wash, `-line` the border.
+   * caret, `-soft` the halo and the selection wash, `-line` the focused
+   * edge, `-edge` the edge at rest and `-well` the surface.
    */
   --color-lockfield: var(--c-lockfield);
   --color-lockfield-soft: var(--c-lockfield-soft);
   --color-lockfield-line: var(--c-lockfield-line);
+  --color-lockfield-edge: var(--c-lockfield-edge);
+  --color-lockfield-well: var(--c-lockfield-well);
   /* The 1px rule under a list row, drawn as a shadow so it costs no layout. */
   --inset-shadow-hairline: inset 0 -1px 0 var(--c-line);
 
@@ -860,7 +896,7 @@ html {
   /* The danger button under the pointer: darker, so its white text gains. */
   --c-bad-hover: #b33e34;
   /* The macOS Touch ID fingerprint rose (biometric affordances). */
-  --c-touchid: #ee5d6f;
+  --c-touchid: #e0475a;
   /* The brand asterisk's ink (mascot body + rail mark) and the paper its eyes
    * are cut from. Graphite on light ground; flips to chalk on dark. */
   --c-brand: #34373e;
@@ -922,6 +958,14 @@ html {
    * under (the compact tab bar), so it is thinner and wants a backdrop blur. */
   --glass: rgba(255, 255, 255, 0.8);
   --topglow: rgba(255, 255, 255, 0.7);
+  --mascot-shadow: radial-gradient(closest-side, rgba(20, 22, 32, 0.2), rgba(20, 22, 32, 0));
+  --press: 0 1px 0 rgba(255, 255, 255, 0.85);
+  /* The lock screen's lockbox chip: glass lifted a hair off the ground. */
+  --chip: rgba(255, 255, 255, 0.5);
+  --chip-hover: rgba(255, 255, 255, 0.85);
+  --chip-shadow:
+    0 0 0 0.5px rgba(16, 18, 30, 0.1), 0 1px 2px rgba(16, 18, 30, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --shadow: 0 24px 60px rgba(24, 26, 30, 0.16), 0 1px 3px rgba(24, 26, 30, 0.1);
   /* A dropdown menu (see elements/Dropdown, the Rowel menus prototype): a
    * translucent sheet over a saturated backdrop blur, a 1px line at its edge,
@@ -946,22 +990,30 @@ html {
   --thumb: rgba(20, 22, 26, 0.22);
   /*
    * The lock screen's signature field (see Masterpass): a white surface set
-   * gently *into* the ground rather than floating on it. A faint shadow along
-   * the inside top (light from above) and a 1px highlight just under the
-   * bottom edge — the lip catching the light. `deep` is the focused cut, a
-   * touch deeper. The edge itself is the card's border; the state halo is a
-   * Tailwind ring, and all three compose as one box-shadow.
+   * gently *into* the ground rather than floating on it. A shadow along the
+   * inside top (light from above), a longer, fainter one under it, and a 1px
+   * highlight just under the bottom edge — the lip catching the light.
+   * `focus` drops the longer shadow, so the lit field reads a touch
+   * shallower. The edge is a 1px inset ring and the state halo an outer one,
+   * both Tailwind's, and all of it composes as one box-shadow.
    */
   --lockfield-shadow:
-    inset 0 1.5px 3px rgba(20, 22, 26, 0.09),
-    0 1px 0 rgba(255, 255, 255, 0.7);
-  --lockfield-shadow-deep:
-    inset 0 2px 5px rgba(20, 22, 26, 0.13),
-    0 1px 0 rgba(255, 255, 255, 0.75);
-  /* The field's state ink: the prototype's blue, kept whatever the accent. */
-  --c-lockfield: #3b5bdb;
-  --c-lockfield-soft: rgba(59, 91, 219, 0.1);
-  --c-lockfield-line: rgba(59, 91, 219, 0.45);
+    inset 0 2px 3px -1px rgba(16, 18, 30, 0.12),
+    inset 0 6px 10px -6px rgba(16, 18, 30, 0.06),
+    0 1px 0 rgba(255, 255, 255, 0.95);
+  --lockfield-shadow-focus:
+    inset 0 2px 3px -1px rgba(16, 18, 30, 0.1),
+    0 1px 0 rgba(255, 255, 255, 0.95);
+  /* The field's state ink: the prototype's indigo, kept whatever the accent. */
+  --c-lockfield: #4f5bd5;
+  --c-lockfield-soft: rgba(79, 91, 213, 0.14);
+  --c-lockfield-line: rgba(79, 91, 213, 0.6);
+  --c-lockfield-edge: rgba(16, 18, 30, 0.075);
+  --c-lockfield-well: #ffffff;
+  /* Its submit button, once there is something to submit. */
+  --lockfield-submit: linear-gradient(180deg, #6470e6 0%, #4c58d2 100%);
+  --lockfield-submit-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(40, 48, 150, 0.3);
   /*
    * The faces (see elements/Face): the stock an object in the vault is cut
    * from. `paper` is the ID document's, and it is not overridden on the dark
@@ -1055,7 +1107,7 @@ html {
   --c-bad: #e4685d;
   /* Darker here too: the danger fill keeps white text on both themes. */
   --c-bad-hover: #d65c51;
-  --c-touchid: #ee5d6f;
+  --c-touchid: #ff6b80;
   --c-brand: #d6d8dc;
   --c-brand-eye: #15161a;
 
@@ -1104,6 +1156,13 @@ html {
   --chrome: rgba(15, 16, 17, 0.82);
   --glass: rgba(40, 42, 46, 0.72);
   --topglow: rgba(255, 255, 255, 0.06);
+  --mascot-shadow: radial-gradient(closest-side, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
+  --press: 0 -1px 0 rgba(0, 0, 0, 0.5);
+  --chip: rgba(255, 255, 255, 0.06);
+  --chip-hover: rgba(255, 255, 255, 0.1);
+  --chip-shadow:
+    0 0 0 0.5px rgba(255, 255, 255, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 2px 6px rgba(0, 0, 0, 0.35);
   --shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
   --menu: rgba(34, 35, 38, 0.82);
   --menu-line: rgba(255, 255, 255, 0.11);
@@ -1119,14 +1178,19 @@ html {
   --push-shadow: -6px 0 20px rgba(0, 0, 0, 0.5);
   --thumb: rgba(255, 255, 255, 0.14);
   --lockfield-shadow:
-    inset 0 1.5px 3px rgba(0, 0, 0, 0.5),
-    0 1px 0 rgba(255, 255, 255, 0.04);
-  --lockfield-shadow-deep:
-    inset 0 2px 5px rgba(0, 0, 0, 0.65),
-    0 1px 0 rgba(255, 255, 255, 0.05);
-  --c-lockfield: #5b78e8;
-  --c-lockfield-soft: rgba(91, 120, 232, 0.16);
-  --c-lockfield-line: rgba(91, 120, 232, 0.55);
+    inset 0 2px 4px rgba(0, 0, 0, 0.6),
+    0 1px 0 rgba(255, 255, 255, 0.065);
+  --lockfield-shadow-focus:
+    inset 0 2px 4px rgba(0, 0, 0, 0.5),
+    0 1px 0 rgba(255, 255, 255, 0.065);
+  --c-lockfield: #8e97ff;
+  --c-lockfield-soft: rgba(142, 151, 255, 0.14);
+  --c-lockfield-line: rgba(142, 151, 255, 0.6);
+  --c-lockfield-edge: rgba(0, 0, 0, 0.55);
+  --c-lockfield-well: #0b0c0e;
+  --lockfield-submit: linear-gradient(180deg, #7480f5 0%, #5762de 100%);
+  --lockfield-submit-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.5);
   /* The slate in the dark: a step up from the detail pane (#1b1c1e), no more. */
   --slate-bg: linear-gradient(160deg, #27282c, #1e1f22 58%, #232428);
   --slate-sheen: radial-gradient(
