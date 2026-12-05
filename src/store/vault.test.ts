@@ -18,6 +18,9 @@ import {
   setArchive,
   setCurrentEntry,
   editEntry,
+  editWithGenerator,
+  takeGenerator,
+  newEntry,
   saveEntry,
   deleteEntry,
   attachFile,
@@ -138,6 +141,29 @@ describe('selection', () => {
 
     editEntry()
     expect(useVault.getState().editing).toBe(false)
+
+    editWithGenerator()
+    expect(useVault.getState()).toMatchObject({ editing: false, generatorAsked: false })
+  })
+
+  it('asks the editor for the generator once, and only the editor it opened', () => {
+    setEntries([meta('a')])
+    setCurrentEntry('a')
+
+    editWithGenerator()
+    expect(useVault.getState()).toMatchObject({ editing: true, generatorAsked: true })
+    expect(takeGenerator()).toBe(true)
+    expect(takeGenerator()).toBe(false)
+
+    // An ask whose editor never took it (the reveal never landed, say) does
+    // not carry over to the next way into an editor.
+    editWithGenerator()
+    setCurrentEntry('a')
+    editEntry()
+    expect(takeGenerator()).toBe(false)
+    editWithGenerator()
+    newEntry('login')
+    expect(takeGenerator()).toBe(false)
   })
 
   it('ends an edit whose row a list replacement dropped', () => {

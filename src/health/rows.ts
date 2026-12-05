@@ -59,3 +59,17 @@ export const reuseClusters = <T extends Titled>(entries: readonly T[], audit: Au
   const worst = (group: T[]) => severity(issuesOf(audit[group[0].id]))
   return [...groups.values()].sort((a, b) => b.length - a.length || worst(a) - worst(b))
 }
+
+/**
+ * The other entries that share `id`'s password, in the order its cluster lists
+ * them (`reuseClusters`). None for an entry that is not reused, or that the
+ * audit gives no group to find the others by.
+ */
+export const reuseSiblings = <T extends Titled>(
+  entries: readonly T[],
+  audit: Audit,
+  id: string
+): T[] => {
+  const cluster = reuseClusters(entries, audit).find(group => group.some(entry => entry.id === id))
+  return (cluster ?? []).filter(entry => entry.id !== id)
+}

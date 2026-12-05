@@ -1045,5 +1045,16 @@
   "{{healthy}} of {{count}} passwords are healthy_other": "{{healthy}} de {{count}} senhas estão saudáveis",
   "Couldn’t check {{count}} passwords. You may be offline._one": "Não foi possível verificar {{count}} senha. Talvez você esteja offline.",
   "Couldn’t check {{count}} passwords. You may be offline._many": "Não foi possível verificar {{count}} senhas. Talvez você esteja offline.",
-  "Couldn’t check {{count}} passwords. You may be offline._other": "Não foi possível verificar {{count}} senhas. Talvez você esteja offline."
+  "Couldn’t check {{count}} passwords. You may be offline._other": "Não foi possível verificar {{count}} senhas. Talvez você esteja offline.",
+  "Password issues": "Problemas de senha",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._one": "Esta senha apareceu em vazamentos de dados {{count, number}} vez. Os invasores testam senhas vazadas primeiro — troque-a agora.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._many": "Esta senha apareceu em vazamentos de dados {{count, number}} de vezes. Os invasores testam senhas vazadas primeiro — troque-a agora.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._other": "Esta senha apareceu em vazamentos de dados {{count, number}} vezes. Os invasores testam senhas vazadas primeiro — troque-a agora.",
+  "Also the password for {{items}}.": "Também é a senha de {{items}}.",
+  "{{count}} more items_one": "mais {{count}} item",
+  "{{count}} more items_many": "mais {{count}} itens",
+  "{{count}} more items_other": "mais {{count}} itens",
+  "Generate new password": "Gerar nova senha",
+  "Open website": "Abrir site",
+  "Change it on the website first, then save the new one here.": "Troque-a primeiro no site e depois salve a nova aqui."
 }

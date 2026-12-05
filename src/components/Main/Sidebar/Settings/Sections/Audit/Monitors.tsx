@@ -1,6 +1,6 @@
-import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { usePrefs, setBreachCheck } from '@/store'
+import { useDisclosure } from '@/hooks/useDisclosure'
 import Chip from '@/components/elements/Chip'
 import SettingsGroup from '@/components/elements/SettingsGroup'
 import SettingsRow from '@/components/elements/SettingsRow'
@@ -14,8 +14,7 @@ import { ActivityGlyph, LockGlyph, ShieldGlyph } from '@/components/Main/icons'
 export default function Monitors() {
   const { t } = useTranslation()
   const breachCheck = usePrefs(state => state.breachCheck)
-  const [explained, setExplained] = useState(false)
-  const explainerId = useId()
+  const explainer = useDisclosure()
 
   return (
     <SettingsGroup label={t('Monitors')}>
@@ -27,12 +26,10 @@ export default function Monitors() {
             <button
               type="button"
               data-testid="settings-breach-explain"
-              aria-expanded={explained}
-              aria-controls={explainerId}
-              onClick={() => setExplained(open => !open)}
+              {...explainer.toggle}
               className={TEXT_LINK}
             >
-              {explained ? t('Hide details') : t('How it works')}
+              {explainer.open ? t('Hide details') : t('How it works')}
             </button>
           </>
         }
@@ -48,7 +45,9 @@ export default function Monitors() {
           />
         }
       >
-        {explained && <BreachExplainer id={explainerId} testid="settings-breach-explainer" />}
+        {explainer.open && (
+          <BreachExplainer id={explainer.id} testid="settings-breach-explainer" />
+        )}
       </SettingsRow>
       <SettingsRow
         label={t('Weak & reused passwords')}

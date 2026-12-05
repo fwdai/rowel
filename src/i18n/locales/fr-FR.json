@@ -1045,5 +1045,16 @@
   "{{healthy}} of {{count}} passwords are healthy_other": "{{healthy}} sur {{count}} mots de passe sont sains",
   "Couldn’t check {{count}} passwords. You may be offline._one": "Impossible de vérifier {{count}} mot de passe. Vous êtes peut-être hors ligne.",
   "Couldn’t check {{count}} passwords. You may be offline._many": "Impossible de vérifier {{count}} mots de passe. Vous êtes peut-être hors ligne.",
-  "Couldn’t check {{count}} passwords. You may be offline._other": "Impossible de vérifier {{count}} mots de passe. Vous êtes peut-être hors ligne."
+  "Couldn’t check {{count}} passwords. You may be offline._other": "Impossible de vérifier {{count}} mots de passe. Vous êtes peut-être hors ligne.",
+  "Password issues": "Problèmes de mot de passe",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._one": "Ce mot de passe est apparu {{count, number}} fois dans des fuites de données. Les attaquants essaient d’abord les mots de passe divulgués — changez-le maintenant.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._many": "Ce mot de passe est apparu {{count, number}} fois dans des fuites de données. Les attaquants essaient d’abord les mots de passe divulgués — changez-le maintenant.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._other": "Ce mot de passe est apparu {{count, number}} fois dans des fuites de données. Les attaquants essaient d’abord les mots de passe divulgués — changez-le maintenant.",
+  "Also the password for {{items}}.": "C’est aussi le mot de passe de {{items}}.",
+  "{{count}} more items_one": "{{count}} autre élément",
+  "{{count}} more items_many": "{{count}} autres éléments",
+  "{{count}} more items_other": "{{count}} autres éléments",
+  "Generate new password": "Générer un nouveau mot de passe",
+  "Open website": "Ouvrir le site web",
+  "Change it on the website first, then save the new one here.": "Changez-le d’abord sur le site web, puis enregistrez le nouveau ici."
 }

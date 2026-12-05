@@ -1,3 +1,4 @@
+import type { ParseKeys } from 'i18next'
 import type { AuditItem } from '@/api/tools'
 import type { TKey } from '@/i18n'
 
@@ -20,6 +21,13 @@ export interface Issue {
   title: TKey
   /** What the issue means for the account and what to do about it. */
   explanation: TKey
+  /**
+   * What the issue says in one item's own banner, where it is about this
+   * password: how often it leaked (`count`), which other items hold it
+   * (`items`). The explanation, where there is nothing more to say. A key
+   * `t()` takes rather than a `TKey`, so it can be a plural.
+   */
+  itemText?: ParseKeys
 }
 
 // What the audit can find wrong with a password, most urgent first: a breached
@@ -36,7 +44,9 @@ export const ISSUES: readonly Issue[] = [
     unanswered: item => item.breachCount === undefined,
     title: 'Breached',
     explanation:
-      'This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.'
+      'This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.',
+    itemText:
+      'This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now.'
   },
   {
     kind: 'reused',
@@ -44,7 +54,8 @@ export const ISSUES: readonly Issue[] = [
     has: item => item.isRepeating,
     title: 'Reused',
     explanation:
-      'The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.'
+      'The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.',
+    itemText: 'Also the password for {{items}}.'
   },
   {
     kind: 'weak',

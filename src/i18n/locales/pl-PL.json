@@ -1071,5 +1071,18 @@
   "Couldn’t check {{count}} passwords. You may be offline._one": "Nie udało się sprawdzić {{count}} hasła. Możesz być offline.",
   "Couldn’t check {{count}} passwords. You may be offline._few": "Nie udało się sprawdzić {{count}} haseł. Możesz być offline.",
   "Couldn’t check {{count}} passwords. You may be offline._many": "Nie udało się sprawdzić {{count}} haseł. Możesz być offline.",
-  "Couldn’t check {{count}} passwords. You may be offline._other": "Nie udało się sprawdzić {{count}} hasła. Możesz być offline."
+  "Couldn’t check {{count}} passwords. You may be offline._other": "Nie udało się sprawdzić {{count}} hasła. Możesz być offline.",
+  "Password issues": "Problemy z hasłem",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._one": "To hasło pojawiło się w wyciekach danych {{count, number}} raz. Atakujący najpierw próbują haseł z wycieków — zmień je teraz.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._few": "To hasło pojawiło się w wyciekach danych {{count, number}} razy. Atakujący najpierw próbują haseł z wycieków — zmień je teraz.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._many": "To hasło pojawiło się w wyciekach danych {{count, number}} razy. Atakujący najpierw próbują haseł z wycieków — zmień je teraz.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._other": "To hasło pojawiło się w wyciekach danych {{count, number}} razy. Atakujący najpierw próbują haseł z wycieków — zmień je teraz.",
+  "Also the password for {{items}}.": "To samo hasło jest też używane w {{items}}.",
+  "{{count}} more items_one": "{{count}} innym wpisie",
+  "{{count}} more items_few": "{{count}} innych wpisach",
+  "{{count}} more items_many": "{{count}} innych wpisach",
+  "{{count}} more items_other": "{{count}} innych wpisach",
+  "Generate new password": "Wygeneruj nowe hasło",
+  "Open website": "Otwórz stronę",
+  "Change it on the website first, then save the new one here.": "Najpierw zmień je na stronie, a potem zapisz tutaj nowe."
 }

@@ -8,7 +8,9 @@ import {
 } from "../helpers";
 
 // The Health view behind the rail's shield tile: the items with something
-// wrong, one row each, beside the report on the lockbox.
+// wrong, one row each, beside the report on the lockbox — and each of those
+// items saying for itself, at the top of its detail, what is wrong and how to
+// fix it.
 //
 // Everything asserted here is seeded, never sampled: two logins share a
 // password (reused), one carries a trivially guessable one (weak). Breaches
@@ -53,6 +55,16 @@ async function openHealth(): Promise<void> {
   await waitFor("view-health");
   await $('[data-testid="view-health"]').click();
   await waitFor("health-score");
+}
+
+// The audit a write asked for has landed: the report's header says when the
+// lockbox was checked, no longer that it is checking.
+async function auditLanded(): Promise<void> {
+  await waitFor("health-checked");
+  await browser.waitUntil(
+    async () => (await $('[data-testid="health-checked"]').getText()).startsWith("Checked"),
+    { timeout: 15_000, timeoutMsg: "the audit after the save never landed" },
+  );
 }
 
 async function healthScore(): Promise<number> {
@@ -159,6 +171,53 @@ describe("lockbox health", () => {
     await $('[data-testid="health-filter-all"]').click();
   });
 
+  it("says on the item what is wrong with it, and offers the fix", async () => {
+    // The reused line names the other login, and opens it where it stands:
+    // All Items lists it.
+    await selectLogin(REUSED_A);
+    await waitFor("entry-issues");
+    await expect($('[data-testid="entry-issue-reused"]')).toHaveText(
+      expect.stringContaining(REUSED_B),
+    );
+    await expect($('[data-testid="entry-issue-breached"]')).not.toBeExisting();
+    await $('[data-testid="entry-issue-sibling"]').click();
+    await browser.waitUntil(
+      async () =>
+        (await $('[data-testid="entry-issue-reused"]').getText()).includes(REUSED_A),
+      { timeout: 10_000, timeoutMsg: "the sibling link never opened the other login" },
+    );
+    await expect($('[data-testid="view-items"]')).toHaveAttribute("aria-pressed", "true");
+
+    // "Generate new password" is the edit, with the generator already over the
+    // password row. Discarded here: the next case fixes the logins itself.
+    await selectLogin(WEAK_ONE);
+    await waitFor("entry-issue-weak");
+    await $('[data-testid="entry-issue-generate"]').click();
+    await waitFor("entry-sheet");
+    await waitFor("generator-dialog");
+    // Use stays disabled until the first value arrives from the async
+    // `generate` call.
+    const output = $('[data-testid="generator-output"]');
+    await browser.waitUntil(async () => (await output.getText()) !== "", {
+      timeout: 10_000,
+      timeoutMsg: "the generator never produced a value",
+    });
+    const generated = await output.getText();
+    await $('[data-testid="generator-use-button"]').click();
+    await expect($('[data-testid="generator-dialog"]')).not.toBeDisplayed();
+    await expect($('input[name="password"]')).toHaveValue(generated);
+
+    // Cancel arms, the second press discards; nothing was saved, so the item
+    // still says what it said.
+    await $('[data-testid="cancel-entry-button"]').click();
+    await $('[data-testid="cancel-entry-button"]').click();
+    await $('[data-testid="entry-sheet"]').waitForDisplayed({
+      reverse: true,
+      timeout: 10_000,
+    });
+    await waitFor("entry-issue-weak");
+  });
+
   it("drops the counts and lifts the score once the entries are fixed", async () => {
     await openHealth();
     const before = await healthScore();
@@ -167,6 +226,14 @@ describe("lockbox health", () => {
     await openHealth();
     await expectIssues("weak", 0);
     await expectIssues("reused", 2);
+
+    // With the new audit in, the item has nothing left to say about itself.
+    // The weak count reads 0 as soon as the save drops the old answer, so
+    // the audit's landing is waited on by itself.
+    await auditLanded();
+    await selectLogin(WEAK_ONE);
+    await waitFor("entry-footer");
+    await expect($('[data-testid="entry-issues"]')).not.toBeExisting();
 
     // Breaking the pair clears both of its entries, not just the edited one.
     await repassword(REUSED_B, FIXED_REUSE_PASSWORD);

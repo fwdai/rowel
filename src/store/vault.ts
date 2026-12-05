@@ -48,6 +48,13 @@ export interface VaultState {
   // them, so nothing is left to seed the next entry with.
   prefill: Record<string, string> | null
   /**
+   * The editor about to open is to come up with the generator over its
+   * password row (`editWithGenerator`). Taken once, by that row as it mounts
+   * (`takeGenerator`), and set afresh by every way into an editor, so an ask
+   * whose editor never opened cannot open the next one's.
+   */
+  generatorAsked: boolean
+  /**
    * What the audit found, by entry id — only ever about rows in `items`, at the
    * versions they are now (see "the audit" below). An entry with no result has
    * no answer yet. Null while there is no answer for anything: before the
@@ -83,6 +90,7 @@ export const initialVault: VaultState = {
   editing: false,
   creating: null,
   prefill: null,
+  generatorAsked: false,
   audit: null,
   auditedAt: null,
   auditing: false,
@@ -133,6 +141,7 @@ export const newEntry = (type: EntryType, prefill?: Record<string, string>) =>
     editing: false,
     currentId: null,
     prefill: prefill ?? null,
+    generatorAsked: false,
     ...NO_BATCH
   })
 
@@ -217,10 +226,27 @@ export const clearPrefill = () => useVault.setState({ prefill: null })
 // would resurrect the entry behind the user's back. Refusing here rather than
 // at each entry point means ⌘E, the read header, the palette and anything
 // added later all inherit it.
-export const editEntry = () => {
+const edit = (generator: boolean) => {
   const current = selectCurrent(useVault.getState())
   if (!current || current.deletedAt) return
-  useVault.setState({ editing: true, creating: null })
+  useVault.setState({ editing: true, creating: null, generatorAsked: generator })
+}
+
+export const editEntry = () => edit(false)
+
+/**
+ * The read view's "Generate new password": the same edit, with the generator
+ * coming up over the password row as the editor opens. The row opens it the
+ * way its own Generate button does, so the value lands in the draft and the
+ * old password goes to the history on save like any other change.
+ */
+export const editWithGenerator = () => edit(true)
+
+/** Whether the editor just opened was asked for the generator; asks no more. */
+export const takeGenerator = (): boolean => {
+  const asked = useVault.getState().generatorAsked
+  if (asked) useVault.setState({ generatorAsked: false })
+  return asked
 }
 
 // Starts a new entry of `type` from anywhere (kind picker, palette command,

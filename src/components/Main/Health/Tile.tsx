@@ -1,12 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import { useUi, useVault } from '@/store'
-import type { Tone } from '@/health/issues'
 import { alertOf, healthyCount, issueCounts } from '@/health/score'
 import { cx } from '@/utils/cx'
+import { TONE_DOT } from '@/components/elements/tokens'
 import ViewButton from '../Sidebar/ViewButton'
 import { ShieldRailGlyph } from '../icons'
-
-const DOT: Record<Tone, string> = { bad: 'bg-bad', warn: 'bg-warn' }
 
 // The rail's Health tile: a shield, with a dot on its shoulder when the audit
 // found something — the bad ink while anything is breached, the warning ink
@@ -41,7 +39,7 @@ export default function Tile() {
           data-tone={tone}
           className={cx(
             'absolute top-[7px] right-[7px] h-[7px] w-[7px] rounded-full ring-[1.5px]',
-            DOT[tone],
+            TONE_DOT[tone],
             selected ? 'ring-lens' : 'ring-rail'
           )}
         />

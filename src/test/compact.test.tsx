@@ -526,6 +526,38 @@ describe('compact shell', () => {
     expect(screen.getByTestId('compact-back')).toBeInTheDocument()
   })
 
+  // The read screen's body is the desktop's, so the banner comes with it — and,
+  // drawn from the metadata and the audit, is there before the secrets are.
+  it('says what is wrong with an item’s password on its screen, before the reveal lands', async () => {
+    mockCommand('reveal_entry', () => new Promise(() => {}))
+    withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2', title: 'Airbnb' })], audit)
+    render(<Main />)
+
+    await userEvent.click(screen.getByText('Google'))
+    const banner = within(screen.getByTestId('entry-screen')).getByTestId('entry-issues')
+    expect(banner).toHaveAccessibleName('Password issues')
+    expect(within(banner).getByTestId('entry-issue-weak')).toHaveTextContent('Weak')
+    expect(within(banner).getByTestId('entry-issue-generate')).toBeInTheDocument()
+    // Where to change it is in the secrets, so that one waits for them.
+    expect(within(banner).queryByTestId('entry-issue-website')).not.toBeInTheDocument()
+  })
+
+  it('raises the form with the generator over it from the banner', async () => {
+    mockCommand('reveal_entry', () => loginEntry({ id: 'l1', title: 'Google' }))
+    withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2', title: 'Airbnb' })], audit)
+    render(<Main />)
+
+    await userEvent.click(screen.getByText('Google'))
+    expect(await screen.findByTestId('entry-issue-website')).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('entry-issue-generate'))
+
+    expect(await screen.findByTestId('save-entry-button')).toBeInTheDocument()
+    expect(await screen.findByTestId('generator-dialog')).toBeInTheDocument()
+    await screen.findByText('Generated123!')
+    await userEvent.click(screen.getByTestId('generator-use-button'))
+    await waitFor(() => expect(field('password').value).toBe('Generated123!'))
+  })
+
   it('pushes a settings section and comes back to the root', async () => {
     seed()
     render(<Main />)

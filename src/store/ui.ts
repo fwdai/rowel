@@ -3,7 +3,7 @@ import type { EntryMeta, EntryType } from '@/api/types'
 import type { SshKeyPair } from '@/api/tools'
 import type { AgentGrantAsk, AssociateAsk, BrowserConsent, PasskeyAsk } from '@/api/browser'
 import { inFilter, type HealthFilter } from '@/health/rows'
-import { loadArchive, setNoEntry, useVault, selectCurrent } from './vault'
+import { loadArchive, setCurrentEntry, setNoEntry, useVault, selectCurrent } from './vault'
 
 /**
  * The surfaces open over the vault and how the list is narrowed. Everything
@@ -278,6 +278,18 @@ export const setHealthFilter = (filter: HealthFilter) => {
   useUi.setState({ healthFilter: filter })
   const { audit } = useVault.getState()
   dropHidden(current => !inFilter(audit?.[current.id], filter))
+}
+
+/**
+ * Open an item another item's banner names as sharing its password: where it
+ * stands, when the list shows it (`order`, the rows as the list draws them);
+ * otherwise — outside Favorites or the tag on view, past the search, under
+ * another Health filter — in Health under Reused, which lists it with the rest
+ * of its cluster. Either way the row lit in the list is the item open beside it.
+ */
+export const openReused = (id: string, order: readonly string[]) => {
+  if (!order.includes(id)) enterView('health', { healthFilter: 'reused' })
+  setCurrentEntry(id)
 }
 
 // --- overlays -----------------------------------------------------------------------

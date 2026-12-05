@@ -1019,5 +1019,14 @@
   "{{healthy}} of {{count}} passwords are healthy_one": "{{healthy}}/{{count}} şifre sağlıklı",
   "{{healthy}} of {{count}} passwords are healthy_other": "{{healthy}}/{{count}} şifre sağlıklı",
   "Couldn’t check {{count}} passwords. You may be offline._one": "{{count}} şifre denetlenemedi. Çevrimdışı olabilirsiniz.",
-  "Couldn’t check {{count}} passwords. You may be offline._other": "{{count}} şifre denetlenemedi. Çevrimdışı olabilirsiniz."
+  "Couldn’t check {{count}} passwords. You may be offline._other": "{{count}} şifre denetlenemedi. Çevrimdışı olabilirsiniz.",
+  "Password issues": "Şifre sorunları",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._one": "Bu şifre veri sızıntılarında {{count, number}} kez görüldü. Saldırganlar önce sızdırılmış şifreleri dener — şimdi değiştirin.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._other": "Bu şifre veri sızıntılarında {{count, number}} kez görüldü. Saldırganlar önce sızdırılmış şifreleri dener — şimdi değiştirin.",
+  "Also the password for {{items}}.": "{{items}} için de aynı şifre kullanılıyor.",
+  "{{count}} more items_one": "{{count}} kayıt daha",
+  "{{count}} more items_other": "{{count}} kayıt daha",
+  "Generate new password": "Yeni şifre oluştur",
+  "Open website": "Web sitesini aç",
+  "Change it on the website first, then save the new one here.": "Önce web sitesinde değiştirin, sonra yenisini burada kaydedin."
 }

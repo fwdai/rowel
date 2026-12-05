@@ -15,6 +15,8 @@ import {
   lockSettings,
   setSettingsSection,
   setHealthFilter,
+  setFilterQuery,
+  openReused,
   auditDone,
   resetUi
 } from './index'
@@ -188,6 +190,20 @@ describe('views', () => {
     setCurrentEntry('home')
     setHealthFilter('weak')
     expect(current()).toBeNull()
+  })
+
+  it('opens a reused item where it stands when the list shows it, else in Health › Reused', () => {
+    setView('favorites')
+    setFilterQuery('home')
+    setCurrentEntry('work')
+
+    openReused('home', ['home'])
+    expect(useUi.getState()).toMatchObject({ view: 'favorites', query: 'home' })
+    expect(current()?.id).toBe('home')
+
+    openReused('both', ['home'])
+    expect(useUi.getState()).toMatchObject({ view: 'health', healthFilter: 'reused' })
+    expect(current()?.id).toBe('both')
   })
 
   it('drops the kind on the way into a tag, so the tag shows every kind', () => {

@@ -1071,5 +1071,18 @@
   "Couldn’t check {{count}} passwords. You may be offline._one": "Не удалось проверить {{count}} пароль. Возможно, нет подключения к сети.",
   "Couldn’t check {{count}} passwords. You may be offline._few": "Не удалось проверить {{count}} пароля. Возможно, нет подключения к сети.",
   "Couldn’t check {{count}} passwords. You may be offline._many": "Не удалось проверить {{count}} паролей. Возможно, нет подключения к сети.",
-  "Couldn’t check {{count}} passwords. You may be offline._other": "Не удалось проверить {{count}} пароля. Возможно, нет подключения к сети."
+  "Couldn’t check {{count}} passwords. You may be offline._other": "Не удалось проверить {{count}} пароля. Возможно, нет подключения к сети.",
+  "Password issues": "Проблемы с паролем",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._one": "Этот пароль встречался в утечках данных {{count, number}} раз. Злоумышленники первым делом пробуют утёкшие пароли — смените его сейчас.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._few": "Этот пароль встречался в утечках данных {{count, number}} раза. Злоумышленники первым делом пробуют утёкшие пароли — смените его сейчас.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._many": "Этот пароль встречался в утечках данных {{count, number}} раз. Злоумышленники первым делом пробуют утёкшие пароли — смените его сейчас.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._other": "Этот пароль встречался в утечках данных {{count, number}} раза. Злоумышленники первым делом пробуют утёкшие пароли — смените его сейчас.",
+  "Also the password for {{items}}.": "Этот же пароль используется для {{items}}.",
+  "{{count}} more items_one": "ещё {{count}} записи",
+  "{{count}} more items_few": "ещё {{count}} записей",
+  "{{count}} more items_many": "ещё {{count}} записей",
+  "{{count}} more items_other": "ещё {{count}} записи",
+  "Generate new password": "Сгенерировать новый пароль",
+  "Open website": "Открыть сайт",
+  "Change it on the website first, then save the new one here.": "Сначала смените его на сайте, затем сохраните новый здесь."
 }

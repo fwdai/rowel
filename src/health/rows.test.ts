@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Audit, AuditItem } from '@/api/tools'
-import { inFilter, issueRows, reuseClusters } from './rows'
+import { inFilter, issueRows, reuseClusters, reuseSiblings } from './rows'
 
 const item = (overrides: Partial<AuditItem> = {}): AuditItem => ({
   score: 4,
@@ -149,5 +149,42 @@ describe('reuseClusters', () => {
   it('lists a reused entry alone when the others in its group have no result', () => {
     const audit: Audit = { a: reused(1) }
     expect(reuseClusters([entry('a'), entry('b')], audit).map(ids)).toEqual([['a']])
+  })
+})
+
+describe('reuseSiblings', () => {
+  const audit: Audit = {
+    a: reused(1),
+    b: reused(1, { score: 1, isWeak: true }),
+    c: reused(1),
+    d: reused(2),
+    e: reused(2),
+    f: item({ isRepeating: true }),
+    g: weak()
+  }
+  const entries = [
+    entry('a', 'Zoo'),
+    entry('b', 'Mid'),
+    entry('c', 'Art'),
+    entry('d'),
+    entry('e'),
+    entry('f'),
+    entry('g')
+  ]
+
+  it('is the rest of the entry’s cluster, in the order the cluster lists them', () => {
+    expect(ids(reuseSiblings(entries, audit, 'a'))).toEqual(['b', 'c'])
+    expect(ids(reuseSiblings(entries, audit, 'b'))).toEqual(['c', 'a'])
+    expect(ids(reuseSiblings(entries, audit, 'd'))).toEqual(['e'])
+  })
+
+  it('is nobody for an entry that is not reused, has no group, or is unknown', () => {
+    expect(reuseSiblings(entries, audit, 'g')).toEqual([])
+    expect(reuseSiblings(entries, audit, 'f')).toEqual([])
+    expect(reuseSiblings(entries, audit, 'nope')).toEqual([])
+  })
+
+  it('names only the entries it was given', () => {
+    expect(ids(reuseSiblings([entry('a'), entry('c')], audit, 'a'))).toEqual(['c'])
   })
 })

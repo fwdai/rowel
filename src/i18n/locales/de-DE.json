@@ -1019,5 +1019,14 @@
   "{{healthy}} of {{count}} passwords are healthy_one": "{{healthy}} von {{count}} Passwort ist in Ordnung",
   "{{healthy}} of {{count}} passwords are healthy_other": "{{healthy}} von {{count}} Passwörtern sind in Ordnung",
   "Couldn’t check {{count}} passwords. You may be offline._one": "{{count}} Passwort konnte nicht geprüft werden. Sind Sie offline?",
-  "Couldn’t check {{count}} passwords. You may be offline._other": "{{count}} Passwörter konnten nicht geprüft werden. Sind Sie offline?"
+  "Couldn’t check {{count}} passwords. You may be offline._other": "{{count}} Passwörter konnten nicht geprüft werden. Sind Sie offline?",
+  "Password issues": "Passwortprobleme",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._one": "Dieses Passwort ist {{count, number}} Mal in Datenlecks aufgetaucht. Angreifer probieren geleakte Passwörter zuerst – ändern Sie es jetzt.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._other": "Dieses Passwort ist {{count, number}} Mal in Datenlecks aufgetaucht. Angreifer probieren geleakte Passwörter zuerst – ändern Sie es jetzt.",
+  "Also the password for {{items}}.": "Auch das Passwort für {{items}}.",
+  "{{count}} more items_one": "{{count}} weiteren Eintrag",
+  "{{count}} more items_other": "{{count}} weitere Einträge",
+  "Generate new password": "Neues Passwort generieren",
+  "Open website": "Website öffnen",
+  "Change it on the website first, then save the new one here.": "Ändern Sie es zuerst auf der Website und speichern Sie dann das neue hier."
 }

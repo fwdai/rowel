@@ -1,6 +1,7 @@
+import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { openGenerator } from '@/store'
+import { openGenerator, takeGenerator, useVault } from '@/store'
 import type { TKey } from '@/i18n'
 import { useDates } from '@/hooks/useDates'
 import { relativeDuration, toTime, type Dates } from '@/utils/time'
@@ -43,6 +44,15 @@ export default function PasswordField({
   const { entry } = useFields()
   const { value, set, editing } = useField(name)
   const stamp = rotationStamp(t, useDates(), entry.password_updated_at)
+
+  // An editor opened by the read view's "Generate new password" comes up with
+  // the generator over this row: opened here, once there is a draft for the
+  // value to land in, by the same call the row's own button makes.
+  const asked = useVault(state => state.generatorAsked) && editing
+  useEffect(() => {
+    if (asked && takeGenerator()) openGenerator(set)
+  }, [asked, set])
+
   // Reading only: the editor is about the password being set, not the old ones.
   // The stamp is a sentence about the password, not a label for one — and,
   // once there are previous ones, the way in to them.

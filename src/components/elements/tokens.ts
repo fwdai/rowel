@@ -42,6 +42,12 @@ export const HERO_WASH =
 // under a count. The accent ink, underlined under the pointer, nothing more.
 export const TEXT_LINK = 'cursor-pointer text-accent hover:underline'
 
+// An audit issue's tone (`health/issues`) as an ink and as a status dot's
+// fill: the row badge, the report's rows, the rail tile and an item's banner.
+// Spelled out per tone because Tailwind reads class names off the source.
+export const TONE_INK = { bad: 'text-bad', warn: 'text-warn' } as const
+export const TONE_DOT = { bad: 'bg-bad', warn: 'bg-warn' } as const
+
 // The rule under a list row, dropped on the card's last row — and on the row a
 // band gutter follows (see `BAND_GUTTER`), where the cut is rule enough.
 export const ROW_HAIRLINE =

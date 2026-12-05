@@ -1,8 +1,8 @@
-import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { runAudit, setBreachCheck } from '@/store'
 import type { Issue } from '@/health/issues'
 import type { Figure } from '@/health/score'
+import { useDisclosure } from '@/hooks/useDisclosure'
 import Note from '@/components/elements/Note'
 import BreachExplainer from '../BreachExplainer'
 import { useBreachCheck } from '../useBreachCheck'
@@ -15,8 +15,7 @@ import IssueCard, { ACTION } from './IssueCard'
 export default function BreachCard({ issue, found }: { issue: Issue; found: Figure }) {
   const { t } = useTranslation()
   const { check, unchecked } = useBreachCheck()
-  const [explained, setExplained] = useState(false)
-  const explainerId = useId()
+  const explainer = useDisclosure()
 
   const note =
     check === 'off' ? (
@@ -63,18 +62,16 @@ export default function BreachCard({ issue, found }: { issue: Issue; found: Figu
           <button
             type="button"
             data-testid="health-breach-explain"
-            aria-expanded={explained}
-            aria-controls={explainerId}
-            onClick={() => setExplained(open => !open)}
+            {...explainer.toggle}
             className={ACTION}
           >
-            {explained ? t('Hide details') : t('How we check')}
+            {explainer.open ? t('Hide details') : t('How we check')}
           </button>
         </>
       }
     >
-      {explained && (
-        <BreachExplainer id={explainerId} testid="health-breach-explainer" className="mt-3" />
+      {explainer.open && (
+        <BreachExplainer id={explainer.id} testid="health-breach-explainer" className="mt-3" />
       )}
     </IssueCard>
   )

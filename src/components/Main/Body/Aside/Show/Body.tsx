@@ -7,6 +7,7 @@ import Attachments from './Attachments'
 import { takesAttachments } from './Attachments/drop'
 import DeleteError from './DeleteError'
 import DefaultFooter, { type FooterProps } from './Footer'
+import Issues from './Issues'
 
 interface Props {
   entry: EntryMeta
@@ -24,16 +25,20 @@ interface Props {
   Footer?: ComponentType<FooterProps>
 }
 
-// Everything under the identity header while reading: the kind's own field set
-// in its read face, the entry's attached files, the footer, and whatever the
-// last delete had to say. The mirror of `Edit/Body` — a shell chooses what the
-// header above it looks like, where the whole thing scrolls, and how the
-// footer's facts are laid out, and adds nothing of its own.
+// Everything under the identity header while reading: what the audit found
+// wrong with the password, the kind's own field set in its read face, the
+// entry's attached files, the footer, and whatever the last delete had to say.
+// The mirror of `Edit/Body` — a shell chooses what the header above it looks
+// like, where the whole thing scrolls, and how the footer's facts are laid
+// out, and adds nothing of its own.
 export default function Body({ entry, revealed, error, Footer = DefaultFooter }: Props) {
   const Fields = kindOf(entry.type).Fields
 
   return (
     <>
+      {/* Keyed: "How we check" left open on one item is not open on the next. */}
+      <Issues key={entry.id} entry={entry} revealed={revealed} />
+
       {revealed && (
         <div className="mt-5">
           {/* No writer: every field in the set renders its read face. */}

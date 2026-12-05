@@ -1,14 +1,11 @@
 import { useId, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { setHealthFilter } from '@/store'
-import type { Issue, Tone } from '@/health/issues'
+import type { Issue } from '@/health/issues'
 import { cx } from '@/utils/cx'
 import Chip from '@/components/elements/Chip'
-import { ROW_HAIRLINE, TEXT_LINK } from '@/components/elements/tokens'
+import { ROW_HAIRLINE, TEXT_LINK, TONE_DOT, TONE_INK } from '@/components/elements/tokens'
 import { ArrowRightGlyph } from '../../icons'
-
-const DOT: Record<Tone, string> = { bad: 'bg-bad', warn: 'bg-warn' }
-const INK: Record<Tone, string> = { bad: 'text-bad', warn: 'text-warn' }
 
 // A verb under the explanation: the accent text link, at the explanation's size.
 export const ACTION = `${TEXT_LINK} inline-flex items-center gap-1 text-sm font-medium`
@@ -45,7 +42,7 @@ export default function IssueCard({ issue, count, note, actions, children }: Pro
         aria-hidden
         className={cx(
           'h-2 w-2 self-center rounded-full',
-          count === null ? 'bg-line2' : found ? DOT[issue.tone] : 'bg-good'
+          count === null ? 'bg-line2' : found ? TONE_DOT[issue.tone] : 'bg-good'
         )}
       />
       <h3 id={nameId} className="self-center text-md font-semibold tracking-display text-text">
@@ -56,7 +53,10 @@ export default function IssueCard({ issue, count, note, actions, children }: Pro
           <span className="text-xl font-semibold tracking-display text-text2">—</span>
         ) : found ? (
           <span
-            className={cx('text-xl font-semibold tabular-nums tracking-display', INK[issue.tone])}
+            className={cx(
+              'text-xl font-semibold tabular-nums tracking-display',
+              TONE_INK[issue.tone]
+            )}
           >
             {count}
           </span>

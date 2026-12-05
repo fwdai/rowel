@@ -1019,5 +1019,14 @@
   "{{healthy}} of {{count}} passwords are healthy_one": "{{healthy}} av {{count}} lösenord är bra",
   "{{healthy}} of {{count}} passwords are healthy_other": "{{healthy}} av {{count}} lösenord är bra",
   "Couldn’t check {{count}} passwords. You may be offline._one": "Kunde inte kontrollera {{count}} lösenord. Du kanske är offline.",
-  "Couldn’t check {{count}} passwords. You may be offline._other": "Kunde inte kontrollera {{count}} lösenord. Du kanske är offline."
+  "Couldn’t check {{count}} passwords. You may be offline._other": "Kunde inte kontrollera {{count}} lösenord. Du kanske är offline.",
+  "Password issues": "Lösenordsproblem",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._one": "Det här lösenordet har förekommit i dataläckor {{count, number}} gång. Angripare provar läckta lösenord först – byt det nu.",
+  "This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now._other": "Det här lösenordet har förekommit i dataläckor {{count, number}} gånger. Angripare provar läckta lösenord först – byt det nu.",
+  "Also the password for {{items}}.": "Samma lösenord används även för {{items}}.",
+  "{{count}} more items_one": "{{count}} objekt till",
+  "{{count}} more items_other": "{{count}} objekt till",
+  "Generate new password": "Generera nytt lösenord",
+  "Open website": "Öppna webbplatsen",
+  "Change it on the website first, then save the new one here.": "Byt det på webbplatsen först och spara sedan det nya här."
 }
