@@ -101,16 +101,14 @@ export default function ListColumn({
         {heading !== null && (
           <div className={header}>
             {heading ?? <Title />}
-            {/* The Health list has its own severity order — nothing to sort, and
-                nothing the query below would narrow either. */}
-            {!health && actions}
+            {/* The Health list has its own severity order — nothing to sort —
+                so its filter by issue takes the controls' place. */}
+            {health ? <HealthFilter /> : actions}
           </div>
         )}
         {/* Health is not a filtered view of the vault, so the query does not
-            apply to it: it narrows by issue instead. */}
-        {health ? (
-          <HealthFilter />
-        ) : (
+            apply to it. */}
+        {!health && (
           <>
             <Search key={session} className={search} filter={filter} />
             <ActiveTag />

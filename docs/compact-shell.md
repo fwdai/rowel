@@ -323,9 +323,9 @@ heading row. The issues' card opens on All issues (`Compact/Health/AllIssues`,
 through the report's `children`), since here the list is not on screen to be
 read at a glance; with no password to score the root is the desktop's
 `empty-health` hero instead. The list (`Compact/Health/List`) is pushed over
-the report: `NavBar` with Back to "Health", then `ListColumn` with
-`heading={null}` — the Health filter at its head, so it is narrowed again
-without going back, then the rows and clusters and the column's own empty
+the report: `NavBar` with Back to "Health" and the Health filter's menu at its
+far end, so the list is narrowed again without going back, then `ListColumn`
+with `heading={null}` — the rows and clusters and the column's own empty
 states. The tab bar stays up over it, as over a settings pane. An item opened
 from it is pushed over it as from any list.
 

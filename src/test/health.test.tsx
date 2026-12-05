@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Main from '@/components/Main'
 import Sidebar from '@/components/Main/Sidebar'
@@ -74,8 +74,19 @@ const pills = (title: string) => {
     .getAllByText(/^(breached|reused|weak)$/)
     .map(pill => pill.textContent)
 }
-const filter = (value: string) => screen.getByTestId(`health-filter-${value}`)
-const count = (value: string) => screen.getByTestId(`health-filter-${value}-count`).textContent?.trim()
+const trigger = () => screen.getByTestId('health-filter-trigger')
+// Narrow the list from the title row's menu.
+const pick = async (value: string) => {
+  await userEvent.click(trigger())
+  await userEvent.click(screen.getByTestId(`health-filter-${value}`))
+}
+// A kind's figure as its menu item gives it, after the name.
+const count = (value: string) => {
+  fireEvent.click(trigger())
+  const figure = screen.getByTestId(`health-filter-${value}`).textContent?.match(/(\d+|—)$/)?.[0]
+  fireEvent.click(trigger())
+  return figure
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -132,7 +143,7 @@ describe('the Health rail tile', () => {
 
   it('goes back to the report when pressed over an open item, keeping the filter', async () => {
     open()
-    await userEvent.click(filter('reused'))
+    await pick('reused')
     await userEvent.click(screen.getByText('GitHub'))
     expect(useVault.getState().currentId).toBe('github')
     expect(screen.queryByTestId('health-report')).not.toBeInTheDocument()
@@ -140,19 +151,19 @@ describe('the Health rail tile', () => {
     await userEvent.click(screen.getByTestId('view-health'))
     expect(useVault.getState().currentId).toBeNull()
     expect(screen.getByTestId('health-report')).toBeInTheDocument()
-    expect(filter('reused')).toHaveAttribute('aria-checked', 'true')
+    expect(trigger()).toHaveAccessibleName('Filter by issue: Reused')
   })
 
   // The visible way back: the open item itself offers it, in Health only.
   it('offers the way back to the report on an item opened in Health', async () => {
     open()
-    await userEvent.click(filter('reused'))
+    await pick('reused')
     await userEvent.click(screen.getByText('GitHub'))
 
     await userEvent.click(await screen.findByTestId('health-back-to-report'))
     expect(useVault.getState().currentId).toBeNull()
     expect(screen.getByTestId('health-report')).toBeInTheDocument()
-    expect(filter('reused')).toHaveAttribute('aria-checked', 'true')
+    expect(trigger()).toHaveAccessibleName('Filter by issue: Reused')
 
     await userEvent.click(screen.getByTestId('view-items'))
     await userEvent.click(screen.getByText('GitHub'))
@@ -160,19 +171,9 @@ describe('the Health rail tile', () => {
     expect(screen.queryByTestId('health-back-to-report')).not.toBeInTheDocument()
   })
 
-  // Five segments in rows of two: the spare one rides with the first row, so
-  // no row is a single segment.
-  it('lays the filter out with no segment alone on a row', () => {
-    open()
-    const sizes = [...screen.getByRole('radiogroup', { name: 'Filter by issue' }).children].map(
-      row => within(row as HTMLElement).getAllByRole('radio').length
-    )
-    expect(sizes).toEqual([3, 2])
-  })
-
   it('starts the filter over when Health is entered from another view', async () => {
     open()
-    await userEvent.click(filter('weak'))
+    await pick('weak')
     await userEvent.click(screen.getByTestId('view-items'))
     await userEvent.click(screen.getByTestId('view-health'))
     expect(useUi.getState().healthFilter).toBe('all')
@@ -180,21 +181,24 @@ describe('the Health rail tile', () => {
 })
 
 describe('the Health list', () => {
-  it('is titled Health, with the filter where the search would be', () => {
+  it('is titled Health, with the filter beside the title where Sort would be', () => {
     open()
     expect(screen.getByTestId('list-title')).toHaveTextContent('Health')
     expect(screen.queryByTestId('search-input')).not.toBeInTheDocument()
     expect(screen.queryByTestId('sort-menu')).not.toBeInTheDocument()
-    expect(screen.getByRole('radiogroup', { name: 'Filter by issue' })).toBeInTheDocument()
+    expect(trigger()).toHaveAccessibleName('Filter by issue: All issues')
+    expect(trigger()).toHaveTextContent('All issues5')
   })
 
-  it('counts each filter, an entry once under All', () => {
+  it('counts each filter, an entry once under All', async () => {
     open()
     expect(count('all')).toBe('5')
     expect(count('breached')).toBe('2')
     expect(count('reused')).toBe('4')
     expect(count('weak')).toBe('2')
-    expect(filter('breached')).toHaveAccessibleName('Breached 2')
+
+    await pick('breached')
+    expect(trigger()).toHaveTextContent('Breached2')
   })
 
   it('lists every entry once under every filter', async () => {
@@ -208,7 +212,7 @@ describe('the Health list', () => {
       ['reused', 4],
       ['weak', 2]
     ] as const) {
-      await userEvent.click(filter(value))
+      await pick(value)
       expect(titles()).toHaveLength(expected)
       once()
     }
@@ -219,10 +223,10 @@ describe('the Health list', () => {
     expect(pills('Chase')).toEqual(['breached', 'weak'])
     expect(pills('Shop')).toEqual(['reused', 'weak'])
 
-    await userEvent.click(filter('weak'))
+    await pick('weak')
     expect(pills('Chase')).toEqual(['breached', 'weak'])
 
-    await userEvent.click(filter('breached'))
+    await pick('breached')
     expect(pills('Mail')).toEqual(['breached', 'reused'])
   })
 
@@ -241,7 +245,7 @@ describe('the Health list', () => {
 
   it('gathers the reused entries by the password they share', async () => {
     open()
-    await userEvent.click(filter('reused'))
+    await pick('reused')
 
     const clusters = screen.getAllByTestId('health-cluster')
     expect(clusters).toHaveLength(2)
@@ -265,7 +269,7 @@ describe('the Health list', () => {
   // shares its password, not that it is a group of one.
   it('captions a reused entry whose fellows have no result yet', async () => {
     open(Object.fromEntries(Object.entries(AUDIT).filter(([id]) => id !== 'gitlab')))
-    await userEvent.click(filter('reused'))
+    await pick('reused')
 
     const [, lone] = screen.getAllByTestId('health-cluster')
     expect(within(lone).getAllByTestId('entry-item-title').map(t => t.textContent)).toEqual([
@@ -279,7 +283,7 @@ describe('the Health list', () => {
     open(UNLOOKED, false)
     expect(count('breached')).toBe('—')
 
-    await userEvent.click(filter('breached'))
+    await pick('breached')
     expect(rows()).toHaveLength(0)
     expect(screen.getByTestId('health-list-breach-off')).toHaveTextContent(
       'Breach monitoring is off'
@@ -312,16 +316,16 @@ describe('the Health list', () => {
   it('drops an open item the new filter does not list', async () => {
     open()
     await userEvent.click(screen.getByText('GitHub'))
-    await userEvent.click(filter('reused'))
+    await pick('reused')
     expect(useVault.getState().currentId).toBe('github')
 
-    await userEvent.click(filter('weak'))
+    await pick('weak')
     expect(useVault.getState().currentId).toBeNull()
   })
 
   it('walks the rows with the arrows, across the clusters, from the listbox in', async () => {
     open()
-    await userEvent.click(filter('reused'))
+    await pick('reused')
     const listbox = screen.getByTestId('list-box')
     expect(listbox).toHaveAttribute('tabindex', '0')
 

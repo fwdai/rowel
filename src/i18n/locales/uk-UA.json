@@ -1013,7 +1013,6 @@
   "Health": "Стан",
   "Lockbox health": "Стан комірки",
   "How this lockbox is checked for weak, reused and breached passwords.": "Як ця комірка перевіряється на слабкі, повторні та скомпрометовані паролі.",
-  "All": "Усі",
   "All issues": "Усі проблеми",
   "Filter by issue": "Фільтр за проблемою",
   "The password itself appears in known data leaks. That doesn’t mean the account was hacked, but attackers try leaked passwords first.": "Сам пароль є у відомих витоках даних. Це не означає, що акаунт зламано, але зловмисники спершу пробують паролі з витоків.",

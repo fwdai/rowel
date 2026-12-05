@@ -150,7 +150,11 @@ describe("lockbox health", () => {
 
     // Opted out of the breach lookup, so there is no answer rather than none.
     expect(await issueCount("breached")).toBeNaN();
-    await expect($('[data-testid="health-filter-breached-count"]')).toHaveText("—");
+    await $('[data-testid="health-filter-trigger"]').click();
+    await expect($('[data-testid="health-filter-breached"]')).toHaveText(
+      expect.stringContaining("—"),
+    );
+    await $('[data-testid="health-filter-trigger"]').click();
   });
 
   it("lists each item once, and the reused pair together", async () => {
@@ -160,6 +164,7 @@ describe("lockbox health", () => {
       timeoutMsg: "the Health list never showed the three items",
     });
 
+    await $('[data-testid="health-filter-trigger"]').click();
     await $('[data-testid="health-filter-reused"]').click();
     const cluster = $('[data-testid="health-cluster"]');
     await cluster.waitForDisplayed({ timeout: 10_000 });
@@ -168,6 +173,7 @@ describe("lockbox health", () => {
     );
     expect((await rowTitles()).sort()).toEqual([REUSED_A, REUSED_B]);
 
+    await $('[data-testid="health-filter-trigger"]').click();
     await $('[data-testid="health-filter-all"]').click();
   });
 
