@@ -384,7 +384,7 @@ jobs:
       # The runner image ships the SDK and an NDK. `NDK_HOME` is what the Tauri
       # CLI looks for; the rest is for the bare `cargo clippy` below, which has
       # no CLI in front of it to say which compiler builds the C in the tree
-      # (ring, SQLCipher, the vendored OpenSSL).
+      # (aws-lc, ring, SQLCipher, the vendored OpenSSL).
       - name: Point the build at the runner's NDK
         run: |
           set -euo pipefail

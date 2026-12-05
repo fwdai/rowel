@@ -184,11 +184,11 @@ fn file_token(path: &Path) -> io::Result<Zeroizing<String>> {
 /// synchronous and a proof is fetched once per connection, so a runtime
 /// that lives for the request is the whole cost. The TLS provider is
 /// installed first, as the proxy and the WebSocket transport install it:
-/// reqwest is built without one so the CLI links a single ring backend.
+/// reqwest is built without one so the CLI links a single aws-lc-rs backend.
 /// Errors never repeat the URL: the token endpoint's carries nothing
 /// secret today, and the rule is cheaper than checking that it stays so.
 fn get(url: &str, query: &[(&str, &str)], bearer: Option<&str>) -> io::Result<Vec<u8>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
