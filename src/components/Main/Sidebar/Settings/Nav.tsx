@@ -3,7 +3,7 @@ import { cx } from '@/utils/cx'
 import { useVault, usePrefs, type Section } from '@/store'
 import Chip from '@/components/elements/Chip'
 import { LABEL } from '@/components/elements/tokens'
-import { auditCounts } from '@/utils/vaultScore'
+import { issueCounts } from '@/health/score'
 import Footer from './Footer'
 import { GROUPS, SECTIONS } from './sections'
 
@@ -22,7 +22,7 @@ function useAuditIssues(): number {
   const audit = useVault(state => state.audit)
   const breachCheck = usePrefs(state => state.breachCheck)
   if (!audit) return 0
-  const { weak, reused, breached } = auditCounts(audit)
+  const { weak, reused, breached } = issueCounts(audit)
   return weak + reused + (breachCheck ? breached : 0)
 }
 

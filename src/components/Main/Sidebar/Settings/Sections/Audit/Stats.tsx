@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Audit } from '@/api/tools'
 import { usePrefs, setView, closeSettings } from '@/store'
-import { auditCounts } from '@/utils/vaultScore'
+import { issueCounts } from '@/health/score'
 import { cx } from '@/utils/cx'
 import { LABEL, TEXT_LINK } from '@/components/elements/tokens'
 import { setBreachCheck } from './breach'
@@ -42,7 +42,7 @@ function Cell({ label, value, children }: CellProps) {
 export default function Stats({ audit }: { audit: Audit | null }) {
   const { t } = useTranslation()
   const breachCheck = usePrefs(state => state.breachCheck)
-  const counts = audit ? auditCounts(audit) : null
+  const counts = audit ? issueCounts(audit) : null
 
   const review = (testid: string) => (
     <button type="button" data-testid={testid} onClick={openHealth} className={LINK}>

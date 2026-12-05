@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { StarGlyph } from '../../../icons'
 import { stampOf } from '../order'
 import Flag from './Flag'
-import { flagOf } from './audit'
+import { worstIssue } from '@/health/issues'
 import { META } from '@/components/elements/tokens'
 
 interface Props {
@@ -30,9 +30,10 @@ export default function Item({ entry, onClick }: Props) {
   const selected = useVault(state =>
     selectBatch(state) ? state.picked.has(entry.id) : state.currentId === entry.id
   )
-  // Read the flag off the audit the vault already ran on unlock — never score
-  // a password during a row render (see src/hooks/useStrength.ts).
-  const flagKind = useVault(state => flagOf(state.audit?.[entry.id]))
+  // The entry's most urgent audit issue, as a single badge. Read off the audit
+  // the vault already ran on unlock — never score a password during a row
+  // render (see src/hooks/useStrength.ts).
+  const flagKind = useVault(state => worstIssue(state.audit?.[entry.id]))
 
   const flag = flagKind ? <Flag kind={flagKind} /> : undefined
   // A tombstone's one useful stamp is when it went, and it needs the word: "3d"

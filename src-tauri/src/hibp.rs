@@ -3,7 +3,9 @@
 //! We SHA-1 the password locally, then send **only the first 5 hex chars** of
 //! that hash to the range API. The endpoint returns every suffix sharing that
 //! prefix; we match our 35-char suffix locally. The full hash and the password
-//! itself never leave the device. Only booleans cross the IPC boundary.
+//! itself never leave the device. What crosses the IPC boundary is a count per
+//! entry (how many times the password has been seen), or nothing when there
+//! was no answer.
 
 use std::collections::{HashMap, HashSet};
 
@@ -47,12 +49,17 @@ fn range_url(prefix: &str) -> String {
     format!("{RANGE_URL}{prefix}")
 }
 
-// Range responses are `SUFFIX:count` lines; breached if our suffix has count > 0.
-fn is_breached(suffix: &str, body: &str) -> bool {
-    body.lines().any(|line| {
-        let (hash_suffix, count) = line.split_once(':').unwrap_or((line, "0"));
-        hash_suffix.eq_ignore_ascii_case(suffix) && count.trim().parse::<u64>().unwrap_or(0) > 0
-    })
+// Range responses are `SUFFIX:count` lines. The count on our suffix's line, or
+// 0 when the range does not list it.
+fn breach_count(suffix: &str, body: &str) -> u64 {
+    body.lines()
+        .find_map(|line| {
+            let (hash_suffix, count) = line.split_once(':')?;
+            hash_suffix
+                .eq_ignore_ascii_case(suffix)
+                .then(|| count.trim().parse().unwrap_or(0))
+        })
+        .unwrap_or(0)
 }
 
 async fn fetch_range(client: &Client, prefix: &str) -> Result<String> {
@@ -62,8 +69,8 @@ async fn fetch_range(client: &Client, prefix: &str) -> Result<String> {
         // Every range has a different number of suffixes, so the size of the
         // response alone tells someone watching the TLS stream which prefix
         // was asked for. With padding the API adds `SUFFIX:0` lines until each
-        // response is within the same size band; `is_breached` already reads a
-        // zero count as "not breached", so the filler costs nothing.
+        // response is within the same size band; `breach_count` reads a zero
+        // count the same as an absent suffix, so the filler costs nothing.
         .header("Add-Padding", "true")
         .send()
         .await
@@ -83,29 +90,30 @@ async fn fetch_range(client: &Client, prefix: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-async fn is_pwned(client: &Client, password: &str) -> Result<bool> {
+async fn times_pwned(client: &Client, password: &str) -> Result<u64> {
     let hash = sha1_hex(password);
     let (prefix, suffix) = split(&hash);
     let body = fetch_range(client, prefix).await?;
-    Ok(is_breached(suffix, &body))
+    Ok(breach_count(suffix, &body))
 }
 
-// Check each unique password once, `MAX_IN_FLIGHT` at a time. A network/API
-// failure maps to `false` (not breached) so the rest of the audit still works
-// offline — which is also why the results are collected rather than short
-// circuited: one prefix the CDN refuses must not cost the others their answer.
+// Check each unique password once, `MAX_IN_FLIGHT` at a time, for how many
+// times it has been seen. A network/API failure maps to `None` (no answer),
+// never to a clean 0, and the rest of the audit still works offline — which is
+// also why the results are collected rather than short circuited: one prefix
+// the CDN refuses must not cost the others their answer.
 //
 // Runs inside `block_on` on a blocking thread (see `commands::audit`), so the
 // concurrency here is all on this one thread: nothing is spawned, the futures
 // are simply polled together.
-pub fn check_all(passwords: &[&str]) -> HashMap<String, bool> {
+pub fn check_all(passwords: &[&str]) -> HashMap<String, Option<u64>> {
     let client = crate::sync::http_client();
     let unique: HashSet<&str> = passwords.iter().copied().collect();
     block_on(
         stream::iter(unique)
             .map(|pw| {
                 let client = &client;
-                async move { (pw.to_string(), is_pwned(client, pw).await.unwrap_or(false)) }
+                async move { (pw.to_string(), times_pwned(client, pw).await.ok()) }
             })
             .buffer_unordered(MAX_IN_FLIGHT)
             .collect(),
@@ -145,16 +153,30 @@ mod tests {
     }
 
     #[test]
-    fn matches_suffix_case_insensitively_with_count() {
+    fn reads_the_count_on_our_suffix() {
         let (_, suffix) = split(PW_HASH);
-        let body = format!("00000A:1\r\n{}:9999\r\n", suffix.to_lowercase());
-        assert!(is_breached(suffix, &body));
+        let body = format!("00000A:1\r\n{suffix}:9999\r\n00000B:0\r\n");
+        assert_eq!(breach_count(suffix, &body), 9999);
     }
 
     #[test]
-    fn absent_or_zero_count_is_not_breached() {
+    fn matches_suffix_case_insensitively() {
         let (_, suffix) = split(PW_HASH);
-        assert!(!is_breached(suffix, "00000A:5"));
-        assert!(!is_breached(suffix, &format!("{suffix}:0")));
+        let body = format!("00000A:1\r\n{}:42\r\n", suffix.to_lowercase());
+        assert_eq!(breach_count(suffix, &body), 42);
+    }
+
+    #[test]
+    fn absent_suffix_counts_zero() {
+        let (_, suffix) = split(PW_HASH);
+        assert_eq!(breach_count(suffix, "00000A:5"), 0);
+        assert_eq!(breach_count(suffix, ""), 0);
+    }
+
+    // `Add-Padding` lines carry a zero count; one on our suffix is no sighting.
+    #[test]
+    fn zero_padded_suffix_counts_zero() {
+        let (_, suffix) = split(PW_HASH);
+        assert_eq!(breach_count(suffix, &format!("00000A:5\r\n{suffix}:0")), 0);
     }
 }

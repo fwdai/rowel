@@ -1,0 +1,76 @@
+import { describe, it, expect } from 'vitest'
+import type { Audit, AuditItem } from '@/api/tools'
+import { healthScore, healthyCount, issueCounts } from './score'
+
+const item = (overrides: Partial<AuditItem> = {}): AuditItem => ({
+  score: 4,
+  isWeak: false,
+  isRepeating: false,
+  breached: false,
+  ...overrides
+})
+
+const audit = (...items: AuditItem[]): Audit =>
+  Object.fromEntries(items.map((value, index) => [`e${index}`, value]))
+
+const weak = item({ score: 1, isWeak: true })
+const reused = item({ isRepeating: true, reuseGroup: 1 })
+const breached = item({ breached: true, breachCount: 12 })
+
+describe('healthScore', () => {
+  it('has nothing to score in an empty audit', () => {
+    expect(healthScore({})).toBeNull()
+  })
+
+  it('gives good unique passwords full marks', () => {
+    expect(healthScore(audit(item(), item({ score: 3 })))).toBe(100)
+  })
+
+  it('scores strength up to zxcvbn 3', () => {
+    expect(healthScore(audit(item({ score: 0, isWeak: true })))).toBe(0)
+    expect(healthScore(audit(weak))).toBe(33)
+    expect(healthScore(audit(item({ score: 2, isWeak: true })))).toBe(67)
+  })
+
+  it('halves a reused password', () => {
+    expect(healthScore(audit(reused, reused))).toBe(50)
+    expect(healthScore(audit(item({ score: 2, isWeak: true, isRepeating: true })))).toBe(33)
+  })
+
+  it('zeroes a breached password, however strong', () => {
+    expect(healthScore(audit(breached))).toBe(0)
+    expect(healthScore(audit(breached, item()))).toBe(50)
+  })
+
+  // 99 clean entries and one breached one would round to 99.
+  it('keeps the score under the good band while anything is breached', () => {
+    const clean = Array.from({ length: 99 }, () => item())
+    expect(healthScore(audit(...clean, breached))).toBe(69)
+  })
+
+  it('reads a clean breach count as no breach', () => {
+    expect(healthScore(audit(item({ breachCount: 0 })))).toBe(100)
+  })
+})
+
+describe('issueCounts', () => {
+  it('counts each issue, an entry with two under both', () => {
+    const both = item({ score: 1, isWeak: true, isRepeating: true, reuseGroup: 2 })
+    expect(issueCounts(audit(weak, reused, reused, breached, both, item()))).toEqual({
+      breached: 1,
+      reused: 3,
+      weak: 2
+    })
+  })
+
+  it('is all zeroes for an empty audit', () => {
+    expect(issueCounts({})).toEqual({ breached: 0, reused: 0, weak: 0 })
+  })
+})
+
+describe('healthyCount', () => {
+  it('counts the entries with no issue at all', () => {
+    expect(healthyCount(audit(item(), item({ score: 3 }), weak, reused, breached))).toBe(2)
+    expect(healthyCount({})).toBe(0)
+  })
+})
