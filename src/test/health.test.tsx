@@ -618,6 +618,30 @@ describe('an item rewritten under the report', () => {
     expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('—')
   })
 
+  // A clean lockbox and a login just added: until its audit lands the report
+  // says nothing of every password, though the score stays up.
+  it('holds "All clear" and its line while a new password awaits its audit', async () => {
+    const [bank, mail] = ['bank', 'mail'].map(id => ENTRIES.find(entry => entry.id === id)!)
+    const chase = ENTRIES.find(entry => entry.id === 'chase')!
+    setPref('breachCheck', true)
+    withEntries([bank, mail], CLEAN)
+    setView('health')
+    render(<Main />)
+    expect(screen.getByTestId('health-verdict')).toHaveTextContent('All clear')
+
+    const answer = deferred<Audit>()
+    mockCommand('get_audit', () => answer.promise)
+    act(() => setEntries([bank, mail, chase]))
+
+    expect(screen.getByTestId('health-verdict')).toHaveTextContent('Checking passwords…')
+    expect(screen.queryByTestId('health-summary')).not.toBeInTheDocument()
+    expect(screen.getByTestId('health-score')).toHaveTextContent('100')
+
+    await act(async () => answer.resolve({ ...CLEAN, chase: AUDIT.chase }))
+    expect(screen.getByTestId('health-verdict')).not.toHaveTextContent('Checking')
+    expect(screen.getByTestId('health-summary')).toHaveTextContent('2 of 3 passwords are healthy')
+  })
+
   // The first audit failed and nothing is out to answer: say so, with the way
   // to ask again, rather than "checking" for good.
   it('says the audit failed, and offers to try again', async () => {
