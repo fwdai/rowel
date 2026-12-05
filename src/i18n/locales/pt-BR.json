@@ -997,6 +997,7 @@
   "Lockbox health": "Saúde do compartimento",
   "How this lockbox is checked for weak, reused and breached passwords.": "Como este compartimento é verificado em busca de senhas fracas, repetidas e vazadas.",
   "All": "Todas",
+  "All issues": "Todos os problemas",
   "Filter by issue": "Filtrar por problema",
   "This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.": "Esta senha exata aparece em vazamentos de dados conhecidos. Isso não significa que esta conta foi invadida, mas os invasores testam senhas vazadas primeiro. Troque-a agora.",
   "The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.": "A mesma senha protege mais de uma conta. Se um site a vazar, as outras se abrem com ela. Dê a cada conta a sua.",

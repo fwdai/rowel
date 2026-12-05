@@ -6,13 +6,15 @@ import { changeLocale } from '@/i18n'
 import AuthShell from '@/components/elements/AuthShell'
 import Frame, { FrameProvider } from '@/components/elements/Frame'
 import Sheet from '@/components/elements/Sheet'
-import type { Entry } from '@/api/types'
-import { type Audit } from '@/api/tools'
+import type { Entry, EntryMeta } from '@/api/types'
+import type { Audit, AuditItem } from '@/api/tools'
+import { goBack } from '@/hooks/useBack'
 import {
   useApp,
   useUi,
   useVault,
   selectCurrent,
+  auditDone,
   editEntry,
   fileOpened,
   focusSearch,
@@ -24,14 +26,16 @@ import {
   openGenerator,
   setCurrentEntry,
   setEntries,
+  setPref,
   setRemoteVaults,
   setSyncStatus,
   setView,
-  startEntry
+  startEntry,
+  setBreachCheck
 } from '@/store'
 import { withEntries, loginEntry, loginMeta, seedApp } from './utils'
 import { setLayout } from './layout'
-import { calls, mockCommand } from './ipc'
+import { calls, clearCalls, mockCommand } from './ipc'
 import { exchangeBackend } from './exchange'
 
 const seed = () =>
@@ -503,29 +507,6 @@ describe('compact shell', () => {
     expect(screen.getByTestId('save-entry-button').closest('[inert]')).toBeNull()
   })
 
-  it('shows the Health report under the rows on the health view', async () => {
-    withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2', title: 'Airbnb' })], audit)
-    render(<Main />)
-
-    act(() => setView('health'))
-    // The list root is the only pane, so it carries what the wide shell puts
-    // in its detail pane: the report under the rows, not just the rows — and
-    // outside the listbox, so its buttons are not options.
-    expect(screen.getAllByTestId('entry-item')).toHaveLength(2)
-    const report = screen.getByTestId('health-report')
-    expect(report.closest('[role="listbox"]')).toBeNull()
-    expect(screen.getByTestId('health-issue-weak-count')).toHaveTextContent('1')
-    expect(screen.queryByTestId('search-input')).not.toBeInTheDocument()
-
-    // The filter spans the root, and narrows the rows as on the desktop.
-    await userEvent.click(screen.getByTestId('health-filter-weak'))
-    expect(screen.getAllByTestId('entry-item')).toHaveLength(1)
-
-    // A row pushes the entry, as from any list.
-    await userEvent.click(screen.getAllByTestId('entry-item')[0])
-    expect(screen.getByTestId('compact-back')).toBeInTheDocument()
-  })
-
   // The read screen's body is the desktop's, so the banner comes with it — and,
   // drawn from the metadata and the audit, is there before the secrets are.
   it('says what is wrong with an item’s password on its screen, before the reveal lands', async () => {
@@ -982,6 +963,336 @@ describe('compact shell', () => {
   })
 })
 
+// Six logins, as the wide Health suite has them: two pairs sharing a password
+// (one side of one pair also breached), one weak and breached, one clean.
+// Mail is starred, so it can be open in Favorites while its siblings are not.
+const healthItem = (overrides: Partial<AuditItem> = {}): AuditItem => ({
+  score: 4,
+  isWeak: false,
+  isRepeating: false,
+  breached: false,
+  breachCount: 0,
+  ...overrides
+})
+
+const HEALTH_ENTRIES: EntryMeta[] = [
+  loginMeta({ id: 'chase', title: 'Chase' }),
+  loginMeta({ id: 'github', title: 'GitHub' }),
+  loginMeta({ id: 'gitlab', title: 'GitLab' }),
+  loginMeta({ id: 'mail', title: 'Mail', favorite: true }),
+  loginMeta({ id: 'shop', title: 'Shop' }),
+  loginMeta({ id: 'bank', title: 'Bank' })
+]
+
+const HEALTH_AUDIT: Audit = {
+  chase: healthItem({ score: 1, isWeak: true, breached: true, breachCount: 40 }),
+  github: healthItem({ isRepeating: true, reuseGroup: 1 }),
+  gitlab: healthItem({ isRepeating: true, reuseGroup: 1 }),
+  mail: healthItem({ isRepeating: true, reuseGroup: 2, breached: true, breachCount: 2 }),
+  shop: healthItem({ score: 1, isWeak: true, isRepeating: true, reuseGroup: 2 }),
+  bank: healthItem()
+}
+
+// The lockbox loaded with monitoring on, and Health the view; `null` before
+// the first audit has landed.
+const seedHealth = (audit: Audit | null = HEALTH_AUDIT) => {
+  setPref('breachCheck', true)
+  withEntries(HEALTH_ENTRIES, audit ?? undefined)
+  mockCommand('reveal_entry', ({ id }) =>
+    loginEntry({
+      id: id as string,
+      title: HEALTH_ENTRIES.find(entry => entry.id === id)?.title,
+      password: 'hunter2'
+    })
+  )
+}
+const openHealth = (audit?: Audit | null) => {
+  seedHealth(audit)
+  setView('health')
+  return render(<Main />)
+}
+
+const healthList = () => screen.queryByTestId('health-list-screen')
+const listTitles = () =>
+  within(healthList()!)
+    .queryAllByTestId('entry-item-title')
+    .map(title => title.textContent)
+
+describe('Health on the phone', () => {
+  // Settings is the way in, so the row into Health heads it: the ring, the
+  // verdict and its line, in the same words the report uses for each state.
+  it('heads Settings with how the lockbox stands, in every state', () => {
+    seedHealth(null)
+    render(<Main />)
+    act(() => openSettings())
+
+    const row = screen.getByTestId('settings-health-row')
+    // Above the sections, not one of them.
+    expect(
+      row.compareDocumentPosition(screen.getByTestId('settings-nav-audit')) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(screen.getAllByTestId(/^settings-nav-/)).toHaveLength(8)
+    // Named for where it goes; what it says is its description.
+    expect(row).toHaveAccessibleName('Lockbox health')
+    expect(row).toHaveAccessibleDescription('Checking passwords…')
+    expect(screen.getByTestId('settings-health-row-score')).toHaveTextContent('—')
+
+    act(() => auditDone(HEALTH_AUDIT))
+    expect(row).toHaveAccessibleDescription('At risk 1 of 6 passwords are healthy')
+    expect(screen.getByTestId('settings-health-row-score')).toHaveTextContent('36')
+
+    act(() => auditDone({ bank: healthItem(), mail: healthItem() }))
+    expect(row).toHaveAccessibleDescription(
+      'All clear Every password is strong, unique and not found in known leaks.'
+    )
+    expect(screen.getByTestId('settings-health-row-score')).toHaveTextContent('100')
+  })
+
+  // The section keeps the switch and the explainer; the summary it leads with
+  // on the desktop is the row the root already leads with, one Back away.
+  it('leaves the Health section’s own summary off the phone', async () => {
+    seedHealth()
+    render(<Main />)
+    act(() => openSettings())
+    await userEvent.click(screen.getByTestId('settings-nav-audit'))
+
+    expect(screen.getByTestId('settings-breach-toggle')).toBeInTheDocument()
+    expect(screen.getByTestId('settings-health-summary').closest('section')).toHaveClass(
+      'max-md:hidden'
+    )
+  })
+
+  // Like the Archive, Health is a view the row leaves Settings for, so it
+  // lights no tab: the lens fades where it stood, under Settings.
+  it('opens Health from that row, at the report, with no tab lit', async () => {
+    seedHealth()
+    render(<Main />)
+    await userEvent.click(screen.getByTestId('tab-settings'))
+    await userEvent.click(screen.getByTestId('settings-health-row'))
+
+    expect(useUi.getState()).toMatchObject({ view: 'health', settings: false, healthFilter: 'all' })
+    expect(screen.getByTestId('health-screen')).toContainElement(screen.getByTestId('health-report'))
+    expect(healthList()).not.toBeInTheDocument()
+
+    const lens = screen.getByTestId('tab-lens')
+    expect(lens.style.transform).toBe('translateX(400%)')
+    expect(lens.className).toContain('opacity-0')
+    for (const tab of ['items', 'favorites', 'generator', 'settings'])
+      expect(screen.getByTestId(`tab-${tab}`)).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('is the report: titled, freshness under the title, Check again in the corner', async () => {
+    mockCommand('get_audit', () => HEALTH_AUDIT)
+    openHealth()
+    const root = screen.getByTestId('health-screen')
+
+    expect(within(root).getByText('Health')).toBeInTheDocument()
+    expect(within(root).getByTestId('health-checked')).toHaveTextContent('Checked just now')
+    expect(within(root).getByTestId('health-verdict')).toHaveTextContent('At risk')
+    expect(within(root).getByTestId('health-next-step')).toHaveTextContent(
+      'Start with the 2 breached passwords'
+    )
+    // The desktop's heading row is the root's own header here: one title.
+    expect(screen.queryByRole('heading', { name: 'Lockbox health' })).not.toBeInTheDocument()
+    // The report, not a list with the report under it.
+    expect(screen.queryByTestId('entry-item')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('search-input')).not.toBeInTheDocument()
+
+    clearCalls('get_audit')
+    await userEvent.click(within(root).getByTestId('health-check-again'))
+    expect(calls('get_audit')).toEqual([{ checkBreaches: true }])
+  })
+
+  // One row into every item with an issue, first in the issues' card, in the
+  // order the filter lists them: All, then each kind.
+  it('opens the issues’ card on All issues, and leaves it off when there are none', () => {
+    const { unmount } = openHealth()
+    const issues = screen.getByTestId('health-issues')
+    const all = within(issues).getByTestId('health-review-all')
+    expect(issues.firstElementChild).toBe(all)
+    expect(all).toHaveAccessibleName('All issues 5')
+    unmount()
+
+    openHealth({ bank: healthItem(), mail: healthItem() })
+    expect(screen.queryByTestId('health-review-all')).not.toBeInTheDocument()
+  })
+
+  it('shows the empty lockbox’s hero rather than a report', () => {
+    openHealth({})
+    expect(screen.getByTestId('empty-health')).toBeInTheDocument()
+    expect(screen.queryByTestId('health-report')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('health-check-again')).not.toBeInTheDocument()
+  })
+
+  it('pushes the list for the issue a card reviews, over the report, under the tab bar', async () => {
+    openHealth()
+    await userEvent.click(screen.getByTestId('health-review-weak'))
+
+    expect(useUi.getState().healthFilter).toBe('weak')
+    expect(listTitles()).toEqual(['Chase', 'Shop'])
+    // A pushed screen: the report stays under it, inert; the tab bar stays up,
+    // as over a settings pane, and the way back names the report.
+    expect(screen.getByTestId('health-report').closest('[inert]')).not.toBeNull()
+    expect(screen.getByTestId('tab-bar').closest('[inert]')).toBeNull()
+    expect(screen.getByTestId('health-back')).toHaveTextContent('Health')
+    // The filter heads the list, so it is narrowed again without going back.
+    const list = healthList()!
+    expect(within(list).getByRole('radiogroup', { name: 'Filter by issue' })).toBeInTheDocument()
+    await userEvent.click(within(list).getByTestId('health-filter-breached'))
+    expect(listTitles()).toEqual(['Chase', 'Mail'])
+    await userEvent.click(within(list).getByTestId('health-filter-all'))
+    expect(listTitles()).toHaveLength(5)
+  })
+
+  it('pushes the most urgent list from the next step, and every issue from All issues', async () => {
+    openHealth()
+    await userEvent.click(screen.getByTestId('health-next-step'))
+    expect(useUi.getState().healthFilter).toBe('breached')
+    expect(listTitles()).toEqual(['Chase', 'Mail'])
+
+    await userEvent.click(screen.getByTestId('health-back'))
+    await userEvent.click(screen.getByTestId('health-review-all'))
+    expect(useUi.getState().healthFilter).toBe('all')
+    expect(listTitles()).toEqual(['Chase', 'Mail', 'Shop', 'GitHub', 'GitLab'])
+  })
+
+  it('lists the reused in their clusters', async () => {
+    openHealth()
+    await userEvent.click(screen.getByTestId('health-review-reused'))
+
+    const clusters = within(healthList()!).getAllByTestId('health-cluster')
+    expect(clusters).toHaveLength(2)
+    expect(clusters[0]).toHaveAccessibleName('2 items · same password')
+    expect(
+      clusters.map(cluster =>
+        within(cluster)
+          .getAllByTestId('entry-item-title')
+          .map(title => title.textContent)
+      )
+    ).toEqual([
+      ['Mail', 'Shop'],
+      ['GitHub', 'GitLab']
+    ])
+  })
+
+  it('says so when a filter has nothing in it, as the desktop does', async () => {
+    openHealth({ bank: healthItem(), shop: healthItem({ score: 1, isWeak: true }) })
+    await userEvent.click(screen.getByTestId('health-review-weak'))
+    await userEvent.click(screen.getByTestId('health-filter-reused'))
+    expect(within(healthList()!).getByTestId('health-list-clear')).toBeInTheDocument()
+  })
+
+  // The breach card keeps its states and its verbs on the phone, and a verb is
+  // not a press on the card it sits in.
+  it('keeps the breach card’s states and verbs, which push nothing', async () => {
+    mockCommand('get_audit', () => HEALTH_AUDIT)
+    openHealth()
+    await userEvent.click(screen.getByTestId('health-breach-explain'))
+    expect(screen.getByTestId('health-breach-explainer')).toBeInTheDocument()
+    expect(healthList()).not.toBeInTheDocument()
+
+    act(() => setBreachCheck(false))
+    expect(screen.getByTestId('health-breach-off')).toBeInTheDocument()
+    expect(screen.queryByTestId('health-review-breached')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('health-breach-on'))
+    expect(calls('get_audit')).toContainEqual({ checkBreaches: true })
+    expect(healthList()).not.toBeInTheDocument()
+  })
+
+  it('comes back from the list to the report, scrolled where it was left', async () => {
+    openHealth()
+    const scroller = screen.getByTestId('health-report').parentElement!
+    scroller.scrollTop = 240
+
+    await userEvent.click(screen.getByTestId('health-review-weak'))
+    await userEvent.click(screen.getByTestId('health-back'))
+    expect(healthList()).not.toBeInTheDocument()
+    // The same report, never unmounted, so its scroll is the user's.
+    expect(screen.getByTestId('health-report').parentElement).toBe(scroller)
+    expect(scroller.scrollTop).toBe(240)
+    expect(scroller.closest('[inert]')).toBeNull()
+
+    // Android's Back is the same step.
+    await userEvent.click(screen.getByTestId('health-review-weak'))
+    act(() => void goBack())
+    expect(healthList()).not.toBeInTheDocument()
+  })
+
+  it('pushes an item over the list, and Back steps out of each in turn', async () => {
+    openHealth()
+    await userEvent.click(screen.getByTestId('health-review-weak'))
+    await userEvent.click(within(healthList()!).getByText('Shop'))
+
+    expect(await screen.findByRole('heading', { name: 'Shop' })).toBeInTheDocument()
+    expect(screen.getByTestId('entry-issues')).toBeInTheDocument()
+    expect(healthList()!.closest('[inert]')).not.toBeNull()
+
+    await userEvent.click(screen.getByTestId('compact-back'))
+    expect(useVault.getState().currentId).toBeNull()
+    expect(listTitles()).toEqual(['Chase', 'Shop'])
+    expect(healthList()!.closest('[inert]')).toBeNull()
+
+    // Android's Back: the item, then the list, then nothing left to pop.
+    await userEvent.click(within(healthList()!).getByText('Chase'))
+    act(() => void goBack())
+    expect(useVault.getState().currentId).toBeNull()
+    expect(healthList()).toBeInTheDocument()
+    act(() => void goBack())
+    expect(healthList()).not.toBeInTheDocument()
+    expect(goBack()).toBe(false)
+  })
+
+  // The banner's link to an item that shares the password lands in Health
+  // under Reused when the list it was opened from does not show that item. On
+  // the phone that is the item over Health's list, with the report under both.
+  it('opens a reused password from another view over Health’s Reused list', async () => {
+    seedHealth()
+    setView('favorites')
+    setCurrentEntry('mail')
+    render(<Main />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Shop' }))
+
+    expect(useUi.getState()).toMatchObject({ view: 'health', healthFilter: 'reused' })
+    expect(useVault.getState().currentId).toBe('shop')
+    expect(await screen.findByRole('heading', { name: 'Shop' })).toBeInTheDocument()
+    expect(screen.getByTestId('compact-back')).toHaveTextContent('Health')
+
+    await userEvent.click(screen.getByTestId('compact-back'))
+    const cluster = within(healthList()!).getAllByTestId('health-cluster')[0]
+    expect(
+      within(cluster)
+        .getAllByTestId('entry-item-title')
+        .map(title => title.textContent)
+    ).toEqual(['Mail', 'Shop'])
+
+    await userEvent.click(screen.getByTestId('health-back'))
+    expect(screen.getByTestId('health-report').closest('[inert]')).toBeNull()
+  })
+
+  it('starts over at the report, under All, once Health is left by any tab', async () => {
+    openHealth()
+    await userEvent.click(screen.getByTestId('health-review-weak'))
+    await userEvent.click(screen.getByTestId('tab-items'))
+    expect(useUi.getState().view).toBe('items')
+
+    await userEvent.click(screen.getByTestId('tab-settings'))
+    await userEvent.click(screen.getByTestId('settings-health-row'))
+    expect(useUi.getState().healthFilter).toBe('all')
+    expect(healthList()).not.toBeInTheDocument()
+
+    // The Settings tab leaves the view under it as it was, so Health is
+    // entered again from itself: still the report, still under All.
+    await userEvent.click(screen.getByTestId('health-review-reused'))
+    await userEvent.click(screen.getByTestId('tab-settings'))
+    expect(useUi.getState()).toMatchObject({ view: 'health', healthFilter: 'reused' })
+    await userEvent.click(screen.getByTestId('settings-health-row'))
+    expect(useUi.getState().healthFilter).toBe('all')
+    expect(screen.getByTestId('health-report')).toBeInTheDocument()
+    expect(healthList()).not.toBeInTheDocument()
+  })
+})
+
 describe('overlay frames', () => {
   it('makes settings a screen on compact and the modal on wide', () => {
     seed()
@@ -1132,6 +1443,21 @@ describe('swipe back', () => {
     await userEvent.click(screen.getByText('Google'))
     return screen.getByTestId('entry-screen')
   }
+
+  // Health's list is pushed over its report the way a settings pane is over
+  // the root, so it pops the same way, with the report coming along.
+  it('pops Health’s list back to its report', async () => {
+    openHealth()
+    await userEvent.click(screen.getByTestId('health-review-weak'))
+    const list = screen.getByTestId('health-list-screen')
+    const under = list.parentElement!.previousElementSibling as HTMLElement
+    expect(under).toContainElement(screen.getByTestId('health-report'))
+
+    swipe(list, { dx: 200 })
+    expect(under.style.getPropertyValue('--pop')).toBe('1')
+    await waitFor(() => expect(screen.queryByTestId('health-list-screen')).not.toBeInTheDocument())
+    expect(under).not.toHaveAttribute('inert')
+  })
 
   it('pops the entry screen on a drag in from the left edge', async () => {
     const entry = await openEntry()

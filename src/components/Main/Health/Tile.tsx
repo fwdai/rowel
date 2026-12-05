@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { useUi, useVault } from '@/store'
-import { alertOf, healthyCount, issueCounts } from '@/health/score'
+import { alertOf, attentionCount, issueCounts } from '@/health/score'
 import { cx } from '@/utils/cx'
 import { TONE_DOT } from '@/components/elements/tokens'
 import ViewButton from '../Sidebar/ViewButton'
@@ -24,9 +24,7 @@ export default function Tile() {
     tone === 'bad' && breached
       ? t('{{count}} breached passwords', { count: breached })
       : audit && tone === 'warn'
-        ? t('{{count}} passwords need attention', {
-            count: Object.keys(audit).length - healthyCount(audit)
-          })
+        ? t('{{count}} passwords need attention', { count: attentionCount(audit) })
         : undefined
 
   return (

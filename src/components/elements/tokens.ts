@@ -65,6 +65,13 @@ export const BAND_GUTTER = 'h-2 bg-app first:hidden max-md:bg-screen'
 // rail does the same through `STACK_RAIL`; this is for a control outside one.
 export const TOUCH_TARGET = 'any-pointer-coarse:h-11 any-pointer-coarse:w-11'
 
+// The same reach for a control that is a line of text (a verb under an
+// explanation, a "Start with…" link): 12px over and under the line where a
+// finger is one of the pointers, without moving the text. A pseudo-element,
+// so the control itself has to be positioned.
+export const TOUCH_SLOP =
+  "any-pointer-coarse:before:absolute any-pointer-coarse:before:-inset-x-1 any-pointer-coarse:before:-inset-y-3 any-pointer-coarse:before:content-['']"
+
 // A 460px face (a credit card, an ID document) with its note panel: stacked,
 // and side by side once the *pane* is wide enough for both — 460 plus a note
 // column worth reading. A container breakpoint rather than a viewport one:

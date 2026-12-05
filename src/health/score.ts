@@ -82,6 +82,10 @@ export const unansweredCount = (audit: Audit, kind: IssueKind): number => {
 export const healthyCount = (audit: Audit): number =>
   Object.values(audit).filter(item => issuesOf(item).length === 0).length
 
+// How many entries have any issue: the rest.
+export const attentionCount = (audit: Audit): number =>
+  Object.keys(audit).length - healthyCount(audit)
+
 // Every entry counted once, by its worst issue's tone: good when none was
 // found. A tone's band is a figure over the issues of that tone, so the band
 // breaches fall in has none while the breach check has not answered.

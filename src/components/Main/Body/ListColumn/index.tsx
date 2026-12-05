@@ -23,7 +23,8 @@ interface Props {
   actions?: ReactNode
   /**
    * Replaces the 20px title block. The compact root sends the same `Title` at
-   * its own 24px.
+   * its own 24px. `null` leaves the title row out, for a screen whose nav row
+   * already heads it (the phone's Health list, pushed over its report).
    */
   heading?: ReactNode
   /**
@@ -97,12 +98,14 @@ export default function ListColumn({
           for — so the field's run-out before the first row is the row's own
           caption height, not the desktop's 10px on top of it. */}
       <div className="flex-none px-4 pb-2.5 max-md:pb-1">
-        <div className={header}>
-          {heading ?? <Title />}
-          {/* The Health list has its own severity order — nothing to sort, and
-              nothing the query below would narrow either. */}
-          {!health && actions}
-        </div>
+        {heading !== null && (
+          <div className={header}>
+            {heading ?? <Title />}
+            {/* The Health list has its own severity order — nothing to sort, and
+                nothing the query below would narrow either. */}
+            {!health && actions}
+          </div>
+        )}
         {/* Health is not a filtered view of the vault, so the query does not
             apply to it: it narrows by issue instead. */}
         {health ? (

@@ -980,6 +980,7 @@
   "Lockbox health": "Kilitli kutu sağlığı",
   "How this lockbox is checked for weak, reused and breached passwords.": "Bu kilitli kutunun zayıf, tekrarlanan ve sızdırılmış şifreler için nasıl denetlendiği.",
   "All": "Tümü",
+  "All issues": "Tüm sorunlar",
   "Filter by issue": "Soruna göre filtrele",
   "This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.": "Bu şifrenin aynısı bilinen veri sızıntılarında yer alıyor. Bu, hesabın ele geçirildiği anlamına gelmez ama saldırganlar önce sızdırılmış şifreleri dener. Şimdi değiştirin.",
   "The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.": "Aynı şifre birden fazla hesabı koruyor. Bir site onu sızdırırsa diğerleri de onunla açılır. Her hesaba kendi şifresini verin.",

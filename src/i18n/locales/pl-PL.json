@@ -1014,6 +1014,7 @@
   "Lockbox health": "Stan skrytki",
   "How this lockbox is checked for weak, reused and breached passwords.": "Jak ta skrytka jest sprawdzana pod kątem słabych, powtórzonych i ujawnionych haseł.",
   "All": "Wszystkie",
+  "All issues": "Wszystkie problemy",
   "Filter by issue": "Filtruj według problemu",
   "This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.": "To dokładnie hasło występuje w znanych wyciekach danych. Nie znaczy to, że konto zostało włamane, ale atakujący najpierw próbują haseł z wycieków. Zmień je teraz.",
   "The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.": "To samo hasło chroni więcej niż jedno konto. Jeśli jedna strona je ujawni, pozostałe też się nim otworzą. Daj każdemu kontu własne.",

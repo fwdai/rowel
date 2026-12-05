@@ -980,6 +980,7 @@
   "Lockbox health": "Lockbox health",
   "How this lockbox is checked for weak, reused and breached passwords.": "How this lockbox is checked for weak, reused and breached passwords.",
   "All": "All",
+  "All issues": "All issues",
   "Filter by issue": "Filter by issue",
   "This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.": "This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.",
   "The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.": "The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.",

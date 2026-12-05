@@ -6,12 +6,13 @@ import { useDisclosure } from '@/hooks/useDisclosure'
 import Note from '@/components/elements/Note'
 import BreachExplainer from '../BreachExplainer'
 import { useBreachCheck } from '../useBreachCheck'
-import IssueCard, { ACTION } from './IssueCard'
+import IssueCard, { CARD_ACTION } from './IssueCard'
 
 // Breached is the one issue behind a switch and a network lookup, so its card
 // also says why the audit has no figure for it — off, under way, or failed for
 // some passwords (`found` is null then: see `issueCounts`). "How we check"
-// unfolds the same drawing Settings shows.
+// unfolds the same drawing Settings shows: positioned, like the verbs, so on
+// the phone a press on it is not a press on the card.
 export default function BreachCard({ issue, found }: { issue: Issue; found: Figure }) {
   const { t } = useTranslation()
   const { check, unchecked } = useBreachCheck()
@@ -44,7 +45,7 @@ export default function BreachCard({ issue, found }: { issue: Issue; found: Figu
               type="button"
               data-testid="health-breach-on"
               onClick={() => setBreachCheck(true)}
-              className={ACTION}
+              className={CARD_ACTION}
             >
               {t('Turn on monitoring')}
             </button>
@@ -54,7 +55,7 @@ export default function BreachCard({ issue, found }: { issue: Issue; found: Figu
               type="button"
               data-testid="health-breach-retry"
               onClick={() => void runAudit()}
-              className={ACTION}
+              className={CARD_ACTION}
             >
               {t('Try again')}
             </button>
@@ -63,7 +64,7 @@ export default function BreachCard({ issue, found }: { issue: Issue; found: Figu
             type="button"
             data-testid="health-breach-explain"
             {...explainer.toggle}
-            className={ACTION}
+            className={CARD_ACTION}
           >
             {explainer.open ? t('Hide details') : t('How we check')}
           </button>
@@ -71,7 +72,7 @@ export default function BreachCard({ issue, found }: { issue: Issue; found: Figu
       }
     >
       {explainer.open && (
-        <BreachExplainer id={explainer.id} testid="health-breach-explainer" className="mt-3" />
+        <BreachExplainer id={explainer.id} testid="health-breach-explainer" className="relative mt-3" />
       )}
     </IssueCard>
   )

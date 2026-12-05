@@ -1014,6 +1014,7 @@
   "Lockbox health": "Состояние ячейки",
   "How this lockbox is checked for weak, reused and breached passwords.": "Как эта ячейка проверяется на слабые, повторяющиеся и утёкшие пароли.",
   "All": "Все",
+  "All issues": "Все проблемы",
   "Filter by issue": "Фильтр по проблеме",
   "This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.": "Этот самый пароль есть в известных утечках данных. Это не значит, что аккаунт взломан, но злоумышленники первым делом пробуют утёкшие пароли. Смените его сейчас.",
   "The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.": "Один и тот же пароль защищает несколько аккаунтов. Если он утечёт с одного сайта, остальные откроются им же. Задайте каждому аккаунту свой.",

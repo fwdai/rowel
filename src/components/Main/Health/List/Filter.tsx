@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { useUi, useVault, setHealthFilter } from '@/store'
 import { ISSUES } from '@/health/issues'
-import { healthyCount, issueCounts } from '@/health/score'
+import { attentionCount, issueCounts } from '@/health/score'
 import type { HealthFilter } from '@/health/rows'
 import Segmented from '@/components/elements/Segmented'
 
@@ -25,7 +25,7 @@ export default function Filter() {
     {
       value: 'all',
       label: t('All'),
-      meta: audit ? Object.keys(audit).length - healthyCount(audit) : undefined
+      meta: audit ? attentionCount(audit) : undefined
     },
     ...ISSUES.map(({ kind, title }) => ({
       value: kind,

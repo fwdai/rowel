@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { Audit, AuditItem } from '@/api/tools'
 import {
   alertOf,
+  attentionCount,
   bandOf,
   distribution,
   fullyChecked,
@@ -101,6 +102,14 @@ describe('issueCounts', () => {
   it('counts the breaches found, even where other lookups failed', () => {
     expect(issueCounts(audit(breached, clean)).breached).toBe(1)
     expect(issueCounts(audit(breached, breached, item())).breached).toBe(2)
+  })
+})
+
+describe('attentionCount', () => {
+  it('counts the entries with any issue, each once however many it has', () => {
+    const both = item({ score: 1, isWeak: true, isRepeating: true })
+    expect(attentionCount(audit(item(), weak, reused, breached, both))).toBe(4)
+    expect(attentionCount({})).toBe(0)
   })
 })
 
