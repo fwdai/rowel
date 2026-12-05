@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::error::Result;
 use crate::hibp;
@@ -117,14 +118,34 @@ fn sent_in_clear(website: &str) -> bool {
             let name = name.trim_end_matches('.');
             name.contains('.') && !LOCAL_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
         }
-        Some(Host::Ipv4(ip)) => !(ip.is_private() || ip.is_loopback() || ip.is_link_local()),
-        // Loopback, unique local (fc00::/7) and link-local (fe80::/10).
-        Some(Host::Ipv6(ip)) => {
-            let head = ip.segments()[0];
-            !(ip.is_loopback() || head & 0xfe00 == 0xfc00 || head & 0xffc0 == 0xfe80)
-        }
+        Some(Host::Ipv4(ip)) => !is_local_v4(ip),
+        Some(Host::Ipv6(ip)) => !is_local_v6(ip),
         None => false,
     }
+}
+
+// An IPv4 address that is not out on the public network: this machine
+// (loopback, or the unspecified address a dev server binds), a private or
+// link-local network, or the shared range (100.64.0.0/10) that carrier NAT and
+// mesh VPNs hand out.
+fn is_local_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || (a == 100 && b & 0xc0 == 64)
+}
+
+// The same for IPv6: loopback, unspecified, unique local (fc00::/7) and
+// link-local (fe80::/10). An IPv4 address written as IPv6 (`::ffff:a.b.c.d`)
+// is judged as the IPv4 address it is.
+fn is_local_v6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_local_v4(v4);
+    }
+    let head = ip.segments()[0];
+    ip.is_loopback() || ip.is_unspecified() || head & 0xfe00 == 0xfc00 || head & 0xffc0 == 0xfe80
 }
 
 // Names that only resolve on the local network or this machine.
@@ -253,6 +274,13 @@ mod tests {
             ("http://127.0.0.1", false),
             ("http://[::1]:8080", false),
             ("http://[fd12:3456::1]", false),
+            ("http://[2001:4860:4860::8888]", true),
+            ("http://0.0.0.0:3000", false),
+            ("http://[::]:3000", false),
+            ("http://[::ffff:192.168.1.1]", false),
+            ("http://[::ffff:127.0.0.1]", false),
+            ("http://[::ffff:93.184.216.34]", true),
+            ("http://100.64.0.7", false),
             ("", false),
         ] {
             assert_eq!(sent_in_clear(website), unsecured, "{website:?}");

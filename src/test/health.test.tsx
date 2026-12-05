@@ -364,8 +364,18 @@ describe('the Health report', () => {
   it('splits the passwords by their worst issue, in words as well as the bar', () => {
     open()
     expect(screen.getByTestId('health-distribution-good')).toHaveTextContent('Healthy 1')
-    expect(screen.getByTestId('health-distribution-warn')).toHaveTextContent('Reused or weak 3')
+    expect(screen.getByTestId('health-distribution-warn')).toHaveTextContent('Needs attention 3')
     expect(screen.getByTestId('health-distribution-bad')).toHaveTextContent('Breached 2')
+  })
+
+  // The middle band is every warning-toned issue, so a login whose only issue
+  // is its website is not counted as reused or weak.
+  it('counts an unsecured-only login under the band for its tone, by the tone’s name', () => {
+    open({ chase: item({ breachCount: 0, unsecured: true }), bank: item({ breachCount: 0 }) })
+    const band = screen.getByTestId('health-distribution-warn')
+    expect(band).toHaveTextContent('Needs attention 1')
+    expect(band).not.toHaveTextContent(/reused|weak/i)
+    expect(screen.getByTestId('health-issue-unsecured-count')).toHaveTextContent('1')
   })
 
   it('points at the most urgent issue first, and the link filters to it', async () => {
