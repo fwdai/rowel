@@ -4,7 +4,6 @@ import type { Audit, AuditItem } from '@/api/tools'
 import { calls, clearCalls, mockCommand, mockCommandOnce, nearbyUnavailable } from '../test/ipc'
 import { toEntryMeta } from '../test/meta'
 import { deferred, loginEntry } from '../test/utils'
-import { PENDING } from '@/health/score'
 import { subscribeToEvents } from './events'
 import {
   useApp,
@@ -451,17 +450,8 @@ describe('the audit', () => {
     await saveEntry({ id: 'a', type: 'login', title: 'a', username: 'u', password: 'new' })
     await settled()
 
-    // No answer for `a`, and said so: it stands as pending, not as nothing.
-    expect(state().audit).toEqual({ a: PENDING, b: weak })
-  })
-
-  // A new row of a kind that holds a password awaits its answer like a
-  // rewritten one; a kind that holds none is no part of the audit.
-  it('holds a new login as pending, and leaves a new note out', () => {
-    audited([at('a')], { a: weak })
-
-    setEntries([at('a'), at('b'), { ...at('n'), type: 'note' }])
-    expect(state().audit).toEqual({ a: weak, b: PENDING })
+    expect(state()).toMatchObject({ auditing: false, audit: { b: weak } })
+    expect(state().audit).not.toHaveProperty('a')
   })
 
   // The tag picker's write restamps the row but cannot touch its password, so

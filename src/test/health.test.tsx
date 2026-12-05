@@ -143,6 +143,33 @@ describe('the Health rail tile', () => {
     expect(filter('reused')).toHaveAttribute('aria-checked', 'true')
   })
 
+  // The visible way back: the open item itself offers it, in Health only.
+  it('offers the way back to the report on an item opened in Health', async () => {
+    open()
+    await userEvent.click(filter('reused'))
+    await userEvent.click(screen.getByText('GitHub'))
+
+    await userEvent.click(await screen.findByTestId('health-back-to-report'))
+    expect(useVault.getState().currentId).toBeNull()
+    expect(screen.getByTestId('health-report')).toBeInTheDocument()
+    expect(filter('reused')).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.click(screen.getByTestId('view-items'))
+    await userEvent.click(screen.getByText('GitHub'))
+    await screen.findByTestId('entry-pane')
+    expect(screen.queryByTestId('health-back-to-report')).not.toBeInTheDocument()
+  })
+
+  // Five segments in rows of two: the spare one rides with the first row, so
+  // no row is a single segment.
+  it('lays the filter out with no segment alone on a row', () => {
+    open()
+    const sizes = [...screen.getByRole('radiogroup', { name: 'Filter by issue' }).children].map(
+      row => within(row as HTMLElement).getAllByRole('radio').length
+    )
+    expect(sizes).toEqual([3, 2])
+  })
+
   it('starts the filter over when Health is entered from another view', async () => {
     open()
     await userEvent.click(filter('weak'))
@@ -332,6 +359,24 @@ describe('the Health report', () => {
     expect(screen.getByTestId('health-list-loading')).toBeInTheDocument()
   })
 
+  // What an issue is reads true with none found; what to do about it is said
+  // only where there is one to do it to.
+  it('gives the advice only for an issue that was found', () => {
+    open(CLEAN)
+    expect(screen.getByTestId('health-issue-weak')).toHaveTextContent(
+      'Short or predictable enough for software to guess.'
+    )
+    expect(screen.getByTestId('health-issue-weak')).not.toHaveTextContent('Replace it')
+    expect(screen.getByTestId('health-issue-breached')).not.toHaveTextContent('Change it now.')
+  })
+
+  it('says what to do about an issue that was found', () => {
+    open()
+    expect(screen.getByTestId('health-issue-weak')).toHaveTextContent(
+      'Short or predictable enough for software to guess. Replace it with a generated one.'
+    )
+  })
+
   it('heads itself and says how fresh it is', () => {
     open()
     expect(screen.getByRole('heading', { name: 'Lockbox health' })).toBeInTheDocument()
@@ -365,7 +410,7 @@ describe('the Health report', () => {
     open()
     expect(screen.getByTestId('health-distribution-good')).toHaveTextContent('Healthy 1')
     expect(screen.getByTestId('health-distribution-warn')).toHaveTextContent('Needs attention 3')
-    expect(screen.getByTestId('health-distribution-bad')).toHaveTextContent('Breached 2')
+    expect(screen.getByTestId('health-distribution-bad')).toHaveTextContent('At risk 2')
   })
 
   // The middle band is every warning-toned issue, so a login whose only issue
@@ -496,7 +541,7 @@ describe('breach figures', () => {
   it('shows no clean zero anywhere while a lookup failed', () => {
     open({ bank: item({ breachCount: 0 }), mail: item() })
 
-    expect(breachFigures()).toEqual({ filter: '—', report: '—', bar: 'Breached —' })
+    expect(breachFigures()).toEqual({ filter: '—', report: '—', bar: 'At risk —' })
     expect(screen.getByTestId('health-verdict')).toHaveTextContent('Strong')
     expect(screen.getByTestId('health-summary')).toHaveTextContent(
       'Every password is strong and unique.'
@@ -508,9 +553,9 @@ describe('breach figures', () => {
   it('counts a breach found among passwords that went unchecked, everywhere', () => {
     open({ bank: item(), mail: item({ breached: true, breachCount: 7 }), shop: item() })
 
-    expect(breachFigures()).toEqual({ filter: '1', report: '1', bar: 'Breached 1' })
+    expect(breachFigures()).toEqual({ filter: '1', report: '1', bar: 'At risk 1' })
     expect(screen.getByTestId('health-next-step')).toHaveTextContent(
-      'Start with the 1 breached password'
+      'Start with 1 breached password'
     )
     expect(screen.getByTestId('view-health')).toHaveAccessibleName(
       'Lockbox health. 1 breached password'
@@ -519,7 +564,7 @@ describe('breach figures', () => {
 
   it('shows a dash everywhere while monitoring is off', () => {
     open(UNLOOKED, false)
-    expect(breachFigures()).toEqual({ filter: '—', report: '—', bar: 'Breached —' })
+    expect(breachFigures()).toEqual({ filter: '—', report: '—', bar: 'At risk —' })
     expect(screen.getByTestId('health-next-step')).toHaveTextContent(
       'Start with the 4 reused passwords'
     )
@@ -530,7 +575,7 @@ describe('breach figures', () => {
   // a set of failed lookups, not a clean lockbox.
   it('takes no figure from the switch, only from the audit', () => {
     open(UNLOOKED, true)
-    expect(breachFigures()).toEqual({ filter: '—', report: '—', bar: 'Breached —' })
+    expect(breachFigures()).toEqual({ filter: '—', report: '—', bar: 'At risk —' })
   })
 })
 
@@ -573,26 +618,19 @@ describe('an item rewritten under the report', () => {
     expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('—')
   })
 
-  // Two checked passwords, and the only breached one rewritten: what is left
-  // is one clean result and one password nobody has checked, so the report
-  // claims nothing for the lockbox — while the audit is out, or after it fails.
-  it('makes no claim for the whole lockbox while a rewritten password awaits its audit', async () => {
-    const [chase, bank] = ['chase', 'bank'].map(id => ENTRIES.find(entry => entry.id === id)!)
-    setPref('breachCheck', true)
-    withEntries([chase, bank], { chase: AUDIT.chase, bank: AUDIT.bank })
+  // The first audit failed and nothing is out to answer: say so, with the way
+  // to ask again, rather than "checking" for good.
+  it('says the audit failed, and offers to try again', async () => {
+    mockCommand('get_audit', () => Promise.reject({ kind: 'other', message: 'refused' }))
+    await act(async () => withEntries(ENTRIES))
     setView('health')
     render(<Main />)
-    mockCommand('get_audit', () => Promise.reject({ kind: 'other', message: 'offline' }))
 
-    await act(async () => setEntries([{ ...chase, updatedAt: '2025-06-01T00:00:00.000Z' }, bank]))
+    expect(screen.getByTestId('health-verdict')).toHaveTextContent('Couldn’t check your passwords')
+    expect(screen.getByTestId('health-report')).not.toHaveAttribute('aria-busy')
+    mockCommand('get_audit', () => AUDIT)
+    await userEvent.click(within(screen.getByTestId('health-list-failed')).getByText('Try again'))
 
-    // No score and no verdict for a lockbox with a password nobody checked.
-    expect(screen.getByTestId('health-score')).toHaveTextContent('—')
-    expect(screen.getByTestId('health-verdict')).toHaveTextContent('Couldn’t check 1 password')
-    expect(screen.getByTestId('health-verdict')).not.toHaveTextContent(/All clear|Strong/)
-    expect(screen.getByTestId('health-summary')).toHaveTextContent('1 of 2 passwords are healthy')
-    expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('—')
-    expect(screen.getByTestId('health-issue-weak-count')).toHaveTextContent('—')
-    expect(screen.getByTestId('health-breach-unchecked')).toBeInTheDocument()
+    expect(await screen.findByTestId('health-next-step')).toBeInTheDocument()
   })
 })

@@ -22,17 +22,18 @@ interface Props {
 
 // How the lockbox stands, and one row for each thing the audit looks for, in
 // ISSUES order, found or not. One readable column rather than the pane's full
-// width. While the audit is out the same report stands with no answers in it,
-// so nothing moves when they land. The desktop's detail pane while no item is
+// width. Until the first audit lands the same report stands with no answers in
+// it, so nothing moves when they do. The desktop's detail pane while no item is
 // open, and the phone's Health root (`Compact/Health`).
 export default function Report({ header = <Header />, children }: Props) {
   const audit = useVault(state => state.audit)
+  const busy = useVault(state => !state.audit && state.auditing)
   const counts = audit && issueCounts(audit)
 
   return (
     <div
       data-testid="health-report"
-      aria-busy={!audit || undefined}
+      aria-busy={busy || undefined}
       className="mx-auto w-full max-w-[560px]"
     >
       {header}

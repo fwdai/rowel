@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { getLocale } from '@/i18n'
 import { kindOf } from '@/kinds'
 import { openReused, useVault } from '@/store'
+import { explained } from '@/health/issues'
 import { reuseSiblings } from '@/health/rows'
 import { joinList } from '@/utils/list'
 import { cx } from '@/utils/cx'
@@ -50,7 +51,7 @@ export default function Reused({ issue, entry }: DetailProps) {
     [items, audit, entry.id]
   )
 
-  if (siblings.length === 0 || !issue.itemText) return <p>{t(issue.explanation)}</p>
+  if (siblings.length === 0 || !issue.itemText) return <p>{explained(t, issue)}</p>
 
   const named = siblings.length <= LISTED ? siblings : siblings.slice(0, LISTED - 1)
   const more = siblings.length - named.length

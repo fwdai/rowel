@@ -1,4 +1,4 @@
-import type { ParseKeys } from 'i18next'
+import type { ParseKeys, TFunction } from 'i18next'
 import type { AuditItem } from '@/api/tools'
 import type { TKey } from '@/i18n'
 
@@ -19,15 +19,20 @@ export interface Issue {
   unanswered?: (item: AuditItem) => boolean
   /** The issue as a heading or a filter ("Breached"); the bare kind is its row badge. */
   title: TKey
-  /** What the issue means for the account and what to do about it. */
-  explanation: TKey
+  /** What the issue is: it reads true under the title whether or not any was found. */
+  meaning: TKey
+  /** What to do about it, said only where there is one to do it to. */
+  advice: TKey
   /**
    * What the issue says in one item's own banner, where it is about this
    * password: how often it leaked (`count`), which other items hold it
-   * (`items`). The explanation, where there is nothing more to say. A key
-   * `t()` takes rather than a `TKey`, so it can be a plural.
+   * (`items`). The meaning and the advice (`explained`), where there is
+   * nothing more to say. A key `t()` takes rather than a `TKey`, so it can be
+   * a plural.
    */
   itemText?: ParseKeys
+  /** The report's next step when this is the most urgent issue found (`count`). */
+  start: ParseKeys
   /**
    * What mends it: a new password, or — where the password is not what is
    * wrong — an edit of the item. The item's banner offers the one its issues
@@ -50,10 +55,12 @@ export const ISSUES: readonly Issue[] = [
     // Off, or the lookup failed: the audit gives no count either way.
     unanswered: item => item.breachCount === undefined,
     title: 'Breached',
-    explanation:
-      'This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.',
+    meaning:
+      'The password itself appears in known data leaks. That doesn’t mean the account was hacked, but attackers try leaked passwords first.',
+    advice: 'Change it now.',
     itemText:
       'This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now.',
+    start: 'Start with the {{count}} breached passwords',
     fix: 'password'
   },
   {
@@ -61,9 +68,11 @@ export const ISSUES: readonly Issue[] = [
     tone: 'warn',
     has: item => item.isRepeating,
     title: 'Reused',
-    explanation:
-      'The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.',
+    meaning:
+      'The same password protects more than one account. If one site leaks it, the others open with it.',
+    advice: 'Give each account its own.',
     itemText: 'Also the password for {{items}}.',
+    start: 'Start with the {{count}} reused passwords',
     fix: 'password'
   },
   {
@@ -71,7 +80,9 @@ export const ISSUES: readonly Issue[] = [
     tone: 'warn',
     has: item => item.isWeak,
     title: 'Weak',
-    explanation: 'Short or predictable enough for software to guess. Replace it with a generated one.',
+    meaning: 'Short or predictable enough for software to guess.',
+    advice: 'Replace it with a generated one.',
+    start: 'Start with the {{count}} weak passwords',
     fix: 'password'
   },
   {
@@ -79,11 +90,18 @@ export const ISSUES: readonly Issue[] = [
     tone: 'warn',
     has: item => !!item.unsecured,
     title: 'Unsecured',
-    explanation:
-      'The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.',
+    meaning:
+      'The website address starts with http://, so the password travels unencrypted and anyone on the network can read it.',
+    advice: 'Change the address to https:// if the site supports it.',
+    start: 'Start with the {{count}} unsecured logins',
     fix: 'edit'
   }
 ]
+
+// An issue in full, for where there is one to act on: what it is, then what
+// to do. The two are joined by the language, which may set nothing between.
+export const explained = (t: TFunction, issue: Issue): string =>
+  t('{{meaning}} {{advice}}', { meaning: t(issue.meaning), advice: t(issue.advice) })
 
 export const issueOf = (kind: IssueKind): Issue => ISSUES.find(issue => issue.kind === kind)!
 

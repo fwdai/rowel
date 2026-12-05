@@ -1,24 +1,16 @@
 import { useTranslation } from 'react-i18next'
 import type { TKey } from '@/i18n'
-import { ISSUES, type Tone } from '@/health/issues'
 import type { Band, Figure } from '@/health/score'
 import { META } from '@/components/elements/tokens'
 
-// A toned band's name comes from ISSUES, never from a list of issue names kept
-// here: the one issue of that tone where there is one, and the tone's own
-// word where there are several.
-const labelOf = (tone: Tone, several: TKey): TKey => {
-  const issues = ISSUES.filter(issue => issue.tone === tone)
-  return issues.length === 1 ? issues[0].title : several
-}
-
-// The three bands, in the order they run along the bar. An entry is counted
-// once, under its worst issue, so a breached password that is also weak is
-// only in the last band here.
+// The three bands, in the order they run along the bar, named by tone in the
+// verdict's own words and never by the issues that fall in them. An entry is
+// counted once, under its worst issue, so a breached password that is also
+// weak is only in the last band here.
 const BANDS: { band: Band; label: TKey; fill: string }[] = [
   { band: 'good', label: 'Healthy', fill: 'bg-good' },
-  { band: 'warn', label: labelOf('warn', 'Needs attention'), fill: 'bg-warn' },
-  { band: 'bad', label: labelOf('bad', 'At risk'), fill: 'bg-bad' }
+  { band: 'warn', label: 'Needs attention', fill: 'bg-warn' },
+  { band: 'bad', label: 'At risk', fill: 'bg-bad' }
 ]
 
 // Every password in the lockbox as one slim bar, split by how it stands, with

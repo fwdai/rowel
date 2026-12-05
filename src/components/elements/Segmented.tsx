@@ -18,16 +18,24 @@ interface Props<T extends string> {
   testidPrefix?: string
   /**
    * The segments span the width they are given, and where a language's
-   * labels will not fit it on one line they wrap two to a line — a second
-   * line is a pair, never one segment left over — rather than truncate.
+   * labels will not fit it on one line they wrap in rows of two — an odd
+   * count's spare segment rides with the first row, so no line is one
+   * segment left over — rather than truncate.
    */
   wrap?: boolean
   className?: string
 }
 
-// Two to a line, in order, so arrows and Tab still walk them as one row.
-const pairs = <T,>(items: T[]): T[][] =>
-  items.flatMap((_, index) => (index % 2 === 0 ? [items.slice(index, index + 2)] : []))
+// Rows of two, in order, so arrows and Tab still walk them as one row. An odd
+// count leads with a row of three: the first label is the short one ("All").
+const rows = <T,>(items: T[]): T[][] => {
+  const lead = 2 + (items.length % 2)
+  const rest = items.slice(lead)
+  return [
+    items.slice(0, lead),
+    ...rest.flatMap((_, index) => (index % 2 === 0 ? [rest.slice(index, index + 2)] : []))
+  ]
+}
 
 // THE two-to-six-way switch (generator mode, timeout, theme): a tile trough
 // with the active segment raised on the lens — the same "you are here" key the
@@ -103,9 +111,10 @@ export default function Segmented<T extends string>({
       )}
     >
       {wrap
-        ? pairs(options).map((pair, row) => (
-            <div key={pair[0].value} className="flex flex-auto gap-0.5">
-              {pair.map((option, index) => segment(option, row * 2 + index))}
+        ? // A row too long for the width wraps within itself rather than clip.
+          rows(options).map(row => (
+            <div key={row[0].value} className="flex flex-auto flex-wrap gap-0.5">
+              {row.map(option => segment(option, options.indexOf(option)))}
             </div>
           ))
         : options.map(segment)}

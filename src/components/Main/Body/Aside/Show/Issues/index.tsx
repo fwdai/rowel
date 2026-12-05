@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Entry, EntryMeta } from '@/api/types'
-import { issueOf, toneOf, type IssueKind, type Tone } from '@/health/issues'
+import { explained, issueOf, toneOf, type IssueKind, type Tone } from '@/health/issues'
 import { cx } from '@/utils/cx'
 import { CARD } from '@/components/elements/tokens'
 import Actions from './Actions'
@@ -64,7 +64,7 @@ export default function Issues({ entry, revealed }: Props) {
               {Detail ? (
                 <Detail issue={issue} entry={entry} item={item} />
               ) : (
-                <p>{t(issue.itemText ?? issue.explanation)}</p>
+                <p>{explained(t, issue)}</p>
               )}
             </Line>
           )

@@ -24,6 +24,7 @@ import {
   setupAccountProbed,
   useApp,
   usePrefs,
+  useVault,
   useUi
 } from '@/store'
 import DateField from '@/components/elements/fields/DateField'
@@ -1360,6 +1361,7 @@ describe('Settings › Health', () => {
   })
 
   it('says it is still checking before the first audit lands', async () => {
+    useVault.setState({ auditing: true })
     await open()
     await go('audit')
     expect(screen.getByTestId('settings-health-verdict')).toHaveTextContent('Checking passwords…')

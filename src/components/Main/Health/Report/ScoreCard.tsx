@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { ISSUES, type IssueKind } from '@/health/issues'
+import { ISSUES } from '@/health/issues'
 import { distribution, issueCounts } from '@/health/score'
 import { cx } from '@/utils/cx'
 import ScoreRing from '@/components/elements/ScoreRing'
@@ -20,19 +20,11 @@ export default function ScoreCard() {
   const review = useReview()
   const { audit, verdict, score, title, line } = useVerdict()
 
-  // Whole sentences per kind, so a language that inflects the noun gets to.
-  const START: Record<IssueKind, (count: number) => string> = {
-    breached: count => t('Start with the {{count}} breached passwords', { count }),
-    reused: count => t('Start with the {{count}} reused passwords', { count }),
-    weak: count => t('Start with the {{count}} weak passwords', { count }),
-    unsecured: count => t('Start with the {{count}} unsecured logins', { count })
-  }
-
   const counts = audit && issueCounts(audit)
   // The most urgent issue there is something to do about.
   const next =
     counts &&
-    ISSUES.map(({ kind }) => ({ kind, count: counts[kind] ?? 0 })).find(({ count }) => count > 0)
+    ISSUES.map(issue => ({ issue, count: counts[issue.kind] ?? 0 })).find(({ count }) => count > 0)
 
   return (
     <div data-testid="health-score-card" className={cx(CARD, HERO_WASH, 'mt-3')}>
@@ -66,10 +58,10 @@ export default function ScoreCard() {
             <button
               type="button"
               data-testid="health-next-step"
-              onClick={() => review(next.kind)}
+              onClick={() => review(next.issue.kind)}
               className={cx(TEXT_LINK, TOUCH_SLOP, 'relative mt-3 text-left text-base font-medium')}
             >
-              {START[next.kind](next.count)}
+              {t(next.issue.start, { count: next.count })}
               <span className="whitespace-nowrap">
                 {' '}
                 <ArrowRightGlyph size={13} className="ml-0.5 inline-block align-[-1px]" />

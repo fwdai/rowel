@@ -5,6 +5,7 @@ import Eyebrow from './Eyebrow'
 import Favorite from './Favorite'
 import Identity from './Identity'
 import { useDelete } from './useDelete'
+import BackToReport from '@/components/Main/Health/BackToReport'
 
 interface Props {
   entry: EntryMeta
@@ -21,6 +22,7 @@ export default function Read({ entry, revealed, settling }: Props) {
     // too narrow for the label column — a squeezed desktop window, and the
     // phone's screen (see fields/Row).
     <div className="@container mx-auto w-full max-w-sheet">
+      <BackToReport />
       {/* The eyebrow shares its line with the actions, so the title below can
           run the full content width. */}
       <div className="flex items-center justify-between gap-4">

@@ -65,7 +65,7 @@ export default function Actions({ kinds, revealed }: Props) {
       </div>
       {password && (
         <Note testid="entry-issue-hint" className="mt-2">
-          {t('Change it on the website first, then save the new one here.')}
+          {t('Changing it here doesn’t change it on the website. Update it there too.')}
         </Note>
       )}
     </div>

@@ -241,6 +241,7 @@ export const TransferGlyph = glyph(ArrowDownUp, 16)
 export const ExtensionGlyph = glyph(Puzzle, 16)
 // The iOS disclosure mark: a row that pushes a screen rather than doing a thing.
 export const ChevronRightGlyph = glyph(ChevronRight, 16)
+export const ChevronLeftGlyph = glyph(ChevronLeft, 16)
 // Settings row marks: the accent, the date pattern, the clipboard wipe, the
 // window stepping aside after a copy.
 export const PaletteGlyph = glyph(Palette, 16)

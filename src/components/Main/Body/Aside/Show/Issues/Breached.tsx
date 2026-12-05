@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { explained } from '@/health/issues'
 import { useDisclosure } from '@/hooks/useDisclosure'
 import BreachExplainer from '@/components/Main/Health/BreachExplainer'
 import { ACTION } from '@/components/Main/Health/Report/IssueCard'
@@ -15,7 +16,7 @@ export default function Breached({ issue, item }: DetailProps) {
   return (
     <>
       <p>
-        {count && issue.itemText ? t(issue.itemText, { count }) : t(issue.explanation)}{' '}
+        {count && issue.itemText ? t(issue.itemText, { count }) : explained(t, issue)}{' '}
         <button
           type="button"
           data-testid="entry-issue-explain"

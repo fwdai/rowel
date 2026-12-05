@@ -60,10 +60,11 @@ describe('rankOf', () => {
 })
 
 describe('issueOf', () => {
-  it('carries a title and an explanation for every kind', () => {
+  it('carries a title, a meaning and advice for every kind', () => {
     for (const { kind } of ISSUES) {
       expect(issueOf(kind).title).not.toBe('')
-      expect(issueOf(kind).explanation).not.toBe('')
+      expect(issueOf(kind).meaning).not.toBe('')
+      expect(issueOf(kind).advice).not.toBe('')
     }
     expect(issueOf('breached').title).toBe('Breached')
   })

@@ -39,36 +39,12 @@ const healthOf = (item: AuditItem) => {
   return strength * (item.isRepeating ? 0.5 : 1) * (item.unsecured ? 0.5 : 1)
 }
 
-/**
- * An entry awaiting its answer: written or added after the audit on screen was
- * asked for (the store puts it there, see "the audit" in `store/vault`). It
- * stands in the audit so that nothing here speaks for the whole lockbox while
- * one is out — no figure of zero, no "All clear" — and counts as neither
- * healthy nor as having an issue.
- */
-export const PENDING: AuditItem = {
-  score: 0,
-  isWeak: false,
-  isRepeating: false,
-  breached: false,
-  pending: true
-}
-
-// The entries the audit has an answer for.
-const answered = (audit: Audit): AuditItem[] => Object.values(audit).filter(item => !item.pending)
-
-// How many entries are awaiting their answer.
-export const pendingCount = (audit: Audit): number =>
-  Object.keys(audit).length - answered(audit).length
-
-// The lockbox as 0..100, or null when there is none to give: nothing to score,
-// or an entry pending — a score speaks for the whole lockbox, and with a
-// password nobody has looked at there is no saying what it would be. It rates
-// what the checks found: one with no answer (breach monitoring off) takes
-// nothing off, and the verdict and the figures are what say it is missing.
+// The lockbox as 0..100, or null with nothing to score. It rates what the
+// checks found: one with no answer (breach monitoring off) takes nothing off,
+// and the verdict and the figures are what say it is missing.
 export const healthScore = (audit: Audit): number | null => {
-  const items = answered(audit)
-  if (items.length === 0 || pendingCount(audit) > 0) return null
+  const items = Object.values(audit)
+  if (items.length === 0) return null
   const total = items.reduce((sum, item) => sum + healthOf(item), 0)
   const score = Math.round((total / items.length) * 100)
   return items.some(item => item.breached) ? Math.min(score, BREACHED_CAP) : score
@@ -83,10 +59,7 @@ export const healthScore = (audit: Audit): number | null => {
 export type Figure = number | null
 
 const figure = (found: number, items: readonly AuditItem[], issues: readonly Issue[]): Figure =>
-  found > 0 ||
-  !items.some(item => item.pending || issues.some(issue => issue.unanswered?.(item)))
-    ? found
-    : null
+  found > 0 || !items.some(item => issues.some(issue => issue.unanswered?.(item))) ? found : null
 
 // How many entries have each issue, as a figure. An entry with two counts
 // under both.
@@ -108,11 +81,11 @@ export const unansweredCount = (audit: Audit, kind: IssueKind): number => {
 // How many entries have no issue that was found: the healthy ones, as every
 // count of them means it — nothing a check answered is wrong with them.
 export const healthyCount = (audit: Audit): number =>
-  answered(audit).filter(item => issuesOf(item).length === 0).length
+  Object.values(audit).filter(item => issuesOf(item).length === 0).length
 
 // How many entries have any issue that was found.
 export const attentionCount = (audit: Audit): number =>
-  answered(audit).filter(item => issuesOf(item).length > 0).length
+  Object.keys(audit).length - healthyCount(audit)
 
 // Every entry counted once, by its worst issue's tone: good when none was
 // found. A tone's band is a figure over the issues of that tone, so the band
@@ -120,7 +93,7 @@ export const attentionCount = (audit: Audit): number =>
 export const distribution = (audit: Audit): Record<Band, Figure> => {
   const items = Object.values(audit)
   const found: Record<Band, number> = { good: 0, warn: 0, bad: 0 }
-  for (const item of answered(audit)) {
+  for (const item of items) {
     const worst = worstIssue(item)
     found[worst ? toneOf(worst) : 'good'] += 1
   }
@@ -138,13 +111,12 @@ export const alertOf = (audit: Audit): Tone | null => {
 // Whether every check answered for every password, which "All clear" and any
 // word about leaks need: a password never looked up is not clear of them.
 export const fullyChecked = (audit: Audit): boolean =>
-  answered(audit).length === Object.keys(audit).length &&
   ISSUES.every(({ kind }) => unansweredCount(audit, kind) === 0)
 
-// The lockbox in a word, or null where there is no score to word (see
-// `healthScore`). "All clear" only when nothing at all was found and
-// every check answered (`fullyChecked`); past that the score's band decides,
-// so a lockbox with nothing found but not looked up for leaks is "Strong".
+// The lockbox in a word, or null with nothing to score. "All clear" only when
+// nothing at all was found and every check answered (`fullyChecked`); past
+// that the score's band decides, so a lockbox with nothing found but not
+// looked up for leaks is "Strong".
 export type Verdict = 'clear' | 'strong' | 'attention' | 'risk'
 
 // "Strong" has a key of its own: the bare one is a password's strength

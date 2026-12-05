@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Issue } from '@/health/issues'
+import { explained, type Issue } from '@/health/issues'
 import { cx } from '@/utils/cx'
 import Chip from '@/components/elements/Chip'
 import {
@@ -46,8 +46,9 @@ interface Props {
   children?: ReactNode
 }
 
-// One issue in the report: its name and how many have it, what it means, and
-// the way to the entries that have it. Nothing found keeps the row, in the
+// One issue in the report: its name and how many have it, what it means — and
+// what to do about it, where any was found — and the way to the entries that
+// have it. Nothing found keeps the row, in the
 // good ink, so the report reads the same however much it found — and on the
 // phone it is then a plain row, not one that leads anywhere.
 export default function IssueCard({ issue, count, note, actions, children }: Props) {
@@ -93,7 +94,7 @@ export default function IssueCard({ issue, count, note, actions, children }: Pro
         )}
       </div>
       <div className="col-start-2 col-end-4 mt-1">
-        <p className="text-sm text-text2">{t(issue.explanation)}</p>
+        <p className="text-sm text-text2">{found ? explained(t, issue) : t(issue.meaning)}</p>
         {note}
         {(found || actions) && (
           // On the phone Review leaves the row for the card, so a row with no

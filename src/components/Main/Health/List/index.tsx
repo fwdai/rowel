@@ -65,16 +65,25 @@ function Nothing() {
 export default function HealthList() {
   const { t } = useTranslation()
   const audit = useVault(state => state.audit)
+  const auditing = useVault(state => state.auditing)
   const reused = useUi(state => state.healthFilter === 'reused')
   const runs = useHealthRows()
 
   if (!audit)
-    return (
+    return auditing ? (
       <EmptyState
         compact
         testid="health-list-loading"
         mark={<RefreshGlyph size={16} />}
         title={t('Checking passwords…')}
+      />
+    ) : (
+      <EmptyState
+        compact
+        testid="health-list-failed"
+        mark={<ShieldGlyph size={16} />}
+        title={t('Couldn’t check your passwords')}
+        primary={{ label: t('Try again'), onClick: () => void runAudit() }}
       />
     )
   // Nothing to score: the detail pane says so on its own (Body/Empty), so the

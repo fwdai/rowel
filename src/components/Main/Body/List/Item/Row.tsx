@@ -23,6 +23,8 @@ interface Props {
   tint?: Kind['tint']
 }
 
+const SUB = `truncate ${META} max-md:text-base`
+
 // Shared inner layout for every list item, whatever its kind: a rounded glyph
 // tile, the title (with an optional audit flag beside it), and an optional muted
 // secondary line. The kind-specific bits (which glyph, which secondary text)
@@ -44,41 +46,27 @@ export default function Row({ glyph, title, sub, flag, tint }: Props) {
       >
         {glyph}
       </div>
-      {issues ? (
-        <div className="min-w-0 flex-1">
-          {/* The title keeps its width and the muted line after it takes
-              what is left, so a long username gives way before the name. */}
-          <div className="flex items-baseline gap-1.5">
-            <span
-              data-testid="entry-item-title"
-              className="max-w-full flex-none truncate text-base font-medium text-text max-md:text-lg"
-            >
-              {title}
-            </span>
-            {sub && <span className={`min-w-0 truncate ${META} max-md:text-base`}>{sub}</span>}
-          </div>
-          {flag && <div className="mt-1 flex flex-wrap items-center gap-1">{flag}</div>}
+      <div className="min-w-0 flex-1">
+        <div className={cx('flex', issues ? 'items-baseline gap-1.5' : 'items-center gap-[7px]')}>
+          {/* The phone's row is read at arm's length: a tier up on both lines
+              (16 / 13) where the desktop's list reads at 13 / 11. In the
+              Health list the title keeps its width and the muted line after
+              it takes what is left, so a long username gives way first. */}
+          <span
+            data-testid="entry-item-title"
+            className={cx(
+              'truncate text-base font-medium text-text max-md:text-lg',
+              issues && 'max-w-full flex-none'
+            )}
+          >
+            {title}
+          </span>
+          {issues ? sub && <span className={cx('min-w-0', SUB)}>{sub}</span> : flag}
         </div>
-      ) : (
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-[7px]">
-            {/* The phone's row is read at arm's length: a tier up on both
-                lines (16 / 13) where the desktop's list reads at 13 / 11. */}
-            <span
-              data-testid="entry-item-title"
-              className="truncate text-base font-medium text-text max-md:text-lg"
-            >
-              {title}
-            </span>
-            {flag}
-          </div>
-          {sub && (
-            <div className={`mt-0.5 truncate ${META} max-md:text-base`}>
-              {sub}
-            </div>
-          )}
-        </div>
-      )}
+        {issues
+          ? flag && <div className="mt-1 flex flex-wrap items-center gap-1">{flag}</div>
+          : sub && <div className={cx('mt-0.5', SUB)}>{sub}</div>}
+      </div>
     </>
   )
 }

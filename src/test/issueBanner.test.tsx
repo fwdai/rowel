@@ -301,7 +301,7 @@ describe('the item’s issue banner', () => {
   it('says a password changed here is not changed on the site', async () => {
     open('forum')
     expect(await screen.findByTestId('entry-issue-hint')).toHaveTextContent(
-      'Change it on the website first, then save the new one here.'
+      'Changing it here doesn’t change it on the website. Update it there too.'
     )
   })
 
