@@ -74,16 +74,16 @@ const pills = (title: string) => {
     .getAllByText(/^(breached|reused|weak)$/)
     .map(pill => pill.textContent)
 }
-const trigger = () => screen.getByTestId('health-filter-trigger')
-// Narrow the list from the title row's menu.
+const trigger = () => screen.getByTestId('list-title')
+// Narrow the list from its title's menu, as All Items is narrowed by kind.
 const pick = async (value: string) => {
   await userEvent.click(trigger())
-  await userEvent.click(screen.getByTestId(`health-filter-${value}`))
+  await userEvent.click(screen.getByTestId(`scope-option-${value}`))
 }
-// A kind's figure as its menu item gives it, after the name.
+// A kind's figure, as its menu item gives it.
 const count = (value: string) => {
   fireEvent.click(trigger())
-  const figure = screen.getByTestId(`health-filter-${value}`).textContent?.match(/(\d+|—)$/)?.[0]
+  const figure = screen.getByTestId(`scope-option-${value}-count`).textContent
   fireEvent.click(trigger())
   return figure
 }
@@ -151,7 +151,7 @@ describe('the Health rail tile', () => {
     await userEvent.click(screen.getByTestId('view-health'))
     expect(useVault.getState().currentId).toBeNull()
     expect(screen.getByTestId('health-report')).toBeInTheDocument()
-    expect(trigger()).toHaveAccessibleName('Filter by issue: Reused')
+    expect(trigger()).toHaveTextContent('Reused')
   })
 
   // The visible way back: the open item itself offers it, in Health only.
@@ -163,7 +163,7 @@ describe('the Health rail tile', () => {
     await userEvent.click(await screen.findByTestId('health-back-to-report'))
     expect(useVault.getState().currentId).toBeNull()
     expect(screen.getByTestId('health-report')).toBeInTheDocument()
-    expect(trigger()).toHaveAccessibleName('Filter by issue: Reused')
+    expect(trigger()).toHaveTextContent('Reused')
 
     await userEvent.click(screen.getByTestId('view-items'))
     await userEvent.click(screen.getByText('GitHub'))
@@ -181,13 +181,22 @@ describe('the Health rail tile', () => {
 })
 
 describe('the Health list', () => {
-  it('is titled Health, with the filter beside the title where Sort would be', () => {
+  it('is titled for what it lists, and narrowed from its title as All Items is', async () => {
     open()
-    expect(screen.getByTestId('list-title')).toHaveTextContent('Health')
+    expect(trigger()).toHaveTextContent('All issues')
+    expect(trigger()).toHaveAttribute('aria-haspopup', 'menu')
     expect(screen.queryByTestId('search-input')).not.toBeInTheDocument()
     expect(screen.queryByTestId('sort-menu')).not.toBeInTheDocument()
-    expect(trigger()).toHaveAccessibleName('Filter by issue: All issues')
-    expect(trigger()).toHaveTextContent('All issues5')
+
+    await userEvent.click(trigger())
+    expect(screen.getByTestId('scope-option-all')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getAllByRole('menuitemradio').map(item => item.textContent)).toEqual([
+      'All issues5',
+      'Breached2',
+      'Reused4',
+      'Weak2',
+      'Unsecured0'
+    ])
   })
 
   it('counts each filter, an entry once under All', async () => {
@@ -198,7 +207,7 @@ describe('the Health list', () => {
     expect(count('weak')).toBe('2')
 
     await pick('breached')
-    expect(trigger()).toHaveTextContent('Breached2')
+    expect(trigger()).toHaveTextContent('Breached')
   })
 
   it('lists every entry once under every filter', async () => {

@@ -1,20 +1,27 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useUi } from '@/store'
+import { useUi, type View } from '@/store'
 import { cx } from '@/utils/cx'
 import { ChevronDownGlyph } from '../../icons'
 import { useListTitle } from './useListTitle'
-import ScopeMenu from './ScopeMenu'
+import KindScope from './KindScope'
+import IssueScope from '../../Health/List/IssueScope'
+
+// The views whose list can be narrowed, and the menu each is narrowed from.
+const SCOPES: Partial<Record<View, typeof KindScope>> = {
+  items: KindScope,
+  health: IssueScope
+}
 
 export default function Title({ className = 'text-xl' }: { className?: string }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const title = useListTitle()
-  const scoped = useUi(state => state.view === 'items')
+  const Scope = SCOPES[useUi(state => state.view)]
 
   const words = cx('min-w-0 truncate font-semibold tracking-display text-text', className)
 
-  if (!scoped)
+  if (!Scope)
     return (
       <div data-testid="list-title" className={cx('flex-1', words)}>
         {title}
@@ -42,7 +49,7 @@ export default function Title({ className = 'text-xl' }: { className?: string })
           <ChevronDownGlyph stroke={2} />
         </span>
       </button>
-      {open && <ScopeMenu onClose={() => setOpen(false)} />}
+      {open && <Scope onClose={() => setOpen(false)} />}
     </div>
   )
 }

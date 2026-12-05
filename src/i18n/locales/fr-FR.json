@@ -997,7 +997,6 @@
   "Lockbox health": "Santé du coffret",
   "How this lockbox is checked for weak, reused and breached passwords.": "Comment ce coffret est vérifié pour repérer les mots de passe faibles, réutilisés et compromis.",
   "All issues": "Tous les problèmes",
-  "Filter by issue": "Filtrer par problème",
   "The password itself appears in known data leaks. That doesn’t mean the account was hacked, but attackers try leaked passwords first.": "Le mot de passe lui-même figure dans des fuites de données connues. Cela ne veut pas dire que le compte a été piraté, mais les attaquants essaient d’abord les mots de passe divulgués.",
   "Change it now.": "Changez-le maintenant.",
   "{{meaning}} {{advice}}": "{{meaning}} {{advice}}",

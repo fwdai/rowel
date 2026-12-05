@@ -150,11 +150,9 @@ describe("lockbox health", () => {
 
     // Opted out of the breach lookup, so there is no answer rather than none.
     expect(await issueCount("breached")).toBeNaN();
-    await $('[data-testid="health-filter-trigger"]').click();
-    await expect($('[data-testid="health-filter-breached"]')).toHaveText(
-      expect.stringContaining("—"),
-    );
-    await $('[data-testid="health-filter-trigger"]').click();
+    await $('[data-testid="list-title"]').click();
+    await expect($('[data-testid="scope-option-breached-count"]')).toHaveText("—");
+    await $('[data-testid="list-title"]').click();
   });
 
   it("lists each item once, and the reused pair together", async () => {
@@ -164,8 +162,8 @@ describe("lockbox health", () => {
       timeoutMsg: "the Health list never showed the three items",
     });
 
-    await $('[data-testid="health-filter-trigger"]').click();
-    await $('[data-testid="health-filter-reused"]').click();
+    await $('[data-testid="list-title"]').click();
+    await $('[data-testid="scope-option-reused"]').click();
     const cluster = $('[data-testid="health-cluster"]');
     await cluster.waitForDisplayed({ timeout: 10_000 });
     await expect(cluster.$('[data-testid="health-cluster-caption"]')).toHaveText(
@@ -173,8 +171,8 @@ describe("lockbox health", () => {
     );
     expect((await rowTitles()).sort()).toEqual([REUSED_A, REUSED_B]);
 
-    await $('[data-testid="health-filter-trigger"]').click();
-    await $('[data-testid="health-filter-all"]').click();
+    await $('[data-testid="list-title"]').click();
+    await $('[data-testid="scope-option-all"]').click();
   });
 
   it("says on the item what is wrong with it, and offers the fix", async () => {

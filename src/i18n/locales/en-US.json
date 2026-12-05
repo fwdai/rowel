@@ -980,7 +980,6 @@
   "Lockbox health": "Lockbox health",
   "How this lockbox is checked for weak, reused and breached passwords.": "How this lockbox is checked for weak, reused and breached passwords.",
   "All issues": "All issues",
-  "Filter by issue": "Filter by issue",
   "The password itself appears in known data leaks. That doesn’t mean the account was hacked, but attackers try leaked passwords first.": "The password itself appears in known data leaks. That doesn’t mean the account was hacked, but attackers try leaked passwords first.",
   "Change it now.": "Change it now.",
   "{{meaning}} {{advice}}": "{{meaning}} {{advice}}",

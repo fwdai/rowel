@@ -997,7 +997,6 @@
   "Lockbox health": "Saúde do compartimento",
   "How this lockbox is checked for weak, reused and breached passwords.": "Como este compartimento é verificado em busca de senhas fracas, repetidas e vazadas.",
   "All issues": "Todos os problemas",
-  "Filter by issue": "Filtrar por problema",
   "The password itself appears in known data leaks. That doesn’t mean the account was hacked, but attackers try leaked passwords first.": "A própria senha aparece em vazamentos de dados conhecidos. Isso não significa que a conta foi invadida, mas os invasores testam senhas vazadas primeiro.",
   "Change it now.": "Troque-a agora.",
   "{{meaning}} {{advice}}": "{{meaning}} {{advice}}",

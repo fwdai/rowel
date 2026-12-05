@@ -1136,16 +1136,19 @@ describe('Health on the phone', () => {
     expect(screen.getByTestId('health-report').closest('[inert]')).not.toBeNull()
     expect(screen.getByTestId('tab-bar').closest('[inert]')).toBeNull()
     expect(screen.getByTestId('health-back')).toHaveTextContent('Health')
-    // The filter rides in the nav row, so it is narrowed again without going back.
+    // The list's title is its filter, as on the list root, so it is narrowed
+    // again without going back.
     const list = healthList()!
-    const filter = within(list).getByTestId('health-filter-trigger')
-    expect(filter).toHaveAccessibleName('Filter by issue: Weak')
-    await userEvent.click(filter)
-    await userEvent.click(within(list).getByTestId('health-filter-breached'))
+    const title = () => within(list).getByTestId('list-title')
+    expect(title()).toHaveTextContent('Weak')
+    await userEvent.click(title())
+    await userEvent.click(within(list).getByTestId('scope-option-breached'))
     expect(listTitles()).toEqual(['Chase', 'Mail'])
-    await userEvent.click(filter)
-    await userEvent.click(within(list).getByTestId('health-filter-all'))
+    expect(title()).toHaveTextContent('Breached')
+    await userEvent.click(title())
+    await userEvent.click(within(list).getByTestId('scope-option-all'))
     expect(listTitles()).toHaveLength(5)
+    expect(title()).toHaveTextContent('All issues')
   })
 
   it('pushes the most urgent list from the next step, and every issue from All issues', async () => {
@@ -1182,8 +1185,8 @@ describe('Health on the phone', () => {
   it('says so when a filter has nothing in it, as the desktop does', async () => {
     openHealth({ bank: healthItem(), shop: healthItem({ score: 1, isWeak: true }) })
     await userEvent.click(screen.getByTestId('health-review-weak'))
-    await userEvent.click(screen.getByTestId('health-filter-trigger'))
-    await userEvent.click(screen.getByTestId('health-filter-reused'))
+    await userEvent.click(within(healthList()!).getByTestId('list-title'))
+    await userEvent.click(screen.getByTestId('scope-option-reused'))
     expect(within(healthList()!).getByTestId('health-list-clear')).toBeInTheDocument()
   })
 
@@ -1260,7 +1263,8 @@ describe('Health on the phone', () => {
     expect(useUi.getState()).toMatchObject({ view: 'health', healthFilter: 'reused' })
     expect(useVault.getState().currentId).toBe('shop')
     expect(await screen.findByRole('heading', { name: 'Shop' })).toBeInTheDocument()
-    expect(screen.getByTestId('compact-back')).toHaveTextContent('Health')
+    // Back names the list it returns to, as "Logins" does from All Items.
+    expect(screen.getByTestId('compact-back')).toHaveTextContent('Reused')
 
     await userEvent.click(screen.getByTestId('compact-back'))
     const cluster = within(healthList()!).getAllByTestId('health-cluster')[0]

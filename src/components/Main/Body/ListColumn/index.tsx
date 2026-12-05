@@ -6,7 +6,6 @@ import ActiveTag from './ActiveTag'
 import { onCopyKey } from './copyKeys'
 import List from '../List'
 import { useVisibleEntries } from '../List/useVisibleEntries'
-import HealthFilter from '../../Health/List/Filter'
 import Search from './Search'
 import Title from './Title'
 import { useListKeys } from './useListKeys'
@@ -23,8 +22,7 @@ interface Props {
   actions?: ReactNode
   /**
    * Replaces the 20px title block. The compact root sends the same `Title` at
-   * its own 24px. `null` leaves the title row out, for a screen whose nav row
-   * already heads it (the phone's Health list, pushed over its report).
+   * its own 24px.
    */
   heading?: ReactNode
   /**
@@ -98,16 +96,14 @@ export default function ListColumn({
           for — so the field's run-out before the first row is the row's own
           caption height, not the desktop's 10px on top of it. */}
       <div className="flex-none px-4 pb-2.5 max-md:pb-1">
-        {heading !== null && (
-          <div className={header}>
-            {heading ?? <Title />}
-            {/* The Health list has its own severity order — nothing to sort —
-                so its filter by issue takes the controls' place. */}
-            {health ? <HealthFilter /> : actions}
-          </div>
-        )}
+        <div className={header}>
+          {heading ?? <Title />}
+          {/* The Health list has its own severity order — nothing to sort, and
+              nothing the query below would narrow either. */}
+          {!health && actions}
+        </div>
         {/* Health is not a filtered view of the vault, so the query does not
-            apply to it. */}
+            apply to it: it is narrowed by issue, from its title. */}
         {!health && (
           <>
             <Search key={session} className={search} filter={filter} />
