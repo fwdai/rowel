@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { useVault, runAudit } from '@/store'
-import { vaultScore } from '@/utils/vaultScore'
+import { healthScore } from '@/health/score'
 import { cx } from '@/utils/cx'
 import Button from '@/components/elements/Button'
 import ScoreRing from '@/components/elements/ScoreRing'
@@ -27,7 +27,7 @@ export default function Hero() {
   // The store keeps no in-flight flag for the audit, so the button keeps its own.
   const [running, setRunning] = useState(false)
 
-  const score = audit ? vaultScore(audit) : null
+  const score = audit ? healthScore(audit) : null
 
   const run = () => {
     setRunning(true)

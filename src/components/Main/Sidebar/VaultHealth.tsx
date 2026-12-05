@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { useVault } from '@/store'
-import { vaultScore } from '@/utils/vaultScore'
+import { healthScore } from '@/health/score'
 import ScoreRing from '@/components/elements/ScoreRing'
 import ViewButton from './ViewButton'
 
@@ -9,7 +9,7 @@ import ViewButton from './ViewButton'
 export default function VaultHealth() {
   const { t } = useTranslation()
   const audit = useVault(state => state.audit)
-  const score = audit ? vaultScore(audit) : null
+  const score = audit ? healthScore(audit) : null
 
   return (
     <ViewButton view="health" label={t('Vault Health')} testid="view-health">

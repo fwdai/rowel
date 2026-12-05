@@ -126,9 +126,9 @@ describe('Settings shell', () => {
     // One weak-and-reused entry counts twice, as the audit section's tallies do.
     usePrefs.setState({ breachCheck: true })
     auditDone({
-      a: { score: 1, isWeak: true, isRepeating: true, breached: false },
-      b: { score: 4, isWeak: false, isRepeating: false, breached: true },
-      c: { score: 4, isWeak: false, isRepeating: false, breached: false }
+      a: { score: 1, isWeak: true, isRepeating: true, breached: false, breachCount: 0 },
+      b: { score: 4, isWeak: false, isRepeating: false, breached: true, breachCount: 3 },
+      c: { score: 4, isWeak: false, isRepeating: false, breached: false, breachCount: 0 }
     })
     await open()
     expect(screen.getByTestId('settings-nav-audit-badge')).toHaveTextContent('3')
@@ -139,8 +139,8 @@ describe('Settings shell', () => {
   it('leaves breaches out of the badge while monitoring is off', async () => {
     usePrefs.setState({ breachCheck: false })
     auditDone({
-      a: { score: 1, isWeak: true, isRepeating: false, breached: false },
-      b: { score: 4, isWeak: false, isRepeating: false, breached: true }
+      a: { score: 1, isWeak: true, isRepeating: false, breached: false, breachCount: 0 },
+      b: { score: 4, isWeak: false, isRepeating: false, breached: true, breachCount: 3 }
     })
     await open()
     expect(screen.getByTestId('settings-nav-audit-badge')).toHaveTextContent('1')
@@ -1390,6 +1390,35 @@ describe('Settings › vault audit', () => {
     // monitoring is off; the strip offers it.
     expect(strip).toHaveTextContent('breached—')
     expect(screen.getByTestId('settings-breach-enable')).toHaveTextContent('Turn on monitoring')
+  })
+
+  // Monitoring on, every lookup failed (offline): nothing was checked, so the
+  // strip has no breach count to give rather than a clean 0.
+  it('gives no breach count while the lookups have not answered', async () => {
+    usePrefs.setState({ breachCheck: true })
+    withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2' })], {
+      l1: { score: 4, isWeak: false, isRepeating: false, breached: false },
+      l2: { score: 4, isWeak: false, isRepeating: false, breached: false }
+    })
+    await open()
+    await go('audit')
+
+    const strip = screen.getByTestId('settings-audit-counts')
+    expect(strip).toHaveTextContent('breached—')
+    expect(strip).not.toHaveTextContent('breached0')
+  })
+
+  it('counts the breaches found even where other lookups failed', async () => {
+    usePrefs.setState({ breachCheck: true })
+    withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2' }), loginMeta({ id: 'l3' })], {
+      l1: { score: 4, isWeak: false, isRepeating: false, breached: true, breachCount: 12 },
+      l2: { score: 4, isWeak: false, isRepeating: false, breached: false },
+      l3: { score: 4, isWeak: false, isRepeating: false, breached: false, breachCount: 0 }
+    })
+    await open()
+    await go('audit')
+
+    expect(screen.getByTestId('settings-audit-counts')).toHaveTextContent('breached1')
   })
 
   it('calls a healthy vault strong', async () => {

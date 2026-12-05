@@ -1,6 +1,6 @@
 import type { Audit } from '@/api/tools'
 import { useTranslation } from 'react-i18next'
-import { vaultScore } from '@/utils/vaultScore'
+import { healthScore } from '@/health/score'
 import { LABEL } from '@/components/elements/tokens'
 
 interface Props {
@@ -16,7 +16,7 @@ const toneOf = (score: number) =>
 export default function Score({ audit }: Props) {
   const { t } = useTranslation()
   // The shared 0-100 vault score, shown here on a 0-10 scale with one decimal.
-  const score = (vaultScore(audit) ?? 0) / 10
+  const score = (healthScore(audit) ?? 0) / 10
   const dash = `${(score / 10) * CIRCUMFERENCE} ${CIRCUMFERENCE}`
 
   return (

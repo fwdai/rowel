@@ -1019,9 +1019,10 @@ Have I Been Pwned's range API.
   not reveal which prefix was asked for.
 - The service sees the device's IP address, the number of distinct
   passwords and one hash prefix for each.
-- A failed request reads as "not breached", so the audit still completes
-  offline.
-- The webview receives one boolean per item.
+- A failed request reads as "not checked", never as "not breached", and the
+  audit still completes offline.
+- The webview receives, per item, how many times the password has been seen
+  in breaches, or nothing when the check was off or the lookup failed.
 
 **Updates** (desktop). The updater requests
 `https://github.com/fwdai/rowel/releases/latest/download/latest.json` two

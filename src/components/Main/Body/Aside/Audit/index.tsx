@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import Score from './Score'
 import Panel from '@/components/elements/Panel'
 import { LABEL, ROW_HAIRLINE } from '@/components/elements/tokens'
+import { breachedFigure } from '@/health/score'
+import { cx } from '@/utils/cx'
 
 const count = (audit: Audit, property: keyof AuditItem) =>
   Object.values(audit).filter(item => item[property]).length
@@ -17,11 +19,12 @@ export default function Audit() {
   if (isPristine || !audit) return null
 
   // `key` is the untranslated slug — the label is localised, so e2e selectors
-  // and the React key both hang off the slug instead.
+  // and the React key both hang off the slug instead. `value` is undefined
+  // when the audit has no answer to give, drawn as a muted "—".
   const stats: {
     key: string
     label: string
-    value: number
+    value: number | undefined
     dot: string
     show: boolean
   }[] = [
@@ -36,7 +39,7 @@ export default function Audit() {
     {
       key: 'breached',
       label: t('Breached'),
-      value: count(audit, 'breached'),
+      value: breachedFigure(audit),
       dot: 'bg-bad',
       show: !!breachCheck
     }
@@ -59,8 +62,14 @@ export default function Audit() {
             >
               <span className={`h-1.5 w-1.5 flex-none rounded-full ${s.dot}`} />
               <span className="flex-1 text-base text-text2">{s.label}</span>
-              <span data-testid="audit-stat-value" className="text-base tabular-nums text-text">
-                {s.value}
+              <span
+                data-testid="audit-stat-value"
+                className={cx(
+                  'text-base tabular-nums',
+                  s.value === undefined ? 'text-text2' : 'text-text'
+                )}
+              >
+                {s.value ?? '—'}
               </span>
             </div>
           ))}
