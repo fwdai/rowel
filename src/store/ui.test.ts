@@ -14,6 +14,8 @@ import {
   closeSettings,
   lockSettings,
   setSettingsSection,
+  setHealthFilter,
+  auditDone,
   resetUi
 } from './index'
 import { filterEntries } from '@/services/entries'
@@ -157,6 +159,35 @@ describe('views', () => {
     setView('favorites')
 
     expect(useUi.getState()).toMatchObject({ view: 'favorites', filterType: null })
+  })
+
+  it('starts the Health filter over on the way in, and keeps it from Health itself', () => {
+    setView('health')
+    setHealthFilter('weak')
+    setView('health')
+    expect(useUi.getState().healthFilter).toBe('weak')
+
+    setView('items')
+    setView('health')
+    expect(useUi.getState().healthFilter).toBe('all')
+  })
+
+  it('keeps an open item the Health filter still lists, and drops one it does not', () => {
+    auditDone({
+      work: { score: 1, isWeak: true, isRepeating: true, reuseGroup: 1, breached: false },
+      home: { score: 4, isWeak: false, isRepeating: true, reuseGroup: 1, breached: false }
+    })
+    setView('health')
+    setCurrentEntry('work')
+
+    setHealthFilter('reused')
+    expect(current()?.id).toBe('work')
+    setHealthFilter('weak')
+    expect(current()?.id).toBe('work')
+
+    setCurrentEntry('home')
+    setHealthFilter('weak')
+    expect(current()).toBeNull()
   })
 
   it('drops the kind on the way into a tag, so the tag shows every kind', () => {

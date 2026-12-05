@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest'
 import type { Audit, AuditItem } from '@/api/tools'
-import { breachedFigure, healthScore, healthyCount, issueCounts, uncheckedCount } from './score'
+import {
+  alertOf,
+  bandOf,
+  breachedFigure,
+  distribution,
+  healthScore,
+  healthyCount,
+  issueCounts,
+  uncheckedCount,
+  verdictOf
+} from './score'
 
 const item = (overrides: Partial<AuditItem> = {}): AuditItem => ({
   score: 4,
@@ -78,6 +88,38 @@ describe('healthyCount', () => {
 // `item()` carries no breach count: the check was off, or its lookup failed.
 const clean = item({ breachCount: 0 })
 
+describe('bandOf', () => {
+  it('is good from 70 and warn from 40', () => {
+    expect(bandOf(100)).toBe('good')
+    expect(bandOf(70)).toBe('good')
+    expect(bandOf(69)).toBe('warn')
+    expect(bandOf(40)).toBe('warn')
+    expect(bandOf(39)).toBe('bad')
+    expect(bandOf(0)).toBe('bad')
+  })
+})
+
+describe('distribution', () => {
+  it('counts every entry once, by its worst issue', () => {
+    const breachedAndWeak = item({ score: 1, isWeak: true, breached: true, breachCount: 1 })
+    expect(distribution(audit(item(), item(), weak, reused, breached, breachedAndWeak))).toEqual({
+      good: 2,
+      warn: 2,
+      bad: 2
+    })
+    expect(distribution({})).toEqual({ good: 0, warn: 0, bad: 0 })
+  })
+})
+
+describe('alertOf', () => {
+  it('is bad for any breach, warn for any other issue, and nothing when clean', () => {
+    expect(alertOf(audit(item(), weak, breached))).toBe('bad')
+    expect(alertOf(audit(item(), weak, reused))).toBe('warn')
+    expect(alertOf(audit(item()))).toBeNull()
+    expect(alertOf({})).toBeNull()
+  })
+})
+
 describe('uncheckedCount', () => {
   it('counts the entries the breach check has no answer for', () => {
     expect(uncheckedCount(audit(item(), weak, clean, breached))).toBe(2)
@@ -103,5 +145,22 @@ describe('breachedFigure', () => {
   it('counts the breaches found, even where other lookups failed', () => {
     expect(breachedFigure(audit(breached, clean))).toBe(1)
     expect(breachedFigure(audit(breached, breached, item()))).toBe(2)
+  })
+})
+
+describe('verdictOf', () => {
+  it('is all clear only when nothing at all was found', () => {
+    expect(verdictOf(audit(item(), item({ score: 3 })))).toBe('clear')
+  })
+
+  it('words the score by its band otherwise', () => {
+    const clean = Array.from({ length: 20 }, () => item())
+    expect(verdictOf(audit(...clean, weak))).toBe('strong')
+    expect(verdictOf(audit(item(), breached))).toBe('attention')
+    expect(verdictOf(audit(weak, breached))).toBe('risk')
+  })
+
+  it('has nothing to say about an empty audit', () => {
+    expect(verdictOf({})).toBeNull()
   })
 })

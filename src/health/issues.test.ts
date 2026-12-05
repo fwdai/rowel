@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { AuditItem } from '@/api/tools'
-import { issuesOf, toneOf, worstIssue } from './issues'
+import { ISSUES, issueOf, issuesOf, rankOf, toneOf, worstIssue } from './issues'
 
 const item = (overrides: Partial<AuditItem> = {}): AuditItem => ({
   score: 4,
@@ -41,5 +41,23 @@ describe('toneOf', () => {
     expect(toneOf('breached')).toBe('bad')
     expect(toneOf('reused')).toBe('warn')
     expect(toneOf('weak')).toBe('warn')
+  })
+})
+
+describe('rankOf', () => {
+  it('is the severity order, most urgent first', () => {
+    expect(rankOf('breached')).toBe(0)
+    expect(rankOf('reused')).toBe(1)
+    expect(rankOf('weak')).toBe(2)
+  })
+})
+
+describe('issueOf', () => {
+  it('carries a title and an explanation for every kind', () => {
+    for (const { kind } of ISSUES) {
+      expect(issueOf(kind).title).not.toBe('')
+      expect(issueOf(kind).explanation).not.toBe('')
+    }
+    expect(issueOf('breached').title).toBe('Breached')
   })
 })

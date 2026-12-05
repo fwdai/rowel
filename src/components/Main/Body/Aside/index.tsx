@@ -3,7 +3,7 @@ import { useVariant } from '../Empty/variant'
 import { DetailEmpty, PaneSurface } from '../Empty'
 import Summary from '../Batch/Summary'
 import Show from './Show'
-import Audit from './Audit'
+import Report from '../../Health/Report'
 import Reading from '@/components/Main/Scan/Reading'
 import { useReading } from '@/components/Main/Scan/useReading'
 
@@ -31,8 +31,8 @@ export default function Aside() {
   if (draftType) return <Show key="draft" type={draftType} editing />
   if (batch) return <Summary />
   if (entry) return <Show key="entry" entry={entry} editing={editing} />
-  // No variant means the health view has a score to show; everything else the
-  // pane can be showing is one kind of empty or another.
-  if (!variant) return <Audit />
+  // No variant means the Health view has a report to show; everything else
+  // the pane can be showing is one kind of empty or another.
+  if (!variant) return <Report />
   return <DetailEmpty variant={variant} />
 }

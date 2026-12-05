@@ -1,7 +1,8 @@
 import { create } from 'zustand'
-import type { EntryType } from '@/api/types'
+import type { EntryMeta, EntryType } from '@/api/types'
 import type { SshKeyPair } from '@/api/tools'
 import type { AgentGrantAsk, AssociateAsk, BrowserConsent, PasskeyAsk } from '@/api/browser'
+import { inFilter, type HealthFilter } from '@/health/rows'
 import { loadArchive, setNoEntry, useVault, selectCurrent } from './vault'
 
 /**
@@ -14,6 +15,8 @@ import { loadArchive, setNoEntry, useVault, selectCurrent } from './vault'
 
 // `tags` is the vault by one tag (`filterTag`): every item carrying it, from
 // across the vault, with the Tags tile lit. Entered through `showTag`.
+// `health` is the audit's report, with the items it found something wrong
+// with listed beside it (`healthFilter`).
 export type View = 'items' | 'favorites' | 'health' | 'archive' | 'tags'
 
 // The Settings sections, in nav order.
@@ -52,6 +55,9 @@ export interface UiState {
   filterType: EntryType | null
   // Only the Tags view holds one.
   filterTag: string | null
+  // Which issues the Health view lists. Set from its filter and from the
+  // report's links alike.
+  healthFilter: HealthFilter
   query: string
   palette: boolean
   settings: boolean
@@ -164,6 +170,7 @@ export const initialUi: UiState = {
   view: 'items',
   filterType: null,
   filterTag: null,
+  healthFilter: 'all',
   query: '',
   palette: false,
   settings: false,
@@ -219,8 +226,17 @@ export const flashCopied = () => {
 // --- views and filters -----------------------------------------------------------
 
 // A tag belongs to the Tags view and a kind to All Items; leaving drops both.
+// The Health filter starts over on the way in, and is kept when Health is
+// entered again from itself: its tile pressed over an open item goes back to
+// the report, not back to the start of the list.
 const enterView = (view: View, patch: Partial<UiState> = {}) => {
-  useUi.setState({ view, filterTag: null, filterType: null, ...patch })
+  useUi.setState(state => ({
+    view,
+    filterTag: null,
+    filterType: null,
+    healthFilter: state.view === view ? state.healthFilter : 'all',
+    ...patch
+  }))
   setNoEntry()
   // Tombstones are not part of the unlock payload, so the Archive reads them
   // when it is opened. Refetching on every visit is also what keeps it honest
@@ -243,7 +259,7 @@ export const focusSearch = () =>
 // A selection the new filter still shows is kept — narrowing to the kind you
 // are already reading shouldn't close it. Only a selection the filter would
 // hide is dropped, along with any in-progress new/edit.
-const dropHidden = (hidden: (current: { type: EntryType; tags: string[] }) => boolean) => {
+const dropHidden = (hidden: (current: EntryMeta) => boolean) => {
   const current = selectCurrent(useVault.getState())
   if (current && hidden(current)) setNoEntry()
 }
@@ -256,6 +272,12 @@ export const setFilterType = (type: EntryType | null) => {
 export const setFilterTag = (tag: string | null) => {
   useUi.setState({ filterTag: tag })
   if (tag) dropHidden(current => !current.tags.includes(tag))
+}
+
+export const setHealthFilter = (filter: HealthFilter) => {
+  useUi.setState({ healthFilter: filter })
+  const { audit } = useVault.getState()
+  dropHidden(current => !inFilter(audit?.[current.id], filter))
 }
 
 // --- overlays -----------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import type { AuditItem } from '@/api/tools'
+import type { TKey } from '@/i18n'
 
 export type IssueKind = 'breached' | 'reused' | 'weak'
 
@@ -8,17 +9,47 @@ export interface Issue {
   kind: IssueKind
   tone: Tone
   has: (item: AuditItem) => boolean
+  /** The issue as a heading or a filter ("Breached"); the bare kind is its row badge. */
+  title: TKey
+  /** What the issue means for the account and what to do about it. */
+  explanation: TKey
 }
 
 // What the audit can find wrong with a password, most urgent first: a breached
 // one is already in attackers' word lists, a reused one falls with whichever
 // site leaks it, and a weak one still has to be guessed. Each kind doubles as
-// its i18n key. Severity, order and tone are defined here and nowhere else.
+// its i18n key. Severity, order, tone and the words for each are defined here
+// and nowhere else.
 export const ISSUES: readonly Issue[] = [
-  { kind: 'breached', tone: 'bad', has: item => item.breached },
-  { kind: 'reused', tone: 'warn', has: item => item.isRepeating },
-  { kind: 'weak', tone: 'warn', has: item => item.isWeak }
+  {
+    kind: 'breached',
+    tone: 'bad',
+    has: item => item.breached,
+    title: 'Breached',
+    explanation:
+      'This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.'
+  },
+  {
+    kind: 'reused',
+    tone: 'warn',
+    has: item => item.isRepeating,
+    title: 'Reused',
+    explanation:
+      'The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.'
+  },
+  {
+    kind: 'weak',
+    tone: 'warn',
+    has: item => item.isWeak,
+    title: 'Weak',
+    explanation: 'Short or predictable enough for software to guess. Replace it with a generated one.'
+  }
 ]
+
+export const issueOf = (kind: IssueKind): Issue => ISSUES.find(issue => issue.kind === kind)!
+
+// Where a kind stands in ISSUES: 0 is the most urgent.
+export const rankOf = (kind: IssueKind): number => ISSUES.indexOf(issueOf(kind))
 
 // One entry's issues, most urgent first; none for an entry the audit skipped.
 export const issuesOf = (item?: AuditItem): IssueKind[] =>
@@ -26,4 +57,4 @@ export const issuesOf = (item?: AuditItem): IssueKind[] =>
 
 export const worstIssue = (item?: AuditItem): IssueKind | null => issuesOf(item)[0] ?? null
 
-export const toneOf = (kind: IssueKind): Tone => ISSUES.find(issue => issue.kind === kind)!.tone
+export const toneOf = (kind: IssueKind): Tone => issueOf(kind).tone

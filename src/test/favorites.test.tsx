@@ -60,6 +60,7 @@ describe('the Favorites view', () => {
       'view-favorites',
       'view-archive',
       'tags-button',
+      'view-health',
       'lock-vault-button',
       'settings-button'
     ])

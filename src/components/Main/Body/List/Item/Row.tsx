@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 import type { EntryMeta } from '@/api/types'
 import type { Kind } from '@/kinds/types'
 import { KIND_TINT } from '@/kinds/tint'
 import { cx } from '@/utils/cx'
 import { META } from '@/components/elements/tokens'
+import { RowLayoutContext } from './layout'
 
 // What every kind's list row component is handed (see src/kinds/*/ListRow).
 export interface ContentProps {
@@ -26,8 +27,10 @@ interface Props {
 // tile, the title (with an optional audit flag beside it), and an optional muted
 // secondary line. The kind-specific bits (which glyph, which secondary text)
 // live in src/kinds so this stays a single source of truth for spacing and
-// typography.
+// typography. The Health list rearranges the two lines (see `RowLayout`).
 export default function Row({ glyph, title, sub, flag, tint }: Props) {
+  const issues = useContext(RowLayoutContext) === 'issues'
+
   return (
     <>
       <div
@@ -41,24 +44,41 @@ export default function Row({ glyph, title, sub, flag, tint }: Props) {
       >
         {glyph}
       </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-[7px]">
-          {/* The phone's row is read at arm's length: a tier up on both
-              lines (16 / 13) where the desktop's list reads at 13 / 11. */}
-          <span
-            data-testid="entry-item-title"
-            className="truncate text-base font-medium text-text max-md:text-lg"
-          >
-            {title}
-          </span>
-          {flag}
-        </div>
-        {sub && (
-          <div className={`mt-0.5 truncate ${META} max-md:text-base`}>
-            {sub}
+      {issues ? (
+        <div className="min-w-0 flex-1">
+          {/* The title keeps its width and the muted line after it takes
+              what is left, so a long username gives way before the name. */}
+          <div className="flex items-baseline gap-1.5">
+            <span
+              data-testid="entry-item-title"
+              className="max-w-full flex-none truncate text-base font-medium text-text max-md:text-lg"
+            >
+              {title}
+            </span>
+            {sub && <span className={`min-w-0 truncate ${META} max-md:text-base`}>{sub}</span>}
           </div>
-        )}
-      </div>
+          {flag && <div className="mt-1 flex flex-wrap items-center gap-1">{flag}</div>}
+        </div>
+      ) : (
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-[7px]">
+            {/* The phone's row is read at arm's length: a tier up on both
+                lines (16 / 13) where the desktop's list reads at 13 / 11. */}
+            <span
+              data-testid="entry-item-title"
+              className="truncate text-base font-medium text-text max-md:text-lg"
+            >
+              {title}
+            </span>
+            {flag}
+          </div>
+          {sub && (
+            <div className={`mt-0.5 truncate ${META} max-md:text-base`}>
+              {sub}
+            </div>
+          )}
+        </div>
+      )}
     </>
   )
 }

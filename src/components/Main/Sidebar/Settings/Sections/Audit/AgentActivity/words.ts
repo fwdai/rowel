@@ -4,7 +4,7 @@ import { CLIENT_KIND_LABEL } from '@/lib/clientPlatform'
 
 /**
  * The log's vocabulary in plain words. Rust writes the row with the reason
- * the broker had (`no_rule`, `timeout`); the person reading Vault Health gets
+ * the broker had (`no_rule`, `timeout`); the person reading Settings › Health gets
  * the sentence behind it. A reason this list does not know is shown as Rust
  * spelled it rather than dropped — a new reason is still a reason.
  */

@@ -127,7 +127,7 @@ makes the request, over HTTPS.
 | `github.com` and the hosts it redirects release downloads to | Desktop: two seconds after launch, and on a manual update check | A request for `latest.json`, then for the signed update. Nothing about the vault. |
 | The host of each saved website, and any public HTTPS host that site's page names for its icon or redirects to (a CDN, for example) | While unlocked, once per saved host per lockbox; a miss is cached for 7 days. No setting turns it off. | A request for the page, then for an icon, with the User-Agent `Rowel-Password-Manager`. Never sent to an IP literal, a local-only name or an address that is not public. |
 | `rowel.app` | While unlocked, when a passport item is drawn: the emblem set's `version.json` at most every 6 hours, and one emblem per issuing country, then cached in the lockbox | The issuing country's three-letter code, in the URL path |
-| `api.pwnedpasswords.com` | Only with Breach monitoring on in Vault Health (off by default), each time the audit runs | The first 5 hex characters of each distinct password's SHA-1 hash, with response padding requested |
+| `api.pwnedpasswords.com` | Only with Breach monitoring on in Settings › Health (off by default), each time the audit runs | The first 5 hex characters of each distinct password's SHA-1 hash, with response padding requested |
 | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` | Only when a lockbox is connected to Google Drive, a share is made, or a share link is opened | OAuth sign-in and token refresh, encrypted packs, encrypted shares. Opening a share sends the file id and a public API key. |
 | `www.dropbox.com`, `api.dropboxapi.com`, `content.dropboxapi.com` | Only when a lockbox is connected to Dropbox | OAuth sign-in and token refresh, encrypted packs |
 | iCloud, through CloudKit (the OS makes the connection) | Only when a lockbox is connected to iCloud | Encrypted packs, as records in the app's private CloudKit database |
@@ -1009,7 +1009,7 @@ and once per country per lockbox, then cached in the lockbox. The set's
 Only an SVG of one fixed shape (a `viewBox` and even-odd paths) is accepted.
 
 **Breach check** (`hibp.rs`). Off by default. With Breach monitoring on in
-Vault Health, each audit checks every distinct password it covers against
+Settings › Health, each audit checks every distinct password it covers against
 Have I Been Pwned's range API.
 
 - The password is hashed with SHA-1 on the device. The first 5 hex
@@ -1806,7 +1806,7 @@ with an old stamp cannot take the history below it. In its own chain it
 writes a `pruned_through` row naming the cutoff `seq`, so the chain stays
 verifiable from there.
 
-**What the user sees.** Vault Health › Agent activity shows:
+**What the user sees.** Settings › Health › Agent activity shows:
 
 - the last seven days of `used` and `exposed` events;
 - `denied` events in a list of their own, read and capped separately, so

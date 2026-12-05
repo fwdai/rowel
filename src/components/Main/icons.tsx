@@ -267,6 +267,9 @@ export const GridRailGlyph = glyph(LayoutGrid, 20)
 export const StarRailGlyph = glyph(Star, 20)
 export const TagsRailGlyph = glyph(Tags, 20)
 export const ArchiveRailGlyph = glyph(Archive, 20)
+// Health: the row tier's shield at rail size, the report on the lockbox's
+// standing rather than a place items are kept.
+export const ShieldRailGlyph = glyph(ShieldCheck, 20)
 export const LockRailGlyph = glyph(Lock, 20)
 export const GeneratorRailGlyph = glyph(SquareAsterisk, 20)
 export const BackGlyph = glyph(ChevronLeft, 20)

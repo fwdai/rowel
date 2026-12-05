@@ -227,14 +227,13 @@ describe('Main', () => {
     expect(screen.getByTestId('list-title')).not.toHaveAttribute('aria-haspopup')
   })
 
-  // The health tile is parked (Settings › Audit deep-links into it now), so the
-  // view is entered through the store rather than a rail press.
-  it('switches to the vault health view and back to the rail', async () => {
+  it('switches to the Health view from its rail tile and back', async () => {
     seed()
     render(<Main />)
 
-    act(() => setView('health'))
-    expect(screen.getByTestId('list-title')).toHaveTextContent('Vault Health')
+    await userEvent.click(screen.getByTestId('view-health'))
+    expect(useUi.getState().view).toBe('health')
+    expect(screen.getByTestId('list-title')).toHaveTextContent('Health')
 
     await userEvent.click(screen.getByTestId('view-items'))
     expect(screen.getByTestId('list-title')).toHaveTextContent('All Items')

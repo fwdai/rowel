@@ -1,0 +1,92 @@
+import { useTranslation } from 'react-i18next'
+import { useUi, useVault, runAudit, setBreachCheck } from '@/store'
+import EmptyState from '@/components/elements/EmptyState'
+import Item from '../../Body/List/Item'
+import { CheckGlyph, RefreshGlyph, ShieldGlyph } from '../../icons'
+import { useBreachCheck } from '../useBreachCheck'
+import { useHealthRows } from './useHealthRows'
+import Cluster from './Cluster'
+
+// What the column says when the filter leaves no rows: one line, as every
+// list column's empty state is, and never a hero — the report beside it is
+// the page.
+function Nothing() {
+  const { t } = useTranslation()
+  const filter = useUi(state => state.healthFilter)
+  const { check, unchecked } = useBreachCheck()
+  const breached = filter === 'breached'
+
+  if (breached && check === 'off')
+    return (
+      <EmptyState
+        compact
+        testid="health-list-breach-off"
+        mark={<ShieldGlyph size={16} />}
+        title={t('Breach monitoring is off')}
+        primary={{
+          label: t('Turn on monitoring'),
+          onClick: () => setBreachCheck(true),
+          testid: 'health-list-breach-on'
+        }}
+      />
+    )
+  if (breached && check === 'checking')
+    return (
+      <EmptyState
+        compact
+        testid="health-list-checking"
+        mark={<RefreshGlyph size={16} />}
+        title={t('Checking for leaks…')}
+      />
+    )
+  if (breached && check === 'failed')
+    return (
+      <EmptyState
+        compact
+        testid="health-list-unchecked"
+        mark={<ShieldGlyph size={16} />}
+        title={t('Couldn’t check {{count}} passwords', { count: unchecked })}
+        primary={{ label: t('Try again'), onClick: () => void runAudit() }}
+      />
+    )
+  return (
+    <EmptyState
+      compact
+      testid="health-list-clear"
+      mark={<CheckGlyph size={16} className="text-good" />}
+      title={t('Nothing to fix here')}
+    />
+  )
+}
+
+// The Health view's list: the entries the audit found something wrong with,
+// each once, with every issue it has. Under Reused they come in runs, one per
+// shared password; under every other filter as one run, most urgent first.
+export default function HealthList() {
+  const { t } = useTranslation()
+  const audit = useVault(state => state.audit)
+  const reused = useUi(state => state.healthFilter === 'reused')
+  const runs = useHealthRows()
+
+  if (!audit)
+    return (
+      <EmptyState
+        compact
+        testid="health-list-loading"
+        mark={<RefreshGlyph size={16} />}
+        title={t('Checking passwords…')}
+      />
+    )
+  // Nothing to score: the detail pane says so on its own (Body/Empty), so the
+  // column stays blank rather than repeating it.
+  if (Object.keys(audit).length === 0) return null
+  if (runs.length === 0) return <Nothing />
+
+  return (
+    <div className="pb-6">
+      {reused
+        ? runs.map(run => <Cluster key={run[0].id} entries={run} />)
+        : runs[0].map(entry => <Item key={entry.id} entry={entry} issues />)}
+    </div>
+  )
+}

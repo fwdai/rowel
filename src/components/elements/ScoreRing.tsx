@@ -1,3 +1,5 @@
+import { bandOf, type Band } from '@/health/score'
+
 interface Props {
   score: number | null
   size?: number
@@ -7,15 +9,16 @@ interface Props {
 const RADIUS = 13
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS // ~82
 
-const scoreTone = (score: number | null) =>
-  score === null || score >= 70
-    ? 'var(--c-good)'
-    : score >= 40
-      ? 'var(--c-warn)'
-      : 'var(--c-bad)'
+const INK: Record<Band, string> = {
+  good: 'var(--c-good)',
+  warn: 'var(--c-warn)',
+  bad: 'var(--c-bad)'
+}
 
-// The 0..100 vault score as a ring with the number inside. Inherits the current
-// text colour so it reads correctly on both the rail and a settings card.
+// The 0..100 lockbox score as a ring with the number inside, its arc inked by
+// the score's band. Drawn on a 36-unit grid and scaled by `size`, numeral and
+// all, so it holds the same proportions from a settings row to the report.
+// Inherits the current text colour so it reads correctly on any surface.
 export default function ScoreRing({ score, size = 30, testid }: Props) {
   const dash = score === null ? 0 : (score / 100) * CIRCUMFERENCE
 
@@ -27,7 +30,7 @@ export default function ScoreRing({ score, size = 30, testid }: Props) {
           cx="18"
           cy="18"
           r={RADIUS}
-          stroke={scoreTone(score)}
+          stroke={INK[bandOf(score)]}
           strokeWidth="2"
           strokeLinecap="round"
           strokeDasharray={`${dash} ${CIRCUMFERENCE}`}
@@ -42,6 +45,7 @@ export default function ScoreRing({ score, size = 30, testid }: Props) {
         fontSize="9"
         fontWeight="600"
         fill="currentColor"
+        className="tabular-nums"
       >
         {score === null ? '—' : score}
       </text>
