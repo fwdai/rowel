@@ -107,7 +107,9 @@ fn sign_in(app: &AppHandle, url: &str, attempt: u64) -> Result<()> {
     // and could answer no approval. The server hands back the device this
     // key enrolled as before — the same member's same device, approved if it
     // was — so a renewed sign-in keeps its approval. Another member signing
-    // in on the same install is another member's device.
+    // in on the same install is another member's device. It is also the one
+    // moment the key's ML-KEM half reaches the server: a session that is only
+    // ever refreshed is sealed to as its own enrollment set up.
     let key = enrollment::load_or_create_for(app)?;
     let enrolled = block_on(client.enroll(&key, &device_name()))?;
     let mut connection = Connection {

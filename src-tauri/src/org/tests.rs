@@ -782,3 +782,96 @@ fn the_server_token_file_round_trips_like_any_providers() {
         .join(Provider::RowelServer.token_file_name())
         .exists());
 }
+
+/// The master of lockbox `id` as the server lists it to `client`, still
+/// sealed, in whichever form the server sealed it.
+fn wrapped_master(client: &ServerClient, id: &str) -> String {
+    block_on(client.lockboxes())
+        .unwrap()
+        .into_iter()
+        .find(|l| l.id == id)
+        .and_then(|l| l.wrapped_master)
+        .unwrap()
+}
+
+// (h) An app and a server that both know the ML-KEM key: the enrollment
+// proves it — the server records only a key its challenge was sealed to — and
+// every master, before a rotation and after, comes sealed to both keys.
+#[test]
+fn a_server_that_knows_the_ml_kem_key_seals_every_master_to_both_keys() {
+    let server = FakeServer::start();
+    let pat = Signed::approved(&server, "Pat's Mac");
+    assert_eq!(
+        server.pq_key_of(&pat.device_id),
+        Some(pat.key.pq_public_key_b64())
+    );
+    let lockbox = server.create_lockbox("Deploy");
+    for _ in 0..2 {
+        let wrapped = wrapped_master(&pat.client, &lockbox);
+        assert!(wrapped.starts_with("pq1:"), "{wrapped:.8}");
+        assert_eq!(
+            pat.key.unseal_master(&wrapped).unwrap(),
+            server.master_of(&lockbox)
+        );
+        server.rotate_master(&lockbox);
+    }
+}
+
+// (h') This app against a server from before the ML-KEM key: the server
+// reads past the field, the challenge and the masters are the X25519 boxes
+// they always were, and they open.
+#[test]
+fn a_server_from_before_the_ml_kem_key_is_spoken_to_as_before() {
+    let server = FakeServer::start();
+    server.ignore_pq_keys(true);
+    let pat = Signed::approved(&server, "Pat's Mac");
+    assert!(server.pq_key_of(&pat.device_id).is_none());
+    let lockbox = server.create_lockbox("Deploy");
+    let wrapped = wrapped_master(&pat.client, &lockbox);
+    assert!(!wrapped.contains(':'), "{wrapped:.8}");
+    assert_eq!(
+        pat.key.unseal_master(&wrapped).unwrap(),
+        server.master_of(&lockbox)
+    );
+    let a = pat.device("a", &lockbox);
+    a.write("1", "first");
+    assert!(pat.sync(&server, &a).unwrap().pushed);
+}
+
+// (h'') A device enrolled before its server knew the ML-KEM key: the upgraded
+// server still seals it the X25519 box alone, having no key to seal to, until
+// the device's next sign-in enrolls it again. That records the key, and from
+// then on every session of the device is handed the master it held before,
+// and each rotated one, in the hybrid form.
+#[test]
+fn a_device_enrolled_without_an_ml_kem_key_gains_one_at_its_next_enrollment() {
+    let server = FakeServer::start();
+    server.ignore_pq_keys(true);
+    let pat = Signed::approved(&server, "Pat's Mac");
+    let lockbox = server.create_lockbox("Deploy");
+    assert!(!wrapped_master(&pat.client, &lockbox).contains(':'));
+
+    server.ignore_pq_keys(false);
+    assert!(!wrapped_master(&pat.client, &lockbox).contains(':'));
+    assert!(server.pq_key_of(&pat.device_id).is_none());
+
+    let (client, _) = Signed::sign_in(&server);
+    let again = block_on(client.enroll(&pat.key, "Pat's Mac")).unwrap();
+    assert_eq!(again.device_id, pat.device_id);
+    assert_eq!(again.state, DeviceState::Approved, "the same device");
+    assert_eq!(
+        server.pq_key_of(&pat.device_id),
+        Some(pat.key.pq_public_key_b64())
+    );
+    for _ in 0..2 {
+        for session in [&pat.client, &client] {
+            let wrapped = wrapped_master(session, &lockbox);
+            assert!(wrapped.starts_with("pq1:"), "{wrapped:.8}");
+            assert_eq!(
+                pat.key.unseal_master(&wrapped).unwrap(),
+                server.master_of(&lockbox)
+            );
+        }
+        server.rotate_master(&lockbox);
+    }
+}

@@ -1920,8 +1920,27 @@ server hands its member, and answer the approvals the server routes to them
 **The server can open an org lockbox.** Its master key is not derived from
 the master password. The server minted it, holds a copy wrapped under its
 own root key, and hands each enrolled device a copy sealed to that device's
-X25519 enrollment key (`crypto_box` sealed box). The UI says so when one is
-added.
+enrollment key: a `crypto_box` sealed box to its X25519 key, around an
+ML-KEM-768 box to its ML-KEM key when the server knows that key. The UI says
+so when one is added.
+
+**A recorded copy stays sealed when X25519 falls.** The device sends the
+public half of its ML-KEM-768 key whenever it enrolls. A server that knows
+the field then seals the challenge, and every master after it, in the hybrid
+form ([server-api.md](./server-api.md#boxes-sealed-to-a-device)), which takes
+both secrets to open. That is against a passive recorder: traffic kept today
+and read once X25519 can be broken. Its limits:
+
+- The fingerprint people compare covers the X25519 key alone. The ML-KEM key
+  rides on the enrollment, whose challenge needed both secrets to answer.
+- A server that ignores the field seals the X25519 box alone, and so does
+  one to a device that has not enrolled since it gained the key: the app
+  enrolls at every sign-in, and a session that is only ever refreshed keeps
+  the form its own enrollment set up. The server holds every master by
+  design, so it is not the adversary here.
+- An attacker who can break X25519 and TLS while the exchange happens can
+  strip the field on its way and be handed the X25519 box. That is out of
+  scope.
 
 **On the device.**
 
@@ -1930,10 +1949,12 @@ added.
   `KdfParams::External` descriptor as the KDF sidecar. The lockbox opens
   with the primary and never with a typed password, and a master-password
   change reseals its sidecar and nothing else.
-- The enrollment key and the member session (`enrollment.key.sealed`,
-  `servers.sealed`) are sealed under the app key, resealed on a password
-  change, and removed as stale when a primary unlock no longer opens them.
-  Neither exists in the clear without an unlocked vault.
+- The enrollment key, its two halves in two files (`enrollment.key.sealed`
+  for X25519, `enrollment-pq.key.sealed` for the ML-KEM-768 seed), and the
+  member session (`servers.sealed`) are sealed under the app key, resealed
+  on a password change, and set aside as stale when a primary unlock no
+  longer opens them, each file on its own. None exists in the clear without
+  an unlocked vault.
 
 **A stolen member session alone gets:**
 
