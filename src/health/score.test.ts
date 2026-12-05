@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { Audit, AuditItem } from '@/api/tools'
 import {
+  PENDING,
   alertOf,
   attentionCount,
   bandOf,
@@ -201,5 +202,34 @@ describe('verdictOf', () => {
 
   it('has nothing to say about an empty audit', () => {
     expect(verdictOf({})).toBeNull()
+  })
+})
+
+// An entry written since the audit was asked for stands in it as pending.
+describe('a pending entry', () => {
+  const checked = item({ breachCount: 0 })
+
+  it('counts as neither healthy nor as needing attention, and is not scored', () => {
+    const lockbox = audit(checked, PENDING)
+    expect(healthyCount(lockbox)).toBe(1)
+    expect(attentionCount(lockbox)).toBe(0)
+    expect(healthScore(lockbox)).toBe(100)
+    expect(distribution(lockbox).good).toBe(1)
+  })
+
+  it('leaves no figure of zero and no all-clear for the lockbox', () => {
+    const lockbox = audit(checked, PENDING)
+    expect(issueCounts(lockbox)).toEqual({
+      breached: null,
+      reused: null,
+      weak: null,
+      unsecured: null
+    })
+    expect(fullyChecked(lockbox)).toBe(false)
+    expect(verdictOf(lockbox)).toBe('strong')
+  })
+
+  it('does not hide what was found', () => {
+    expect(issueCounts(audit(weak, PENDING)).weak).toBe(1)
   })
 })

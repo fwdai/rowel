@@ -47,6 +47,10 @@ export interface AuditItem {
   reuseGroup?: number // shared by every entry with the same password; absent when no other has it
   breachCount?: number // times seen in breaches, 0 when clean; absent when not checked or the lookup failed
   unsecured?: boolean // the website is plain http on a public host, so the password travels unencrypted
+  // Set by the webview, never by the audit: the row was written (or added)
+  // after the audit on screen was asked for, so nothing is known about its
+  // password until the next one lands. Such an item has no issue and no answer.
+  pending?: true
 }
 
 // Keyed by entry id; only entries that have a password are included.

@@ -28,3 +28,6 @@ export const secretFieldCount = (entry: Entry): number => {
   const values = entry as unknown as Record<string, unknown>
   return SECRET_FIELDS[entry.type].filter(field => !!values[field]).length
 }
+
+/** Whether a kind has a password the audit would score. */
+export const holdsPassword = (type: EntryType): boolean => SECRET_FIELDS[type].includes('password')

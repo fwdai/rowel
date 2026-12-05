@@ -572,4 +572,24 @@ describe('an item rewritten under the report', () => {
     expect(screen.getByTestId('health-verdict')).toHaveTextContent('Checking passwords…')
     expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('—')
   })
+
+  // Two checked passwords, and the only breached one rewritten: what is left
+  // is one clean result and one password nobody has checked, so the report
+  // claims nothing for the lockbox — while the audit is out, or after it fails.
+  it('makes no claim for the whole lockbox while a rewritten password awaits its audit', async () => {
+    const [chase, bank] = ['chase', 'bank'].map(id => ENTRIES.find(entry => entry.id === id)!)
+    setPref('breachCheck', true)
+    withEntries([chase, bank], { chase: AUDIT.chase, bank: AUDIT.bank })
+    setView('health')
+    render(<Main />)
+    mockCommand('get_audit', () => Promise.reject({ kind: 'other', message: 'offline' }))
+
+    await act(async () => setEntries([{ ...chase, updatedAt: '2025-06-01T00:00:00.000Z' }, bank]))
+
+    expect(screen.getByTestId('health-verdict')).not.toHaveTextContent('All clear')
+    expect(screen.getByTestId('health-summary')).toHaveTextContent('1 of 2 passwords are healthy')
+    expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('—')
+    expect(screen.getByTestId('health-issue-weak-count')).toHaveTextContent('—')
+    expect(screen.getByTestId('health-breach-unchecked')).toBeInTheDocument()
+  })
 })

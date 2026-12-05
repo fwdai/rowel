@@ -12,6 +12,8 @@ import {
 import { addAttachment, addAttachmentBytes, deleteAttachment } from '@/api/attachments'
 import { getAudit, type Audit } from '@/api/tools'
 import type { EntryDraft } from '@/kinds/draft'
+import { holdsPassword } from '@/kinds/secrets'
+import { PENDING } from '@/health/score'
 import { usePrefs, setPref } from './prefs'
 import { useUi, setFilterType, setView } from './ui'
 import { scheduleSync } from './app'
@@ -312,8 +314,10 @@ export const setArchive = (archive: EntryMeta[]) => useVault.setState({ archive 
 //   different `updatedAt`, and asks for a new audit whenever the rows' versions
 //   change: a save, an archive or a restore, a sync merge, an import are each
 //   followed by one. A dropped entry has no answer until that audit lands, and
-//   keeps none if it fails. The writes that cannot touch a password — a tag, a
-//   star, a cleared history — say so (`samePasswords`) and keep their results.
+//   keeps none if it fails: it stands in the audit as pending, so nothing is
+//   claimed of the whole lockbox meanwhile. The writes that cannot touch a
+//   password — a tag, a star, a cleared history — say so (`samePasswords`)
+//   and keep their results.
 // - Every request is a run, and only the latest run of the session settles
 //   anything. An earlier one finishing after it (a check started with
 //   monitoring on, outlasting the one started when it was turned off), or one
@@ -326,20 +330,32 @@ let auditRun = 0
 const versionsOf = (items: readonly EntryMeta[]) =>
   new Map(items.map(row => [row.id, row.updatedAt]))
 
-// The results still about a row on screen at the version they were asked for.
-// Versions are compared for equality alone, never ordered: a row merged in
-// from another device can carry an older stamp than anything here and still
-// be a new version of it. None left is no audit at all, as before the first:
-// an empty one says the lockbox holds no password, which nobody has checked.
+// The audit as it stands over a new list. A result still about its row, at the
+// version it was asked for, is kept. A row written since — or new, of a kind
+// that holds a password — stands in as `PENDING`: nothing is known of it until
+// the next audit lands, and while it stands there the report makes no claim
+// about the whole lockbox (see `health/score`). Versions are compared for
+// equality alone, never ordered: a row merged in from another device can carry
+// an older stamp than anything here and still be a new version of it. With no
+// answered result left there is no audit at all, as before the first: an
+// empty one says the lockbox holds no password, which nobody has checked.
 const stillCurrent = (
   audit: Audit,
   was: ReadonlyMap<string, string | undefined>,
   items: readonly EntryMeta[]
 ): Audit | null => {
-  const kept = items.filter(
-    row => row.id in audit && was.has(row.id) && was.get(row.id) === row.updatedAt
-  )
-  return kept.length > 0 ? Object.fromEntries(kept.map(row => [row.id, audit[row.id]])) : null
+  const next: Audit = {}
+  let answers = 0
+  for (const row of items) {
+    const current = was.has(row.id) && was.get(row.id) === row.updatedAt
+    if (current && row.id in audit) {
+      next[row.id] = audit[row.id]
+      if (!audit[row.id].pending) answers++
+    } else if (!current && (row.id in audit || holdsPassword(row.type))) {
+      next[row.id] = PENDING
+    }
+  }
+  return answers > 0 ? next : null
 }
 
 /** An audit's answer, taken as the current one: a run still out was asked before it. */
