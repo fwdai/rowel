@@ -407,13 +407,15 @@ describe('the audit', () => {
     expect(state().auditedAt).toEqual(expect.any(String))
   })
 
-  it('stops checking when the latest run fails, keeping what was there', async () => {
+  // The latest answer is that there is none: an older result is not left up
+  // as if it were the outcome of the check that just failed.
+  it('stops checking when the latest run fails, and holds no audit', async () => {
     audited([meta('a')], clean)
     mockCommandOnce('get_audit', () => Promise.reject({ kind: 'other', message: 'offline' }))
 
     await runAudit()
 
-    expect(state()).toMatchObject({ auditing: false, audit: clean })
+    expect(state()).toMatchObject({ auditing: false, audit: null, auditedAt: null })
   })
 
   it('asks for an audit when the rows change, and only then', () => {
@@ -442,7 +444,9 @@ describe('the audit', () => {
     expect(state().audit).toEqual({ a: item(), b: weak })
   })
 
-  it('does not bring back an old result when the audit after a save fails', async () => {
+  // A failed audit leaves nothing on screen to speak for the lockbox: the
+  // results kept across the save are missing the saved row.
+  it('holds no audit at all when the audit after a save fails', async () => {
     restamping()
     audited([at('a'), at('b')], { a: weak, b: weak })
     mockCommandOnce('get_audit', () => Promise.reject({ kind: 'other', message: 'locked' }))
@@ -450,8 +454,7 @@ describe('the audit', () => {
     await saveEntry({ id: 'a', type: 'login', title: 'a', username: 'u', password: 'new' })
     await settled()
 
-    expect(state()).toMatchObject({ auditing: false, audit: { b: weak } })
-    expect(state().audit).not.toHaveProperty('a')
+    expect(state()).toMatchObject({ auditing: false, audit: null, auditedAt: null })
   })
 
   // The tag picker's write restamps the row but cannot touch its password, so

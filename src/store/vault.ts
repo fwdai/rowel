@@ -312,7 +312,9 @@ export const setArchive = (archive: EntryMeta[]) => useVault.setState({ archive 
 //   change: a save, an archive or a restore, a sync merge, an import are each
 //   followed by one. A dropped entry has no result until that audit lands;
 //   the report stands on the rest meanwhile and says an audit is out
-//   (`auditing`). The writes that cannot touch a password — a tag, a star, a
+//   (`auditing`). If that audit fails there is no audit at all: what was on
+//   screen may be missing rows, and the report says the check failed rather
+//   than go on speaking for the lockbox. The writes that cannot touch a password — a tag, a star, a
 //   cleared history — say so (`samePasswords`) and keep their results.
 // - Every request is a run, and only the latest run of the session settles
 //   anything. An earlier one finishing after it (a check started with
@@ -359,7 +361,7 @@ export const runAudit = () => {
       if (run === auditRun) auditDone(audit)
     },
     () => {
-      if (run === auditRun) useVault.setState({ auditing: false })
+      if (run === auditRun) useVault.setState({ audit: null, auditedAt: null, auditing: false })
     }
   )
 }
