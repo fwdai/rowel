@@ -2225,8 +2225,7 @@ with a working computer at the time. It could sign an update the app accepts,
 sign in as the user at a site whose passkey public key it has, or pose as a
 server. With a member session it could enroll under an approved org device's
 key and be handed that device's masters. Posing as a nearby device gets it no
-lockbox it does not hold the key to, but a removed device that poses as
-another gets past its removal, which is by device id.
+lockbox it does not hold the key to.
 
 ## What Rowel does not defend against
 
