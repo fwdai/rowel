@@ -4,14 +4,21 @@ import ListColumn from '../../Body/ListColumn'
 import Title from '../../Body/ListColumn/Title'
 import BackButton from '../BackButton'
 import NavBar from '../NavBar'
-import { PUSHED_SCREEN, ROOT_HEADER, SCREEN_SCROLLER, TAB_BAR_CLEARANCE } from '../chrome'
+import {
+  PUSHED_SCREEN,
+  ROOT_HEADER,
+  SCREEN_SCROLLER,
+  SEARCH_FIELD,
+  TAB_BAR_CLEARANCE
+} from '../chrome'
 import { useSwipeBack } from '../useSwipeBack'
 
 /**
  * What the report found, pushed over it: the nav row back to Health, then the
- * list column the desktop draws — its title, which is also the menu that
- * narrows it by issue, as the list root's title narrows All Items by kind, so
- * the list can be narrowed again without going back; and under it each item
+ * list column the desktop draws, headed as the list root is — its title,
+ * which is also the menu that narrows it by issue as the root's narrows All
+ * Items by kind, so the list can be narrowed again without going back, and
+ * the search field; and under them each item
  * once with every issue it has, the reused ones in their clusters, or the
  * column's own word for an empty filter.
  *
@@ -29,6 +36,7 @@ export default function List({ onBack }: { onBack: () => void }) {
       <ListColumn
         heading={<Title className="text-2xl" />}
         header={ROOT_HEADER}
+        search={SEARCH_FIELD}
         scroller={cx(SCREEN_SCROLLER, TAB_BAR_CLEARANCE)}
       />
       <div {...swipe.edge} />

@@ -4,15 +4,13 @@ import SortMenu from '../../Body/List/SortMenu'
 import { DetailEmpty } from '../../Body/Empty'
 import { useVariant, isWholeView } from '../../Body/Empty/variant'
 import Tags from '../../Sidebar/Tags'
-import { FIELD_ACTION, HEADER_ACTION, ROOT_HEADER, TAB_BAR_CLEARANCE } from '../chrome'
-
-// The 44px search field's measure. Passed as classes rather than asked for by
-// a flag: the box is the same field, dressed for a finger — its surface,
-// states and motion are the field's own (`ListColumn/Search`). 8px under the
-// title row, not 16: the row is already 56px tall around a 24px title, and
-// the list under the field is what the screen is for. The right padding is
-// the 4px inset of the tag tile set into the field's end.
-const SEARCH = 'mt-2 h-11 gap-2.5 rounded-lg pl-3.5 pr-1 [&_input]:text-md'
+import {
+  FIELD_ACTION,
+  HEADER_ACTION,
+  ROOT_HEADER,
+  SEARCH_FIELD,
+  TAB_BAR_CLEARANCE
+} from '../chrome'
 
 /**
  * The list root — the screen the tab bar comes home to.
@@ -39,7 +37,7 @@ export default function Vault() {
         heading={<Title className="text-2xl" />}
         header={ROOT_HEADER}
         actions={<SortMenu className={HEADER_ACTION} />}
-        search={SEARCH}
+        search={SEARCH_FIELD}
         // The tile sits in the field rather than on a rail, so its menu drops
         // below the field's edge instead of out to a side: `top-full` is the
         // tile's bottom, 4px inside the field's.

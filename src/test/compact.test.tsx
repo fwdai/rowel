@@ -1141,6 +1141,8 @@ describe('Health on the phone', () => {
     const list = healthList()!
     const title = () => within(list).getByTestId('list-title')
     expect(title()).toHaveTextContent('Weak')
+    // Headed as the list root is: the title, then the search field.
+    expect(within(list).getByTestId('search-input')).toBeInTheDocument()
     await userEvent.click(title())
     await userEvent.click(within(list).getByTestId('scope-option-breached'))
     expect(listTitles()).toEqual(['Chase', 'Mail'])

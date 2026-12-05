@@ -1,11 +1,10 @@
 import type { ReactNode } from 'react'
-import { useApp, useUi, useVault } from '@/store'
+import { useApp, useUi } from '@/store'
 import { useLayout } from '@/hooks/useLayout'
 import { cx } from '@/utils/cx'
 import ActiveTag from './ActiveTag'
 import { onCopyKey } from './copyKeys'
 import List from '../List'
-import { useVisibleEntries } from '../List/useVisibleEntries'
 import Search from './Search'
 import Title from './Title'
 import { useListKeys } from './useListKeys'
@@ -55,10 +54,16 @@ interface Props {
   footer?: ReactNode
 }
 
+// The desktop's title row: 16px under the top of the column, and 32px tall
+// whatever is in it — the height of the controls a view may put there — so
+// the title and the search field under it stand where they do in every view,
+// with a sort button beside the title or without one.
+const HEADER = 'flex min-h-12 items-center gap-2.5 pt-4'
+
 export default function ListColumn({
   actions,
   heading,
-  header = 'flex items-center gap-2.5 pt-4',
+  header = HEADER,
   search,
   filter,
   scroller,
@@ -73,12 +78,6 @@ export default function ListColumn({
   const batch = useLayout() === 'wide' && !health
   const onKeyDown = useListKeys()
   const title = useListTitle()
-  // The arrows reach the other lists from the search field. Health has none,
-  // so until one of its rows is open — and holds the one tab stop — the
-  // listbox holds it, and ↓ from there opens the first row.
-  const rows = useVisibleEntries()
-  const open = useVault(state => rows.some(row => row.id === state.currentId))
-  const listStop = health && rows.length > 0 && !open
 
   return (
     <div
@@ -98,18 +97,12 @@ export default function ListColumn({
       <div className="flex-none px-4 pb-2.5 max-md:pb-1">
         <div className={header}>
           {heading ?? <Title />}
-          {/* The Health list has its own severity order — nothing to sort, and
-              nothing the query below would narrow either. */}
+          {/* The Health list has its own order, most urgent first: nothing
+              to sort. */}
           {!health && actions}
         </div>
-        {/* Health is not a filtered view of the vault, so the query does not
-            apply to it: it is narrowed by issue, from its title. */}
-        {!health && (
-          <>
-            <Search key={session} className={search} filter={filter} />
-            <ActiveTag />
-          </>
-        )}
+        <Search key={session} className={search} filter={filter} />
+        <ActiveTag />
       </div>
       {/* The scroller is what a selected row scrolls itself into (List/Item's
           `scrollIntoView`), but it is not the listbox: the footer under the rows
@@ -120,10 +113,7 @@ export default function ListColumn({
           role="listbox"
           aria-label={title}
           aria-multiselectable={batch || undefined}
-          tabIndex={listStop ? 0 : undefined}
-          data-testid="list-box"
           onKeyDown={onCopyKey}
-          className="focus-visible:-outline-offset-2"
         >
           <List />
         </div>

@@ -185,7 +185,8 @@ describe('the Health list', () => {
     open()
     expect(trigger()).toHaveTextContent('All issues')
     expect(trigger()).toHaveAttribute('aria-haspopup', 'menu')
-    expect(screen.queryByTestId('search-input')).not.toBeInTheDocument()
+    // The header every list has, less the sort: this one is read most urgent first.
+    expect(screen.getByTestId('search-input')).toBeInTheDocument()
     expect(screen.queryByTestId('sort-menu')).not.toBeInTheDocument()
 
     await userEvent.click(trigger())
@@ -358,23 +359,48 @@ describe('the Health list', () => {
     expect(useVault.getState().currentId).toBeNull()
   })
 
-  it('walks the rows with the arrows, across the clusters, from the listbox in', async () => {
+  // As in every list: the arrows walk the rows from the search field, which
+  // keeps the caret.
+  it('walks the rows with the arrows, across the clusters, from the search field', async () => {
     open()
     await pick('reused')
-    const listbox = screen.getByTestId('list-box')
-    expect(listbox).toHaveAttribute('tabindex', '0')
+    const search = screen.getByTestId('search-input')
 
-    act(() => listbox.focus())
+    await userEvent.click(search)
     await userEvent.keyboard('{ArrowDown}')
     expect(useVault.getState().currentId).toBe('mail')
-    expect(rows()[0]).toHaveFocus()
-    // The row holds the tab stop now.
-    expect(listbox).not.toHaveAttribute('tabindex')
+    expect(search).toHaveFocus()
 
     await userEvent.keyboard('{ArrowDown}{ArrowDown}')
     expect(useVault.getState().currentId).toBe('github')
     await userEvent.keyboard('{ArrowUp}')
     expect(useVault.getState().currentId).toBe('shop')
+  })
+
+  // The search narrows the issues and leaves them in their own order; a
+  // cluster keeps whichever of its members match.
+  it('is narrowed by the search field, in its own order', async () => {
+    open()
+    await userEvent.type(screen.getByTestId('search-input'), 'chase')
+    expect(titles()).toEqual(['Chase'])
+    expect(pills('Chase')).toEqual(['breached', 'weak'])
+
+    await userEvent.clear(screen.getByTestId('search-input'))
+    expect(titles()).toHaveLength(5)
+
+    await pick('reused')
+    await userEvent.type(screen.getByTestId('search-input'), 'shop')
+    expect(titles()).toEqual(['Shop'])
+    expect(screen.getAllByTestId('health-cluster')).toHaveLength(1)
+  })
+
+  it('says so when the search matches no issue, and offers to clear it', async () => {
+    open()
+    await userEvent.type(screen.getByTestId('search-input'), 'zzzz')
+    expect(screen.getByTestId('empty-search')).toHaveTextContent('No matches for “zzzz”')
+
+    await userEvent.click(screen.getByTestId('empty-search-clear'))
+    expect(titles()).toHaveLength(5)
   })
 
   it('picks no batches', async () => {
