@@ -34,23 +34,25 @@ pub(crate) mod lockboxes;
 mod tests;
 
 /// Every root-level file sealed under the app key — the server connections
-/// and this device's enrollment key — re-sealed under `new` after a change
-/// of the primary's key replaced `old` (`appkey::replace_app_key`). Best
-/// effort, each on its own: a file that will not move is logged, and is set
-/// aside at the next primary unlock ([`set_aside_stale`]), after which the
-/// member signs in again.
+/// and the two files of this device's enrollment key — re-sealed under `new`
+/// after a change of the primary's key replaced `old`
+/// (`appkey::replace_app_key`). Best effort, each on its own: a file that will
+/// not move is logged, and is set aside at the next primary unlock
+/// ([`set_aside_stale`]), after which the member signs in again.
 pub(crate) fn reseal_under(root: &Path, old: &[u8], new: &[u8]) {
     if let Err(e) = connections::reseal(root, old, new) {
         log::warn!("could not re-seal the server connections under the new app key: {e}");
     }
-    if let Err(e) = enrollment::reseal(root, old, new) {
-        log::warn!("could not re-seal the enrollment key under the new app key: {e}");
+    for file in &enrollment::KEY_FILES {
+        if let Err(e) = file.reseal(root, old, new) {
+            log::warn!("could not re-seal {} under the new app key: {e}", file.what);
+        }
     }
 }
 
-/// The same two files, where `app_key` — just proved to be the app key —
-/// does not open them: moved aside (`storage::set_aside`) so the next
-/// sign-in starts clean, and never deleted.
+/// The same files, where `app_key` — just proved to be the app key — does
+/// not open them: moved aside (`storage::set_aside`) so the next sign-in
+/// starts clean, and never deleted.
 ///
 /// Moved only on the verdict that the file is whole but fails its tag under
 /// this key (`Error::SealedUnderAnotherKey`), which is what deleting the
@@ -68,15 +70,16 @@ pub(crate) fn set_aside_stale(root: &Path, app_key: &[u8]) {
         "the server connections",
         || connections::load(root, app_key).map(drop),
     );
-    set_aside_if_stale(
-        &root.join(crate::storage::ENROLLMENT_KEY_FILE),
-        "this device's enrollment key",
-        || enrollment::load_or_create(root, app_key).map(drop),
-    );
+    for file in &enrollment::KEY_FILES {
+        set_aside_if_stale(&root.join(file.name), file.what, || {
+            file.open(root, app_key).map(drop)
+        });
+    }
 }
 
-// `open` is only asked of a file that exists, so the enrollment key's
-// load-or-create never mints one here.
+// `open` is only asked of a file that exists, and opens that one file alone:
+// one half of the enrollment key is judged on its own seal, and nothing is
+// minted here.
 fn set_aside_if_stale(path: &Path, what: &str, open: impl FnOnce() -> crate::error::Result<()>) {
     if !path.exists() {
         return;
@@ -127,13 +130,17 @@ mod stale_tests {
     }
 
     // Files sealed under a key the device no longer has are moved aside with
-    // their bytes intact, and a file that opens is left where it is.
+    // their bytes intact — both halves of the enrollment key among them — and
+    // a file that opens is left where it is.
     #[test]
     fn a_file_sealed_under_another_key_is_set_aside_not_deleted() {
         let root = tempfile::tempdir().unwrap();
         sealed_files(root.path(), OTHER_KEY);
-        let enrollment_path = root.path().join(storage::ENROLLMENT_KEY_FILE);
-        let before = std::fs::read(&enrollment_path).unwrap();
+        let enrollment_files = [
+            storage::ENROLLMENT_KEY_FILE,
+            storage::ENROLLMENT_PQ_KEY_FILE,
+        ];
+        let before = enrollment_files.map(|name| std::fs::read(root.path().join(name)).unwrap());
 
         set_aside_stale(root.path(), OTHER_KEY);
         assert!(
@@ -142,17 +149,38 @@ mod stale_tests {
         );
 
         set_aside_stale(root.path(), APP_KEY);
-        assert!(!enrollment_path.exists());
         assert!(!root.path().join(storage::SERVERS_FILE).exists());
         let aside = stale_copies(root.path());
-        assert_eq!(aside.len(), 2, "{aside:?}");
-        let kept = aside
-            .iter()
-            .find(|name| name.starts_with(storage::ENROLLMENT_KEY_FILE))
-            .unwrap();
-        assert_eq!(std::fs::read(root.path().join(kept)).unwrap(), before);
+        assert_eq!(aside.len(), 3, "{aside:?}");
+        for (name, before) in enrollment_files.iter().zip(&before) {
+            assert!(!root.path().join(name).exists());
+            let kept = aside.iter().find(|aside| aside.starts_with(name)).unwrap();
+            assert_eq!(&std::fs::read(root.path().join(kept)).unwrap(), before);
+        }
         // And the next sign-in has a clean slate to enroll a fresh key in.
         assert!(enrollment::load_or_create(root.path(), APP_KEY).is_ok());
+    }
+
+    // The two halves are judged each on its own seal: an ML-KEM file left
+    // under another key goes aside, and the X25519 file beside it, which
+    // opens, stays — as does a missing ML-KEM file, which is not minted here.
+    #[test]
+    fn each_half_of_the_enrollment_key_is_judged_on_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        sealed_files(root.path(), APP_KEY);
+        let pq_path = root.path().join(storage::ENROLLMENT_PQ_KEY_FILE);
+        std::fs::remove_file(&pq_path).unwrap();
+        set_aside_stale(root.path(), APP_KEY);
+        assert!(!pq_path.exists(), "nothing minted");
+        assert!(stale_copies(root.path()).is_empty());
+
+        let pq = crate::crypto::seal_workspace_key(OTHER_KEY, "enrollment-pq", &[0u8; 64]).unwrap();
+        std::fs::write(&pq_path, pq).unwrap();
+        set_aside_stale(root.path(), APP_KEY);
+        let aside = stale_copies(root.path());
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert!(aside[0].starts_with(storage::ENROLLMENT_PQ_KEY_FILE));
+        assert!(root.path().join(storage::ENROLLMENT_KEY_FILE).exists());
     }
 
     // A file the key verdict cannot be reached for — unreadable, not base64,
