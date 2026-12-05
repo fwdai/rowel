@@ -72,6 +72,7 @@ already has:
 | `ui.settings` | Settings tab root (a section pushes its pane) |
 | `generator.open` with no `apply`/`ssh` callback | Generator tab root |
 | `entries.current !== null` | Detail (pushed from the right) |
+| `ui.view === 'health'` | Health root (the report; its list pushed over it) |
 | otherwise | List root for `ui.view` |
 
 The order is what makes an *open* land. Both roots can be opened while a row is
@@ -80,10 +81,14 @@ selection — behind it, `generator.open` would go true and nothing visible woul
 happen. A draft still outranks all of it: it is the one screen with unsaved
 work on it. Tabs need no rule, because `setView` clears the selection anyway.
 
-The one exception is which settings pane is open: that is `useState` inside
+The exceptions are the phone's own structure, which no store field
+describes. Which settings pane is open is `useState` inside
 `Compact/Settings`, because `ui.settingsSection` is the *wide* modal's nav
 selection and persists, so a phone reading it would open Settings already
-inside a pane. It is one level deep and resets with the screen.
+inside a pane. Whether Health's list is pushed over its report is `useState`
+inside `Compact/Health`: the desktop shows the two side by side, so nothing
+in the store says which is up. Each is one level deep and resets with the
+screen.
 
 Every row is its own screen — one screen, `Compact/Entry`, with two faces:
 `Detail/Read` (nav row, kind header, bottom primary action) and `Form/Editor`
@@ -102,17 +107,17 @@ a sub-page's one action (Create, Save, Delete) is the same bottom slab the
 generator root draws, lifted over the tab bar; the nav row's Back is its
 Cancel.
 
-The three pushed headers — the entry's, the form's, a settings pane's — are one
-`Compact/NavBar` (leading · title · trailing) with `Compact/BackButton` in the
-leading slot. Everything they measure themselves against lives in
-`Compact/chrome.ts`, including the 44px `TOUCH` tier the desktop's 28px
-controls are dressed in through their `className`.
+The pushed headers — the entry's, the form's, a settings pane's, Health's
+list's — are one `Compact/NavBar` (leading · title · trailing) with
+`Compact/BackButton` in the leading slot. Everything they measure themselves
+against lives in `Compact/chrome.ts`, including the 44px `TOUCH` tier the
+desktop's 28px controls are dressed in through their `className`.
 
 The list root is the only pane there is, so it also carries what the wide shell
-puts in its detail pane: the whole-view empty heroes, and on the audit view the
-score panel under the groups (`Body/Aside/Audit`, the same call `Body/Aside`
-makes). Both travel as `ListColumn`'s `footer`, which sits in the scroller but
-*outside* the `role="listbox"` — a hero's buttons are not options.
+puts in its detail pane: the whole-view empty heroes. They travel as
+`ListColumn`'s `footer`, which sits in the scroller but *outside* the
+`role="listbox"` — a hero's buttons are not options. Health, whose detail pane
+holds a report rather than a hero, is not a list root at all (see below).
 
 Both faces compose parts the desktop's `Aside/Show` also composes —
 `Identity`, `Eyebrow`, `Show/Body`, `Edit/Title`, `Edit/Body`, `MoreMenu`, and
@@ -304,14 +309,54 @@ empty pane) goes through `AddSecret/add.ts`, which opens the picker on that
 page instead of the form.
 
 Tabs (labels are the desktop's i18n keys): **All Items · Favorites · Generator
-· Settings**. Archive is a row in Settings on compact. A list tab closes
-settings and the standalone generator and calls `setView`; Generator and
-Settings are one screen slot between them, so each closes the other.
+· Settings**. Archive is a row in Settings on compact, and Health the row
+that heads the Settings root. A list tab closes settings and the standalone
+generator and calls `setView`; Generator and Settings are one screen slot
+between them, so each closes the other.
+
+Health is a status page that drills in, where the desktop sets its report and
+its list side by side. The root (`Compact/Health/Root`) is the report — the
+desktop's `Health/Report`, under a root's own header: the view's title, Check
+again as the corner's `HEADER_ACTION`, and the "Checked …" stamp on the line
+under it, sent through the report's `header` slot in place of the desktop's
+heading row. The issues' card opens on All issues (`Compact/Health/AllIssues`,
+through the report's `children`), since here the list is not on screen to be
+read at a glance; with no password to score the root is the desktop's
+`empty-health` hero instead. The list (`Compact/Health/List`) is pushed over
+the report: `NavBar` with Back to "Health", then `ListColumn` with
+`heading={null}` — the Health filter at its head, so it is narrowed again
+without going back, then the rows and clusters and the column's own empty
+states. The tab bar stays up over it, as over a settings pane. An item opened
+from it is pushed over it as from any list.
+
+The report's ways in — an issue's card, the next step, All issues — call
+`useReview()` (`Health/review`), whose default is `setHealthFilter`, all the
+desktop needs with its list beside the report. `Compact/Health` provides one
+that also pushes the list, as each shell provides its own `SectionNav` to the
+settings bodies they share; the report never asks which shell it is in. On the
+phone an issue's card is itself the target: its Review control is laid over
+the whole card (`max-md:absolute inset-0`, the word kept for a screen reader)
+with a chevron by the count, and its other verbs are positioned over that
+(`CARD_ACTION`). A card with nothing found is a plain row with no chevron.
+
+An item open in Health is one of the list's rows, so the list is what lies
+under it: when one is opened with the report up — the banner's link to a
+reused password landing in Health › Reused from another view
+(`openReused`), a login saved from the empty report — `Compact/Health` puts
+the list under it in the same render, and Back from the item is Back to the
+list. Leaving Health by any tab unmounts the screen, so coming back is the
+report; the Settings row also resets the filter to All, since the Settings
+tab leaves `view` on Health and `setView` keeps the filter of a view entered
+again from itself. Like the Archive, Health lights no tab: the row leaves
+Settings for the view, and a lit Settings tab would say the tab is where you
+are. The section Settings › Health keeps the breach-monitoring switch and its
+explainer; its own summary card (`Sections/Audit/Summary`) is `max-md:hidden`,
+since the root it is one Back from already leads with the same thing.
 
 Screens are layered, not swapped: `Compact/Stack` keeps the screen a push came
 from mounted under the pushed one — the tab root (with its tab bar) under the
 entry or the form, the settings root under a section pane, the pane under its
-sub-page — so it keeps its scroll and is there to come back to, and so the
+sub-page, Health's report under its list — so it keeps its scroll and is there to come back to, and so the
 motion has something to happen over. Under a screen the layer is `inert`, and
 its geometry is one number, `--pop` (`.stack-under` in `theme.css`): how far
 the screen over it has been popped. A push (`animate-push`, the whole width
@@ -325,11 +370,11 @@ the left edge takes it with the finger, and the layer under it comes along —
 `--pop` written per frame — out of its receded rest and up to full width and
 brightness as the screen clears. Letting go past a third of the width (or a
 flick) slides it the rest of the way out and runs the same handler its back
-control does (`Compact/useSwipeBack`, on the entry screen and both settings
-panes, under the same `settingsLocked`); short of that, both spring back. The
-form is not among them: it rose from the bottom and its only exit is the
-guarded Cancel. The drag starts on a 24px strip the screen lays over the left
-edge of its scroller, `touch-action: none` — the way the bottom sheet's
+control does (`Compact/useSwipeBack`, on the entry screen, Health's list and
+both settings panes, the panes under the same `settingsLocked`); short of
+that, both spring back. The form is not among them: it rose from the bottom
+and its only exit is the guarded Cancel. The drag starts on a 24px strip the
+screen lays over the left edge of its scroller, `touch-action: none` — the way the bottom sheet's
 grabber owns its drag. A touch that starts inside a scroller is the webview's
 to scroll the moment it moves on an axis the scroller has room on, and the
 pointer under the swipe is cancelled mid-drag; on the strip there is no

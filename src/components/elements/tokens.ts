@@ -32,7 +32,7 @@ export const PICK_CARD =
 export const PICKED = 'border-accent ring-[3px] ring-accent-soft'
 export const UNPICKED = 'border-line hover:border-accent-line'
 
-// A section's lead card (the vault's health, the Drive account): the card with
+// A section's lead card (the Health score, the Drive account): the card with
 // a soft accent light from its top-left corner, so it reads as the one thing
 // on the page that is a state rather than a setting.
 export const HERO_WASH =
@@ -41,6 +41,12 @@ export const HERO_WASH =
 // An action set in a sentence: "How it works" after a description, "Review"
 // under a count. The accent ink, underlined under the pointer, nothing more.
 export const TEXT_LINK = 'cursor-pointer text-accent hover:underline'
+
+// An audit issue's tone (`health/issues`) as an ink and as a status dot's
+// fill: the row badge, the report's rows, the rail tile and an item's banner.
+// Spelled out per tone because Tailwind reads class names off the source.
+export const TONE_INK = { bad: 'text-bad', warn: 'text-warn' } as const
+export const TONE_DOT = { bad: 'bg-bad', warn: 'bg-warn' } as const
 
 // The rule under a list row, dropped on the card's last row — and on the row a
 // band gutter follows (see `BAND_GUTTER`), where the cut is rule enough.
@@ -58,6 +64,13 @@ export const BAND_GUTTER = 'h-2 bg-app first:hidden max-md:bg-screen'
 // pointers: a sealed block's eye and copy, a previous password's. The field
 // rail does the same through `STACK_RAIL`; this is for a control outside one.
 export const TOUCH_TARGET = 'any-pointer-coarse:h-11 any-pointer-coarse:w-11'
+
+// The same reach for a control that is a line of text (a verb under an
+// explanation, a "Start with…" link): 12px over and under the line where a
+// finger is one of the pointers, without moving the text. A pseudo-element,
+// so the control itself has to be positioned.
+export const TOUCH_SLOP =
+  "any-pointer-coarse:before:absolute any-pointer-coarse:before:-inset-x-1 any-pointer-coarse:before:-inset-y-3 any-pointer-coarse:before:content-['']"
 
 // A 460px face (a credit card, an ID document) with its note panel: stacked,
 // and side by side once the *pane* is wide enough for both — 460 plus a note

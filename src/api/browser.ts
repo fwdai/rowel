@@ -313,7 +313,7 @@ export const agentGrants = (): Promise<AgentGrant[]> => call('agent_grants')
 export const agentRevokeRule = (id: string): Promise<void> => call('agent_revoke_rule', { id })
 export const agentEndGrant = (id: string): Promise<void> => call('agent_end_grant', { id })
 
-/** The agent half of Vault Health: the last 7 days, and what has gone stale. */
+/** The agent half of Settings › Health: the last 7 days, and what has gone stale. */
 export interface AgentActivity {
   /** Rows of the last 7 days whose event is used, denied or exposed, newest first, at most 200 of each event. */
   events: AgentEvent[]
@@ -326,7 +326,7 @@ export interface AgentActivity {
 export type AgentEventKind = 'used' | 'denied' | 'exposed'
 export type ActorKind = 'human' | 'extension' | 'agent' | 'sidecar' | 'policy' | 'server'
 
-/** One row of the audit log as Vault Health shows it: who did what with which item, where, and how it went. */
+/** One row of the audit log as Settings › Health shows it: who did what with which item, where, and how it went. */
 export interface AgentEvent {
   id: string
   tsMs: number

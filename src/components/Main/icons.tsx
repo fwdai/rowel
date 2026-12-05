@@ -241,6 +241,7 @@ export const TransferGlyph = glyph(ArrowDownUp, 16)
 export const ExtensionGlyph = glyph(Puzzle, 16)
 // The iOS disclosure mark: a row that pushes a screen rather than doing a thing.
 export const ChevronRightGlyph = glyph(ChevronRight, 16)
+export const ChevronLeftGlyph = glyph(ChevronLeft, 16)
 // Settings row marks: the accent, the date pattern, the clipboard wipe, the
 // window stepping aside after a copy.
 export const PaletteGlyph = glyph(Palette, 16)
@@ -267,6 +268,9 @@ export const GridRailGlyph = glyph(LayoutGrid, 20)
 export const StarRailGlyph = glyph(Star, 20)
 export const TagsRailGlyph = glyph(Tags, 20)
 export const ArchiveRailGlyph = glyph(Archive, 20)
+// Health: the row tier's shield at rail size, the report on the lockbox's
+// standing rather than a place items are kept.
+export const ShieldRailGlyph = glyph(ShieldCheck, 20)
 export const LockRailGlyph = glyph(Lock, 20)
 export const GeneratorRailGlyph = glyph(SquareAsterisk, 20)
 export const BackGlyph = glyph(ChevronLeft, 20)

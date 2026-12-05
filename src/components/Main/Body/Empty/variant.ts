@@ -32,8 +32,9 @@ export const useVariant = (): Variant | null => {
   // only its size matters here.
   const visible = useVisibleEntries()
 
-  // Health is its own surface: it scores logins, not the filtered list, so the
-  // item-side filters never apply. A null audit is still being computed.
+  // Health is its own surface: it reports on the passwords, not on the
+  // filtered list, so the item-side filters never apply. A null audit is still
+  // being computed, and the report stands empty until it lands.
   if (view === 'health') return audit && Object.keys(audit).length === 0 ? 'health' : null
 
   // Nothing to filter means the view itself is empty, and each view says so in

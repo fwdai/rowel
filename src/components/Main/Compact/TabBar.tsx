@@ -36,7 +36,11 @@ const SLOT: Record<'items' | 'favorites' | 'generator' | 'settings', number> = {
  * Archive is not a destination: it is where deleted things go, not somewhere
  * you spend a thumb, so it moved into Settings. The Tags view is not here
  * either — the bar has no slot left for it — so its tile and menu sit in the
- * list root's search field, and like the Archive it lights no tab.
+ * list root's search field, and like the Archive it lights no tab. Nor is
+ * Health: the row at the head of Settings is its way in, and like the Archive
+ * it is a view the row leaves Settings for, so it lights no tab either —
+ * lighting Settings would say the tab is where you are, and tapping it would
+ * not come back here.
  *
  * The selected tab is marked by one lens — the raised `bg-lens` key the
  * desktop rail's selected tile also wears, a pill here — that slides
@@ -63,7 +67,7 @@ export default function TabBar() {
   }
   const onList = (next: View) => !settings && !generator && view === next
 
-  // Where the lens sits, or nowhere: the archive is a list view with no tab.
+  // Where the lens sits, or nowhere: the archive and Health are views with no tab.
   const slot = settings
     ? SLOT.settings
     : generator
@@ -96,8 +100,8 @@ export default function TabBar() {
           className={`relative grid h-full grid-cols-5 items-center rounded-full border border-line2 bg-glass px-1.5 backdrop-blur-xl ${TAB_BAR_NOTCH}`}
         >
           {/* The lens: one slot wide inside the bar's 6px paddings, moved by
-              whole slots. Leaving for a view with no tab (the archive) fades it
-              where it stands rather than sending it flying home. */}
+              whole slots. Leaving for a view with no tab (the archive, Health)
+              fades it where it stands rather than sending it flying home. */}
           <span
             aria-hidden
             data-testid="tab-lens"

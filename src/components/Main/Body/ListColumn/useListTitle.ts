@@ -11,7 +11,7 @@ import type { TKey } from '@/i18n'
 const TITLES: Record<View, TKey> = {
   items: 'All Items',
   favorites: 'Favorites',
-  health: 'Vault Health',
+  health: 'Health',
   archive: 'Archive',
   tags: 'Tags'
 }

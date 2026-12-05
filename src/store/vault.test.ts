@@ -1,17 +1,26 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { Entry, EntryMeta, Passkey } from '@/api/types'
-import { calls, mockCommand, nearbyUnavailable } from '../test/ipc'
+import type { Audit, AuditItem } from '@/api/tools'
+import { calls, clearCalls, mockCommand, mockCommandOnce, nearbyUnavailable } from '../test/ipc'
 import { toEntryMeta } from '../test/meta'
+import { deferred, loginEntry } from '../test/utils'
 import { subscribeToEvents } from './events'
 import {
   useApp,
+  usePrefs,
   useUi,
   useVault,
+  auditDone,
+  runAudit,
+  saveTags,
   selectCurrent,
   setEntries,
   setArchive,
   setCurrentEntry,
   editEntry,
+  editWithGenerator,
+  takeGenerator,
+  newEntry,
   saveEntry,
   deleteEntry,
   attachFile,
@@ -25,7 +34,8 @@ import {
   lockVault,
   togglePicked,
   pickAll,
-  keepPicked
+  keepPicked,
+  setBreachCheck
 } from './index'
 
 const meta = (id: string, title = id): EntryMeta =>
@@ -131,6 +141,29 @@ describe('selection', () => {
 
     editEntry()
     expect(useVault.getState().editing).toBe(false)
+
+    editWithGenerator()
+    expect(useVault.getState()).toMatchObject({ editing: false, generatorAsked: false })
+  })
+
+  it('asks the editor for the generator once, and only the editor it opened', () => {
+    setEntries([meta('a')])
+    setCurrentEntry('a')
+
+    editWithGenerator()
+    expect(useVault.getState()).toMatchObject({ editing: true, generatorAsked: true })
+    expect(takeGenerator()).toBe(true)
+    expect(takeGenerator()).toBe(false)
+
+    // An ask whose editor never took it (the reveal never landed, say) does
+    // not carry over to the next way into an editor.
+    editWithGenerator()
+    setCurrentEntry('a')
+    editEntry()
+    expect(takeGenerator()).toBe(false)
+    editWithGenerator()
+    newEntry('login')
+    expect(takeGenerator()).toBe(false)
   })
 
   it('ends an edit whose row a list replacement dropped', () => {
@@ -259,6 +292,220 @@ describe('deleteEntry', () => {
 
     expect(useVault.getState().items.map(e => e.id)).toEqual(['b'])
     expect(current()).toBeNull()
+  })
+})
+
+describe('the audit', () => {
+  const item = (overrides: Partial<AuditItem> = {}): AuditItem => ({
+    score: 4,
+    isWeak: false,
+    isRepeating: false,
+    breached: false,
+    ...overrides
+  })
+  const weak = item({ score: 1, isWeak: true })
+  const clean: Audit = { a: item() }
+  const breached: Audit = { a: item({ breached: true, breachCount: 5 }) }
+
+  const state = () => useVault.getState()
+  const settled = () => vi.waitFor(() => expect(state().auditing).toBe(false))
+
+  // Rows at a version, as the backend stamps them.
+  const OLD = '2024-01-01T00:00:00.000Z'
+  const at = (id: string, updatedAt = OLD): EntryMeta => ({ ...meta(id), updatedAt })
+
+  // The rows on screen, and an audit of them that has landed.
+  const audited = (items: EntryMeta[], audit: Audit) => {
+    setEntries(items)
+    auditDone(audit)
+    clearCalls('get_audit')
+  }
+
+  // A save answers with the row restamped, as `save_entry` does.
+  const restamping = () =>
+    mockCommand('save_entry', ({ entry }) => ({
+      ...toEntryMeta(entry as Entry),
+      updatedAt: (entry as Entry).updatedAt
+    }))
+
+  // Monitoring turned off while the check it started is still out: that check
+  // lands last, and must not put its breaches back over the newer audit.
+  it('keeps the latest request when an earlier one lands after it', async () => {
+    const earlier = deferred<Audit>()
+    const later = deferred<Audit>()
+    mockCommandOnce('get_audit', () => earlier.promise)
+    mockCommandOnce('get_audit', () => later.promise)
+
+    usePrefs.setState({ breachCheck: true })
+    const first = runAudit()
+    usePrefs.setState({ breachCheck: false })
+    const second = runAudit()
+    expect(calls('get_audit')).toEqual([{ checkBreaches: true }, { checkBreaches: false }])
+
+    later.resolve(clean)
+    await second
+    earlier.resolve(breached)
+    await first
+
+    expect(useVault.getState().audit).toEqual(clean)
+  })
+
+  // The lock cleared the audit; the locked session's answer must not refill it.
+  it('drops a run still out when the vault locks', async () => {
+    const pending = deferred<Audit>()
+    mockCommandOnce('get_audit', () => pending.promise)
+
+    const run = runAudit()
+    await lockVault()
+    await vi.waitFor(() => expect(useApp.getState().flow).toBe('auth'))
+    pending.resolve(breached)
+    await run
+
+    expect(state()).toMatchObject({ audit: null, auditing: false })
+  })
+
+  // A run from the locked session settling while the next session's first
+  // audit is out says nothing about either: the new one is still checking.
+  it('keeps the next session checking when a run from before the lock settles', async () => {
+    const old = deferred<Audit>()
+    const fresh = deferred<Audit>()
+    mockCommandOnce('get_audit', () => old.promise)
+    const before = runAudit()
+    await lockVault()
+    await vi.waitFor(() => expect(useApp.getState().flow).toBe('auth'))
+
+    mockCommandOnce('get_audit', () => fresh.promise)
+    await enterMain({ entries: [meta('a')], syncConfigured: false, session: 100 })
+    expect(state().auditing).toBe(true)
+
+    old.resolve(breached)
+    await before
+    expect(state()).toMatchObject({ audit: null, auditing: true })
+
+    fresh.resolve(clean)
+    await settled()
+    expect(state().audit).toEqual(clean)
+  })
+
+  it('stays busy until the latest of overlapping runs settles', async () => {
+    const first = deferred<Audit>()
+    const second = deferred<Audit>()
+    mockCommandOnce('get_audit', () => first.promise)
+    mockCommandOnce('get_audit', () => second.promise)
+    const one = runAudit()
+    const two = runAudit()
+    expect(state()).toMatchObject({ auditing: true, auditedAt: null })
+
+    // Superseded: its landing neither stores its answer nor ends the wait.
+    first.resolve(breached)
+    await one
+    expect(state()).toMatchObject({ auditing: true, audit: null, auditedAt: null })
+
+    second.resolve(clean)
+    await two
+    expect(state()).toMatchObject({ auditing: false, audit: clean })
+    expect(state().auditedAt).toEqual(expect.any(String))
+  })
+
+  // The latest answer is that there is none: an older result is not left up
+  // as if it were the outcome of the check that just failed.
+  it('stops checking when the latest run fails, and holds no audit', async () => {
+    audited([meta('a')], clean)
+    mockCommandOnce('get_audit', () => Promise.reject({ kind: 'other', message: 'offline' }))
+
+    await runAudit()
+
+    expect(state()).toMatchObject({ auditing: false, audit: null, auditedAt: null })
+  })
+
+  it('asks for an audit when the rows change, and only then', () => {
+    audited([at('a')], clean)
+
+    setEntries([at('a')])
+    expect(calls('get_audit')).toHaveLength(0)
+
+    setEntries([at('a'), at('b')])
+    expect(calls('get_audit')).toHaveLength(1)
+  })
+
+  // The untouched row keeps its answer; the rewritten one has none until its
+  // audit lands, whatever it said before.
+  it('drops a saved entry’s result until its audit lands, and keeps the rest', async () => {
+    restamping()
+    audited([at('a'), at('b')], { a: weak, b: weak })
+    const answer = deferred<Audit>()
+    mockCommandOnce('get_audit', () => answer.promise)
+
+    await saveEntry({ id: 'a', type: 'login', title: 'a', username: 'u', password: 'new' })
+    expect(state()).toMatchObject({ auditing: true, audit: { b: weak } })
+
+    answer.resolve({ a: item(), b: weak })
+    await settled()
+    expect(state().audit).toEqual({ a: item(), b: weak })
+  })
+
+  // A failed audit leaves nothing on screen to speak for the lockbox: the
+  // results kept across the save are missing the saved row.
+  it('holds no audit at all when the audit after a save fails', async () => {
+    restamping()
+    audited([at('a'), at('b')], { a: weak, b: weak })
+    mockCommandOnce('get_audit', () => Promise.reject({ kind: 'other', message: 'locked' }))
+
+    await saveEntry({ id: 'a', type: 'login', title: 'a', username: 'u', password: 'new' })
+    await settled()
+
+    expect(state()).toMatchObject({ auditing: false, audit: null, auditedAt: null })
+  })
+
+  // The tag picker's write restamps the row but cannot touch its password, so
+  // what the audit said stands and no audit is asked for.
+  it('keeps the result across a tag-only save, and asks for no audit', async () => {
+    restamping()
+    audited([at('a'), at('b')], { a: weak, b: weak })
+    clearCalls('get_audit')
+
+    await saveTags(loginEntry({ id: 'a', title: 'a', updatedAt: OLD }), ['work'])
+    await settled()
+
+    expect(state()).toMatchObject({ auditing: false, audit: { a: weak, b: weak } })
+    expect(calls('get_audit')).toEqual([])
+  })
+
+  // An empty audit says there is no password to check; a lockbox whose every
+  // result was just dropped has not been shown to be one.
+  it('has no audit at all once every result is dropped', () => {
+    audited([at('a')], { a: weak })
+
+    setEntries([at('a', '2025-06-01T00:00:00.000Z')])
+
+    expect(state()).toMatchObject({ audit: null, auditing: true })
+  })
+
+  it('drops the result of a row that left the list', () => {
+    audited([at('a'), at('b')], { a: weak, b: weak })
+
+    setEntries([at('b')])
+
+    expect(state().audit).toEqual({ b: weak })
+    expect(calls('get_audit')).toHaveLength(1)
+  })
+
+  it('re-runs with breaches when monitoring is switched on', () => {
+    setBreachCheck(true)
+    expect(usePrefs.getState().breachCheck).toBe(true)
+    expect(calls('get_audit')).toEqual([{ checkBreaches: true }])
+  })
+
+  // Nothing is being looked up any more, so nothing may say what was found.
+  it('withdraws the lookups at once when monitoring is switched off', () => {
+    usePrefs.setState({ breachCheck: true })
+    audited([meta('a')], breached)
+
+    setBreachCheck(false)
+
+    expect(state().audit?.a).toMatchObject({ breached: false })
+    expect(state().audit?.a.breachCount).toBeUndefined()
+    expect(calls('get_audit')).toEqual([{ checkBreaches: false }])
   })
 })
 

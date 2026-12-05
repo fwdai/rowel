@@ -92,16 +92,16 @@ const verification = (writers: WriterChain[]): AuditVerification => ({
   writers
 })
 
-// The section is up once the hero has drawn; the panel reads on its own
+// The section is up once its summary has drawn; the panel reads on its own
 // promise, so what follows waits for the read to have happened.
 const openSection = async () => {
   openSettings('audit')
   render(<Settings />)
-  await screen.findByTestId('settings-audit-run')
+  await screen.findByTestId('settings-open-health')
   await waitFor(() => expect(calls('audit_agent_activity')).not.toHaveLength(0))
 }
 
-describe('Settings › Vault audit › Agent activity', () => {
+describe('Settings › Health › Agent activity', () => {
   it('is not there for someone with agents off and nothing in the log', async () => {
     mockCommand('browser_status', () => status(false))
     mockCommand('audit_agent_activity', () => activity())

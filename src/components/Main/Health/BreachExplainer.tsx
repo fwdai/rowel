@@ -17,15 +17,24 @@ function Legend({ swatch, children }: { swatch: string; children: string }) {
 }
 
 // k-anonymity, drawn: the five characters that go out, lit, and the rest that
-// stays here.
-export default function BreachExplainer({ id }: { id: string }) {
+// stays here. Unfolded under the breach monitoring switch in Settings and
+// under Breached in the Health report.
+export default function BreachExplainer({
+  id,
+  testid,
+  className
+}: {
+  id: string
+  testid: string
+  className?: string
+}) {
   const { t } = useTranslation()
 
   return (
     <div
       id={id}
-      data-testid="settings-breach-explainer"
-      className="animate-pop rounded-lg border border-line bg-field p-3.5"
+      data-testid={testid}
+      className={cx('animate-pop rounded-lg border border-line bg-field p-3.5', className)}
     >
       <div className="break-all text-base tabular-nums">
         <span className="rounded-xs bg-accent-soft px-1 text-accent">{HASH.slice(0, SENT)}</span>

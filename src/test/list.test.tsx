@@ -72,6 +72,15 @@ describe('Entry list', () => {
     expect(screen.getAllByTestId('entry-item')).toHaveLength(4)
   })
 
+  // One badge a row, the most urgent issue: a breach outranks a weak password.
+  it('flags a breached entry as breached, in the bad ink', () => {
+    seed({ week: { score: 1, isWeak: true, isRepeating: false, breached: true, breachCount: 3 } })
+    render(<ListColumn />)
+
+    expect(screen.getByText('breached')).toHaveClass('text-bad')
+    expect(screen.queryByText('weak')).not.toBeInTheDocument()
+  })
+
   it('swaps the glyph for the site favicon once it resolves, one fetch per host', async () => {
     const uri = 'data:image/png;base64,AAAA'
     mockCommand('fetch_favicon', () => uri)

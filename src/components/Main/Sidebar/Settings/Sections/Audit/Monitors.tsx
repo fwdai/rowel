@@ -1,22 +1,20 @@
-import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { usePrefs } from '@/store'
+import { usePrefs, setBreachCheck } from '@/store'
+import { useDisclosure } from '@/hooks/useDisclosure'
 import Chip from '@/components/elements/Chip'
 import SettingsGroup from '@/components/elements/SettingsGroup'
 import SettingsRow from '@/components/elements/SettingsRow'
 import Toggle from '@/components/elements/Toggle'
 import { TEXT_LINK } from '@/components/elements/tokens'
+import BreachExplainer from '@/components/Main/Health/BreachExplainer'
 import { ActivityGlyph, LockGlyph, ShieldGlyph } from '@/components/Main/icons'
-import BreachExplainer from './BreachExplainer'
-import { setBreachCheck } from './breach'
 
 // Breach monitoring is the one monitor with a switch; weak and reused are
 // worked out on the device from what it already holds, so they are simply on.
 export default function Monitors() {
   const { t } = useTranslation()
   const breachCheck = usePrefs(state => state.breachCheck)
-  const [explained, setExplained] = useState(false)
-  const explainerId = useId()
+  const explainer = useDisclosure()
 
   return (
     <SettingsGroup label={t('Monitors')}>
@@ -28,12 +26,10 @@ export default function Monitors() {
             <button
               type="button"
               data-testid="settings-breach-explain"
-              aria-expanded={explained}
-              aria-controls={explainerId}
-              onClick={() => setExplained(open => !open)}
+              {...explainer.toggle}
               className={TEXT_LINK}
             >
-              {explained ? t('Hide details') : t('How it works')}
+              {explainer.open ? t('Hide details') : t('How it works')}
             </button>
           </>
         }
@@ -49,7 +45,9 @@ export default function Monitors() {
           />
         }
       >
-        {explained && <BreachExplainer id={explainerId} />}
+        {explainer.open && (
+          <BreachExplainer id={explainer.id} testid="settings-breach-explainer" />
+        )}
       </SettingsRow>
       <SettingsRow
         label={t('Weak & reused passwords')}

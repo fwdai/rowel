@@ -571,7 +571,7 @@ html {
  *             base 13px everything readable — hierarchy via weight + ink
  *             md 15px the passphrase field and its mask
  *             lg 16 / xl 20 / 2xl 24 display tiers (2xl is also the phone
- *             shell's screen title) · 3xl 34 the vault score
+ *             shell's screen title)
  *   Tracking  label .12em (uppercase micro) · display −.02em (16px and up)
  *             secret .08em (revealed secrets, card numbers, TOTP)
  *   Radius    xs 4 chips & inlays · sm 8 controls · lg 12 tiles & cards
@@ -605,8 +605,6 @@ html {
   --text-xl--line-height: 1.25;
   --text-2xl: 24px;
   --text-2xl--line-height: 1.2;
-  --text-3xl: 34px;
-  --text-3xl--line-height: 1.15;
 
   --tracking-*: initial;
   --tracking-label: 0.12em;

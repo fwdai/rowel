@@ -24,6 +24,7 @@ import {
   setupAccountProbed,
   useApp,
   usePrefs,
+  useVault,
   useUi
 } from '@/store'
 import DateField from '@/components/elements/fields/DateField'
@@ -122,41 +123,26 @@ describe('Settings shell', () => {
       expect(within(nav).getByText(group)).toBeInTheDocument()
   })
 
-  it('badges the audit row with the open issue count', async () => {
-    // One weak-and-reused entry counts twice, as the audit section's tallies do.
+  // The rail's Health tile carries the lockbox's standing now, so the nav row
+  // stays a plain place however much the audit found.
+  it('puts no issue count on the Health row', async () => {
     usePrefs.setState({ breachCheck: true })
     auditDone({
       a: { score: 1, isWeak: true, isRepeating: true, breached: false },
-      b: { score: 4, isWeak: false, isRepeating: false, breached: true },
-      c: { score: 4, isWeak: false, isRepeating: false, breached: false }
-    })
-    await open()
-    expect(screen.getByTestId('settings-nav-audit-badge')).toHaveTextContent('3')
-  })
-
-  // The section shows no breach count while monitoring is off, and the badge
-  // must agree with it — even over an audit that ran while it was on.
-  it('leaves breaches out of the badge while monitoring is off', async () => {
-    usePrefs.setState({ breachCheck: false })
-    auditDone({
-      a: { score: 1, isWeak: true, isRepeating: false, breached: false },
       b: { score: 4, isWeak: false, isRepeating: false, breached: true }
     })
     await open()
-    expect(screen.getByTestId('settings-nav-audit-badge')).toHaveTextContent('1')
-  })
-
-  it('shows no audit badge when nothing is open', async () => {
-    auditDone({ a: { score: 4, isWeak: false, isRepeating: false, breached: false } })
-    await open()
-    expect(screen.queryByTestId('settings-nav-audit-badge')).not.toBeInTheDocument()
+    expect(screen.getByTestId('settings-nav-audit')).toHaveTextContent(/^Health$/)
   })
 
   it('switches sections from the nav and remembers the last one', async () => {
     await open()
 
     await go('audit')
-    expect(screen.getByRole('heading', { name: 'Vault audit' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Health' })).toBeInTheDocument()
+    expect(
+      screen.getByText('How this lockbox is checked for weak, reused and breached passwords.')
+    ).toBeInTheDocument()
     expect(useUi.getState().settingsSection).toBe('audit')
 
     await go('language')
@@ -1327,7 +1313,7 @@ describe('Settings › security', () => {
   })
 })
 
-describe('Settings › vault audit', () => {
+describe('Settings › Health', () => {
   it('toggles breach monitoring and re-runs the audit', async () => {
     await open()
     await go('audit')
@@ -1348,7 +1334,7 @@ describe('Settings › vault audit', () => {
     expect(screen.getAllByRole('switch')).toHaveLength(1)
   })
 
-  it('jumps to the Vault Health view and closes', async () => {
+  it('opens the report in the Health view and closes', async () => {
     await open()
     await go('audit')
     await userEvent.click(screen.getByTestId('settings-open-health'))
@@ -1357,23 +1343,9 @@ describe('Settings › vault audit', () => {
     expect(useUi.getState().settings).toBe(false)
   })
 
-  it('reviews reused passwords from the stat strip too', async () => {
-    await open()
-    await go('audit')
-    await userEvent.click(screen.getByTestId('settings-open-health-reused'))
-
-    expect(useUi.getState().view).toBe('health')
-    expect(useUi.getState().settings).toBe(false)
-  })
-
-  it('says nothing has been scanned before the first audit', async () => {
-    await open()
-    await go('audit')
-    expect(screen.getByTestId('settings-audit-verdict')).toHaveTextContent('Not scanned yet')
-    expect(screen.getByTestId('settings-audit-score')).toHaveTextContent('—')
-  })
-
-  it('puts the score in a word and counts what needs review', async () => {
+  // The report owns the score, the counts and "Check again": the section
+  // says where the lockbox stands in a line and points there.
+  it('sums the lockbox up in one line, with no counts or run button of its own', async () => {
     withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2' })], {
       l1: { score: 0, isWeak: true, isRepeating: false, breached: false },
       l2: { score: 2, isWeak: false, isRepeating: true, breached: true }
@@ -1381,42 +1353,61 @@ describe('Settings › vault audit', () => {
     await open()
     await go('audit')
 
-    expect(screen.getByTestId('settings-audit-verdict')).toHaveTextContent('Weak')
-    expect(screen.getByText('2 items')).toBeInTheDocument()
-    const strip = screen.getByTestId('settings-audit-counts')
-    expect(strip).toHaveTextContent('weak1')
-    expect(strip).toHaveTextContent('reused1')
-    // The label sits over its figure. Breaches are not counted while
-    // monitoring is off; the strip offers it.
-    expect(strip).toHaveTextContent('breached—')
-    expect(screen.getByTestId('settings-breach-enable')).toHaveTextContent('Turn on monitoring')
+    const summary = screen.getByTestId('settings-health-summary')
+    expect(screen.getByTestId('settings-health-verdict')).toHaveTextContent('At risk')
+    expect(summary).toHaveTextContent('0 of 2 passwords are healthy')
+    expect(screen.getByTestId('settings-health-score')).toHaveTextContent('0')
+    expect(within(summary).getAllByRole('button')).toHaveLength(1)
   })
 
-  it('calls a healthy vault strong', async () => {
+  it('says it is still checking before the first audit lands', async () => {
+    useVault.setState({ auditing: true })
+    await open()
+    await go('audit')
+    expect(screen.getByTestId('settings-health-verdict')).toHaveTextContent('Checking passwords…')
+    expect(screen.getByTestId('settings-health-score')).toHaveTextContent('—')
+  })
+
+  it('calls a clean lockbox all clear, and a mostly clean one strong', async () => {
     withEntries([loginMeta()], {
-      l1: { score: 4, isWeak: false, isRepeating: false, breached: false }
+      l1: { score: 4, isWeak: false, isRepeating: false, breached: false, breachCount: 0 }
     })
     await open()
     await go('audit')
-    expect(screen.getByTestId('settings-audit-verdict')).toHaveTextContent('Strong')
+    expect(screen.getByTestId('settings-health-verdict')).toHaveTextContent('All clear')
+    expect(screen.getByTestId('settings-health-line')).toHaveTextContent(
+      'Every password is strong, unique and not found in known leaks.'
+    )
+
+    act(() =>
+      auditDone({
+        ...Object.fromEntries(
+          Array.from({ length: 9 }, (_, i) => [
+            `c${i}`,
+            { score: 4, isWeak: false, isRepeating: false, breached: false }
+          ])
+        ),
+        w: { score: 1, isWeak: true, isRepeating: false, breached: false }
+      })
+    )
+    expect(screen.getByTestId('settings-health-verdict')).toHaveTextContent('Strong')
   })
 
-  it('turns breach monitoring on from the stat strip', async () => {
+  // Monitoring on, one lookup clean and one failed: the same verdict and line
+  // as the report, and neither says anything about leaks.
+  it('claims nothing about leaks while a password went unchecked', async () => {
+    usePrefs.setState({ breachCheck: true })
+    withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2' })], {
+      l1: { score: 4, isWeak: false, isRepeating: false, breached: false, breachCount: 0 },
+      l2: { score: 4, isWeak: false, isRepeating: false, breached: false }
+    })
     await open()
     await go('audit')
-    await userEvent.click(screen.getByTestId('settings-breach-enable'))
 
-    expect(usePrefs.getState().breachCheck).toBe(true)
-    expect(calls('get_audit')).toContainEqual({ checkBreaches: true })
-    expect(screen.getByTestId('settings-breach-toggle')).toHaveAttribute('aria-checked', 'true')
-    expect(screen.queryByTestId('settings-breach-enable')).not.toBeInTheDocument()
-  })
-
-  it('re-runs the audit from Run now', async () => {
-    await open()
-    await go('audit')
-    await userEvent.click(screen.getByTestId('settings-audit-run'))
-    expect(calls('get_audit')).toContainEqual({ checkBreaches: false })
+    expect(screen.getByTestId('settings-health-verdict')).toHaveTextContent('Strong')
+    expect(screen.getByTestId('settings-health-line')).toHaveTextContent(
+      'Every password is strong and unique.'
+    )
   })
 
   it('unfolds how breach monitoring works and folds it away again', async () => {
@@ -1441,9 +1432,10 @@ describe('Settings › vault audit', () => {
 describe('Settings › import', () => {
   it('imports a .swftx file with the source password', async () => {
     mockCommand('pick_file', () => '/tmp/other.swftx')
-    mockCommand('import_swftx', () => 3)
+    mockCommand('import_swftx', () => ({ count: 1, entries: [loginMeta()] }))
     await open()
     await go('import')
+    clearCalls('get_audit')
 
     await userEvent.click(screen.getByTestId('import-tile-swftx'))
     expect(await screen.findByText('other.swftx')).toBeInTheDocument()
@@ -1458,6 +1450,8 @@ describe('Settings › import', () => {
 
     expect(calls('import_swftx')).toContainEqual({ path: '/tmp/other.swftx', password: 'source-pw' })
     expect(await screen.findByText(/Imported/)).toBeInTheDocument()
+    // The imported rows are audited like any other write.
+    expect(calls('get_audit')).toHaveLength(1)
   })
 
   it('shows an error when the backup password is wrong', async () => {

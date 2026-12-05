@@ -8,19 +8,27 @@ import { useTranslation } from 'react-i18next'
 import { StarGlyph } from '../../../icons'
 import { stampOf } from '../order'
 import Flag from './Flag'
-import { flagOf } from './audit'
+import { RowLayoutContext } from './layout'
+import { issuesOf } from '@/health/issues'
 import { META } from '@/components/elements/tokens'
 
 interface Props {
   entry: EntryMeta
   /**
    * What a click does, modifiers and all (see List/pick). Absent, it opens the
-   * row: the audit list and the phone pick no batches.
+   * row: the Health list and the phone pick no batches.
    */
   onClick?: (event: MouseEvent) => void
+  /**
+   * The Health list's row: every issue the entry has, in severity order, on a
+   * line under the title, whichever one the list is filtered to — so a row
+   * always says the whole of what is wrong. No star and no stamp: neither is
+   * what that list is about.
+   */
+  issues?: boolean
 }
 
-export default function Item({ entry, onClick }: Props) {
+export default function Item({ entry, onClick, issues = false }: Props) {
   const { t } = useTranslation()
   const { relativeTime } = useDates()
   const ref = useRef<HTMLDivElement>(null)
@@ -30,28 +38,34 @@ export default function Item({ entry, onClick }: Props) {
   const selected = useVault(state =>
     selectBatch(state) ? state.picked.has(entry.id) : state.currentId === entry.id
   )
-  // Read the flag off the audit the vault already ran on unlock — never score
-  // a password during a row render (see src/hooks/useStrength.ts).
-  const flagKind = useVault(state => flagOf(state.audit?.[entry.id]))
+  // Read off the audit the vault already ran on unlock — never score a
+  // password during a row render (see src/hooks/useStrength.ts). Elsewhere a
+  // row wears only its most urgent issue, as a single badge.
+  const kinds = issuesOf(useVault(state => state.audit?.[entry.id]))
+  const shown = issues ? kinds : kinds.slice(0, 1)
+  const flag = shown.length > 0 ? shown.map(kind => <Flag key={kind} kind={kind} />) : undefined
 
-  const flag = flagKind ? <Flag kind={flagKind} /> : undefined
   // A tombstone's one useful stamp is when it went, and it needs the word: "3d"
   // alone would read as "edited 3 days ago" exactly like every live row.
-  const meta = entry.deletedAt
-    ? t('Deleted {{time}}', { time: relativeTime(entry.deletedAt) })
-    : relativeTime(stampOf(entry))
+  const meta = issues
+    ? ''
+    : entry.deletedAt
+      ? t('Deleted {{time}}', { time: relativeTime(entry.deletedAt) })
+      : relativeTime(stampOf(entry))
   const Content = kindOf(entry.type).ListRow
 
   // Keep the selected row in view when the keyboard walks past the fold, and
-  // carry focus along only when the list already had it: arrowing from the
-  // search field must leave the caret in the field.
+  // carry focus along only when the list already had it — a row, or the
+  // listbox itself (Health's way in): arrowing from the search field must
+  // leave the caret in the field.
   useEffect(() => {
     if (!current) return
     ref.current?.scrollIntoView({ block: 'nearest' })
     // Still an option at this point even when the arrows just moved off it:
     // dropping a focused row to tabIndex -1 does not blur it, so the row being
     // left keeps focus until this one takes it.
-    if (document.activeElement?.getAttribute('role') === 'option') ref.current?.focus()
+    const role = document.activeElement?.getAttribute('role')
+    if (role === 'option' || role === 'listbox') ref.current?.focus()
   }, [current])
 
   return (
@@ -79,8 +93,10 @@ export default function Item({ entry, onClick }: Props) {
       data-testid="entry-item"
       onClick={onClick ?? (() => setCurrentEntry(entry.id))}
     >
-      <Content entry={entry} flag={flag} />
-      {entry.favorite && (
+      <RowLayoutContext value={issues ? 'issues' : 'list'}>
+        <Content entry={entry} flag={flag} />
+      </RowLayoutContext>
+      {entry.favorite && !issues && (
         <span data-testid="entry-item-star" className="flex-none text-accent">
           <StarGlyph size={12} filled />
         </span>

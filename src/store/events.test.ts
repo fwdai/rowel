@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { on, EVENTS, type EventName, type EventPayloads } from '@/api/events'
 import type { EntryMeta } from '@/api/types'
+import type { Audit } from '@/api/tools'
 import type { NearbyStatus } from '@/api/nearby'
 import {
   appStatusDefault,
@@ -15,6 +16,7 @@ import {
   useApp,
   useUi,
   useVault,
+  auditDone,
   selectCurrent,
   setEntries,
   setArchive,
@@ -97,6 +99,33 @@ describe('vault:merged', () => {
   it('re-runs the audit, since the new rows have no strength result yet', () => {
     handlerFor(EVENTS.vaultMerged)({ entries: [meta('b')] })
     expect(calls('get_audit')).toHaveLength(1)
+  })
+
+  // Another device's clock can be behind this one's: the merged row is a new
+  // version all the same, and the result about the old one goes until the
+  // audit of the new one lands.
+  it('drops a merged row’s result, however old its stamp, until it is audited', async () => {
+    const weak = { score: 1, isWeak: true, isRepeating: false, breached: false }
+    const strong = { ...weak, score: 4, isWeak: false }
+    setEntries([
+      { ...meta('a'), updatedAt: '2030-01-01T00:00:00.000Z' },
+      { ...meta('b'), updatedAt: '2030-01-01T00:00:00.000Z' }
+    ])
+    auditDone({ a: weak, b: weak })
+    const answer = deferred<Audit>()
+    mockCommand('get_audit', () => answer.promise)
+
+    handlerFor(EVENTS.vaultMerged)({
+      entries: [
+        { ...meta('a'), updatedAt: '2020-01-01T00:00:00.000Z' },
+        { ...meta('b'), updatedAt: '2030-01-01T00:00:00.000Z' }
+      ]
+    })
+    expect(useVault.getState()).toMatchObject({ audit: { b: weak }, auditing: true })
+
+    answer.resolve({ a: strong, b: weak })
+    await vi.waitFor(() => expect(useVault.getState().auditing).toBe(false))
+    expect(useVault.getState().audit).toEqual({ a: strong, b: weak })
   })
 
   // A merge can add or drop tombstones too, and the Archive only loads on entry

@@ -5,6 +5,7 @@ import Reading from '../Scan/Reading'
 import { useReading } from '../Scan/useReading'
 import Entry from './Entry'
 import Generator from './Generator'
+import Health from './Health'
 import Settings from './Settings'
 import Vault from './Vault'
 import TabBar from './TabBar'
@@ -18,8 +19,9 @@ import { TAB_BAR_CLEARANCE } from './chrome'
  * There is no router. The screens are the rows of the navigation model
  * (docs/compact-shell.md) that the store makes true — a draft or an edit is the
  * form, a surface opened over the vault is that surface, a selection is the
- * detail, otherwise a tab root. Nothing here is new state, so ⌘K, the tray and
- * a save all navigate by doing what they already do.
+ * detail, otherwise the root for the view: Health's report, or the list.
+ * Nothing here is new state, so ⌘K, the tray and a save all navigate by doing
+ * what they already do.
  *
  * The order matters in one place: the two roots that can be *opened* while a row
  * is selected (Settings, the standalone generator) come before the selection, or
@@ -38,6 +40,7 @@ export default function Compact() {
   // it lands on the list, where a tap ends it.
   const entry = useVault(state => state.currentId !== null && !selectBatch(state))
   const settings = useUi(state => state.settings)
+  const health = useUi(state => state.view === 'health')
   // The standalone generator is a root here. Opened from a password row it
   // carries somewhere to put the value, and stays the overlay it is on the
   // desktop — that one is `Attached`, below.
@@ -68,7 +71,15 @@ export default function Compact() {
           motion={writing ? 'rise' : 'push'}
           under={
             <>
-              {settings ? <Settings /> : generator ? <Generator /> : <Vault />}
+              {settings ? (
+                <Settings />
+              ) : generator ? (
+                <Generator />
+              ) : health ? (
+                <Health />
+              ) : (
+                <Vault />
+              )}
               {/* A scan under way takes the screen its form will rise over.
                   Laid over the root rather than in its place, so the list
                   keeps its scroll, and under the tab bar, so the way out of

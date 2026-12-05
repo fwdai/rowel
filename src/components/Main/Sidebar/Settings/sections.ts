@@ -70,8 +70,8 @@ const ALL: {
   {
     key: 'audit',
     group: 'vault',
-    label: 'Vault audit',
-    description: 'Continuous checks for weak, reused and breached passwords.',
+    label: 'Health',
+    description: 'How this lockbox is checked for weak, reused and breached passwords.',
     Glyph: ActivityGlyph
   },
   {

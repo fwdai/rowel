@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::error::Result;
 use crate::hibp;
@@ -6,6 +7,7 @@ use crate::models::{Audit, AuditItem, Entry};
 use crate::session::live_records;
 use crate::state::AppState;
 use tauri::State;
+use url::{Host, Url};
 use zxcvbn::zxcvbn;
 
 // zxcvbn scores 0-4; below 3 ("safely unguessable") is treated as weak. This
@@ -54,29 +56,100 @@ fn audit(entries: &[Entry], check_breaches: bool) -> Result<Audit> {
         .collect();
 
     let passwords: Vec<&str> = creds.iter().map(|(_, p)| *p).collect();
-    let breaches: HashMap<String, bool> = if check_breaches {
+    let breaches: HashMap<String, Option<u64>> = if check_breaches {
         hibp::check_all(&passwords)
     } else {
         HashMap::new()
     };
 
+    // A password more than one entry holds gets a reuse group, numbered from 1
+    // in order of first appearance so the same entries always number the same
+    // way. Only the number leaves this function: nothing derived from the
+    // password is used as the group's id.
+    let mut holders: HashMap<&str, usize> = HashMap::new();
+    for &p in &passwords {
+        *holders.entry(p).or_default() += 1;
+    }
+    let mut groups: HashMap<&str, u32> = HashMap::new();
+    for &p in &passwords {
+        if holders[p] > 1 {
+            let next = groups.len() as u32 + 1;
+            groups.entry(p).or_insert(next);
+        }
+    }
+
     Ok(creds
         .iter()
         .map(|(e, p)| {
-            let repeating = passwords.iter().filter(|&&x| x == *p).count() > 1;
             let score = u8::from(zxcvbn(p, &[]).score());
+            let reuse_group = groups.get(p).copied();
+            let breach_count = breaches.get(*p).copied().flatten();
             (
                 e.id.clone(),
                 AuditItem {
                     score,
                     is_weak: score < WEAK_SCORE,
-                    is_repeating: repeating,
-                    breached: breaches.get(*p).copied().unwrap_or(false),
+                    is_repeating: reuse_group.is_some(),
+                    breached: breach_count.is_some_and(|n| n > 0),
+                    reuse_group,
+                    breach_count,
+                    unsecured: e.website.as_deref().is_some_and(sent_in_clear),
                 },
             )
         })
         .collect())
 }
+
+// Whether a login at this address sends its password unencrypted: plain http,
+// to a host out on the public network. A router, a NAS or a dev server —
+// localhost, a private or link-local address, a bare or local-only name — is
+// left alone: it rarely has https to switch to, and the network it crosses is
+// the user's own. An address with no scheme, or one that does not parse, says
+// nothing either way.
+fn sent_in_clear(website: &str) -> bool {
+    let Ok(url) = Url::parse(website.trim()) else {
+        return false;
+    };
+    if url.scheme() != "http" {
+        return false;
+    }
+    match url.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name.contains('.') && !LOCAL_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+        }
+        Some(Host::Ipv4(ip)) => !is_local_v4(ip),
+        Some(Host::Ipv6(ip)) => !is_local_v6(ip),
+        None => false,
+    }
+}
+
+// An IPv4 address that is not out on the public network: this machine
+// (loopback, or the unspecified address a dev server binds), a private or
+// link-local network, or the shared range (100.64.0.0/10) that carrier NAT and
+// mesh VPNs hand out.
+fn is_local_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || (a == 100 && b & 0xc0 == 64)
+}
+
+// The same for IPv6: loopback, unspecified, unique local (fc00::/7) and
+// link-local (fe80::/10). An IPv4 address written as IPv6 (`::ffff:a.b.c.d`)
+// is judged as the IPv4 address it is.
+fn is_local_v6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_local_v4(v4);
+    }
+    let head = ip.segments()[0];
+    ip.is_loopback() || ip.is_unspecified() || head & 0xfe00 == 0xfc00 || head & 0xffc0 == 0xfe80
+}
+
+// Names that only resolve on the local network or this machine.
+const LOCAL_SUFFIXES: [&str; 5] = [".localhost", ".local", ".lan", ".internal", ".home.arpa"];
 
 #[cfg(test)]
 mod tests {
@@ -133,6 +206,31 @@ mod tests {
         assert!(!a["3"].is_repeating);
     }
 
+    // Each shared password is its own group, numbered by where it first
+    // appears; a password no other entry holds has none.
+    #[test]
+    fn groups_entries_by_shared_password() {
+        let a = audit(
+            &[
+                login("1", "Shared-B!x9"),
+                login("2", "Unique2@ab"),
+                login("3", "Shared-A!x9"),
+                login("4", "Shared-B!x9"),
+                login("5", "Shared-A!x9"),
+            ],
+            false,
+        )
+        .unwrap();
+        assert_eq!(a["1"].reuse_group, Some(1));
+        assert_eq!(a["4"].reuse_group, Some(1));
+        assert_eq!(a["3"].reuse_group, Some(2));
+        assert_eq!(a["5"].reuse_group, Some(2));
+        assert_eq!(a["2"].reuse_group, None);
+        for item in a.values() {
+            assert_eq!(item.is_repeating, item.reuse_group.is_some());
+        }
+    }
+
     // Only the password in use is audited: one login's previous password being
     // another's current one is not reuse — it was rotated away from.
     #[test]
@@ -145,12 +243,81 @@ mod tests {
         let a = audit(&[rotated, login("2", "Repeated1!")], false).unwrap();
         assert!(!a["1"].is_repeating);
         assert!(!a["2"].is_repeating);
+        assert_eq!(a["1"].reuse_group, None);
+        assert_eq!(a["2"].reuse_group, None);
     }
 
-    // Opt-out (check_breaches = false) makes no network call and leaves breached false.
+    // Opt-out (check_breaches = false) makes no network call: no count, so
+    // nothing reads as breached — nor as checked and clean.
     #[test]
     fn breach_check_is_skipped_when_opted_out() {
         let a = audit(&[login("1", "password")], false).unwrap();
         assert!(!a["1"].breached);
+        assert_eq!(a["1"].breach_count, None);
+    }
+
+    // Plain http to a public host sends the password in the clear; https, a
+    // local address and an address with no scheme are left alone.
+    #[test]
+    fn flags_plain_http_on_public_hosts_only() {
+        for (website, unsecured) in [
+            ("http://example.com/login", true),
+            ("HTTP://Example.com", true),
+            ("http://93.184.216.34", true),
+            ("https://example.com", false),
+            ("example.com", false),
+            ("http://localhost:3000", false),
+            ("http://router", false),
+            ("http://nas.local", false),
+            ("http://192.168.1.1", false),
+            ("http://10.0.0.2:8080", false),
+            ("http://127.0.0.1", false),
+            ("http://[::1]:8080", false),
+            ("http://[fd12:3456::1]", false),
+            ("http://[2001:4860:4860::8888]", true),
+            ("http://0.0.0.0:3000", false),
+            ("http://[::]:3000", false),
+            ("http://[::ffff:192.168.1.1]", false),
+            ("http://[::ffff:127.0.0.1]", false),
+            ("http://[::ffff:93.184.216.34]", true),
+            ("http://100.64.0.7", false),
+            ("", false),
+        ] {
+            assert_eq!(sent_in_clear(website), unsecured, "{website:?}");
+        }
+
+        let entry = entry(json!({
+            "id": "1", "type": "login", "title": "t",
+            "password": "correct horse battery staple", "website": "http://example.com"
+        }));
+        assert!(audit(&[entry, login("2", "Unique2@ab")], false).unwrap()["1"].unsecured);
+    }
+
+    // The webview reads these names; an absent group or count is left out
+    // rather than sent as null.
+    #[test]
+    fn serializes_camel_case_and_omits_absent_fields() {
+        let item = |reuse_group: Option<u32>, breach_count: Option<u64>| AuditItem {
+            score: 4,
+            is_weak: false,
+            is_repeating: reuse_group.is_some(),
+            breached: false,
+            reuse_group,
+            breach_count,
+            unsecured: false,
+        };
+        assert_eq!(
+            serde_json::to_value(item(None, None)).unwrap(),
+            json!({
+                "score": 4,
+                "isWeak": false,
+                "isRepeating": false,
+                "breached": false,
+                "unsecured": false
+            })
+        );
+        let shared = serde_json::to_value(item(Some(1), Some(0))).unwrap();
+        assert_eq!(shared["reuseGroup"], 1);
+        assert_eq!(shared["breachCount"], 0);
     }
 }

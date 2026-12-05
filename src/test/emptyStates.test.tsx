@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Main from '@/components/Main'
 import Aside from '@/components/Main/Body/Aside'
-import AuditList from '@/components/Main/Body/List/Audit'
+import HealthList from '@/components/Main/Health/List'
 import {
   useUi,
   useVault,
@@ -129,7 +129,7 @@ describe('empty states', () => {
     })
   })
 
-  describe('vault health with nothing to audit', () => {
+  describe('Health with nothing to audit', () => {
     const seedHealth = () => {
       withEntries([loginMeta({ id: 'l1', title: 'Google' })], {})
       setView('health')
@@ -148,18 +148,26 @@ describe('empty states', () => {
       expect(useVault.getState().creating).toBe('login')
     })
 
-    it('leaves the audit column blank, and keeps the loading label until results', () => {
+    it('leaves the column blank, and says it is checking until results land', () => {
       seedHealth()
-      const { unmount } = render(<AuditList />)
-      expect(screen.queryByText('Loading Results..')).not.toBeInTheDocument()
+      const { unmount } = render(<HealthList />)
+      expect(screen.queryByTestId('health-list-loading')).not.toBeInTheDocument()
       expect(screen.queryByTestId('entry-item')).not.toBeInTheDocument()
       unmount()
 
       resetStores()
       withEntries([loginMeta({ id: 'l1', title: 'Google' })])
       setView('health')
-      render(<AuditList />)
-      expect(screen.getByText('Loading Results..')).toBeInTheDocument()
+      render(<HealthList />)
+      expect(screen.getByTestId('health-list-loading')).toHaveTextContent('Checking passwords…')
+    })
+
+    it('shows the report, not a hero, while the first audit is out', () => {
+      withEntries([loginMeta({ id: 'l1', title: 'Google' })])
+      setView('health')
+      render(<Aside />)
+      expect(screen.getByTestId('health-report')).toBeInTheDocument()
+      expect(screen.queryByTestId('empty-health')).not.toBeInTheDocument()
     })
   })
 })

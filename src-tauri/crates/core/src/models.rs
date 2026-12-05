@@ -664,6 +664,24 @@ pub struct AuditItem {
     pub is_weak: bool,
     pub is_repeating: bool,
     pub breached: bool,
+    /// Shared by every entry whose current password is the same string, and
+    /// `None` for a password no other entry holds. An opaque ordinal that
+    /// means something only within one audit: it is never derived from the
+    /// password. `is_repeating` is `reuse_group.is_some()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_group: Option<u32>,
+    /// How many times Have I Been Pwned has seen the password: `Some(0)` when
+    /// it was looked up and not found, `None` when there is no answer (the
+    /// breach check is off, or the lookup failed). `breached` is a count above
+    /// zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breach_count: Option<u64>,
+    /// The entry's website is plain `http://` on a public host, so the
+    /// password crosses the network unencrypted. Never set for an address on
+    /// the local network or this machine, where there is often no https to
+    /// switch to.
+    #[serde(default)]
+    pub unsecured: bool,
 }
 
 // Audit results keyed by entry id.

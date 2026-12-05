@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react'
-import { useApp, useUi } from '@/store'
+import { useApp, useUi, useVault } from '@/store'
 import { useLayout } from '@/hooks/useLayout'
 import { cx } from '@/utils/cx'
 import ActiveTag from './ActiveTag'
 import { onCopyKey } from './copyKeys'
 import List from '../List'
+import { useVisibleEntries } from '../List/useVisibleEntries'
+import HealthFilter from '../../Health/List/Filter'
 import Search from './Search'
 import Title from './Title'
 import { useListKeys } from './useListKeys'
@@ -15,13 +17,14 @@ import { useListTitle } from './useListTitle'
 interface Props {
   /**
    * The title row's controls, hidden with the rest of the filtering chrome on
-   * the audit view. The wide shell sends the sort menu; the compact one, with no
-   * rail to keep them on, adds the tag filter and the add button.
+   * the Health view. The wide shell sends the sort menu; the compact one, with
+   * no rail to keep them on, adds the tag filter and the add button.
    */
   actions?: ReactNode
   /**
    * Replaces the 20px title block. The compact root sends the same `Title` at
-   * its own 24px.
+   * its own 24px. `null` leaves the title row out, for a screen whose nav row
+   * already heads it (the phone's Health list, pushed over its report).
    */
   heading?: ReactNode
   /**
@@ -67,17 +70,23 @@ export default function ListColumn({
   // Remounted per session, so its applied-focus count resets with the store's.
   const session = useApp(state => state.locks)
   const health = view === 'health'
-  // Rows are picked in batches on the wide shell only (see List/Manager).
-  const batch = useLayout() === 'wide'
+  // Rows are picked in batches on the wide shell only (see List/Manager), and
+  // never in Health, whose rows are each a thing to fix on its own.
+  const batch = useLayout() === 'wide' && !health
   const onKeyDown = useListKeys()
   const title = useListTitle()
+  // The arrows reach the other lists from the search field. Health has none,
+  // so until one of its rows is open — and holds the one tab stop — the
+  // listbox holds it, and ↓ from there opens the first row.
+  const rows = useVisibleEntries()
+  const open = useVault(state => rows.some(row => row.id === state.currentId))
+  const listStop = health && rows.length > 0 && !open
 
   return (
     <div
       // One keydown for the whole column, so ↑/↓ reach the list from the search
-      // field as well as from a row. The audit list has no roving selection to
-      // walk, so it is left off there.
-      onKeyDown={health ? undefined : onKeyDown}
+      // field as well as from a row.
+      onKeyDown={onKeyDown}
       // The column fills whatever its caller gives it: 348px of the wide shell,
       // the whole phone screen on compact.
       // The column is the wide shell's list pane, and the whole screen on the
@@ -89,15 +98,19 @@ export default function ListColumn({
           for — so the field's run-out before the first row is the row's own
           caption height, not the desktop's 10px on top of it. */}
       <div className="flex-none px-4 pb-2.5 max-md:pb-1">
-        <div className={header}>
-          {heading ?? <Title />}
-          {/* The audit list has its own severity order — nothing to sort, and
-              nothing the query below would narrow either. */}
-          {!health && actions}
-        </div>
-        {/* The audit is not a filtered view of the vault, so the query does
-            not apply to it. */}
-        {!health && (
+        {heading !== null && (
+          <div className={header}>
+            {heading ?? <Title />}
+            {/* The Health list has its own severity order — nothing to sort, and
+                nothing the query below would narrow either. */}
+            {!health && actions}
+          </div>
+        )}
+        {/* Health is not a filtered view of the vault, so the query does not
+            apply to it: it narrows by issue instead. */}
+        {health ? (
+          <HealthFilter />
+        ) : (
           <>
             <Search key={session} className={search} filter={filter} />
             <ActiveTag />
@@ -112,8 +125,11 @@ export default function ListColumn({
         <div
           role="listbox"
           aria-label={title}
-          aria-multiselectable={(batch && !health) || undefined}
+          aria-multiselectable={batch || undefined}
+          tabIndex={listStop ? 0 : undefined}
+          data-testid="list-box"
           onKeyDown={onCopyKey}
+          className="focus-visible:-outline-offset-2"
         >
           <List />
         </div>
