@@ -192,4 +192,18 @@ mod tests {
             "0b7934c83125c788995e2ba6bd761e33046b3e40571be53e023309a29f398cc9"
         );
     }
+
+    // The layout on the wire, pinned: a box sealed by the build that set the
+    // format, to the key of the seed 0 to 63, holding 32 bytes of 42. A
+    // server and an app are built apart, so a dependency that changed the
+    // suite's labels or the KEM's encoding under them would seal boxes the
+    // other cannot open; this fails first.
+    #[test]
+    fn a_box_from_the_first_build_still_opens() {
+        const BOX: &str = include_str!("../../../../tests/fixtures/pq1-box.hex");
+        let seed: Vec<u8> = (0..SEED_LEN as u8).collect();
+        let key = PqKey::from_seed(&seed).unwrap();
+        let sealed = hex::decode(BOX.trim()).unwrap();
+        assert_eq!(&*key.open(&sealed).unwrap(), &[42u8; 32]);
+    }
 }
