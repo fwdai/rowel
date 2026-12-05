@@ -24,7 +24,8 @@ export default function ScoreCard() {
   const START: Record<IssueKind, (count: number) => string> = {
     breached: count => t('Start with the {{count}} breached passwords', { count }),
     reused: count => t('Start with the {{count}} reused passwords', { count }),
-    weak: count => t('Start with the {{count}} weak passwords', { count })
+    weak: count => t('Start with the {{count}} weak passwords', { count }),
+    unsecured: count => t('Start with the {{count}} unsecured logins', { count })
   }
 
   const counts = audit && issueCounts(audit)

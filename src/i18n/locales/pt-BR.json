@@ -1057,5 +1057,11 @@
   "{{count}} more items_other": "mais {{count}} itens",
   "Generate new password": "Gerar nova senha",
   "Open website": "Abrir site",
-  "Change it on the website first, then save the new one here.": "Troque-a primeiro no site e depois salve a nova aqui."
+  "Change it on the website first, then save the new one here.": "Troque-a primeiro no site e depois salve a nova aqui.",
+  "unsecured": "sem criptografia",
+  "Unsecured": "Sem criptografia",
+  "The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.": "O endereço do site começa com http://, então a senha trafega sem criptografia e qualquer pessoa na rede pode lê-la. Troque o endereço para https:// se o site permitir.",
+  "Start with the {{count}} unsecured logins_one": "Comece pelo {{count}} login sem criptografia",
+  "Start with the {{count}} unsecured logins_many": "Comece pelos {{count}} logins sem criptografia",
+  "Start with the {{count}} unsecured logins_other": "Comece pelos {{count}} logins sem criptografia"
 }

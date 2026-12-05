@@ -2,7 +2,7 @@ import type { ParseKeys } from 'i18next'
 import type { AuditItem } from '@/api/tools'
 import type { TKey } from '@/i18n'
 
-export type IssueKind = 'breached' | 'reused' | 'weak'
+export type IssueKind = 'breached' | 'reused' | 'weak' | 'unsecured'
 
 export type Tone = 'bad' | 'warn'
 
@@ -28,11 +28,18 @@ export interface Issue {
    * `t()` takes rather than a `TKey`, so it can be a plural.
    */
   itemText?: ParseKeys
+  /**
+   * What mends it: a new password, or — where the password is not what is
+   * wrong — an edit of the item. The item's banner offers the one its issues
+   * call for.
+   */
+  fix: 'password' | 'edit'
 }
 
 // What the audit can find wrong with a password, most urgent first: a breached
 // one is already in attackers' word lists, a reused one falls with whichever
-// site leaks it, and a weak one still has to be guessed. Each kind doubles as
+// site leaks it, a weak one still has to be guessed, and one sent over plain
+// http needs someone on the network path to read it. Each kind doubles as
 // its i18n key. Severity, order, tone and the words for each are defined here
 // and nowhere else.
 export const ISSUES: readonly Issue[] = [
@@ -46,7 +53,8 @@ export const ISSUES: readonly Issue[] = [
     explanation:
       'This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.',
     itemText:
-      'This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now.'
+      'This password has appeared in data leaks {{count, number}} times. Attackers try leaked passwords first — change it now.',
+    fix: 'password'
   },
   {
     kind: 'reused',
@@ -55,14 +63,25 @@ export const ISSUES: readonly Issue[] = [
     title: 'Reused',
     explanation:
       'The same password protects more than one account. If one site leaks it, the others open with it. Give each account its own.',
-    itemText: 'Also the password for {{items}}.'
+    itemText: 'Also the password for {{items}}.',
+    fix: 'password'
   },
   {
     kind: 'weak',
     tone: 'warn',
     has: item => item.isWeak,
     title: 'Weak',
-    explanation: 'Short or predictable enough for software to guess. Replace it with a generated one.'
+    explanation: 'Short or predictable enough for software to guess. Replace it with a generated one.',
+    fix: 'password'
+  },
+  {
+    kind: 'unsecured',
+    tone: 'warn',
+    has: item => !!item.unsecured,
+    title: 'Unsecured',
+    explanation:
+      'The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.',
+    fix: 'edit'
   }
 ]
 

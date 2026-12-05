@@ -30,12 +30,13 @@ export const bandOf = (score: number): Band =>
 // beside it.
 const BREACHED_CAP = GOOD_FROM - 1
 
-// One entry's health, 0..1: its strength, halved when the password is reused,
-// and nothing at all once it is breached.
+// One entry's health, 0..1: its strength, halved when the password is reused
+// and again when it is sent unencrypted, and nothing at all once it is
+// breached.
 const healthOf = (item: AuditItem) => {
   if (item.breached) return 0
   const strength = Math.min(item.score, FULL_STRENGTH) / FULL_STRENGTH
-  return item.isRepeating ? strength * 0.5 : strength
+  return strength * (item.isRepeating ? 0.5 : 1) * (item.unsecured ? 0.5 : 1)
 }
 
 // The lockbox as 0..100, or null when there is nothing to score. It rates

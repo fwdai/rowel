@@ -1029,5 +1029,10 @@
   "{{count}} more items_other": "{{count}} objekt till",
   "Generate new password": "Generera nytt lösenord",
   "Open website": "Öppna webbplatsen",
-  "Change it on the website first, then save the new one here.": "Byt det på webbplatsen först och spara sedan det nya här."
+  "Change it on the website first, then save the new one here.": "Byt det på webbplatsen först och spara sedan det nya här.",
+  "unsecured": "okrypterat",
+  "Unsecured": "Okrypterat",
+  "The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.": "Webbadressen börjar med http://, så lösenordet skickas okrypterat och vem som helst på nätverket kan läsa det. Ändra adressen till https:// om webbplatsen stöder det.",
+  "Start with the {{count}} unsecured logins_one": "Börja med den {{count}} okrypterade inloggningen",
+  "Start with the {{count}} unsecured logins_other": "Börja med de {{count}} okrypterade inloggningarna"
 }

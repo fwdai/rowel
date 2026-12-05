@@ -676,6 +676,12 @@ pub struct AuditItem {
     /// zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breach_count: Option<u64>,
+    /// The entry's website is plain `http://` on a public host, so the
+    /// password crosses the network unencrypted. Never set for an address on
+    /// the local network or this machine, where there is often no https to
+    /// switch to.
+    #[serde(default)]
+    pub unsecured: bool,
 }
 
 // Audit results keyed by entry id.

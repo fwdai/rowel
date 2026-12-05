@@ -1085,5 +1085,12 @@
   "{{count}} more items_other": "ещё {{count}} записи",
   "Generate new password": "Сгенерировать новый пароль",
   "Open website": "Открыть сайт",
-  "Change it on the website first, then save the new one here.": "Сначала смените его на сайте, затем сохраните новый здесь."
+  "Change it on the website first, then save the new one here.": "Сначала смените его на сайте, затем сохраните новый здесь.",
+  "unsecured": "без шифрования",
+  "Unsecured": "Без шифрования",
+  "The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.": "Адрес сайта начинается с http://, поэтому пароль передаётся без шифрования и его может прочитать любой в сети. Замените адрес на https://, если сайт это поддерживает.",
+  "Start with the {{count}} unsecured logins_one": "Начните с {{count}} логина без шифрования",
+  "Start with the {{count}} unsecured logins_few": "Начните с {{count}} логинов без шифрования",
+  "Start with the {{count}} unsecured logins_many": "Начните с {{count}} логинов без шифрования",
+  "Start with the {{count}} unsecured logins_other": "Начните с {{count}} логина без шифрования"
 }

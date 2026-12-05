@@ -1085,5 +1085,12 @@
   "{{count}} more items_other": "{{count}} innych wpisach",
   "Generate new password": "Wygeneruj nowe hasło",
   "Open website": "Otwórz stronę",
-  "Change it on the website first, then save the new one here.": "Najpierw zmień je na stronie, a potem zapisz tutaj nowe."
+  "Change it on the website first, then save the new one here.": "Najpierw zmień je na stronie, a potem zapisz tutaj nowe.",
+  "unsecured": "bez szyfrowania",
+  "Unsecured": "Bez szyfrowania",
+  "The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.": "Adres strony zaczyna się od http://, więc hasło jest przesyłane bez szyfrowania i każdy w sieci może je odczytać. Zmień adres na https://, jeśli strona to obsługuje.",
+  "Start with the {{count}} unsecured logins_one": "Zacznij od {{count}} loginu bez szyfrowania",
+  "Start with the {{count}} unsecured logins_few": "Zacznij od {{count}} loginów bez szyfrowania",
+  "Start with the {{count}} unsecured logins_many": "Zacznij od {{count}} loginów bez szyfrowania",
+  "Start with the {{count}} unsecured logins_other": "Zacznij od {{count}} loginu bez szyfrowania"
 }

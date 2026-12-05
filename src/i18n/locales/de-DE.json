@@ -1029,5 +1029,10 @@
   "{{count}} more items_other": "{{count}} weitere Einträge",
   "Generate new password": "Neues Passwort generieren",
   "Open website": "Website öffnen",
-  "Change it on the website first, then save the new one here.": "Ändern Sie es zuerst auf der Website und speichern Sie dann das neue hier."
+  "Change it on the website first, then save the new one here.": "Ändern Sie es zuerst auf der Website und speichern Sie dann das neue hier.",
+  "unsecured": "unverschlüsselt",
+  "Unsecured": "Unverschlüsselt",
+  "The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.": "Die Website-Adresse beginnt mit http://, das Passwort wird also unverschlüsselt übertragen und kann von jedem im Netzwerk mitgelesen werden. Ändern Sie die Adresse in https://, wenn die Website das unterstützt.",
+  "Start with the {{count}} unsecured logins_one": "Beginnen Sie mit dem {{count}} unverschlüsselten Login",
+  "Start with the {{count}} unsecured logins_other": "Beginnen Sie mit den {{count}} unverschlüsselten Logins"
 }

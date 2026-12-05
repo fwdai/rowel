@@ -1029,5 +1029,10 @@
   "{{count}} more items_other": "{{count}} kayıt daha",
   "Generate new password": "Yeni şifre oluştur",
   "Open website": "Web sitesini aç",
-  "Change it on the website first, then save the new one here.": "Önce web sitesinde değiştirin, sonra yenisini burada kaydedin."
+  "Change it on the website first, then save the new one here.": "Önce web sitesinde değiştirin, sonra yenisini burada kaydedin.",
+  "unsecured": "şifrelenmemiş",
+  "Unsecured": "Şifrelenmemiş",
+  "The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.": "Site adresi http:// ile başlıyor; bu yüzden şifre şifrelenmeden gönderilir ve ağdaki herkes onu okuyabilir. Site destekliyorsa adresi https:// olarak değiştirin.",
+  "Start with the {{count}} unsecured logins_one": "Şifrelenmemiş {{count}} girişle başlayın",
+  "Start with the {{count}} unsecured logins_other": "Şifrelenmemiş {{count}} girişle başlayın"
 }

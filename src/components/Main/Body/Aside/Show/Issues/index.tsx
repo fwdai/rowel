@@ -70,7 +70,7 @@ export default function Issues({ entry, revealed }: Props) {
           )
         })}
       </ul>
-      <Actions revealed={revealed} />
+      <Actions kinds={kinds} revealed={revealed} />
     </section>
   )
 }

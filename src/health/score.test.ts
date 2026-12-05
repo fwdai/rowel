@@ -48,6 +48,11 @@ describe('healthScore', () => {
     expect(healthScore(audit(item({ score: 2, isWeak: true, isRepeating: true })))).toBe(33)
   })
 
+  it('halves a password sent unencrypted, on top of reuse', () => {
+    expect(healthScore(audit(item({ unsecured: true })))).toBe(50)
+    expect(healthScore(audit(item({ unsecured: true, isRepeating: true })))).toBe(25)
+  })
+
   it('zeroes a breached password, however strong', () => {
     expect(healthScore(audit(breached))).toBe(0)
     expect(healthScore(audit(breached, item()))).toBe(50)
@@ -80,12 +85,13 @@ describe('issueCounts', () => {
     expect(issueCounts(audit(weak, reused, reused, breached, both, item()))).toEqual({
       breached: 1,
       reused: 3,
-      weak: 2
+      weak: 2,
+      unsecured: 0
     })
   })
 
   it('is all zeroes for an empty audit', () => {
-    expect(issueCounts({})).toEqual({ breached: 0, reused: 0, weak: 0 })
+    expect(issueCounts({})).toEqual({ breached: 0, reused: 0, weak: 0, unsecured: 0 })
   })
 
   it('says none were breached only when every entry was checked', () => {

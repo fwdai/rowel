@@ -12,8 +12,15 @@ const item = (overrides: Partial<AuditItem> = {}): AuditItem => ({
 
 describe('issuesOf', () => {
   it('lists every issue an entry has, most urgent first', () => {
-    const all = item({ score: 1, isWeak: true, isRepeating: true, reuseGroup: 1, breached: true })
-    expect(issuesOf(all)).toEqual(['breached', 'reused', 'weak'])
+    const all = item({
+      score: 1,
+      isWeak: true,
+      isRepeating: true,
+      reuseGroup: 1,
+      breached: true,
+      unsecured: true
+    })
+    expect(issuesOf(all)).toEqual(['breached', 'reused', 'weak', 'unsecured'])
     expect(issuesOf(item({ score: 1, isWeak: true, isRepeating: true }))).toEqual([
       'reused',
       'weak'

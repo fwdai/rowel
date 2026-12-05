@@ -283,6 +283,21 @@ describe('the item’s issue banner', () => {
     expect(screen.queryByTestId('entry-issue-website')).not.toBeInTheDocument()
   })
 
+  // Nothing is wrong with the password itself, so the fix is the editor, not
+  // a new password, and there is no site to change one on first.
+  it('offers the editor, not a new password, when only the website is unsecured', async () => {
+    open('bank', { ...AUDIT, bank: item({ breachCount: 0, unsecured: true }) })
+
+    const line = await screen.findByTestId('entry-issue-unsecured')
+    expect(line).toHaveTextContent('Unsecured')
+    expect(line).toHaveTextContent('http://')
+    expect(screen.queryByTestId('entry-issue-generate')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('entry-issue-hint')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('entry-issue-edit'))
+    expect(useVault.getState().editing).toBe(true)
+  })
+
   it('says a password changed here is not changed on the site', async () => {
     open('forum')
     expect(await screen.findByTestId('entry-issue-hint')).toHaveTextContent(

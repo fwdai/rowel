@@ -1029,5 +1029,10 @@
   "{{count}} more items_other": "{{count}} more items",
   "Generate new password": "Generate new password",
   "Open website": "Open website",
-  "Change it on the website first, then save the new one here.": "Change it on the website first, then save the new one here."
+  "Change it on the website first, then save the new one here.": "Change it on the website first, then save the new one here.",
+  "unsecured": "unsecured",
+  "Unsecured": "Unsecured",
+  "The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.": "The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.",
+  "Start with the {{count}} unsecured logins_one": "Start with the {{count}} unsecured login",
+  "Start with the {{count}} unsecured logins_other": "Start with the {{count}} unsecured logins"
 }

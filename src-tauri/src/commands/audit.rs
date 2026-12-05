@@ -6,6 +6,7 @@ use crate::models::{Audit, AuditItem, Entry};
 use crate::session::live_records;
 use crate::state::AppState;
 use tauri::State;
+use url::{Host, Url};
 use zxcvbn::zxcvbn;
 
 // zxcvbn scores 0-4; below 3 ("safely unguessable") is treated as weak. This
@@ -91,11 +92,43 @@ fn audit(entries: &[Entry], check_breaches: bool) -> Result<Audit> {
                     breached: breach_count.is_some_and(|n| n > 0),
                     reuse_group,
                     breach_count,
+                    unsecured: e.website.as_deref().is_some_and(sent_in_clear),
                 },
             )
         })
         .collect())
 }
+
+// Whether a login at this address sends its password unencrypted: plain http,
+// to a host out on the public network. A router, a NAS or a dev server —
+// localhost, a private or link-local address, a bare or local-only name — is
+// left alone: it rarely has https to switch to, and the network it crosses is
+// the user's own. An address with no scheme, or one that does not parse, says
+// nothing either way.
+fn sent_in_clear(website: &str) -> bool {
+    let Ok(url) = Url::parse(website.trim()) else {
+        return false;
+    };
+    if url.scheme() != "http" {
+        return false;
+    }
+    match url.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name.contains('.') && !LOCAL_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+        }
+        Some(Host::Ipv4(ip)) => !(ip.is_private() || ip.is_loopback() || ip.is_link_local()),
+        // Loopback, unique local (fc00::/7) and link-local (fe80::/10).
+        Some(Host::Ipv6(ip)) => {
+            let head = ip.segments()[0];
+            !(ip.is_loopback() || head & 0xfe00 == 0xfc00 || head & 0xffc0 == 0xfe80)
+        }
+        None => false,
+    }
+}
+
+// Names that only resolve on the local network or this machine.
+const LOCAL_SUFFIXES: [&str; 5] = [".localhost", ".local", ".lan", ".internal", ".home.arpa"];
 
 #[cfg(test)]
 mod tests {
@@ -202,6 +235,36 @@ mod tests {
         assert_eq!(a["1"].breach_count, None);
     }
 
+    // Plain http to a public host sends the password in the clear; https, a
+    // local address and an address with no scheme are left alone.
+    #[test]
+    fn flags_plain_http_on_public_hosts_only() {
+        for (website, unsecured) in [
+            ("http://example.com/login", true),
+            ("HTTP://Example.com", true),
+            ("http://93.184.216.34", true),
+            ("https://example.com", false),
+            ("example.com", false),
+            ("http://localhost:3000", false),
+            ("http://router", false),
+            ("http://nas.local", false),
+            ("http://192.168.1.1", false),
+            ("http://10.0.0.2:8080", false),
+            ("http://127.0.0.1", false),
+            ("http://[::1]:8080", false),
+            ("http://[fd12:3456::1]", false),
+            ("", false),
+        ] {
+            assert_eq!(sent_in_clear(website), unsecured, "{website:?}");
+        }
+
+        let entry = entry(json!({
+            "id": "1", "type": "login", "title": "t",
+            "password": "correct horse battery staple", "website": "http://example.com"
+        }));
+        assert!(audit(&[entry, login("2", "Unique2@ab")], false).unwrap()["1"].unsecured);
+    }
+
     // The webview reads these names; an absent group or count is left out
     // rather than sent as null.
     #[test]
@@ -213,10 +276,17 @@ mod tests {
             breached: false,
             reuse_group,
             breach_count,
+            unsecured: false,
         };
         assert_eq!(
             serde_json::to_value(item(None, None)).unwrap(),
-            json!({ "score": 4, "isWeak": false, "isRepeating": false, "breached": false })
+            json!({
+                "score": 4,
+                "isWeak": false,
+                "isRepeating": false,
+                "breached": false,
+                "unsecured": false
+            })
         );
         let shared = serde_json::to_value(item(Some(1), Some(0))).unwrap();
         assert_eq!(shared["reuseGroup"], 1);

@@ -46,6 +46,7 @@ export interface AuditItem {
   breached: boolean // exposed in a known breach (only when the breach check is enabled)
   reuseGroup?: number // shared by every entry with the same password; absent when no other has it
   breachCount?: number // times seen in breaches, 0 when clean; absent when not checked or the lookup failed
+  unsecured?: boolean // the website is plain http on a public host, so the password travels unencrypted
 }
 
 // Keyed by entry id; only entries that have a password are included.

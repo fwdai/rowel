@@ -384,7 +384,8 @@ describe('the Health report', () => {
     expect(within(issues).getAllByRole('heading').map(h => h.textContent)).toEqual([
       'Breached',
       'Reused',
-      'Weak'
+      'Weak',
+      'Unsecured'
     ])
     expect(screen.getByTestId('health-issue-reused-count')).toHaveTextContent('4')
     expect(screen.getByTestId('health-issue-reused')).toHaveTextContent(

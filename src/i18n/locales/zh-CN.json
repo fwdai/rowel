@@ -1001,5 +1001,9 @@
   "{{count}} more items_other": "另外 {{count}} 个条目",
   "Generate new password": "生成新密码",
   "Open website": "打开网站",
-  "Change it on the website first, then save the new one here.": "请先在网站上更改密码，再在这里保存新密码。"
+  "Change it on the website first, then save the new one here.": "请先在网站上更改密码，再在这里保存新密码。",
+  "unsecured": "未加密",
+  "Unsecured": "未加密",
+  "The website address starts with http://, so the password travels unencrypted and anyone on the network can read it. Change the address to https:// if the site supports it.": "网站地址以 http:// 开头，密码会以未加密的方式传输，同一网络中的任何人都能读取。如果网站支持，请将地址改为 https://。",
+  "Start with the {{count}} unsecured logins_other": "先处理 {{count}} 个未加密的登录项"
 }
