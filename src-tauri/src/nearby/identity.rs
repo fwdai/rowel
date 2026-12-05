@@ -71,7 +71,7 @@ impl Identity {
         };
         let der = PrivatePkcs8KeyDer::from(pkcs8.as_slice());
         let cert = self_signed(&der)?;
-        let key = rustls::crypto::ring::sign::any_eddsa_type(&der)?;
+        let key = rustls::crypto::aws_lc_rs::sign::any_eddsa_type(&der)?;
         Ok(Self {
             id: DeviceId::of(&cert)?,
             key: Arc::new(CertifiedKey::new(vec![cert], key)),
@@ -148,6 +148,32 @@ pub(super) mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    // A key file as an install on the ring backend wrote it (PKCS#8 v2, the
+    // public key after the seed), and the device id other devices know it by.
+    const RING_PKCS8: &str = "3051020101300506032b657004220420d0399872380d4550803ce8f825021b\
+        482171d67058087a678978a6bfb83238b7812100b2c3a6c7086f5d7246488d1605bb741a2a869e8b22bcfe\
+        97bad71ac2a9796ca8";
+    const RING_DEVICE_ID: &str = "6e5e848e1eea99e8a8b03f7e549cb3ab1f7eaea7122200138de484d2c95aa6f3";
+
+    #[test]
+    fn a_key_file_from_the_ring_backend_keeps_its_device_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nearby.key");
+        let stored = hex::decode(RING_PKCS8).unwrap();
+        std::fs::write(&path, &stored).unwrap();
+
+        let loaded = Identity::load_or_create(&path).unwrap();
+        assert_eq!(loaded.device_id().to_string(), RING_DEVICE_ID);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            stored,
+            "loading never rewrites the key"
+        );
+        // And it signs the handshake its certificate names.
+        let (_, answered) = crate::nearby::channel::tests::pair(&loaded, &identity());
+        assert_eq!(answered.peer(), loaded.device_id());
     }
 
     #[test]

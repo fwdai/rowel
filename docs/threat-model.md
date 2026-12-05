@@ -1137,7 +1137,9 @@ opens no socket for it.
   under the master password: it names the install, not the user, and opens
   nothing.
 - **The channel.** TLS 1.3 only, ALPN `rowel-nearby/1`, both sides presenting
-  a certificate, on rustls (`nearby::channel`). There is no CA. Any single
+  a certificate, on rustls (`nearby::channel`). The key exchange is
+  X25519MLKEM768, X25519 combined with ML-KEM-768; with a peer that does not
+  offer it, an older Rowel, it is X25519 alone. There is no CA. Any single
   certificate is accepted as the peer's, and the handshake signature is
   verified against the key in it, with Ed25519 the only scheme offered or
   accepted. The handshake therefore proves one thing: the peer holds the key
@@ -1846,7 +1848,11 @@ desktop. It is unlocked from the terminal or from a key file. Details are in
   service user alone: a systemd credential, or a descriptor a wrapper hands
   the process.
 
-**Over the WebSocket** the sealed channel is unchanged inside TLS. A client
+**Over the WebSocket** the sealed channel is unchanged inside TLS. Between
+the CLI on `wss://` and a broker serving `listen.tls` the key exchange is
+X25519MLKEM768, X25519 combined with ML-KEM-768. Either end falls back to
+X25519 alone with a peer that does not offer it: an older CLI or broker, or
+a reverse proxy that terminates TLS in front of one. A client
 is let in only through an answered association, never by reaching the port.
 What a stranger at the port can cost is bounded: a ceiling on open
 connections, a handshake deadline, the frame cap on a message, and a short
