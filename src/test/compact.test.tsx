@@ -1136,11 +1136,14 @@ describe('Health on the phone', () => {
     expect(screen.getByTestId('health-report').closest('[inert]')).not.toBeNull()
     expect(screen.getByTestId('tab-bar').closest('[inert]')).toBeNull()
     expect(screen.getByTestId('health-back')).toHaveTextContent('Health')
-    // The filter heads the list, so it is narrowed again without going back.
+    // The filter rides in the nav row, so it is narrowed again without going back.
     const list = healthList()!
-    expect(within(list).getByRole('radiogroup', { name: 'Filter by issue' })).toBeInTheDocument()
+    const filter = within(list).getByTestId('health-filter-trigger')
+    expect(filter).toHaveAccessibleName('Filter by issue: Weak')
+    await userEvent.click(filter)
     await userEvent.click(within(list).getByTestId('health-filter-breached'))
     expect(listTitles()).toEqual(['Chase', 'Mail'])
+    await userEvent.click(filter)
     await userEvent.click(within(list).getByTestId('health-filter-all'))
     expect(listTitles()).toHaveLength(5)
   })
@@ -1179,6 +1182,7 @@ describe('Health on the phone', () => {
   it('says so when a filter has nothing in it, as the desktop does', async () => {
     openHealth({ bank: healthItem(), shop: healthItem({ score: 1, isWeak: true }) })
     await userEvent.click(screen.getByTestId('health-review-weak'))
+    await userEvent.click(screen.getByTestId('health-filter-trigger'))
     await userEvent.click(screen.getByTestId('health-filter-reused'))
     expect(within(healthList()!).getByTestId('health-list-clear')).toBeInTheDocument()
   })

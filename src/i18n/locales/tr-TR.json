@@ -979,7 +979,6 @@
   "Health": "Sağlık",
   "Lockbox health": "Kilitli kutu sağlığı",
   "How this lockbox is checked for weak, reused and breached passwords.": "Bu kilitli kutunun zayıf, tekrarlanan ve sızdırılmış şifreler için nasıl denetlendiği.",
-  "All": "Tümü",
   "All issues": "Tüm sorunlar",
   "Filter by issue": "Soruna göre filtrele",
   "The password itself appears in known data leaks. That doesn’t mean the account was hacked, but attackers try leaked passwords first.": "Şifrenin kendisi bilinen veri sızıntılarında yer alıyor. Bu, hesabın ele geçirildiği anlamına gelmez ama saldırganlar önce sızdırılmış şifreleri dener.",

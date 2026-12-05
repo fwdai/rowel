@@ -979,7 +979,6 @@
   "Health": "Zustand",
   "Lockbox health": "Zustand des Schließfachs",
   "How this lockbox is checked for weak, reused and breached passwords.": "Wie dieses Schließfach auf schwache, mehrfach genutzte und geleakte Passwörter geprüft wird.",
-  "All": "Alle",
   "All issues": "Alle Probleme",
   "Filter by issue": "Nach Problem filtern",
   "The password itself appears in known data leaks. That doesn’t mean the account was hacked, but attackers try leaked passwords first.": "Das Passwort selbst taucht in bekannten Datenlecks auf. Das heißt nicht, dass das Konto gehackt wurde, aber Angreifer probieren geleakte Passwörter zuerst.",
