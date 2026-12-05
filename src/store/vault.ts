@@ -239,10 +239,20 @@ export const setArchive = (archive: EntryMeta[]) => useVault.setState({ archive 
 
 export const auditDone = (audit: Audit) => useVault.setState({ audit })
 
-export const runAudit = () =>
-  getAudit(usePrefs.getState().breachCheck)
-    .then(auditDone)
+// The latest `runAudit` call, or a lock since it. Only that run's answer is
+// stored: an earlier run can finish later — a check started with monitoring on
+// outlasting the one started when it was turned off — and must not overwrite
+// the newer answer, nor refill the audit a lock has just cleared.
+let auditRun = 0
+
+export const runAudit = () => {
+  const run = ++auditRun
+  return getAudit(usePrefs.getState().breachCheck)
+    .then(audit => {
+      if (run === auditRun) auditDone(audit)
+    })
     .catch(() => {})
+}
 
 const now = () => new Date().toISOString()
 
@@ -430,4 +440,8 @@ export const removeAttachment = async (id: string) => {
   scheduleSync()
 }
 
-export const resetVault = () => useVault.setState(initialVault, true)
+// A run still out when the vault locks is the locked session's: it is dropped.
+export const resetVault = () => {
+  auditRun++
+  useVault.setState(initialVault, true)
+}

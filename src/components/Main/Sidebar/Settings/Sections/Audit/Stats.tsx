@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Audit } from '@/api/tools'
 import { usePrefs, setView, closeSettings } from '@/store'
-import { issueCounts } from '@/health/score'
+import { breachedFigure, issueCounts } from '@/health/score'
 import { cx } from '@/utils/cx'
 import { LABEL, TEXT_LINK } from '@/components/elements/tokens'
 import { setBreachCheck } from './breach'
@@ -16,8 +16,8 @@ const openHealth = () => {
 
 interface CellProps {
   label: string
-  // Undefined when there is no answer to give: nothing scanned yet, or a
-  // monitor that is switched off.
+  // Undefined when there is no answer to give: nothing scanned yet, a monitor
+  // that is switched off, or breach lookups that did not answer.
   value: number | undefined
   children: ReactNode
 }
@@ -61,7 +61,7 @@ export default function Stats({ audit }: { audit: Audit | null }) {
       <Cell label={t('reused')} value={counts?.reused}>
         {review('settings-open-health-reused')}
       </Cell>
-      <Cell label={t('breached')} value={breachCheck ? counts?.breached : undefined}>
+      <Cell label={t('breached')} value={breachCheck && audit ? breachedFigure(audit) : undefined}>
         {breachCheck ? (
           review('settings-open-health-breached')
         ) : (

@@ -39,3 +39,17 @@ export const issueCounts = (audit: Audit): Record<IssueKind, number> => {
 // How many entries have no issue at all.
 export const healthyCount = (audit: Audit): number =>
   Object.values(audit).filter(item => issuesOf(item).length === 0).length
+
+// How many entries the breach check has no answer for: it was off when the
+// audit ran, or the lookup failed.
+export const uncheckedCount = (audit: Audit): number =>
+  Object.values(audit).filter(item => item.breachCount === undefined).length
+
+// The breached figure to show while monitoring is on, or undefined when the
+// audit cannot give one. Any breach found is shown even if other lookups
+// failed: it is a floor, and already worth acting on. Zero is shown only when
+// every entry was checked, so a failed lookup never reads as "not breached".
+export const breachedFigure = (audit: Audit): number | undefined => {
+  const { breached } = issueCounts(audit)
+  return breached > 0 || uncheckedCount(audit) === 0 ? breached : undefined
+}

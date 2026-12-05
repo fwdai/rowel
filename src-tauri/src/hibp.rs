@@ -50,16 +50,22 @@ fn range_url(prefix: &str) -> String {
 }
 
 // Range responses are `SUFFIX:count` lines. The count on our suffix's line, or
-// 0 when the range does not list it.
-fn breach_count(suffix: &str, body: &str) -> u64 {
-    body.lines()
-        .find_map(|line| {
-            let (hash_suffix, count) = line.split_once(':')?;
-            hash_suffix
-                .eq_ignore_ascii_case(suffix)
-                .then(|| count.trim().parse().unwrap_or(0))
-        })
-        .unwrap_or(0)
+// 0 when the range does not list it. A line that names our suffix but carries
+// no count that reads as a number (`SUFFIX:junk`, `SUFFIX:`, a bare `SUFFIX`)
+// is an error: the range listed the password without saying how often, and
+// that is no answer, not a clean one. Only our suffix's line is parsed, so a
+// malformed line for any other suffix changes nothing.
+fn breach_count(suffix: &str, body: &str) -> Result<u64> {
+    for line in body.lines() {
+        let (hash_suffix, count) = line.split_once(':').unwrap_or((line, ""));
+        if hash_suffix.trim().eq_ignore_ascii_case(suffix) {
+            return count
+                .trim()
+                .parse()
+                .map_err(|_| Error::Other("HIBP range response has a malformed count".into()));
+        }
+    }
+    Ok(0)
 }
 
 async fn fetch_range(client: &Client, prefix: &str) -> Result<String> {
@@ -94,14 +100,15 @@ async fn times_pwned(client: &Client, password: &str) -> Result<u64> {
     let hash = sha1_hex(password);
     let (prefix, suffix) = split(&hash);
     let body = fetch_range(client, prefix).await?;
-    Ok(breach_count(suffix, &body))
+    breach_count(suffix, &body)
 }
 
 // Check each unique password once, `MAX_IN_FLIGHT` at a time, for how many
-// times it has been seen. A network/API failure maps to `None` (no answer),
-// never to a clean 0, and the rest of the audit still works offline — which is
-// also why the results are collected rather than short circuited: one prefix
-// the CDN refuses must not cost the others their answer.
+// times it has been seen. A network/API failure, or a range whose line for the
+// password is malformed, maps to `None` (no answer), never to a clean 0, and
+// the rest of the audit still works offline — which is also why the results
+// are collected rather than short circuited: one prefix the CDN refuses must
+// not cost the others their answer.
 //
 // Runs inside `block_on` on a blocking thread (see `commands::audit`), so the
 // concurrency here is all on this one thread: nothing is spawned, the futures
@@ -156,27 +163,54 @@ mod tests {
     fn reads_the_count_on_our_suffix() {
         let (_, suffix) = split(PW_HASH);
         let body = format!("00000A:1\r\n{suffix}:9999\r\n00000B:0\r\n");
-        assert_eq!(breach_count(suffix, &body), 9999);
+        assert_eq!(breach_count(suffix, &body).unwrap(), 9999);
     }
 
     #[test]
     fn matches_suffix_case_insensitively() {
         let (_, suffix) = split(PW_HASH);
         let body = format!("00000A:1\r\n{}:42\r\n", suffix.to_lowercase());
-        assert_eq!(breach_count(suffix, &body), 42);
+        assert_eq!(breach_count(suffix, &body).unwrap(), 42);
     }
 
     #[test]
     fn absent_suffix_counts_zero() {
         let (_, suffix) = split(PW_HASH);
-        assert_eq!(breach_count(suffix, "00000A:5"), 0);
-        assert_eq!(breach_count(suffix, ""), 0);
+        assert_eq!(breach_count(suffix, "00000A:5").unwrap(), 0);
+        assert_eq!(breach_count(suffix, "").unwrap(), 0);
     }
 
     // `Add-Padding` lines carry a zero count; one on our suffix is no sighting.
     #[test]
     fn zero_padded_suffix_counts_zero() {
         let (_, suffix) = split(PW_HASH);
-        assert_eq!(breach_count(suffix, &format!("00000A:5\r\n{suffix}:0")), 0);
+        let body = format!("00000A:5\r\n{suffix}:0");
+        assert_eq!(breach_count(suffix, &body).unwrap(), 0);
+    }
+
+    // Our suffix listed without a usable count is no answer, never a clean 0.
+    #[test]
+    fn malformed_count_on_our_suffix_is_an_error() {
+        let (_, suffix) = split(PW_HASH);
+        for line in [
+            format!("{suffix}:not-a-number"),
+            format!("{suffix}:-3"),
+            format!("{suffix}:"),
+            suffix.to_string(),
+        ] {
+            let body = format!("00000A:1\r\n{line}\r\n00000B:0\r\n");
+            assert!(breach_count(suffix, &body).is_err(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_line_for_another_suffix_leaves_ours_alone() {
+        let (_, suffix) = split(PW_HASH);
+        let body = format!("00000A:not-a-number\r\n00000B\r\n{suffix}:7\r\n");
+        assert_eq!(breach_count(suffix, &body).unwrap(), 7);
+        assert_eq!(
+            breach_count(suffix, "00000A:not-a-number\r\n00000B").unwrap(),
+            0
+        );
     }
 }

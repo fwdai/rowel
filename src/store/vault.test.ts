@@ -1,12 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { Entry, EntryMeta, Passkey } from '@/api/types'
-import { calls, mockCommand, nearbyUnavailable } from '../test/ipc'
+import type { Audit } from '@/api/tools'
+import { calls, mockCommand, mockCommandOnce, nearbyUnavailable } from '../test/ipc'
 import { toEntryMeta } from '../test/meta'
+import { deferred } from '../test/utils'
 import { subscribeToEvents } from './events'
 import {
   useApp,
+  usePrefs,
   useUi,
   useVault,
+  runAudit,
   selectCurrent,
   setEntries,
   setArchive,
@@ -259,6 +263,51 @@ describe('deleteEntry', () => {
 
     expect(useVault.getState().items.map(e => e.id)).toEqual(['b'])
     expect(current()).toBeNull()
+  })
+})
+
+describe('runAudit', () => {
+  const clean: Audit = {
+    a: { score: 4, isWeak: false, isRepeating: false, breached: false }
+  }
+  const breached: Audit = {
+    a: { score: 4, isWeak: false, isRepeating: false, breached: true, breachCount: 5 }
+  }
+
+  // Monitoring turned off while the check it started is still out: that check
+  // lands last, and must not put its breaches back over the newer audit.
+  it('keeps the latest request when an earlier one lands after it', async () => {
+    const earlier = deferred<Audit>()
+    const later = deferred<Audit>()
+    mockCommandOnce('get_audit', () => earlier.promise)
+    mockCommandOnce('get_audit', () => later.promise)
+
+    usePrefs.setState({ breachCheck: true })
+    const first = runAudit()
+    usePrefs.setState({ breachCheck: false })
+    const second = runAudit()
+    expect(calls('get_audit')).toEqual([{ checkBreaches: true }, { checkBreaches: false }])
+
+    later.resolve(clean)
+    await second
+    earlier.resolve(breached)
+    await first
+
+    expect(useVault.getState().audit).toEqual(clean)
+  })
+
+  // The lock cleared the audit; the locked session's answer must not refill it.
+  it('drops a run still out when the vault locks', async () => {
+    const pending = deferred<Audit>()
+    mockCommandOnce('get_audit', () => pending.promise)
+
+    const run = runAudit()
+    await lockVault()
+    await vi.waitFor(() => expect(useApp.getState().flow).toBe('auth'))
+    pending.resolve(breached)
+    await run
+
+    expect(useVault.getState().audit).toBeNull()
   })
 })
 

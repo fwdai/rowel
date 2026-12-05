@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Audit, AuditItem } from '@/api/tools'
-import { healthScore, healthyCount, issueCounts } from './score'
+import { breachedFigure, healthScore, healthyCount, issueCounts, uncheckedCount } from './score'
 
 const item = (overrides: Partial<AuditItem> = {}): AuditItem => ({
   score: 4,
@@ -72,5 +72,36 @@ describe('healthyCount', () => {
   it('counts the entries with no issue at all', () => {
     expect(healthyCount(audit(item(), item({ score: 3 }), weak, reused, breached))).toBe(2)
     expect(healthyCount({})).toBe(0)
+  })
+})
+
+// `item()` carries no breach count: the check was off, or its lookup failed.
+const clean = item({ breachCount: 0 })
+
+describe('uncheckedCount', () => {
+  it('counts the entries the breach check has no answer for', () => {
+    expect(uncheckedCount(audit(item(), weak, clean, breached))).toBe(2)
+  })
+
+  it('reads a clean count as checked', () => {
+    expect(uncheckedCount(audit(clean, clean))).toBe(0)
+    expect(uncheckedCount({})).toBe(0)
+  })
+})
+
+describe('breachedFigure', () => {
+  it('is zero only when every entry was checked and none is breached', () => {
+    expect(breachedFigure(audit(clean, clean))).toBe(0)
+    expect(breachedFigure({})).toBe(0)
+  })
+
+  it('has no figure when nothing breached was found and some went unchecked', () => {
+    expect(breachedFigure(audit(item(), item()))).toBeUndefined()
+    expect(breachedFigure(audit(clean, item()))).toBeUndefined()
+  })
+
+  it('counts the breaches found, even where other lookups failed', () => {
+    expect(breachedFigure(audit(breached, clean))).toBe(1)
+    expect(breachedFigure(audit(breached, breached, item()))).toBe(2)
   })
 })

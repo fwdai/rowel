@@ -1,14 +1,14 @@
 import { describe, it, expect } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import AuditList from '@/components/Main/Body/List/Audit'
 import AuditAside from '@/components/Main/Body/Aside/Audit'
 import type { Audit } from '@/api/tools'
-import { setPref } from '@/store'
+import { setPref, usePrefs } from '@/store'
 import { resetStores, withEntries, loginMeta } from './utils'
 
 const audit: Audit = {
-  l1: { score: 0, isWeak: true, isRepeating: false, breached: false },
-  l2: { score: 2, isWeak: false, isRepeating: true, breached: true }
+  l1: { score: 0, isWeak: true, isRepeating: false, breached: false, breachCount: 0 },
+  l2: { score: 2, isWeak: false, isRepeating: true, breached: true, breachCount: 3 }
 }
 
 const seed = () =>
@@ -69,5 +69,41 @@ describe('Audit aside', () => {
     })
     render(<AuditAside />)
     expect(screen.getAllByTestId('audit-score')[1]).toHaveTextContent('10.0')
+  })
+
+  const breachedStat = () =>
+    within(screen.getByTestId('audit-stat-breached')).getByTestId('audit-stat-value')
+
+  // Monitoring on, every lookup failed (offline): nothing was checked, so
+  // there is no breach count to give rather than a clean 0.
+  it('gives no breach count while the lookups have not answered', () => {
+    usePrefs.setState({ breachCheck: true })
+    withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2' })], {
+      l1: { score: 4, isWeak: false, isRepeating: false, breached: false },
+      l2: { score: 4, isWeak: false, isRepeating: false, breached: false }
+    })
+    render(<AuditAside />)
+    expect(breachedStat()).toHaveTextContent('—')
+    expect(breachedStat()).not.toHaveTextContent('0')
+  })
+
+  it('counts the breaches found even where other lookups failed', () => {
+    usePrefs.setState({ breachCheck: true })
+    withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2' }), loginMeta({ id: 'l3' })], {
+      l1: { score: 4, isWeak: false, isRepeating: false, breached: true, breachCount: 12 },
+      l2: { score: 4, isWeak: false, isRepeating: false, breached: false },
+      l3: { score: 4, isWeak: false, isRepeating: false, breached: false, breachCount: 0 }
+    })
+    render(<AuditAside />)
+    expect(breachedStat()).toHaveTextContent('1')
+  })
+
+  it('counts zero breaches once every lookup has answered', () => {
+    usePrefs.setState({ breachCheck: true })
+    withEntries([loginMeta({ id: 'l1' })], {
+      l1: { score: 4, isWeak: false, isRepeating: false, breached: false, breachCount: 0 }
+    })
+    render(<AuditAside />)
+    expect(breachedStat()).toHaveTextContent('0')
   })
 })
