@@ -200,7 +200,9 @@ export function DropdownItem({
         onMouseEnter={onMouseEnter}
         onFocus={onFocus}
         className={cx(
-          'flex min-h-8 w-full flex-none cursor-pointer items-center gap-2.5 rounded-[7px] px-[9px] text-left text-base focus-visible:outline-none',
+          // 32px under a mouse; a finger's 44 wherever one is among the
+          // pointers, as every other control in a touch row.
+          'flex min-h-8 w-full flex-none cursor-pointer items-center gap-2.5 rounded-[7px] px-[9px] text-left text-base focus-visible:outline-none any-pointer-coarse:min-h-11',
           danger ? 'text-bad' : 'text-text',
           highlight,
           className
