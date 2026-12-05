@@ -10,6 +10,7 @@ import {
   healthScore,
   healthyCount,
   issueCounts,
+  pendingCount,
   unansweredCount,
   verdictOf
 } from './score'
@@ -209,12 +210,19 @@ describe('verdictOf', () => {
 describe('a pending entry', () => {
   const checked = item({ breachCount: 0 })
 
-  it('counts as neither healthy nor as needing attention, and is not scored', () => {
+  it('counts as neither healthy nor as needing attention', () => {
     const lockbox = audit(checked, PENDING)
+    expect(pendingCount(lockbox)).toBe(1)
     expect(healthyCount(lockbox)).toBe(1)
     expect(attentionCount(lockbox)).toBe(0)
-    expect(healthScore(lockbox)).toBe(100)
     expect(distribution(lockbox).good).toBe(1)
+  })
+
+  // A score and a verdict speak for the whole lockbox, so there is neither.
+  it('leaves the lockbox with no score and no verdict', () => {
+    expect(healthScore(audit(checked, PENDING))).toBeNull()
+    expect(verdictOf(audit(checked, PENDING))).toBeNull()
+    expect(healthScore(audit(weak, PENDING))).toBeNull()
   })
 
   it('leaves no figure of zero and no all-clear for the lockbox', () => {
@@ -226,7 +234,6 @@ describe('a pending entry', () => {
       unsecured: null
     })
     expect(fullyChecked(lockbox)).toBe(false)
-    expect(verdictOf(lockbox)).toBe('strong')
   })
 
   it('does not hide what was found', () => {

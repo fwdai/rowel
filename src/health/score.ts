@@ -57,12 +57,18 @@ export const PENDING: AuditItem = {
 // The entries the audit has an answer for.
 const answered = (audit: Audit): AuditItem[] => Object.values(audit).filter(item => !item.pending)
 
-// The lockbox as 0..100, or null when there is nothing to score. It rates
+// How many entries are awaiting their answer.
+export const pendingCount = (audit: Audit): number =>
+  Object.keys(audit).length - answered(audit).length
+
+// The lockbox as 0..100, or null when there is none to give: nothing to score,
+// or an entry pending — a score speaks for the whole lockbox, and with a
+// password nobody has looked at there is no saying what it would be. It rates
 // what the checks found: one with no answer (breach monitoring off) takes
 // nothing off, and the verdict and the figures are what say it is missing.
 export const healthScore = (audit: Audit): number | null => {
   const items = answered(audit)
-  if (items.length === 0) return null
+  if (items.length === 0 || pendingCount(audit) > 0) return null
   const total = items.reduce((sum, item) => sum + healthOf(item), 0)
   const score = Math.round((total / items.length) * 100)
   return items.some(item => item.breached) ? Math.min(score, BREACHED_CAP) : score
@@ -135,7 +141,8 @@ export const fullyChecked = (audit: Audit): boolean =>
   answered(audit).length === Object.keys(audit).length &&
   ISSUES.every(({ kind }) => unansweredCount(audit, kind) === 0)
 
-// The lockbox in a word. "All clear" only when nothing at all was found and
+// The lockbox in a word, or null where there is no score to word (see
+// `healthScore`). "All clear" only when nothing at all was found and
 // every check answered (`fullyChecked`); past that the score's band decides,
 // so a lockbox with nothing found but not looked up for leaks is "Strong".
 export type Verdict = 'clear' | 'strong' | 'attention' | 'risk'

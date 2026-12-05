@@ -586,7 +586,10 @@ describe('an item rewritten under the report', () => {
 
     await act(async () => setEntries([{ ...chase, updatedAt: '2025-06-01T00:00:00.000Z' }, bank]))
 
-    expect(screen.getByTestId('health-verdict')).not.toHaveTextContent('All clear')
+    // No score and no verdict for a lockbox with a password nobody checked.
+    expect(screen.getByTestId('health-score')).toHaveTextContent('—')
+    expect(screen.getByTestId('health-verdict')).toHaveTextContent('Couldn’t check 1 password')
+    expect(screen.getByTestId('health-verdict')).not.toHaveTextContent(/All clear|Strong/)
     expect(screen.getByTestId('health-summary')).toHaveTextContent('1 of 2 passwords are healthy')
     expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('—')
     expect(screen.getByTestId('health-issue-weak-count')).toHaveTextContent('—')
