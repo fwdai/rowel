@@ -17,7 +17,7 @@ interface Panel {
 const hasSomething = ({ events, staleRules, idleClients }: Activity) =>
   events.length + staleRules.length + idleClients.length > 0
 
-// The agent half of Vault Health. Shown to someone who has agents on, or who
+// The agent half of Settings › Health. Shown to someone who has agents on, or who
 // has anything in the log from when they did; a person who never uses agents
 // sees nothing about them here. Both reads reject while the vault is locked,
 // which is the same as having nothing to show. Re-read whenever Rust says a

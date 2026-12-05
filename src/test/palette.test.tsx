@@ -59,9 +59,11 @@ describe('command palette', () => {
     await open()
     await userEvent.keyboard('lock')
 
+    // Both start with it; the shorter, closer match leads.
     const rows = screen.getAllByTestId('palette-item')
-    expect(rows).toHaveLength(1)
+    expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveTextContent('Lock vault')
+    expect(rows[1]).toHaveTextContent('Lockbox health')
   })
 
   it('runs the focused command on ⏎', async () => {
@@ -80,10 +82,10 @@ describe('command palette', () => {
     await open()
     // Commands: new login · new credit card · new secure note · new identity ·
     // new SSH key · new API key · new env file · add a secret · generate a
-    // password · lock vault · toggle theme · settings — eleven moves down from
-    // the first.
+    // password · lock vault · toggle theme · lockbox health · settings — twelve
+    // moves down from the first.
     await userEvent.keyboard(
-      '{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{Enter}'
+      '{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{Enter}'
     )
 
     expect(useUi.getState().settings).toBe(true)
@@ -107,6 +109,16 @@ describe('command palette', () => {
 
     expect(field).toHaveAttribute('aria-activedescendant', rows[1].id)
     expect(rows[1].id).not.toBe('')
+  })
+
+  it('opens the Health report', async () => {
+    seed()
+    render(<Main />)
+    await open()
+    await userEvent.keyboard('health{Enter}')
+
+    expect(useUi.getState().view).toBe('health')
+    expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument()
   })
 
   it('runs a command on click', async () => {

@@ -1,0 +1,441 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { act, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import Main from '@/components/Main'
+import Sidebar from '@/components/Main/Sidebar'
+import type { Audit, AuditItem } from '@/api/tools'
+import type { EntryMeta } from '@/api/types'
+import { auditDone, setCurrentEntry, setPref, setView, useUi, useVault } from '@/store'
+import { deferred, loginEntry, loginMeta, withEntries } from './utils'
+import { calls, mockCommand } from './ipc'
+
+const item = (overrides: Partial<AuditItem> = {}): AuditItem => ({
+  score: 4,
+  isWeak: false,
+  isRepeating: false,
+  breached: false,
+  ...overrides
+})
+
+// Six logins: two pairs sharing a password (one pair also breached on one
+// side), one weak, one clean. Breach counts are there, as an audit run with
+// monitoring on reports them.
+const ENTRIES: EntryMeta[] = [
+  loginMeta({ id: 'chase', title: 'Chase', username: 'alex@chase.test' }),
+  loginMeta({ id: 'github', title: 'GitHub', username: 'alex@gh.test' }),
+  loginMeta({ id: 'gitlab', title: 'GitLab' }),
+  loginMeta({ id: 'mail', title: 'Mail' }),
+  loginMeta({ id: 'shop', title: 'Shop' }),
+  loginMeta({ id: 'bank', title: 'Bank' })
+]
+
+const AUDIT: Audit = {
+  chase: item({ score: 1, isWeak: true, breached: true, breachCount: 40 }),
+  github: item({ isRepeating: true, reuseGroup: 1, breachCount: 0 }),
+  gitlab: item({ isRepeating: true, reuseGroup: 1, breachCount: 0 }),
+  mail: item({ isRepeating: true, reuseGroup: 2, breached: true, breachCount: 2 }),
+  shop: item({ score: 1, isWeak: true, isRepeating: true, reuseGroup: 2, breachCount: 0 }),
+  bank: item({ breachCount: 0 })
+}
+
+const CLEAN: Audit = { bank: item({ breachCount: 0 }), mail: item({ breachCount: 0 }) }
+
+// `null` opens Health before the first audit has landed.
+const open = (audit: Audit | null = AUDIT, monitoring = true) => {
+  setPref('breachCheck', monitoring)
+  withEntries(ENTRIES, audit ?? undefined)
+  setView('health')
+  return render(<Main />)
+}
+
+const rows = () => screen.queryAllByTestId('entry-item')
+const titles = () => rows().map(row => within(row).getByTestId('entry-item-title').textContent)
+const pills = (title: string) => {
+  const row = rows().find(r => within(r).getByTestId('entry-item-title').textContent === title)!
+  return within(row)
+    .getAllByText(/^(breached|reused|weak)$/)
+    .map(pill => pill.textContent)
+}
+const filter = (value: string) => screen.getByTestId(`health-filter-${value}`)
+const count = (value: string) => screen.getByTestId(`health-filter-${value}-count`).textContent?.trim()
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mockCommand('reveal_entry', ({ id }) =>
+    loginEntry({ id: id as string, title: ENTRIES.find(entry => entry.id === id)?.title })
+  )
+})
+
+describe('the Health rail tile', () => {
+  it('sits under its own rule after Tags, and is pressed in Health', () => {
+    withEntries(ENTRIES, AUDIT)
+    render(<Sidebar />)
+    const tile = screen.getByTestId('view-health')
+    expect(tile).toHaveAttribute('aria-pressed', 'false')
+
+    act(() => setView('health'))
+    expect(tile).toHaveAttribute('aria-pressed', 'true')
+    // Tags, a rule, then Health.
+    const tiles = [...screen.getByRole('navigation').children]
+    const tags = tiles.findIndex(child => child.contains(screen.getByTestId('tags-button')))
+    expect(tiles[tags + 1].className).toContain('h-px')
+    expect(tiles[tags + 2]).toContainElement(tile)
+  })
+
+  it('wears a bad dot while anything is breached, and says so in its name', () => {
+    withEntries(ENTRIES, AUDIT)
+    render(<Sidebar />)
+    expect(screen.getByTestId('view-health-dot')).toHaveAttribute('data-tone', 'bad')
+    expect(screen.getByTestId('view-health')).toHaveAccessibleName(
+      'Lockbox health. 2 breached passwords'
+    )
+  })
+
+  it('wears a warning dot for the other issues', () => {
+    withEntries(ENTRIES, { bank: item(), shop: item({ score: 1, isWeak: true }) })
+    render(<Sidebar />)
+    expect(screen.getByTestId('view-health-dot')).toHaveAttribute('data-tone', 'warn')
+    expect(screen.getByTestId('view-health')).toHaveAccessibleName(
+      'Lockbox health. 1 password needs attention'
+    )
+  })
+
+  it('wears no dot on a clean lockbox, or before the first audit', () => {
+    withEntries(ENTRIES, CLEAN)
+    const { unmount } = render(<Sidebar />)
+    expect(screen.queryByTestId('view-health-dot')).not.toBeInTheDocument()
+    expect(screen.getByTestId('view-health')).toHaveAccessibleName('Lockbox health')
+    unmount()
+
+    useVault.setState({ audit: null })
+    render(<Sidebar />)
+    expect(screen.queryByTestId('view-health-dot')).not.toBeInTheDocument()
+  })
+
+  it('goes back to the report when pressed over an open item, keeping the filter', async () => {
+    open()
+    await userEvent.click(filter('reused'))
+    await userEvent.click(screen.getByText('GitHub'))
+    expect(useVault.getState().currentId).toBe('github')
+    expect(screen.queryByTestId('health-report')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('view-health'))
+    expect(useVault.getState().currentId).toBeNull()
+    expect(screen.getByTestId('health-report')).toBeInTheDocument()
+    expect(filter('reused')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('starts the filter over when Health is entered from another view', async () => {
+    open()
+    await userEvent.click(filter('weak'))
+    await userEvent.click(screen.getByTestId('view-items'))
+    await userEvent.click(screen.getByTestId('view-health'))
+    expect(useUi.getState().healthFilter).toBe('all')
+  })
+})
+
+describe('the Health list', () => {
+  it('is titled Health, with the filter where the search would be', () => {
+    open()
+    expect(screen.getByTestId('list-title')).toHaveTextContent('Health')
+    expect(screen.queryByTestId('search-input')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('sort-menu')).not.toBeInTheDocument()
+    expect(screen.getByRole('radiogroup', { name: 'Filter by issue' })).toBeInTheDocument()
+  })
+
+  it('counts each filter, an entry once under All', () => {
+    open()
+    expect(count('all')).toBe('5')
+    expect(count('breached')).toBe('2')
+    expect(count('reused')).toBe('4')
+    expect(count('weak')).toBe('2')
+    expect(filter('breached')).toHaveAccessibleName('Breached 2')
+  })
+
+  it('lists every entry once under every filter', async () => {
+    open()
+    const once = () => expect(new Set(titles()).size).toBe(titles().length)
+
+    expect(titles()).toHaveLength(5)
+    once()
+    for (const [value, expected] of [
+      ['breached', 2],
+      ['reused', 4],
+      ['weak', 2]
+    ] as const) {
+      await userEvent.click(filter(value))
+      expect(titles()).toHaveLength(expected)
+      once()
+    }
+  })
+
+  it('shows every issue a row has, in severity order, whatever the filter', async () => {
+    open()
+    expect(pills('Chase')).toEqual(['breached', 'weak'])
+    expect(pills('Shop')).toEqual(['reused', 'weak'])
+
+    await userEvent.click(filter('weak'))
+    expect(pills('Chase')).toEqual(['breached', 'weak'])
+
+    await userEvent.click(filter('breached'))
+    expect(pills('Mail')).toEqual(['breached', 'reused'])
+  })
+
+  it('puts the worst issue first, then the most issues, then the title', () => {
+    open()
+    expect(titles()).toEqual(['Chase', 'Mail', 'Shop', 'GitHub', 'GitLab'])
+  })
+
+  it('wears no stamp and no star on a row', () => {
+    setPref('breachCheck', true)
+    withEntries([loginMeta({ id: 'chase', title: 'Chase', favorite: true })], AUDIT)
+    setView('health')
+    render(<Main />)
+    expect(screen.queryByTestId('entry-item-star')).not.toBeInTheDocument()
+  })
+
+  it('gathers the reused entries by the password they share', async () => {
+    open()
+    await userEvent.click(filter('reused'))
+
+    const clusters = screen.getAllByTestId('health-cluster')
+    expect(clusters).toHaveLength(2)
+    // A tie on size goes to the group with the breach in it.
+    const members = clusters.map(cluster =>
+      within(cluster)
+        .getAllByTestId('entry-item-title')
+        .map(title => title.textContent)
+    )
+    expect(members).toEqual([
+      ['Mail', 'Shop'],
+      ['GitHub', 'GitLab']
+    ])
+    expect(clusters[0]).toHaveAccessibleName('2 items · same password')
+    expect(within(clusters[0]).getByTestId('health-cluster-caption')).toHaveTextContent(
+      '2 items · same password'
+    )
+  })
+
+  it('asks to turn monitoring on rather than listing breaches while it is off', async () => {
+    mockCommand('get_audit', () => AUDIT)
+    open(AUDIT, false)
+    expect(count('breached')).toBe('—')
+
+    await userEvent.click(filter('breached'))
+    expect(rows()).toHaveLength(0)
+    expect(screen.getByTestId('health-list-breach-off')).toHaveTextContent(
+      'Breach monitoring is off'
+    )
+
+    await userEvent.click(screen.getByTestId('health-list-breach-on'))
+    expect(calls('get_audit')).toContainEqual({ checkBreaches: true })
+    expect(await screen.findAllByTestId('entry-item')).toHaveLength(2)
+  })
+
+  it('says there is nothing to fix on a clean lockbox, without looking broken', () => {
+    open(CLEAN)
+    expect(rows()).toHaveLength(0)
+    expect(screen.getByTestId('health-list-clear')).toHaveTextContent('Nothing to fix here')
+    expect(count('all')).toBe('0')
+  })
+
+  it('opens the item in place, and keeps it open once it is fixed', async () => {
+    open()
+    await userEvent.click(screen.getByText('Chase'))
+    expect(useVault.getState().currentId).toBe('chase')
+    expect(await screen.findByRole('heading', { name: 'Chase' })).toBeInTheDocument()
+
+    // The save re-runs the audit, and the fixed row leaves the list.
+    act(() => auditDone({ ...AUDIT, chase: item({ breachCount: 0 }) }))
+    expect(titles()).not.toContain('Chase')
+    expect(useVault.getState().currentId).toBe('chase')
+  })
+
+  it('drops an open item the new filter does not list', async () => {
+    open()
+    await userEvent.click(screen.getByText('GitHub'))
+    await userEvent.click(filter('reused'))
+    expect(useVault.getState().currentId).toBe('github')
+
+    await userEvent.click(filter('weak'))
+    expect(useVault.getState().currentId).toBeNull()
+  })
+
+  it('walks the rows with the arrows, across the clusters, from the listbox in', async () => {
+    open()
+    await userEvent.click(filter('reused'))
+    const listbox = screen.getByTestId('list-box')
+    expect(listbox).toHaveAttribute('tabindex', '0')
+
+    act(() => listbox.focus())
+    await userEvent.keyboard('{ArrowDown}')
+    expect(useVault.getState().currentId).toBe('mail')
+    expect(rows()[0]).toHaveFocus()
+    // The row holds the tab stop now.
+    expect(listbox).not.toHaveAttribute('tabindex')
+
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}')
+    expect(useVault.getState().currentId).toBe('github')
+    await userEvent.keyboard('{ArrowUp}')
+    expect(useVault.getState().currentId).toBe('shop')
+  })
+
+  it('picks no batches', async () => {
+    open()
+    await userEvent.click(screen.getByText('Chase'))
+    await userEvent.keyboard('{Shift>}{ArrowDown}{/Shift}')
+    expect(useVault.getState().picked.size).toBe(0)
+    expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-multiselectable')
+  })
+})
+
+describe('the Health report', () => {
+  it('stands empty while the audit is out, with no answers in it', () => {
+    open(null)
+    const report = screen.getByTestId('health-report')
+    expect(report).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByTestId('health-verdict')).toHaveTextContent('Checking passwords…')
+    expect(screen.getByTestId('health-score')).toHaveTextContent('—')
+    expect(screen.getByTestId('health-issue-weak-count')).toHaveTextContent('—')
+    expect(screen.queryByTestId('health-review-weak')).not.toBeInTheDocument()
+    expect(screen.getByTestId('health-list-loading')).toBeInTheDocument()
+  })
+
+  it('heads itself and says how fresh it is', () => {
+    open()
+    expect(screen.getByRole('heading', { name: 'Lockbox health' })).toBeInTheDocument()
+    expect(screen.getByTestId('health-checked')).toHaveTextContent('Checked just now')
+  })
+
+  it('checks again, saying so while the audit is out', async () => {
+    const answer = deferred<Audit>()
+    mockCommand('get_audit', () => answer.promise)
+    open()
+
+    await userEvent.click(screen.getByTestId('health-check-again'))
+    expect(calls('get_audit')).toEqual([{ checkBreaches: true }])
+    expect(screen.getByTestId('health-checked')).toHaveTextContent('Checking…')
+
+    // A second press while one is out does not start another.
+    await userEvent.click(screen.getByTestId('health-check-again'))
+    expect(calls('get_audit')).toHaveLength(1)
+
+    await act(async () => answer.resolve(AUDIT))
+    expect(screen.getByTestId('health-checked')).toHaveTextContent('Checked just now')
+  })
+
+  it('scores the lockbox and words the score', () => {
+    open()
+    expect(screen.getByTestId('health-verdict')).toHaveTextContent('At risk')
+    expect(screen.getByTestId('health-summary')).toHaveTextContent('1 of 6 passwords are healthy')
+  })
+
+  it('splits the passwords by their worst issue, in words as well as the bar', () => {
+    open()
+    expect(screen.getByTestId('health-distribution-good')).toHaveTextContent('Healthy 1')
+    expect(screen.getByTestId('health-distribution-warn')).toHaveTextContent('Reused or weak 3')
+    expect(screen.getByTestId('health-distribution-bad')).toHaveTextContent('Breached 2')
+  })
+
+  it('points at the most urgent issue first, and the link filters to it', async () => {
+    open()
+    const next = screen.getByTestId('health-next-step')
+    expect(next).toHaveTextContent('Start with the 2 breached passwords')
+
+    await userEvent.click(next)
+    expect(useUi.getState().healthFilter).toBe('breached')
+    expect(titles()).toEqual(['Chase', 'Mail'])
+  })
+
+  it('has a row for each issue in severity order, each reviewing its own', async () => {
+    open()
+    const issues = screen.getByTestId('health-issues')
+    expect(within(issues).getAllByRole('heading').map(h => h.textContent)).toEqual([
+      'Breached',
+      'Reused',
+      'Weak'
+    ])
+    expect(screen.getByTestId('health-issue-reused-count')).toHaveTextContent('4')
+    expect(screen.getByTestId('health-issue-reused')).toHaveTextContent(
+      'The same password protects more than one account.'
+    )
+
+    await userEvent.click(screen.getByTestId('health-review-reused'))
+    expect(useUi.getState().healthFilter).toBe('reused')
+    expect(screen.getByTestId('health-review-weak')).toHaveAccessibleDescription('Weak')
+  })
+
+  it('calls a clean lockbox all clear, every row none found', () => {
+    open(CLEAN)
+    expect(screen.getByTestId('health-verdict')).toHaveTextContent('All clear')
+    expect(screen.getByTestId('health-summary')).toHaveTextContent(
+      'Every password is strong, unique and not found in known leaks.'
+    )
+    expect(screen.getByTestId('health-score')).toHaveTextContent('100')
+    for (const kind of ['breached', 'reused', 'weak'])
+      expect(screen.getByTestId(`health-issue-${kind}-count`)).toHaveTextContent('None found')
+    expect(screen.queryByTestId('health-next-step')).not.toBeInTheDocument()
+  })
+
+  it('claims nothing about leaks while monitoring is off', () => {
+    open({ bank: item(), mail: item() }, false)
+    expect(screen.getByTestId('health-summary')).toHaveTextContent(
+      'Every password is strong and unique.'
+    )
+    expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('—')
+    expect(screen.getByTestId('health-breach-off')).toHaveTextContent('Breach monitoring is off')
+  })
+
+  it('turns monitoring on from the breached row', async () => {
+    mockCommand('get_audit', () => CLEAN)
+    open({ bank: item(), mail: item() }, false)
+
+    await userEvent.click(screen.getByTestId('health-breach-on'))
+    expect(calls('get_audit')).toContainEqual({ checkBreaches: true })
+    expect(
+      await screen.findByText('Every password is strong, unique and not found in known leaks.')
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('None found')
+  })
+
+  it('says how many it could not check rather than calling them clean', async () => {
+    mockCommand('get_audit', () => CLEAN)
+    open({ bank: item(), mail: item({ breachCount: 0 }) })
+
+    expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('—')
+    expect(screen.getByTestId('health-breach-unchecked')).toHaveTextContent(
+      'Couldn’t check 1 password. You may be offline.'
+    )
+    expect(screen.getByTestId('health-summary')).toHaveTextContent(
+      'Every password is strong and unique.'
+    )
+
+    await userEvent.click(screen.getByTestId('health-breach-retry'))
+    expect(calls('get_audit')).toHaveLength(1)
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('None found')
+    )
+  })
+
+  it('says it is still checking while an audit is out', () => {
+    open({ bank: item(), mail: item() })
+    act(() => useVault.setState({ audits: 1 }))
+    expect(screen.getByTestId('health-breach-checking')).toHaveTextContent('Checking for leaks…')
+    expect(screen.queryByTestId('health-breach-unchecked')).not.toBeInTheDocument()
+  })
+
+  it('shows how breaches are checked', async () => {
+    open()
+    const explain = screen.getByTestId('health-breach-explain')
+    expect(explain).toHaveTextContent('How we check')
+    await userEvent.click(explain)
+    expect(explain).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('health-breach-explainer')).toHaveTextContent(/k-anonymity/)
+  })
+
+  it('gives way to the item when a row is open', async () => {
+    open()
+    act(() => setCurrentEntry('mail'))
+    expect(screen.queryByTestId('health-report')).not.toBeInTheDocument()
+  })
+})

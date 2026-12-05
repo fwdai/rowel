@@ -32,7 +32,7 @@ export const PICK_CARD =
 export const PICKED = 'border-accent ring-[3px] ring-accent-soft'
 export const UNPICKED = 'border-line hover:border-accent-line'
 
-// A section's lead card (the vault's health, the Drive account): the card with
+// A section's lead card (the Health score, the Drive account): the card with
 // a soft accent light from its top-left corner, so it reads as the one thing
 // on the page that is a state rather than a setting.
 export const HERO_WASH =

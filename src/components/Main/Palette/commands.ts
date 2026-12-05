@@ -4,6 +4,7 @@ import {
   openAddPicker,
   openGenerator,
   openSettings,
+  setView,
   toggleTheme,
   useCurrentEntry
 } from '@/store'
@@ -21,6 +22,7 @@ import {
   LockGlyph,
   MoonGlyph,
   PlusGlyph,
+  ShieldGlyph,
   SunGlyph
 } from '../icons'
 
@@ -112,6 +114,13 @@ export const useCommands = (): Command[] => {
       label: t('Toggle theme'),
       glyph: theme === 'dark' ? SunGlyph : MoonGlyph,
       run: toggleTheme
+    },
+    // The two places that are not lists of items: the report, and Settings.
+    {
+      id: 'health',
+      label: t('Lockbox health'),
+      glyph: ShieldGlyph,
+      run: () => setView('health')
     },
     { id: 'settings', label: t('Settings'), glyph: GearGlyph, run: openSettings },
     ...copyCommands(current, keys)

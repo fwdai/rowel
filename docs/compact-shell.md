@@ -109,8 +109,8 @@ leading slot. Everything they measure themselves against lives in
 controls are dressed in through their `className`.
 
 The list root is the only pane there is, so it also carries what the wide shell
-puts in its detail pane: the whole-view empty heroes, and on the audit view the
-score panel under the groups (`Body/Aside/Audit`, the same call `Body/Aside`
+puts in its detail pane: the whole-view empty heroes, and on the Health view
+the report under its rows (`Health/Report`, the same call `Body/Aside`
 makes). Both travel as `ListColumn`'s `footer`, which sits in the scroller but
 *outside* the `role="listbox"` — a hero's buttons are not options.
 

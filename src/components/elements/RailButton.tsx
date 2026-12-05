@@ -16,8 +16,13 @@ import Tooltip from './Tooltip'
 // "do" and not "go". It lives here rather than in a caller's `className`
 // because `cx` concatenates without merging, so a passed-in `hover:bg-*` would
 // race the resting one.
+//
+// `detail` is where the place stands, for a tile that wears a status (Health's
+// dot): a second, quieter line in the tooltip, and part of the accessible name,
+// since the mark on the tile says it only in colour.
 export default function RailButton({
   label,
+  detail,
   selected,
   action,
   onClick,
@@ -26,6 +31,7 @@ export default function RailButton({
   children,
 }: {
   label: string
+  detail?: string
   selected?: boolean
   action?: boolean
   onClick?: () => void
@@ -34,10 +40,22 @@ export default function RailButton({
   children: ReactNode
 }) {
   return (
-    <Tooltip content={label} side="right">
+    <Tooltip
+      side="right"
+      content={
+        detail ? (
+          <span className="flex flex-col gap-px">
+            <span>{label}</span>
+            <span className="text-xs opacity-70">{detail}</span>
+          </span>
+        ) : (
+          label
+        )
+      }
+    >
       <button
         type="button"
-        aria-label={label}
+        aria-label={detail ? `${label}. ${detail}` : label}
         aria-pressed={selected}
         data-testid={testid}
         onClick={onClick}

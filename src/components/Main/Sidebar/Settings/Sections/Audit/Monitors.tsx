@@ -1,14 +1,13 @@
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { usePrefs } from '@/store'
+import { usePrefs, setBreachCheck } from '@/store'
 import Chip from '@/components/elements/Chip'
 import SettingsGroup from '@/components/elements/SettingsGroup'
 import SettingsRow from '@/components/elements/SettingsRow'
 import Toggle from '@/components/elements/Toggle'
 import { TEXT_LINK } from '@/components/elements/tokens'
+import BreachExplainer from '@/components/Main/Health/BreachExplainer'
 import { ActivityGlyph, LockGlyph, ShieldGlyph } from '@/components/Main/icons'
-import BreachExplainer from './BreachExplainer'
-import { setBreachCheck } from './breach'
 
 // Breach monitoring is the one monitor with a switch; weak and reused are
 // worked out on the device from what it already holds, so they are simply on.
@@ -49,7 +48,7 @@ export default function Monitors() {
           />
         }
       >
-        {explained && <BreachExplainer id={explainerId} />}
+        {explained && <BreachExplainer id={explainerId} testid="settings-breach-explainer" />}
       </SettingsRow>
       <SettingsRow
         label={t('Weak & reused passwords')}

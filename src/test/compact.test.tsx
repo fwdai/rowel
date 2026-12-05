@@ -503,16 +503,27 @@ describe('compact shell', () => {
     expect(screen.getByTestId('save-entry-button').closest('[inert]')).toBeNull()
   })
 
-  it('shows the audit score under the groups on the health view', () => {
+  it('shows the Health report under the rows on the health view', async () => {
     withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2', title: 'Airbnb' })], audit)
     render(<Main />)
 
     act(() => setView('health'))
     // The list root is the only pane, so it carries what the wide shell puts
-    // in its detail pane: the score panel under the groups, not just the groups.
-    expect(screen.getByText('Password Audit')).toBeInTheDocument()
-    expect(screen.getByText('Overall Score')).toBeInTheDocument()
-    expect(screen.getByTestId('audit-stat-weak')).toHaveTextContent('1')
+    // in its detail pane: the report under the rows, not just the rows — and
+    // outside the listbox, so its buttons are not options.
+    expect(screen.getAllByTestId('entry-item')).toHaveLength(2)
+    const report = screen.getByTestId('health-report')
+    expect(report.closest('[role="listbox"]')).toBeNull()
+    expect(screen.getByTestId('health-issue-weak-count')).toHaveTextContent('1')
+    expect(screen.queryByTestId('search-input')).not.toBeInTheDocument()
+
+    // The filter spans the root, and narrows the rows as on the desktop.
+    await userEvent.click(screen.getByTestId('health-filter-weak'))
+    expect(screen.getAllByTestId('entry-item')).toHaveLength(1)
+
+    // A row pushes the entry, as from any list.
+    await userEvent.click(screen.getAllByTestId('entry-item')[0])
+    expect(screen.getByTestId('compact-back')).toBeInTheDocument()
   })
 
   it('pushes a settings section and comes back to the root', async () => {

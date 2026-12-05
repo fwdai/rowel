@@ -44,7 +44,7 @@ describe("settings", () => {
   it("walks every section from the nav", async () => {
     const sections: [string, string][] = [
       ["security", "Security"],
-      ["audit", "Vault audit"],
+      ["audit", "Health"],
       ["workspaces", "Lockboxes"],
       ["import", "Import & export"],
       ["language", "General"],
@@ -131,6 +131,18 @@ describe("settings", () => {
 
     // The audit spec runs with the breach check off (no network in the suite).
     await $('[data-testid="settings-breach-toggle"]').click();
+  });
+
+  it("opens the Health report and gets out of its way", async () => {
+    await section("audit");
+    await $('[data-testid="settings-open-health"]').click();
+
+    await waitFor("health-report");
+    await expect($('[data-testid="settings-modal"]')).not.toBeDisplayed();
+    await expect($('[data-testid="view-health"]')).toHaveAttribute("aria-pressed", "true");
+
+    // The cases below share the modal the suite opened.
+    await openSettings();
   });
 
   it("offers five app tiles and the other sources behind a sixth", async () => {

@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import type { EntryMeta } from '@/api/types'
 import { useUi, useVault, usePrefs } from '@/store'
 import { scopeEntries, searchIndex, searchEntries } from '@/services/entries'
+import { useHealthRows } from '@/components/Main/Health/List/useHealthRows'
 import { byTitle, byRecency, byCreated, byKind } from './order'
 
 /**
@@ -32,8 +33,12 @@ export const useGrouped = (): boolean => {
 }
 
 // The rows the list shows, sectioned by kind here so the keyboard walks them
-// in the order they are drawn. Memoized: the whole column reads it.
+// in the order they are drawn. Memoized: the whole column reads it. Health
+// lists its rows by what is wrong with them rather than by any of this, and
+// they come from its own list (`useHealthRows`).
 export const useVisibleEntries = () => {
+  const health = useUi(state => state.view === 'health')
+  const runs = useHealthRows()
   const type = useUi(state => state.filterType)
   // A tag narrows the Tags view and nothing else — `setView` already drops it
   // on the way out, and this is what makes the other views immune regardless.
@@ -49,6 +54,7 @@ export const useVisibleEntries = () => {
   const index = useMemo(() => searchIndex(scoped), [scoped])
 
   return useMemo(() => {
+    if (health) return runs.flat()
     // A query comes back ranked by relevance; re-sorting it would throw the
     // ranking away and bury the closest match under whatever is newest.
     const trimmed = query.trim()
@@ -56,5 +62,5 @@ export const useVisibleEntries = () => {
     const ordered =
       sort === 'alpha' ? byTitle(scoped) : sort === 'created' ? byCreated(scoped) : byRecency(scoped)
     return grouped ? byKind(ordered) : ordered
-  }, [scoped, index, query, sort, grouped])
+  }, [health, runs, scoped, index, query, sort, grouped])
 }

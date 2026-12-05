@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next'
 import EmptyState from '@/components/elements/EmptyState'
 import { addEntry } from '@/components/Main/AddSecret/add'
 import Mascot from '@/components/elements/Mascot'
-import { ActivityGlyph, ArchiveGlyph, SearchGlyph, StarGlyph, TrashGlyph } from '../../icons'
+import { ArchiveGlyph, SearchGlyph, ShieldGlyph, StarGlyph, TrashGlyph } from '../../icons'
 import Mark from './Mark'
 
 // First run — the one hero in the app. Nothing exists yet, so this is the only
@@ -88,13 +88,13 @@ export function SelectEmpty() {
   )
 }
 
-// Vault Health with no password to score yet.
+// Health with no password to score yet. The badge is the rail tile's shield.
 export function HealthEmpty() {
   const { t } = useTranslation()
   return (
     <EmptyState
       testid="empty-health"
-      mark={<Mark badge={ActivityGlyph} />}
+      mark={<Mark badge={ShieldGlyph} />}
       title={t('Nothing to audit yet')}
       body={t('Your score appears once a login with a password is saved.')}
       primary={{ label: t(kindOf('login').addLabel), onClick: () => startEntry('login') }}

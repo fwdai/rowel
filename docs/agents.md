@@ -5,7 +5,7 @@ The agent asks for one item at one place; you approve it in Rowel's dialog, once
 or for a number of days; Rowel uses the credential where it is needed, by
 filling the login in the browser or putting the key into one command or one
 HTTP request; and every decision and use is written to a log you can read in
-Vault Health. The agent gets back a grant id and an outcome, never the value,
+Settings › Health. The agent gets back a grant id and an outcome, never the value,
 so a prompt injection, a leaked transcript or an `env` dump yields placeholders.
 
 This works with coding agents (Claude Code, Codex, Cursor) through the `rowel`
@@ -216,7 +216,7 @@ what they ask for from your own Rowel. The app's side of that is in Settings
   agent's, with the company named. Allow once, for N days or deny, as before;
   cards and identities take the same second check. Your answer goes back to
   the server, which keeps the log for its own grants; nothing is written to
-  your Vault Health for them.
+  your Settings › Health for them.
 
 What is different about an org lockbox, in one line: the server can open it.
 Its key is not derived from your password; the server minted it and holds a
@@ -224,9 +224,9 @@ copy under its own root key, which is what lets it serve an agent at 3 a.m.
 Rowel says so when you add one. Everything else is unchanged: a client of
 kind `agent` still never receives a value, in any tier.
 
-## What you will see in Vault Health
+## What you will see in Settings › Health
 
-Vault Health has an **Agent activity** panel:
+Settings › Health has an **Agent activity** panel:
 
 - the last seven days of uses and exposures, one row per event, and below
   them the requests that were refused, with the reason (no rule allowed it,

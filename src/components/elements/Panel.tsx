@@ -3,7 +3,7 @@ import { cx } from '@/utils/cx'
 import { CARD } from './tokens'
 
 // The card surface every grouped block sits on: detail field sets, the OTP
-// dial, the audit score.
+// dial.
 export default function Panel({
   children,
   className

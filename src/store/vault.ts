@@ -12,7 +12,7 @@ import {
 import { addAttachment, addAttachmentBytes, deleteAttachment } from '@/api/attachments'
 import { getAudit, type Audit } from '@/api/tools'
 import type { EntryDraft } from '@/kinds/draft'
-import { usePrefs } from './prefs'
+import { usePrefs, setPref } from './prefs'
 import { useUi, setFilterType, setView } from './ui'
 import { scheduleSync } from './app'
 
@@ -48,6 +48,14 @@ export interface VaultState {
   // them, so nothing is left to seed the next entry with.
   prefill: Record<string, string> | null
   audit: Audit | null
+  /** When the audit on screen landed (an ISO timestamp), or null before the first. */
+  auditedAt: string | null
+  /**
+   * How many audits are out: the one an unlock starts, and every one a save, a
+   * breach-monitoring switch or "Check again" asks for. A count rather than a
+   * flag, so the first of two to land does not say the second is done.
+   */
+  audits: number
   /**
    * Bumped whenever what the vault holds may have changed: every `setEntries`
    * (our writes, a sync merge, an import) and every attachment write. A view
@@ -68,6 +76,8 @@ export const initialVault: VaultState = {
   creating: null,
   prefill: null,
   audit: null,
+  auditedAt: null,
+  audits: 0,
   revision: 0
 }
 
@@ -206,7 +216,7 @@ export const editEntry = () => {
 }
 
 // Starts a new entry of `type` from anywhere (kind picker, palette command,
-// a scan), leaving the audit view first — it has no editor to land the form in.
+// a scan), leaving any other view first — a new entry belongs to All Items.
 // `setView` clears any half-written draft, so it has to run before `newEntry`.
 export const startEntry = (type: EntryType, prefill?: Record<string, string>) => {
   // Only All Items can hold a draft: every other view is a filtered or
@@ -237,7 +247,8 @@ const bumpRevision = () => useVault.setState(state => ({ revision: state.revisio
 
 export const setArchive = (archive: EntryMeta[]) => useVault.setState({ archive })
 
-export const auditDone = (audit: Audit) => useVault.setState({ audit })
+export const auditDone = (audit: Audit) =>
+  useVault.setState({ audit, auditedAt: new Date().toISOString() })
 
 // The latest `runAudit` call, or a lock since it. Only that run's answer is
 // stored: an earlier run can finish later — a check started with monitoring on
@@ -245,13 +256,27 @@ export const auditDone = (audit: Audit) => useVault.setState({ audit })
 // the newer answer, nor refill the audit a lock has just cleared.
 let auditRun = 0
 
+// Never below zero: a lock resets the count while an audit from before it is
+// still out, and that one still settles.
+const auditsOut = (step: number) =>
+  useVault.setState(state => ({ audits: Math.max(0, state.audits + step) }))
+
 export const runAudit = () => {
   const run = ++auditRun
+  auditsOut(1)
   return getAudit(usePrefs.getState().breachCheck)
     .then(audit => {
       if (run === auditRun) auditDone(audit)
     })
     .catch(() => {})
+    .finally(() => auditsOut(-1))
+}
+
+// Breach monitoring decides what the audit reports, so flipping it re-runs the
+// audit at once rather than leaving the old answer on screen.
+export const setBreachCheck = (on: boolean) => {
+  setPref('breachCheck', on)
+  void runAudit()
 }
 
 const now = () => new Date().toISOString()

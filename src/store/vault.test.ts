@@ -29,7 +29,8 @@ import {
   lockVault,
   togglePicked,
   pickAll,
-  keepPicked
+  keepPicked,
+  setBreachCheck
 } from './index'
 
 const meta = (id: string, title = id): EntryMeta =>
@@ -346,5 +347,37 @@ describe('enterMain', () => {
     await enterMain({ entries: [], syncConfigured: true, session: 1 })
 
     expect(useApp.getState().sync.provider).toBe('googleDrive')
+  })
+})
+
+describe('runAudit', () => {
+  const audit: Audit = { a: { score: 4, isWeak: false, isRepeating: false, breached: false } }
+
+  it('stamps when the audit landed, and counts the ones still out', async () => {
+    const first = deferred<Audit>()
+    const second = deferred<Audit>()
+    mockCommand('get_audit', () => first.promise)
+    const one = runAudit()
+    mockCommand('get_audit', () => second.promise)
+    const two = runAudit()
+    expect(useVault.getState()).toMatchObject({ audits: 2, auditedAt: null })
+
+    first.resolve(audit)
+    await one
+    // The second is still out, so the first landing does not say it is done —
+    // and, superseded, its answer is not the one stored.
+    expect(useVault.getState()).toMatchObject({ audits: 1, audit: null, auditedAt: null })
+
+    second.resolve(audit)
+    await two
+    expect(useVault.getState().audits).toBe(0)
+    expect(useVault.getState().audit).toEqual(audit)
+    expect(useVault.getState().auditedAt).toEqual(expect.any(String))
+  })
+
+  it('re-runs with breaches when monitoring is switched on', async () => {
+    setBreachCheck(true)
+    expect(usePrefs.getState().breachCheck).toBe(true)
+    expect(calls('get_audit')).toEqual([{ checkBreaches: true }])
   })
 })

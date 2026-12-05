@@ -1,7 +1,7 @@
 import ListColumn from '../../Body/ListColumn'
 import Title from '../../Body/ListColumn/Title'
 import SortMenu from '../../Body/List/SortMenu'
-import Audit from '../../Body/Aside/Audit'
+import Report from '../../Health/Report'
 import { DetailEmpty } from '../../Body/Empty'
 import { useVariant, isWholeView } from '../../Body/Empty/variant'
 import Tags from '../../Sidebar/Tags'
@@ -28,19 +28,19 @@ const SEARCH = 'mt-2 h-11 gap-2.5 rounded-lg pl-3.5 pr-1 [&_input]:text-md'
 export default function Vault() {
   // The list is the only pane here, so it also carries whatever the wide shell
   // puts in its detail pane — otherwise an empty vault is a blank screen, and
-  // the audit view is its groups with no score.
+  // Health is its rows with no report.
   const variant = useVariant()
 
   // The same call `Body/Aside` makes for the wide detail pane: no variant means
-  // the audit has a score to show, and the audit is the only view that can be
-  // scored. A filter-shaped empty (`kind`, `search`, `select`) belongs to the
-  // list column, which draws it among the rows itself.
+  // Health has a report to show, and Health is the only view that has one. A
+  // filter-shaped empty (`kind`, `search`, `select`) belongs to the list
+  // column, which draws it among the rows itself.
   const footer = variant ? (
     isWholeView(variant) && <DetailEmpty variant={variant} />
   ) : (
-    // The rows run edge to edge; the score panel wants the screen's gutters.
-    <div className="px-4">
-      <Audit />
+    // The rows run edge to edge; the report wants the screen's gutters.
+    <div className="px-4 pt-4">
+      <Report />
     </div>
   )
 
