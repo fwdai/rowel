@@ -168,6 +168,7 @@ the options page and set to "never".
 - [Agents](#agents)
 - [iOS AutoFill](#ios-autofill)
 - [Android](#android)
+- [Quantum-vulnerable cryptography](#quantum-vulnerable-cryptography)
 - [What Rowel does not defend against](#what-rowel-does-not-defend-against)
 
 ## Terms
@@ -2160,6 +2161,72 @@ Android Keystore, which never releases it.
   overwritten after use.
 - Whether the Keystore key is held in a TEE, in StrongBox, or in software is
   the device's choice. The code does not request StrongBox.
+
+## Quantum-vulnerable cryptography
+
+A quantum computer that can run Shor's algorithm at scale breaks X25519,
+Ed25519, ECDSA and RSA. That is two separate risks:
+
+- **Recorded now, read later.** Traffic or a file kept today and decrypted
+  once such a computer exists. A key exchange, or a box sealed to a public
+  key, is exposed to it. A key that never passed through one is not.
+- **Forged at the time.** A signature made, or a party impersonated, while a
+  check runs. That takes a working computer at that moment. A signature that
+  only proves who made it hides nothing, so breaking its scheme later opens
+  nothing recorded.
+
+The known quantum attack on symmetric cryptography is Grover's search, which
+leaves a 256-bit key 128 bits of work. Every key Rowel makes for its own
+encryption is 256 bits.
+
+| Protection | Public-key cryptography | Note |
+| --- | --- | --- |
+| The vault at rest: SQLCipher, the item and field seals, everything sealed under the app key | None: AES-256 and AES-256-GCM under keys from Argon2id and HKDF-SHA256 (PBKDF2 for legacy files) | [What sits on disk](#what-sits-on-disk), [Key derivation](#key-derivation) |
+| Packs (cloud sync, nearby sync, `.rowel` backups, with the attachments in them) and the deletion marker | None: a SQLCipher snapshot, or AES-256-GCM, under the lockbox key | A stolen copy is bounded as in [Offline guessing](#offline-guessing) |
+| A share | None: AES-256-GCM under a random key carried in the link | The link is as safe as the channel the sender used ([Sharing a secret](#sharing-a-secret)) |
+| TOTP codes | None: HMAC under the site's secret | |
+| Which nearby device holds a lockbox | None: HMAC-SHA256 proofs under subkeys of the lockbox key, bound to the session | [How it works](#how-it-works) |
+| The TLS key exchange, on every connection Rowel's code makes or accepts | Hybrid: X25519MLKEM768 (X25519 with ML-KEM-768), offered first | With a peer that does not offer it, the exchange is classical |
+| An org lockbox master, sealed to a device | Hybrid when the server seals the `pq1:` form: an X25519 sealed box around an ML-KEM-768 box | The app sends its ML-KEM key and opens that form. The Rowel Server seals the X25519 box alone ([Org lockboxes](#org-lockboxes)) |
+| The update signature | Classical: minisign, Ed25519 | The one scheme Tauri's updater verifies |
+| Passkeys | Classical: ES256 (ECDSA P-256) | The one algorithm the authenticator implements (`passkey/key.rs`), which relying parties accept |
+| Generated SSH keys | Classical: Ed25519 | A stored key is whatever type the user saved. Rowel signs nothing with them |
+| The sealed channel to the browser extension and to agents | Classical: NaCl box (X25519) | KeePassXC-Browser's protocol. On one machine, or inside TLS over `wss://` |
+| Who a server, a peer or a CI job is | Classical: CA-issued certificates for HTTPS and `wss://`, a self-signed Ed25519 certificate for nearby sync, the issuer's signature on a workload token | The hybrid covers the key exchange, not who the peer is |
+| An org device's identity: its listed key and its fingerprint | Classical: the X25519 enrollment key alone | An enrollment names its own ML-KEM key, so that key does not say which device it is ([Org lockboxes](#org-lockboxes)) |
+| Biometric unlock on Windows | Classical: RSA, the Windows Hello key | The item is sealed under a key derived from that key's signature over a fixed message ([Biometric unlock](#biometric-unlock)) |
+
+**What a recording yields.** To someone who records traffic or copies a file,
+and later has the computer:
+
+- A TLS connection that settled on X25519MLKEM768 stays closed unless
+  ML-KEM-768 falls as well. One that fell back is as strong as its classical
+  exchange: with an older Rowel ([How it works](#how-it-works)), behind a
+  reverse proxy that does not offer the hybrid
+  ([The headless broker](#the-headless-broker)), or with a server that does
+  not. Google, Dropbox, GitHub and a company's Rowel Server each choose for
+  themselves. iCloud's connection is the OS's, and the OAuth consent page and
+  the extension's `/.well-known/webauthn` request are the browser's.
+- A pack inside a broken channel is the ciphertext a cloud account holds, and
+  no more.
+- Nearby sync gives up what TLS hides: device ids, lockbox key ids, and
+  lockbox names in the revisions. No lockbox key, and no proof that verifies
+  on another session.
+- Over `wss://` the sealed channel inside is X25519 as well. A session whose
+  TLS fell back is open to that one break: the client keys presented in it
+  and any value released to a sidecar over it.
+- An org master in the X25519 form is exposed only where its TLS fell back
+  too. It then opens, and with it every pack of that lockbox in the recording.
+- The Windows biometric item, copied with the Hello key's public half, opens:
+  the break lets anyone compute the signature its key is derived from.
+
+**What takes a live break.** The other classical rows matter only to a forger
+with a working computer at the time. It could sign an update the app accepts,
+sign in as the user at a site whose passkey public key it has, or pose as a
+server. With a member session it could enroll under an approved org device's
+key and be handed that device's masters. Posing as a nearby device gets it no
+lockbox it does not hold the key to, but a removed device that poses as
+another gets past its removal, which is by device id.
 
 ## What Rowel does not defend against
 
