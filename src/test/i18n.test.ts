@@ -18,6 +18,9 @@ import enUS from '@/i18n/locales/en-US.json'
  * Any key a locale does carry has to keep en-US's placeholders, or the
  * interpolation silently drops a value.
  *
+ * And every file defines each key once: JSON keeps the last of two, so a
+ * second definition silently rewrites the first one's copy.
+ *
  * Sources are read through `import.meta.glob` rather than node:fs so the suite
  * needs no Node types in the app's tsconfig.
  */
@@ -35,6 +38,40 @@ const locales = import.meta.glob<Record<string, string>>('../i18n/locales/*.json
   import: 'default',
   eager: true
 })
+
+// The same files as text: a parsed catalogue keeps a key's last value and
+// cannot tell that there was an earlier one.
+const localeTexts = import.meta.glob<string>('../i18n/locales/*.json', {
+  query: '?raw',
+  import: 'default',
+  eager: true
+})
+
+/**
+ * Every key a JSON text defines again in the same object. Its strings are
+ * taken in order — none can start inside another — and one followed by a
+ * colon is a key of the innermost object open at that point.
+ */
+const duplicateKeys = (text: string): string[] => {
+  const colon = /\s*:/y
+  const scopes: Set<string>[] = []
+  const repeated: string[] = []
+  let at = 0
+  for (const match of text.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+    for (const char of text.slice(at, match.index)) {
+      if (char === '{') scopes.push(new Set())
+      else if (char === '}') scopes.pop()
+    }
+    at = match.index + match[0].length
+    colon.lastIndex = at
+    if (!colon.test(text)) continue
+    const key: string = JSON.parse(match[0])
+    const scope = scopes[scopes.length - 1]
+    if (scope.has(key)) repeated.push(key)
+    else scope.add(key)
+  }
+  return repeated
+}
 
 // `t('…')`, `t("…")` and `t(`…`)` without interpolation. Dynamic `t(variable)`
 // sites are out of reach here and stay the reviewer's job.
@@ -179,6 +216,23 @@ describe('i18n', () => {
     })
 
     expect(incomplete).toEqual([])
+  })
+
+  // A key defined twice is one string with two values, and the file's later
+  // one silently wins — so a new screen reusing an existing key's text for a
+  // key of its own rewrites the old screen's copy in that locale.
+  it('defines every key once in every locale file', () => {
+    const repeated = Object.entries(localeTexts).flatMap(([path, text]) =>
+      duplicateKeys(text).map(key => `${localeName(path)}: ${JSON.stringify(key)}`)
+    )
+
+    expect(repeated).toEqual([])
+  })
+
+  it('finds a repeated key the way the locale check reads the files', () => {
+    const text = '{\n  "a": "x: \\"a\\": y",\n  "b": { "a": "nested" },\n  "a": "again"\n}'
+    expect(duplicateKeys(text)).toEqual(['a'])
+    expect(duplicateKeys('{ "a": "1", "b": { "a": "2" } }')).toEqual([])
   })
 
   it('carries no keys en-US has dropped', () => {

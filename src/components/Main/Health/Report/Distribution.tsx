@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import type { TKey } from '@/i18n'
-import type { Band } from '@/health/score'
+import type { Band, Figure } from '@/health/score'
 import { META } from '@/components/elements/tokens'
 
 // The three bands, in the order they run along the bar. The middle one names
@@ -16,26 +16,18 @@ const BANDS: { band: Band; label: TKey; fill: string }[] = [
 // Every password in the lockbox as one slim bar, split by how it stands, with
 // the counts spelled out under it. The legend is the bar's text: the bar
 // itself is a picture of it and is hidden from a screen reader. `null` while
-// the audit is out: the empty track and no counts, at the same height.
-// `unchecked` while breach monitoring is off: no breach was looked for, so
-// none is counted as found.
-export default function Distribution({
-  bands,
-  unchecked = false
-}: {
-  bands: Record<Band, number> | null
-  unchecked?: boolean
-}) {
+// the audit is out: the empty track and no counts, at the same height. A band
+// the audit has no figure for (see `distribution`) is a dash, and no length.
+export default function Distribution({ bands }: { bands: Record<Band, Figure> | null }) {
   const { t } = useTranslation()
-  const figure = (band: Band) => (!bands || (band === 'bad' && unchecked) ? '—' : bands[band])
+  const size = (band: Band) => bands?.[band] ?? 0
 
   return (
     <div data-testid="health-distribution">
       <div aria-hidden className="flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-line2">
-        {bands &&
-          BANDS.filter(({ band }) => bands[band] > 0).map(({ band, fill }) => (
-            <span key={band} className={fill} style={{ flex: `${bands[band]} 1 0` }} />
-          ))}
+        {BANDS.filter(({ band }) => size(band) > 0).map(({ band, fill }) => (
+          <span key={band} className={fill} style={{ flex: `${size(band)} 1 0` }} />
+        ))}
       </div>
       <ul className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1">
         {BANDS.map(({ band, label, fill }) => (
@@ -46,7 +38,7 @@ export default function Distribution({
           >
             <span aria-hidden className={`h-1.5 w-1.5 flex-none rounded-full ${fill}`} />
             {t(label)}{' '}
-            <span className="font-medium text-text">{figure(band)}</span>
+            <span className="font-medium text-text">{bands?.[band] ?? '—'}</span>
           </li>
         ))}
       </ul>

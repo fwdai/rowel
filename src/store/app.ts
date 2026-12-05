@@ -10,7 +10,7 @@ import type { NearbyStatus } from '@/api/nearby'
 import { checkForUpdate } from '@/api/autoUpdate'
 import { resetEmblems } from '@/hooks/useEmblem'
 import { resetFavicons } from '@/hooks/useFavicon'
-import { setEntries, resetVault, runAudit } from './vault'
+import { setEntries, resetVault } from './vault'
 import { isMobile } from '@/lib/platform'
 import { focusSearch, openSettings, resetUi } from './ui'
 import { hydratePrefs, hydrateFromProbe, prefsMark } from './prefs'
@@ -352,6 +352,7 @@ export const lockHeard = (epoch: number) =>
  */
 export const enterMain = async (result: UnlockResult): Promise<boolean> => {
   if (result.session < useApp.getState().lockedAt) return false
+  // The rows, and with them the session's first audit (see `setEntries`).
   setEntries(result.entries)
   flowMain()
   // A backup the OS opened while the vault was locked (or before it existed),
@@ -383,7 +384,6 @@ export const enterMain = async (result: UnlockResult): Promise<boolean> => {
   // One run on unlock: this device may have been off while another pushed,
   // and it may itself be holding writes a previous session never published.
   if (result.syncConfigured) syncNow().catch(() => {})
-  void runAudit()
   return true
 }
 

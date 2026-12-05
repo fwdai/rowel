@@ -1,6 +1,6 @@
 import { useVault } from '@/store'
 import { ISSUES } from '@/health/issues'
-import { breachedFigure, issueCounts } from '@/health/score'
+import { issueCounts } from '@/health/score'
 import { cx } from '@/utils/cx'
 import { CARD } from '@/components/elements/tokens'
 import Header from './Header'
@@ -26,13 +26,14 @@ export default function Report() {
       <Header />
       <ScoreCard audit={audit} />
       <div data-testid="health-issues" className={cx(CARD, 'mt-6')}>
-        {ISSUES.map(issue =>
-          issue.kind === 'breached' ? (
-            <BreachCard key={issue.kind} issue={issue} found={(audit && breachedFigure(audit)) ?? null} />
+        {ISSUES.map(issue => {
+          const count = counts && counts[issue.kind]
+          return issue.kind === 'breached' ? (
+            <BreachCard key={issue.kind} issue={issue} found={count} />
           ) : (
-            <IssueCard key={issue.kind} issue={issue} count={counts && counts[issue.kind]} />
+            <IssueCard key={issue.kind} issue={issue} count={count} />
           )
-        )}
+        })}
       </div>
     </div>
   )

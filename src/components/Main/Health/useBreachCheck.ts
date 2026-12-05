@@ -1,9 +1,10 @@
 import { usePrefs, useVault } from '@/store'
-import { uncheckedCount } from '@/health/score'
+import { unansweredCount } from '@/health/score'
 
 /**
- * How far the breach check got, so no surface calls a lockbox clean that was
- * never looked up:
+ * Why the breach check has no answer for some passwords, for the surfaces that
+ * say so. Whether a figure is shown is never decided here: the audit decides
+ * that on its own (`issueCounts`), and this only explains a missing one.
  *
  * - `off`: monitoring is switched off; there is nothing to report either way.
  * - `checking`: some passwords have no answer yet and an audit is out — the
@@ -16,8 +17,10 @@ export type BreachCheck = 'off' | 'checking' | 'failed' | 'done'
 
 export const useBreachCheck = (): { check: BreachCheck; unchecked: number } => {
   const monitoring = usePrefs(state => state.breachCheck)
-  const unchecked = useVault(state => (state.audit ? uncheckedCount(state.audit) : 0))
-  const busy = useVault(state => state.audits > 0)
+  const unchecked = useVault(state =>
+    state.audit ? unansweredCount(state.audit, 'breached') : 0
+  )
+  const busy = useVault(state => state.auditing)
 
   if (!monitoring) return { check: 'off', unchecked }
   if (unchecked === 0) return { check: 'done', unchecked }

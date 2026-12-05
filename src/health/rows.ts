@@ -50,7 +50,9 @@ export const reuseClusters = <T extends Titled>(entries: readonly T[], audit: Au
   const groups = new Map<number | string, T[]>()
   for (const entry of issueRows(entries, audit, 'reused')) {
     const key = audit[entry.id].reuseGroup ?? entry.id
-    groups.set(key, [...(groups.get(key) ?? []), entry])
+    const group = groups.get(key)
+    if (group) group.push(entry)
+    else groups.set(key, [entry])
   }
   // Each group's first member is its most urgent, and the sort is stable, so
   // groups that tie on both keep the order their first members came in.

@@ -19,7 +19,7 @@ export default function Header() {
   const { relativeLong } = useDates()
   const now = useNow(TICK_MS)
   const at = useVault(state => state.auditedAt)
-  const busy = useVault(state => state.audits > 0)
+  const busy = useVault(state => state.auditing)
 
   return (
     <div className="flex items-center gap-2">

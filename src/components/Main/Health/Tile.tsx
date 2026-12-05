@@ -10,7 +10,8 @@ const DOT: Record<Tone, string> = { bad: 'bg-bad', warn: 'bg-warn' }
 
 // The rail's Health tile: a shield, with a dot on its shoulder when the audit
 // found something — the bad ink while anything is breached, the warning ink
-// for the rest, and nothing at all for a clean lockbox or one not audited yet.
+// for the rest, and nothing at all where nothing was found or before the first
+// audit. It never says a lockbox is clean: that is the report's to say.
 // The dot is ringed in the tile's own ground so it cuts into the glyph rather
 // than sitting on it, and what it means is said in words to the tooltip and
 // the tile's accessible name.
@@ -19,10 +20,11 @@ export default function Tile() {
   const audit = useVault(state => state.audit)
   const selected = useUi(state => state.view === 'health')
   const tone = audit && alertOf(audit)
+  const breached = audit && issueCounts(audit).breached
 
   const detail =
-    audit && tone === 'bad'
-      ? t('{{count}} breached passwords', { count: issueCounts(audit).breached })
+    tone === 'bad' && breached
+      ? t('{{count}} breached passwords', { count: breached })
       : audit && tone === 'warn'
         ? t('{{count}} passwords need attention', {
             count: Object.keys(audit).length - healthyCount(audit)

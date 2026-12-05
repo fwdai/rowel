@@ -24,7 +24,13 @@ describe("settings", () => {
     // Every selector below is an English label; `reset()` seeds the locale.
     await resetEmpty(MASTER_PASSWORD);
     await unlock(MASTER_PASSWORD);
-    await openSettings();
+  });
+
+  // Every case runs in the open modal. One that leaves it on purpose (Open
+  // report, the X) or fails part-way must not take the cases after it down
+  // too, so the modal is put back before each one that finds it closed.
+  beforeEach(async () => {
+    if (!(await $('[data-testid="settings-modal"]').isDisplayed())) await openSettings();
   });
 
   after(async () => {
@@ -133,16 +139,19 @@ describe("settings", () => {
     await $('[data-testid="settings-breach-toggle"]').click();
   });
 
+  // This lockbox holds no password, so there is nothing to score: the summary
+  // says so, and Health says the same in the report's place, with the way to
+  // a first login (`empty-health`). The report itself is `audit.spec.ts`'s.
   it("opens the Health report and gets out of its way", async () => {
     await section("audit");
+    await expect($('[data-testid="settings-health-verdict"]')).toHaveText(
+      "Nothing to audit yet",
+    );
     await $('[data-testid="settings-open-health"]').click();
 
-    await waitFor("health-report");
+    await waitFor("empty-health");
     await expect($('[data-testid="settings-modal"]')).not.toBeDisplayed();
     await expect($('[data-testid="view-health"]')).toHaveAttribute("aria-pressed", "true");
-
-    // The cases below share the modal the suite opened.
-    await openSettings();
   });
 
   it("offers five app tiles and the other sources behind a sixth", async () => {

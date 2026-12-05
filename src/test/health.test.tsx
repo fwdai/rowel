@@ -5,9 +5,17 @@ import Main from '@/components/Main'
 import Sidebar from '@/components/Main/Sidebar'
 import type { Audit, AuditItem } from '@/api/tools'
 import type { EntryMeta } from '@/api/types'
-import { auditDone, setCurrentEntry, setPref, setView, useUi, useVault } from '@/store'
+import {
+  auditDone,
+  setCurrentEntry,
+  setEntries,
+  setPref,
+  setView,
+  useUi,
+  useVault
+} from '@/store'
 import { deferred, loginEntry, loginMeta, withEntries } from './utils'
-import { calls, mockCommand } from './ipc'
+import { calls, clearCalls, mockCommand } from './ipc'
 
 const item = (overrides: Partial<AuditItem> = {}): AuditItem => ({
   score: 4,
@@ -40,11 +48,21 @@ const AUDIT: Audit = {
 
 const CLEAN: Audit = { bank: item({ breachCount: 0 }), mail: item({ breachCount: 0 }) }
 
-// `null` opens Health before the first audit has landed.
+// The same lockbox audited with monitoring off: no breach looked up, either way.
+const UNLOOKED: Audit = Object.fromEntries(
+  Object.entries(AUDIT).map(([id, found]) => [
+    id,
+    { ...found, breached: false, breachCount: undefined }
+  ])
+)
+
+// `null` opens Health before the first audit has landed. The audit the rows
+// themselves ask for is setup, not the test's: only later calls are counted.
 const open = (audit: Audit | null = AUDIT, monitoring = true) => {
   setPref('breachCheck', monitoring)
   withEntries(ENTRIES, audit ?? undefined)
   setView('health')
+  clearCalls('get_audit')
   return render(<Main />)
 }
 
@@ -216,9 +234,22 @@ describe('the Health list', () => {
     )
   })
 
+  // The rest of its group rewritten and not audited yet: the one left says it
+  // shares its password, not that it is a group of one.
+  it('captions a reused entry whose fellows have no result yet', async () => {
+    open(Object.fromEntries(Object.entries(AUDIT).filter(([id]) => id !== 'gitlab')))
+    await userEvent.click(filter('reused'))
+
+    const [, lone] = screen.getAllByTestId('health-cluster')
+    expect(within(lone).getAllByTestId('entry-item-title').map(t => t.textContent)).toEqual([
+      'GitHub'
+    ])
+    expect(lone).toHaveAccessibleName('Same password as other items')
+  })
+
   it('asks to turn monitoring on rather than listing breaches while it is off', async () => {
     mockCommand('get_audit', () => AUDIT)
-    open(AUDIT, false)
+    open(UNLOOKED, false)
     expect(count('breached')).toBe('—')
 
     await userEvent.click(filter('breached'))
@@ -419,7 +450,7 @@ describe('the Health report', () => {
 
   it('says it is still checking while an audit is out', () => {
     open({ bank: item(), mail: item() })
-    act(() => useVault.setState({ audits: 1 }))
+    act(() => useVault.setState({ auditing: true }))
     expect(screen.getByTestId('health-breach-checking')).toHaveTextContent('Checking for leaks…')
     expect(screen.queryByTestId('health-breach-unchecked')).not.toBeInTheDocument()
   })
@@ -437,5 +468,97 @@ describe('the Health report', () => {
     open()
     act(() => setCurrentEntry('mail'))
     expect(screen.queryByTestId('health-report')).not.toBeInTheDocument()
+  })
+})
+
+// Every breach figure on the screen comes from the audit alone (`issueCounts`,
+// `distribution`): a dash wherever the lookups gave no answer, a count wherever
+// they found something.
+describe('breach figures', () => {
+  const breachFigures = () => ({
+    filter: count('breached'),
+    report: screen.getByTestId('health-issue-breached-count').textContent,
+    bar: screen.getByTestId('health-distribution-bad').textContent
+  })
+
+  // Monitoring on, one password looked up and clean, one whose lookup failed.
+  it('shows no clean zero anywhere while a lookup failed', () => {
+    open({ bank: item({ breachCount: 0 }), mail: item() })
+
+    expect(breachFigures()).toEqual({ filter: '—', report: '—', bar: 'Breached —' })
+    expect(screen.getByTestId('health-verdict')).toHaveTextContent('Strong')
+    expect(screen.getByTestId('health-summary')).toHaveTextContent(
+      'Every password is strong and unique.'
+    )
+    expect(screen.queryByTestId('health-next-step')).not.toBeInTheDocument()
+    expect(screen.getByTestId('health-breach-unchecked')).toHaveTextContent('Couldn’t check 1')
+  })
+
+  it('counts a breach found among passwords that went unchecked, everywhere', () => {
+    open({ bank: item(), mail: item({ breached: true, breachCount: 7 }), shop: item() })
+
+    expect(breachFigures()).toEqual({ filter: '1', report: '1', bar: 'Breached 1' })
+    expect(screen.getByTestId('health-next-step')).toHaveTextContent(
+      'Start with the 1 breached password'
+    )
+    expect(screen.getByTestId('view-health')).toHaveAccessibleName(
+      'Lockbox health. 1 breached password'
+    )
+  })
+
+  it('shows a dash everywhere while monitoring is off', () => {
+    open(UNLOOKED, false)
+    expect(breachFigures()).toEqual({ filter: '—', report: '—', bar: 'Breached —' })
+    expect(screen.getByTestId('health-next-step')).toHaveTextContent(
+      'Start with the 4 reused passwords'
+    )
+  })
+
+  // The switch says why there is no answer; whether there is one is the
+  // audit's to say. Switched on with no run out, an audit without lookups is
+  // a set of failed lookups, not a clean lockbox.
+  it('takes no figure from the switch, only from the audit', () => {
+    open(UNLOOKED, true)
+    expect(breachFigures()).toEqual({ filter: '—', report: '—', bar: 'Breached —' })
+  })
+})
+
+describe('an item rewritten under the report', () => {
+  // A sync merge restamps a row: what the audit said of its old password is
+  // gone at once, and the row is listed again only on what the new audit says.
+  it('drops the item until its new audit lands', async () => {
+    const answer = deferred<Audit>()
+    open()
+    mockCommand('get_audit', () => answer.promise)
+
+    act(() =>
+      setEntries(
+        ENTRIES.map(entry =>
+          entry.id === 'chase' ? { ...entry, updatedAt: '2019-06-01T00:00:00.000Z' } : entry
+        )
+      )
+    )
+    expect(titles()).not.toContain('Chase')
+    expect(screen.getByTestId('health-checked')).toHaveTextContent('Checking…')
+
+    await act(async () => answer.resolve(AUDIT))
+    expect(titles()).toContain('Chase')
+    expect(screen.getByTestId('health-checked')).toHaveTextContent('Checked just now')
+  })
+
+  // Its one password rewritten, the lockbox is being checked, not empty.
+  it('says it is checking, never that there is nothing to audit', () => {
+    const bank = ENTRIES.find(entry => entry.id === 'bank')!
+    setPref('breachCheck', true)
+    withEntries([bank], { bank: AUDIT.bank })
+    setView('health')
+    render(<Main />)
+    mockCommand('get_audit', () => deferred<Audit>().promise)
+
+    act(() => setEntries([{ ...bank, updatedAt: '2025-06-01T00:00:00.000Z' }]))
+
+    expect(screen.queryByTestId('empty-health')).not.toBeInTheDocument()
+    expect(screen.getByTestId('health-verdict')).toHaveTextContent('Checking passwords…')
+    expect(screen.getByTestId('health-issue-breached-count')).toHaveTextContent('—')
   })
 })

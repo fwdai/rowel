@@ -1,25 +1,26 @@
 import { useTranslation } from 'react-i18next'
 import { useVault, setView, closeSettings } from '@/store'
-import { VERDICTS, healthScore, healthyCount, verdictOf } from '@/health/score'
+import { VERDICTS, healthScore, verdictOf } from '@/health/score'
 import { cx } from '@/utils/cx'
 import Button from '@/components/elements/Button'
 import ScoreRing from '@/components/elements/ScoreRing'
 import { CARD, HERO_WASH, META } from '@/components/elements/tokens'
+import { useSummaryLine } from '@/components/Main/Health/useSummaryLine'
 
 const openReport = () => {
   setView('health')
   closeSettings()
 }
 
-// Where the lockbox stands, in one line over the way to the report: the
-// section is about how the lockbox is checked, and the findings are the
-// Health view's to show. Drawn as the Sync section's summary is, the ring in
-// its tile's place.
+// Where the lockbox stands, in the report's own verdict and line over the way
+// to the report: the section is about how the lockbox is checked, and the
+// findings are the Health view's to show. Drawn as the Sync section's summary
+// is, the ring in its tile's place.
 export default function Summary() {
   const { t } = useTranslation()
   const audit = useVault(state => state.audit)
   const verdict = audit && verdictOf(audit)
-  const total = audit ? Object.keys(audit).length : 0
+  const line = useSummaryLine(audit)
 
   const title = verdict
     ? t(VERDICTS[verdict])
@@ -46,12 +47,9 @@ export default function Summary() {
               >
                 {title}
               </div>
-              {audit && total > 0 && (
-                <div className={cx('mt-0.5', META)}>
-                  {t('{{healthy}} of {{count}} passwords are healthy', {
-                    healthy: healthyCount(audit),
-                    count: total
-                  })}
+              {line && (
+                <div data-testid="settings-health-line" className={cx('mt-0.5', META)}>
+                  {line}
                 </div>
               )}
             </div>

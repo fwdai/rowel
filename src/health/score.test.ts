@@ -3,12 +3,12 @@ import type { Audit, AuditItem } from '@/api/tools'
 import {
   alertOf,
   bandOf,
-  breachedFigure,
   distribution,
+  fullyChecked,
   healthScore,
   healthyCount,
   issueCounts,
-  uncheckedCount,
+  unansweredCount,
   verdictOf
 } from './score'
 
@@ -63,6 +63,16 @@ describe('healthScore', () => {
   })
 })
 
+describe('healthyCount', () => {
+  it('counts the entries with no issue at all', () => {
+    expect(healthyCount(audit(item(), item({ score: 3 }), weak, reused, breached))).toBe(2)
+    expect(healthyCount({})).toBe(0)
+  })
+})
+
+// `item()` carries no breach count: the check was off, or its lookup failed.
+const clean = item({ breachCount: 0 })
+
 describe('issueCounts', () => {
   it('counts each issue, an entry with two under both', () => {
     const both = item({ score: 1, isWeak: true, isRepeating: true, reuseGroup: 2 })
@@ -76,17 +86,23 @@ describe('issueCounts', () => {
   it('is all zeroes for an empty audit', () => {
     expect(issueCounts({})).toEqual({ breached: 0, reused: 0, weak: 0 })
   })
-})
 
-describe('healthyCount', () => {
-  it('counts the entries with no issue at all', () => {
-    expect(healthyCount(audit(item(), item({ score: 3 }), weak, reused, breached))).toBe(2)
-    expect(healthyCount({})).toBe(0)
+  it('says none were breached only when every entry was checked', () => {
+    expect(issueCounts(audit(clean, clean)).breached).toBe(0)
+  })
+
+  it('has no breached figure when none was found and some went unchecked', () => {
+    expect(issueCounts(audit(item(), item())).breached).toBeNull()
+    expect(issueCounts(audit(clean, item())).breached).toBeNull()
+    // The checks that always answer keep their figures.
+    expect(issueCounts(audit(clean, item()))).toMatchObject({ reused: 0, weak: 0 })
+  })
+
+  it('counts the breaches found, even where other lookups failed', () => {
+    expect(issueCounts(audit(breached, clean)).breached).toBe(1)
+    expect(issueCounts(audit(breached, breached, item())).breached).toBe(2)
   })
 })
-
-// `item()` carries no breach count: the check was off, or its lookup failed.
-const clean = item({ breachCount: 0 })
 
 describe('bandOf', () => {
   it('is good from 70 and warn from 40', () => {
@@ -109,6 +125,13 @@ describe('distribution', () => {
     })
     expect(distribution({})).toEqual({ good: 0, warn: 0, bad: 0 })
   })
+
+  it('has no breached band when none was found and some went unchecked', () => {
+    expect(distribution(audit(clean, item(), weak))).toEqual({ good: 2, warn: 1, bad: null })
+    const checkedWeak = item({ score: 1, isWeak: true, breachCount: 0 })
+    expect(distribution(audit(clean, checkedWeak))).toEqual({ good: 1, warn: 1, bad: 0 })
+    expect(distribution(audit(breached, item()))).toEqual({ good: 1, warn: 0, bad: 1 })
+  })
 })
 
 describe('alertOf', () => {
@@ -120,37 +143,38 @@ describe('alertOf', () => {
   })
 })
 
-describe('uncheckedCount', () => {
+describe('unansweredCount', () => {
   it('counts the entries the breach check has no answer for', () => {
-    expect(uncheckedCount(audit(item(), weak, clean, breached))).toBe(2)
+    expect(unansweredCount(audit(item(), weak, clean, breached), 'breached')).toBe(2)
   })
 
   it('reads a clean count as checked', () => {
-    expect(uncheckedCount(audit(clean, clean))).toBe(0)
-    expect(uncheckedCount({})).toBe(0)
+    expect(unansweredCount(audit(clean, clean), 'breached')).toBe(0)
+    expect(unansweredCount({}, 'breached')).toBe(0)
+  })
+
+  it('is nothing for a check that always answers', () => {
+    expect(unansweredCount(audit(item(), item()), 'weak')).toBe(0)
   })
 })
 
-describe('breachedFigure', () => {
-  it('is zero only when every entry was checked and none is breached', () => {
-    expect(breachedFigure(audit(clean, clean))).toBe(0)
-    expect(breachedFigure({})).toBe(0)
-  })
-
-  it('has no figure when nothing breached was found and some went unchecked', () => {
-    expect(breachedFigure(audit(item(), item()))).toBeUndefined()
-    expect(breachedFigure(audit(clean, item()))).toBeUndefined()
-  })
-
-  it('counts the breaches found, even where other lookups failed', () => {
-    expect(breachedFigure(audit(breached, clean))).toBe(1)
-    expect(breachedFigure(audit(breached, breached, item()))).toBe(2)
+describe('fullyChecked', () => {
+  it('is whether every check answered for every entry', () => {
+    expect(fullyChecked(audit(clean, breached))).toBe(true)
+    expect(fullyChecked(audit(clean, item()))).toBe(false)
+    expect(fullyChecked({})).toBe(true)
   })
 })
 
 describe('verdictOf', () => {
   it('is all clear only when nothing at all was found', () => {
-    expect(verdictOf(audit(item(), item({ score: 3 })))).toBe('clear')
+    expect(verdictOf(audit(clean, item({ score: 3, breachCount: 0 })))).toBe('clear')
+  })
+
+  // Not looked up for leaks is not clear of them: the band says how strong.
+  it('is strong, not all clear, when nothing was found but some went unchecked', () => {
+    expect(verdictOf(audit(item(), item({ score: 3 })))).toBe('strong')
+    expect(verdictOf(audit(clean, item()))).toBe('strong')
   })
 
   it('words the score by its band otherwise', () => {

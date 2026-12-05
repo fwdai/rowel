@@ -19,7 +19,7 @@ import {
 } from './app'
 import { osLockStatus } from '@/api/app'
 import { nearbyStatus } from '@/api/nearby'
-import { setEntries, loadArchive, runAudit } from './vault'
+import { setEntries, loadArchive } from './vault'
 import {
   useUi,
   showNotice,
@@ -62,11 +62,10 @@ export const workspaceAdded = (name: string) => {
 export const subscribeToEvents = (): (() => void) => {
   const pending: Promise<UnlistenFn>[] = [
     on(EVENTS.syncStatus, setSyncStatus),
-    // A merge brought in entries from another device: refresh the list, and the
-    // audit with it — the new rows have no strength or breach result yet.
+    // A merge brought in entries from another device: refresh the list, which
+    // re-audits whatever the merge changed (see `setEntries`).
     on(EVENTS.vaultMerged, payload => {
       setEntries(payload.entries)
-      void runAudit()
       refreshOpenArchive()
     }),
     // The first run's own consent flow: the same pending/result/error trio as

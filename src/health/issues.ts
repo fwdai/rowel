@@ -9,6 +9,13 @@ export interface Issue {
   kind: IssueKind
   tone: Tone
   has: (item: AuditItem) => boolean
+  /**
+   * The check behind the issue has no answer for this password: it was not
+   * asked, or could not get one. Absent where the check always answers. Where
+   * it has none, not having the issue is not the same as being clear of it
+   * (see `issueCounts`).
+   */
+  unanswered?: (item: AuditItem) => boolean
   /** The issue as a heading or a filter ("Breached"); the bare kind is its row badge. */
   title: TKey
   /** What the issue means for the account and what to do about it. */
@@ -25,6 +32,8 @@ export const ISSUES: readonly Issue[] = [
     kind: 'breached',
     tone: 'bad',
     has: item => item.breached,
+    // Off, or the lookup failed: the audit gives no count either way.
+    unanswered: item => item.breachCount === undefined,
     title: 'Breached',
     explanation:
       'This exact password appears in known data leaks. That doesn’t mean this account was hacked, but attackers try leaked passwords first. Change it now.'

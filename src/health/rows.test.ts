@@ -124,4 +124,30 @@ describe('reuseClusters', () => {
     const entries = ['a', 'b', 'c'].map(id => entry(id))
     expect(reuseClusters(entries, audit).map(ids)).toEqual([['b', 'c'], ['a']])
   })
+
+  // Thousands of logins behind one password are a real lockbox (an imported
+  // default): every member lands in its group once, in list order.
+  it('gathers a large group whole, beside a small one', () => {
+    const name = (prefix: string, i: number) => `${prefix}${String(i).padStart(4, '0')}`
+    const big = Array.from({ length: 3000 }, (_, i) => name('big', i))
+    const small = Array.from({ length: 40 }, (_, i) => name('small', i))
+    const audit: Audit = Object.fromEntries([
+      ...big.map(id => [id, reused(7)]),
+      ...small.map(id => [id, reused(3)])
+    ])
+    // Interleaved and reversed, so the order that comes out is the clustering's.
+    const entries = big
+      .flatMap((id, i) => (i < small.length ? [id, small[i]] : [id]))
+      .reverse()
+      .map(id => entry(id))
+
+    expect(reuseClusters(entries, audit).map(ids)).toEqual([big, small])
+  })
+
+  // An entry whose fellows have no result yet (rewritten, their audit still
+  // out) has nobody known to share with, and is listed on its own.
+  it('lists a reused entry alone when the others in its group have no result', () => {
+    const audit: Audit = { a: reused(1) }
+    expect(reuseClusters([entry('a'), entry('b')], audit).map(ids)).toEqual([['a']])
+  })
 })

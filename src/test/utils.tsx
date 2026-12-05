@@ -4,12 +4,11 @@ import {
   auditDone,
   useApp,
   useUi,
-  useVault,
   usePrefs,
   useOrg,
   initialApp,
   initialUi,
-  initialVault,
+  resetVault,
   initialOrg,
   DEFAULT_PREFS
 } from '@/store'
@@ -30,7 +29,9 @@ export const seedApp = (overrides: Partial<AppStatus> = {}) =>
 export const resetStores = () => {
   useApp.setState({ ...initialApp, status: appStatusDefault() }, true)
   useUi.setState(initialUi, true)
-  useVault.setState(initialVault, true)
+  // The store's own reset, so an audit a previous test left out settles
+  // nothing in this one.
+  resetVault()
   useOrg.setState(initialOrg, true)
   usePrefs.setState(DEFAULT_PREFS)
 }

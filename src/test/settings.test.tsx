@@ -1368,11 +1368,14 @@ describe('Settings › Health', () => {
 
   it('calls a clean lockbox all clear, and a mostly clean one strong', async () => {
     withEntries([loginMeta()], {
-      l1: { score: 4, isWeak: false, isRepeating: false, breached: false }
+      l1: { score: 4, isWeak: false, isRepeating: false, breached: false, breachCount: 0 }
     })
     await open()
     await go('audit')
     expect(screen.getByTestId('settings-health-verdict')).toHaveTextContent('All clear')
+    expect(screen.getByTestId('settings-health-line')).toHaveTextContent(
+      'Every password is strong, unique and not found in known leaks.'
+    )
 
     act(() =>
       auditDone({
@@ -1386,6 +1389,23 @@ describe('Settings › Health', () => {
       })
     )
     expect(screen.getByTestId('settings-health-verdict')).toHaveTextContent('Strong')
+  })
+
+  // Monitoring on, one lookup clean and one failed: the same verdict and line
+  // as the report, and neither says anything about leaks.
+  it('claims nothing about leaks while a password went unchecked', async () => {
+    usePrefs.setState({ breachCheck: true })
+    withEntries([loginMeta({ id: 'l1' }), loginMeta({ id: 'l2' })], {
+      l1: { score: 4, isWeak: false, isRepeating: false, breached: false, breachCount: 0 },
+      l2: { score: 4, isWeak: false, isRepeating: false, breached: false }
+    })
+    await open()
+    await go('audit')
+
+    expect(screen.getByTestId('settings-health-verdict')).toHaveTextContent('Strong')
+    expect(screen.getByTestId('settings-health-line')).toHaveTextContent(
+      'Every password is strong and unique.'
+    )
   })
 
   it('unfolds how breach monitoring works and folds it away again', async () => {
@@ -1410,9 +1430,10 @@ describe('Settings › Health', () => {
 describe('Settings › import', () => {
   it('imports a .swftx file with the source password', async () => {
     mockCommand('pick_file', () => '/tmp/other.swftx')
-    mockCommand('import_swftx', () => 3)
+    mockCommand('import_swftx', () => ({ count: 1, entries: [loginMeta()] }))
     await open()
     await go('import')
+    clearCalls('get_audit')
 
     await userEvent.click(screen.getByTestId('import-tile-swftx'))
     expect(await screen.findByText('other.swftx')).toBeInTheDocument()
@@ -1427,6 +1448,8 @@ describe('Settings › import', () => {
 
     expect(calls('import_swftx')).toContainEqual({ path: '/tmp/other.swftx', password: 'source-pw' })
     expect(await screen.findByText(/Imported/)).toBeInTheDocument()
+    // The imported rows are audited like any other write.
+    expect(calls('get_audit')).toHaveLength(1)
   })
 
   it('shows an error when the backup password is wrong', async () => {

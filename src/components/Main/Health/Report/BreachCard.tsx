@@ -2,24 +2,21 @@ import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { runAudit, setBreachCheck } from '@/store'
 import type { Issue } from '@/health/issues'
+import type { Figure } from '@/health/score'
 import Note from '@/components/elements/Note'
 import BreachExplainer from '../BreachExplainer'
 import { useBreachCheck } from '../useBreachCheck'
 import IssueCard, { ACTION } from './IssueCard'
 
 // Breached is the one issue behind a switch and a network lookup, so its card
-// also says how far the check got — off, under way, or failed for some
-// passwords — and never shows "None found" for a lockbox it could not look
-// up. "How we check" unfolds the same drawing Settings shows.
-export default function BreachCard({ issue, found }: { issue: Issue; found: number | null }) {
+// also says why the audit has no figure for it — off, under way, or failed for
+// some passwords (`found` is null then: see `issueCounts`). "How we check"
+// unfolds the same drawing Settings shows.
+export default function BreachCard({ issue, found }: { issue: Issue; found: Figure }) {
   const { t } = useTranslation()
   const { check, unchecked } = useBreachCheck()
   const [explained, setExplained] = useState(false)
   const explainerId = useId()
-
-  // `found` is already null where the lookups gave no figure (`breachedFigure`);
-  // while monitoring is off there is nothing to report either way.
-  const count = check === 'off' ? null : found
 
   const note =
     check === 'off' ? (
@@ -39,7 +36,7 @@ export default function BreachCard({ issue, found }: { issue: Issue; found: numb
   return (
     <IssueCard
       issue={issue}
-      count={count}
+      count={found}
       note={note}
       actions={
         <>

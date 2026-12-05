@@ -47,15 +47,23 @@ export interface VaultState {
   // image). Consumed once — `useDraft` folds them into the draft and clears
   // them, so nothing is left to seed the next entry with.
   prefill: Record<string, string> | null
+  /**
+   * What the audit found, by entry id — only ever about rows in `items`, at the
+   * versions they are now (see "the audit" below). An entry with no result has
+   * no answer yet. Null while there is no answer for anything: before the
+   * session's first audit lands, or once every result was dropped.
+   */
   audit: Audit | null
-  /** When the audit on screen landed (an ISO timestamp), or null before the first. */
+  /**
+   * When the audit on screen landed (an ISO timestamp), or null before the
+   * first. For the report to say; nothing decides anything by it.
+   */
   auditedAt: string | null
   /**
-   * How many audits are out: the one an unlock starts, and every one a save, a
-   * breach-monitoring switch or "Check again" asks for. A count rather than a
-   * flag, so the first of two to land does not say the second is done.
+   * An answer is on its way: true from any request for an audit until the
+   * latest run of this session settles, landed or failed.
    */
-  audits: number
+  auditing: boolean
   /**
    * Bumped whenever what the vault holds may have changed: every `setEntries`
    * (our writes, a sync merge, an import) and every attachment write. A view
@@ -77,7 +85,7 @@ export const initialVault: VaultState = {
   prefill: null,
   audit: null,
   auditedAt: null,
-  audits: 0,
+  auditing: false,
   revision: 0
 }
 
@@ -227,55 +235,123 @@ export const startEntry = (type: EntryType, prefill?: Record<string, string>) =>
 
 // --- rows ---------------------------------------------------------------------
 
-// The list is replaced wholesale by a sync merge as well as by our own writes.
+// The list is replaced wholesale by a sync merge, an import and our own writes
+// alike, so this is where the audit is kept to the rows (see "the audit").
 // A selection the incoming rows no longer have is dropped, and the edit with
 // it: an edit is an edit *of* the selection, and the phone (whose form is a
 // whole screen) would otherwise draw a form with no subject and no way back.
 // A batch is held to what the list then shows by the list itself (`keepPicked`).
-export const setEntries = (items: EntryMeta[]) =>
+//
+// `samePasswords` is for a write that restamps rows but cannot have touched a
+// password — a tag, a star, a cleared history. Their results stay as they
+// are, since what was audited has not changed, and no audit is asked for.
+// Left out, a write is taken to have changed whatever it restamped: the safe
+// reading, and the only cost of a caller forgetting the flag is an audit.
+export const setEntries = (items: EntryMeta[], { samePasswords = false } = {}) => {
+  const before = useVault.getState()
+  const was = versionsOf(before.items)
+  const changed =
+    !samePasswords &&
+    (items.length !== before.items.length ||
+      items.some(row => !was.has(row.id) || was.get(row.id) !== row.updatedAt))
+
   useVault.setState(state => {
     const kept = findEntry({ items, archive: state.archive }, state.currentId) !== null
     return {
       items,
       currentId: kept ? state.currentId : null,
       editing: kept && state.editing,
-      revision: state.revision + 1
+      revision: state.revision + 1,
+      ...(changed && state.audit && { audit: stillCurrent(state.audit, was, items) })
     }
   })
+
+  // Rows at new versions have no answer until an audit of them lands; a list
+  // no audit has described yet, with none out, has none at all.
+  if (changed || (before.audit === null && !before.auditing)) void runAudit()
+}
 
 const bumpRevision = () => useVault.setState(state => ({ revision: state.revision + 1 }))
 
 export const setArchive = (archive: EntryMeta[]) => useVault.setState({ archive })
 
-export const auditDone = (audit: Audit) =>
-  useVault.setState({ audit, auditedAt: new Date().toISOString() })
+// --- the audit -------------------------------------------------------------------
 
-// The latest `runAudit` call, or a lock since it. Only that run's answer is
-// stored: an earlier run can finish later — a check started with monitoring on
-// outlasting the one started when it was turned off — and must not overwrite
-// the newer answer, nor refill the audit a lock has just cleared.
+// What the audit on screen says, and whether an answer is on its way, are
+// decided here and nowhere else — so no surface that shows a result has to ask
+// whether it is still true.
+//
+// - A result is about the version of its row that was on screen when it was
+//   asked for. `setEntries` drops every result whose row is gone or carries a
+//   different `updatedAt`, and asks for a new audit whenever the rows' versions
+//   change: a save, an archive or a restore, a sync merge, an import are each
+//   followed by one. A dropped entry has no answer until that audit lands, and
+//   keeps none if it fails. The writes that cannot touch a password — a tag, a
+//   star, a cleared history — say so (`samePasswords`) and keep their results.
+// - Every request is a run, and only the latest run of the session settles
+//   anything. An earlier one finishing after it (a check started with
+//   monitoring on, outlasting the one started when it was turned off), or one
+//   from before a lock, changes nothing: no result stored, `auditing` left as
+//   the latest run has it.
+
 let auditRun = 0
 
-// Never below zero: a lock resets the count while an audit from before it is
-// still out, and that one still settles.
-const auditsOut = (step: number) =>
-  useVault.setState(state => ({ audits: Math.max(0, state.audits + step) }))
+// Each row's version, by id: what a result is about.
+const versionsOf = (items: readonly EntryMeta[]) =>
+  new Map(items.map(row => [row.id, row.updatedAt]))
 
-export const runAudit = () => {
-  const run = ++auditRun
-  auditsOut(1)
-  return getAudit(usePrefs.getState().breachCheck)
-    .then(audit => {
-      if (run === auditRun) auditDone(audit)
-    })
-    .catch(() => {})
-    .finally(() => auditsOut(-1))
+// The results still about a row on screen at the version they were asked for.
+// Versions are compared for equality alone, never ordered: a row merged in
+// from another device can carry an older stamp than anything here and still
+// be a new version of it. None left is no audit at all, as before the first:
+// an empty one says the lockbox holds no password, which nobody has checked.
+const stillCurrent = (
+  audit: Audit,
+  was: ReadonlyMap<string, string | undefined>,
+  items: readonly EntryMeta[]
+): Audit | null => {
+  const kept = items.filter(
+    row => row.id in audit && was.has(row.id) && was.get(row.id) === row.updatedAt
+  )
+  return kept.length > 0 ? Object.fromEntries(kept.map(row => [row.id, audit[row.id]])) : null
 }
 
+/** An audit's answer, taken as the current one: a run still out was asked before it. */
+export const auditDone = (audit: Audit) => {
+  auditRun++
+  useVault.setState({ audit, auditedAt: new Date().toISOString(), auditing: false })
+}
+
+/** Audit the rows as they are now. */
+export const runAudit = () => {
+  const run = ++auditRun
+  useVault.setState({ auditing: true })
+  return getAudit(usePrefs.getState().breachCheck).then(
+    audit => {
+      if (run === auditRun) auditDone(audit)
+    },
+    () => {
+      if (run === auditRun) useVault.setState({ auditing: false })
+    }
+  )
+}
+
+// What an audit run with monitoring off says about leaks: nothing, either way.
+const withoutBreaches = (audit: Audit): Audit =>
+  Object.fromEntries(
+    Object.entries(audit).map(([id, item]) => [
+      id,
+      { ...item, breached: false, breachCount: undefined }
+    ])
+  )
+
 // Breach monitoring decides what the audit reports, so flipping it re-runs the
-// audit at once rather than leaving the old answer on screen.
+// audit at once. Switched off, the last run's lookups are withdrawn on the
+// spot rather than when the new run lands: nothing is being looked up, so
+// nothing on screen may say what a lookup found.
 export const setBreachCheck = (on: boolean) => {
   setPref('breachCheck', on)
+  if (!on) useVault.setState(state => ({ audit: state.audit && withoutBreaches(state.audit) }))
   void runAudit()
 }
 
@@ -325,17 +401,16 @@ export const saveEntry = async (draft: EntryDraft) => {
   if (filterTag && !meta.tags.includes(filterTag)) setView('items')
   setCurrentEntry(meta.id)
   scheduleSync()
-  void runAudit()
 }
 
 // Writes an entry's tags back without an editor — the phone's picker. The
 // secrets go back exactly as they were revealed, so to the core this is an
 // edit that changed nothing but the tags: the row restamps, re-reveals and
-// syncs as after any save. Unlike `saveEntry` it leaves the screen alone: the
-// picker has closed before the write lands, and by then the user may have
-// gone back or opened a draft, which a re-selection here would take away.
-// The row is replaced where it is; the selection, if it is still this row,
-// stays by `setEntries`'s own rule. Nothing about the audit changes.
+// syncs as after any save, and what the audit said of it stands. Unlike
+// `saveEntry` it leaves the screen alone: the picker has closed before the write lands, and by then the
+// user may have gone back or opened a draft, which a re-selection here would
+// take away. The row is replaced where it is; the selection, if it is still
+// this row, stays by `setEntries`'s own rule.
 //
 // A write for a row that is no longer live is dropped, and so is the answer
 // to one that was live when it left: the picker queues its saves, and one
@@ -349,7 +424,7 @@ export const saveTags = async (entry: Entry, tags: string[]) => {
   if (!live()) return
   const meta = await saveEntryCmd(buildEntry({ ...entry, tags }))
   if (!live()) return
-  setEntries(upsert(useVault.getState().items, meta))
+  setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
   scheduleSync()
 }
 
@@ -361,7 +436,6 @@ export const deleteEntries = async (ids: readonly string[]) => {
     setEntries(useVault.getState().items.filter(e => !done.has(e.id)))
     setNoEntry()
     scheduleSync()
-    void runAudit()
   }
   rethrow()
 }
@@ -390,7 +464,6 @@ export const restoreEntries = async (ids: readonly string[]) => {
     setEntries(upsert(useVault.getState().items, ...values))
     dropFromArchive(done)
     scheduleSync()
-    void runAudit()
   }
   rethrow()
 }
@@ -413,7 +486,7 @@ export const purgeEntry = (id: string) => purgeEntries([id])
 export const favoriteEntries = async (ids: readonly string[], favorite: boolean) => {
   const { values, rethrow } = await each(ids, id => setFavorite(id, favorite))
   if (values.length) {
-    setEntries(upsert(useVault.getState().items, ...values))
+    setEntries(upsert(useVault.getState().items, ...values), { samePasswords: true })
     if (!favorite && useUi.getState().view === 'favorites') setNoEntry()
     scheduleSync()
   }
@@ -424,7 +497,7 @@ export const toggleFavorite = async (id: string) => {
   const entry = useVault.getState().items.find(e => e.id === id)
   if (!entry) return
   const meta = await setFavorite(id, !entry.favorite)
-  setEntries(upsert(useVault.getState().items, meta))
+  setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
   // Un-starring inside Favorites drops the row out of the view, so keeping it
   // selected would leave the detail pane on an entry the list no longer has.
   if (useUi.getState().view === 'favorites' && !meta.favorite) setNoEntry()
@@ -436,7 +509,7 @@ export const toggleFavorite = async (id: string) => {
 // itself again (see `useRevealed`) — and come back without its history.
 export const clearPasswordHistory = async (id: string) => {
   const meta = await clearPasswordHistoryCmd(id)
-  setEntries(upsert(useVault.getState().items, meta))
+  setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
   scheduleSync()
 }
 
@@ -465,7 +538,8 @@ export const removeAttachment = async (id: string) => {
   scheduleSync()
 }
 
-// A run still out when the vault locks is the locked session's: it is dropped.
+// A run still out when the vault locks is the locked session's: it settles
+// nothing (see "the audit").
 export const resetVault = () => {
   auditRun++
   useVault.setState(initialVault, true)
