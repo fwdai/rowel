@@ -20,7 +20,18 @@ export interface ScopeOption<T extends string> extends Row {
   value: T
 }
 
-interface Props<T extends string> {
+/** What the title hands whichever menu it opens. */
+export interface ScopeProps {
+  onClose: () => void
+  /**
+   * The room there is under the title, in px (`menuRoom`). The options scroll
+   * inside it rather than run off the screen: a phone on its side has less
+   * height than the menu wants.
+   */
+  room?: number
+}
+
+interface Props<T extends string> extends ScopeProps {
   /** The view with nothing narrowed. */
   all: Row
   /** Names the options under it, where they want a name. */
@@ -29,8 +40,10 @@ interface Props<T extends string> {
   /** What the list is narrowed to, or null for all of it. */
   value: T | null
   onPick: (value: T | null) => void
-  onClose: () => void
 }
+
+// The most the options take before they scroll, where there is room to spare.
+const MAX_HEIGHT = 360
 
 // The menu the list's title opens: everything the view holds, then each way to
 // narrow it, with how many it would show. One menu for every view that can be
@@ -42,7 +55,8 @@ export default function ScopeMenu<T extends string>({
   options,
   value,
   onPick,
-  onClose
+  onClose,
+  room = MAX_HEIGHT
 }: Props<T>) {
   const pick = (next: T | null) => {
     onPick(next)
@@ -51,7 +65,7 @@ export default function ScopeMenu<T extends string>({
 
   return (
     <div className="absolute left-0 top-full z-20 mt-1.5 w-[256px]">
-      <Dropdown onBlur={onClose} className="w-full" listClassName="max-h-[360px]">
+      <Dropdown onBlur={onClose} className="w-full" listMaxHeight={Math.min(room, MAX_HEIGHT)}>
         <DropdownItem testid="scope-option-all" checked={value === null} onClick={() => pick(null)}>
           <DropdownGlyph>{all.glyph}</DropdownGlyph>
           <span className="min-w-0 flex-1 truncate font-medium">{all.label}</span>

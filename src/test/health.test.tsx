@@ -199,6 +199,32 @@ describe('the Health list', () => {
     ])
   })
 
+  it('hands the keyboard back to the title once an issue is picked', async () => {
+    open()
+    trigger().focus()
+    await userEvent.keyboard('{Enter}')
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+
+    expect(useUi.getState().healthFilter).toBe('breached')
+    expect(trigger()).toHaveFocus()
+  })
+
+  // A phone on its side: the menu is capped to the room under the title, and
+  // its options scroll inside that.
+  it('caps the menu to the room under the title', async () => {
+    open()
+    const height = window.innerHeight
+    window.innerHeight = 320
+    vi.spyOn(trigger(), 'getBoundingClientRect').mockReturnValue({
+      top: 112,
+      bottom: 144
+    } as DOMRect)
+
+    await userEvent.click(trigger())
+    expect(screen.getByRole('menu').lastElementChild).toHaveStyle({ maxHeight: '168px' })
+    window.innerHeight = height
+  })
+
   it('counts each filter, an entry once under All', async () => {
     open()
     expect(count('all')).toBe('5')

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { useBack } from '@/hooks/useBack'
 import { cx } from '@/utils/cx'
 import { CheckGlyph } from '@/components/Main/icons'
@@ -69,6 +69,18 @@ export function Dropdown({
       all.find(item => item.getAttribute('aria-checked') === 'true') ??
       all[0]
     start?.focus()
+  }, [])
+
+  // A menu that closes while it still has focus — an item was picked — takes
+  // the focused item away with it, and the keyboard would be left nowhere.
+  // Focus goes back to whatever opened it, as on Escape, unless the pick has
+  // already put it somewhere else. A layout effect, so its cleanup runs while
+  // the menu is still in the document and can be asked where focus is.
+  useLayoutEffect(() => {
+    const menu = ref.current
+    return () => {
+      if (menu?.contains(document.activeElement)) trigger.current?.focus()
+    }
   }, [])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

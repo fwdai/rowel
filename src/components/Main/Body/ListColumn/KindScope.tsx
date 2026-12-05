@@ -4,10 +4,10 @@ import type { EntryType } from '@/api/types'
 import { useUi, useVault, setFilterType } from '@/store'
 import { KINDS } from '@/kinds'
 import { GridRailGlyph } from '../../icons'
-import ScopeMenu from './ScopeMenu'
+import ScopeMenu, { type ScopeProps } from './ScopeMenu'
 
 // All Items narrowed by kind: every kind, with how many items it has.
-export default function KindScope({ onClose }: { onClose: () => void }) {
+export default function KindScope(props: ScopeProps) {
   const { t } = useTranslation()
   const type = useUi(state => state.filterType)
   const items = useVault(state => state.items)
@@ -33,7 +33,7 @@ export default function KindScope({ onClose }: { onClose: () => void }) {
       }))}
       value={type}
       onPick={setFilterType}
-      onClose={onClose}
+      {...props}
     />
   )
 }

@@ -4,7 +4,7 @@ import { ISSUES } from '@/health/issues'
 import { attentionCount, issueCounts } from '@/health/score'
 import { cx } from '@/utils/cx'
 import { TONE_DOT } from '@/components/elements/tokens'
-import ScopeMenu from '../../Body/ListColumn/ScopeMenu'
+import ScopeMenu, { type ScopeProps } from '../../Body/ListColumn/ScopeMenu'
 import { ShieldGlyph } from '../../icons'
 
 // Health narrowed by issue, from the list title's menu as All Items is by
@@ -13,7 +13,7 @@ import { ShieldGlyph } from '../../icons'
 // under each of its own. A kind the audit has no figure for (`issueCounts`) —
 // breaches while monitoring is off or a lookup failed — is a dash, never a
 // zero, and so is every count until the first audit lands.
-export default function IssueScope({ onClose }: { onClose: () => void }) {
+export default function IssueScope(props: ScopeProps) {
   const { t } = useTranslation()
   const filter = useUi(state => state.healthFilter)
   const audit = useVault(state => state.audit)
@@ -39,7 +39,7 @@ export default function IssueScope({ onClose }: { onClose: () => void }) {
       }))}
       value={filter === 'all' ? null : filter}
       onPick={kind => setHealthFilter(kind ?? 'all')}
-      onClose={onClose}
+      {...props}
     />
   )
 }
