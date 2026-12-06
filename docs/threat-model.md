@@ -2213,7 +2213,7 @@ encryption is 256 bits.
 | TOTP codes | None: HMAC under the site's secret | |
 | Which nearby device holds a lockbox | None: HMAC-SHA256 proofs under subkeys of the lockbox key, bound to the session | [How it works](#how-it-works) |
 | The TLS key exchange, on every connection Rowel's code makes or accepts | Hybrid: X25519MLKEM768 (X25519 with ML-KEM-768), offered first | With a peer that does not offer it, the exchange is classical |
-| An org lockbox master, sealed to a device | Hybrid when the server seals the `pq1:` form: an X25519 sealed box around an ML-KEM-768 box | The app sends its ML-KEM key and opens that form. The Rowel Server seals the X25519 box alone ([Org lockboxes](#org-lockboxes)) |
+| An org lockbox master, sealed to a device | Hybrid: an X25519 sealed box around an ML-KEM-768 box | Opening it takes both of the device's secrets ([Org lockboxes](#org-lockboxes)) |
 | The update signature | Classical: minisign, Ed25519 | The one scheme Tauri's updater verifies |
 | Passkeys | Classical: ES256 (ECDSA P-256) | The one algorithm the authenticator implements (`passkey/key.rs`), which relying parties accept |
 | Generated SSH keys | Classical: Ed25519 | A stored key is whatever type the user saved. Rowel signs nothing with them |
@@ -2241,8 +2241,8 @@ and later has the computer:
 - Over `wss://` the sealed channel inside is X25519 as well. A session whose
   TLS fell back is open to that one break: the client keys presented in it
   and any value released to a sidecar over it.
-- An org master in the X25519 form is exposed only where its TLS fell back
-  too. It then opens, and with it every pack of that lockbox in the recording.
+- An org master stays sealed whatever the TLS around it settled on: its box
+  takes ML-KEM-768 as well.
 - The Windows biometric item, copied with the Hello key's public half, opens:
   the break lets anyone compute the signature its key is derived from.
 
