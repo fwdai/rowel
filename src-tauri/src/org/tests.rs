@@ -875,3 +875,75 @@ fn a_device_enrolled_without_an_ml_kem_key_gains_one_at_its_next_enrollment() {
         server.rotate_master(&lockbox);
     }
 }
+
+/// What a build from before the ML-KEM key sends to enroll `key`: both calls
+/// with `devicePubkey` alone, over a session of its own. The reply to the
+/// second, as JSON.
+fn enroll_as_an_older_app(server: &FakeServer, key: &EnrollmentKey) -> serde_json::Value {
+    let (client, session) = Signed::sign_in(server);
+    block_on(async {
+        let http = http_client_builder().build().unwrap();
+        let post = |path: &str, body: serde_json::Value| {
+            http.post(format!("{}{path}", client.base_url()))
+                .bearer_auth(&session.access_token)
+                .json(&body)
+                .send()
+        };
+        let pubkey = key.public_key_b64();
+        let challenge: serde_json::Value = post(
+            "/v1/members/enroll/challenge",
+            serde_json::json!({ "devicePubkey": pubkey }),
+        )
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let challenge = challenge["challenge"].as_str().unwrap();
+        assert!(!challenge.contains(':'), "sealed as that build reads it");
+        let proof = key.open_challenge(challenge, client.base_url()).unwrap();
+        post(
+            "/v1/members/enroll",
+            serde_json::json!({
+                "devicePubkey": pubkey,
+                "deviceName": "Pat's Mac",
+                "proof": base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &*proof
+                ),
+            }),
+        )
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+    })
+}
+
+// (h''') A build from before the ML-KEM key, back on a device that published
+// one: it reads the same identity file, so it enrolls as the same device and
+// keeps its approval, and names no ML-KEM key. The server drops the one it
+// held, and every session of the device is handed masters in the X25519 form
+// again, the only one that build opens.
+#[test]
+fn an_older_app_on_a_device_with_an_ml_kem_key_is_handed_x25519_boxes_again() {
+    let server = FakeServer::start();
+    let pat = Signed::approved(&server, "Pat's Mac");
+    let lockbox = server.create_lockbox("Deploy");
+    assert!(wrapped_master(&pat.client, &lockbox).starts_with("pq1:"));
+
+    let again = enroll_as_an_older_app(&server, &pat.key);
+    assert_eq!(again["deviceId"], pat.device_id.as_str(), "the same device");
+    assert_eq!(again["state"], "approved", "its approval stands");
+    assert!(server.pq_key_of(&pat.device_id).is_none());
+    for _ in 0..2 {
+        let wrapped = wrapped_master(&pat.client, &lockbox);
+        assert!(!wrapped.contains(':'), "{wrapped:.8}");
+        assert_eq!(
+            pat.key.unseal_master(&wrapped).unwrap(),
+            server.master_of(&lockbox)
+        );
+        server.rotate_master(&lockbox);
+    }
+}
