@@ -80,7 +80,11 @@ ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", 
 ed25519-dalek = { version = "2", default-features = false, features = ["pkcs8"] }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
 p521 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
-# The post-quantum layer of what a Rowel Server seals to a device
+# A box sealed to a device (`crypto::device_box`), its X25519 layer: the
+# curve the broker's sealed channel already uses, with `seal` for libsodium's
+# sealed box.
+crypto_box = { version = "0.9", features = ["seal"] }
+# Its post-quantum layer
 # (`crypto::pq`): RFC 9180 HPKE with ML-KEM-768, HKDF-SHA256 and AES-256-GCM.
 # Only those: `mlkem` for the KEM (it also builds the X-Wing crate, which is
 # not used), `hkdfsha2` and `aes` for the rest of the suite, `alloc` and

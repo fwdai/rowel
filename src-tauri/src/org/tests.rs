@@ -876,52 +876,63 @@ fn a_device_enrolled_without_an_ml_kem_key_gains_one_at_its_next_enrollment() {
     }
 }
 
-/// What a build from before the ML-KEM key sends to enroll `key`: both calls
-/// with `devicePubkey` alone, over a session of its own. The reply to the
-/// second, as JSON.
-fn enroll_as_an_older_app(server: &FakeServer, key: &EnrollmentKey) -> serde_json::Value {
+/// An enrollment of `key` sent by hand over a session of its own, naming
+/// `challenge_pq` as the `devicePqPubkey` of the challenge call and
+/// `enroll_pq` as that of the enroll call; `None` leaves the field out, as a
+/// build from before it does. The status and JSON of the call that ended it:
+/// the challenge call when the server refused that, the enroll call otherwise.
+fn enroll_by_hand(
+    server: &FakeServer,
+    key: &EnrollmentKey,
+    challenge_pq: Option<&str>,
+    enroll_pq: Option<&str>,
+) -> (reqwest::StatusCode, serde_json::Value) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
     let (client, session) = Signed::sign_in(server);
     block_on(async {
         let http = http_client_builder().build().unwrap();
-        let post = |path: &str, body: serde_json::Value| {
-            http.post(format!("{}{path}", client.base_url()))
+        let post = |path: &str, mut body: serde_json::Value, pq: Option<&str>| {
+            if let Some(pq) = pq {
+                body["devicePqPubkey"] = pq.into();
+            }
+            let sent = http
+                .post(format!("{}{path}", client.base_url()))
                 .bearer_auth(&session.access_token)
                 .json(&body)
-                .send()
+                .send();
+            async {
+                let reply = sent.await.unwrap();
+                let status = reply.status();
+                let json: serde_json::Value = reply.json().await.unwrap_or_default();
+                (status, json)
+            }
         };
         let pubkey = key.public_key_b64();
-        let challenge: serde_json::Value = post(
+        let (status, challenge) = post(
             "/v1/members/enroll/challenge",
             serde_json::json!({ "devicePubkey": pubkey }),
+            challenge_pq,
         )
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .await;
+        if !status.is_success() {
+            return (status, challenge);
+        }
         let challenge = challenge["challenge"].as_str().unwrap();
-        assert!(!challenge.contains(':'), "sealed as that build reads it");
         let proof = key.open_challenge(challenge, client.base_url()).unwrap();
         post(
             "/v1/members/enroll",
             serde_json::json!({
                 "devicePubkey": pubkey,
                 "deviceName": "Pat's Mac",
-                "proof": base64::Engine::encode(
-                    &base64::engine::general_purpose::STANDARD,
-                    &*proof
-                ),
+                "proof": STANDARD.encode(&*proof),
             }),
+            enroll_pq,
         )
         .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
     })
 }
 
-// (h''') A build from before the ML-KEM key, back on a device that published
+// (i) A build from before the ML-KEM key, back on a device that published
 // one: it reads the same identity file, so it enrolls as the same device and
 // keeps its approval, and names no ML-KEM key. The server drops the one it
 // held, and every session of the device is handed masters in the X25519 form
@@ -933,7 +944,8 @@ fn an_older_app_on_a_device_with_an_ml_kem_key_is_handed_x25519_boxes_again() {
     let lockbox = server.create_lockbox("Deploy");
     assert!(wrapped_master(&pat.client, &lockbox).starts_with("pq1:"));
 
-    let again = enroll_as_an_older_app(&server, &pat.key);
+    let (status, again) = enroll_by_hand(&server, &pat.key, None, None);
+    assert!(status.is_success(), "{status}");
     assert_eq!(again["deviceId"], pat.device_id.as_str(), "the same device");
     assert_eq!(again["state"], "approved", "its approval stands");
     assert!(server.pq_key_of(&pat.device_id).is_none());
@@ -946,4 +958,41 @@ fn an_older_app_on_a_device_with_an_ml_kem_key_is_handed_x25519_boxes_again() {
         );
         server.rotate_master(&lockbox);
     }
+}
+
+// (j) The server records only an ML-KEM key its challenge was sealed to: an
+// enrollment that names another than its challenge did, or none after one
+// that did, is refused, and the key the device had stands. A key it could not
+// seal to — the wrong length, or one FIPS 203's input check refuses — is
+// turned away before a challenge is issued.
+#[test]
+fn an_ml_kem_key_the_challenge_did_not_prove_is_never_recorded() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let server = FakeServer::start();
+    let pat = Signed::approved(&server, "Pat's Mac");
+    let own = pat.key.pq_public_key_b64();
+    let another = EnrollmentKey::generate().pq_public_key_b64();
+
+    for (what, challenge_pq, enroll_pq) in [
+        ("another key", Some(own.as_str()), Some(another.as_str())),
+        ("none after one", Some(own.as_str()), None),
+        ("one after none", None, Some(another.as_str())),
+    ] {
+        let (status, _) = enroll_by_hand(&server, &pat.key, challenge_pq, enroll_pq);
+        assert_eq!(status, 403, "{what}");
+        assert!(
+            server.pq_key_of(&pat.device_id) == Some(own.clone()),
+            "{what}"
+        );
+    }
+
+    for not_a_key in [
+        STANDARD.encode([0u8; 16]),
+        STANDARD.encode([0xffu8; crate::crypto::pq::PUBLIC_KEY_LEN]),
+        "not base64!".to_string(),
+    ] {
+        let (status, _) = enroll_by_hand(&server, &pat.key, Some(&not_a_key), None);
+        assert_eq!(status, 400, "{not_a_key:.8}");
+    }
+    assert_eq!(server.pq_key_of(&pat.device_id), Some(own));
 }

@@ -107,7 +107,8 @@ lockbox master, it seals to the device's enrollment key, in one of two forms.
 The JSON string that carries a box says which by its front, and the app reads
 it off the front rather than by trying: base64 has no `:`, so a string
 without one is the X25519 form, one that starts `pq1:` is the hybrid form,
-and any other prefix is refused as a form this app does not read.
+and any other prefix is refused as a form this app does not read. Base64
+here is the standard alphabet with padding.
 
 **X25519** ✅. `base64(box)`, `box` a libsodium `crypto_box_seal` sealed box
 (X25519, XSalsa20-Poly1305) to `devicePubkey`: a 32-byte ephemeral public
@@ -130,11 +131,16 @@ ASCII bytes `rowel device seal pq1` (`rowel_core::crypto::pq::INFO`), `aad`
 empty, and `pt` what the X25519 form would have sealed. For a 32-byte master
 the outer box is 32 + 16 + 1088 + 32 + 16 = 1184 bytes before base64.
 Opening it takes both of the device's secrets, so a box recorded on its way
-is safe until X25519 and ML-KEM-768 are both broken. `rowel_core::crypto::pq`
-is the ML-KEM layer as the app opens it, and a server built on that crate
-seals with its `seal`. The app sends `devicePqPubkey` and reads this form;
-the Rowel Server does not seal it yet, and hands every device the X25519
-form.
+is safe until X25519 and ML-KEM-768 are both broken.
+
+`rowel_core::crypto::device_box` is both forms as the app opens them
+(`DeviceKey::open`), and a server built on that crate seals either with its
+`seal`. For any other implementation,
+`src-tauri/tests/fixtures/device-box-pq1.txt` is a hybrid box to check
+against: it opens to 32 bytes of `0x2a` under the device key whose X25519
+secret is 32 bytes of `0x01` and whose ML-KEM-768 seed (`d ‖ z`) is the bytes
+`0x00` to `0x3f`. The app sends `devicePqPubkey` and reads this form; the
+Rowel Server does not seal it yet, and hands every device the X25519 form.
 
 ### `POST /v1/members/enroll/challenge` ✅
 
@@ -204,11 +210,17 @@ answer, right or wrong, so a refused enrollment asks for a new one. A missing
 from both, or the proof fails with a 403. An enrollment that proves one
 records it for the device: for a new device, for one enrolled earlier
 without one, and in place of an earlier one, since the proof took the
-identity key either way. One that names none clears the device's, so a build
-from before the field, which reads the same identity key, is handed boxes it
-can open. The identity is still `devicePubkey` alone: a returning device is
-recognized by it, the device list's `publicKey` is it, and the fingerprint is
-of it.
+identity key either way. One that names none clears the device's: a build
+from before the field reads the same identity key and enrolls at its next
+sign-in, and from then on is handed boxes it can open. Until that sign-in it
+is handed the hybrid form, which it does not read. The identity is still
+`devicePubkey` alone: a returning device is recognized by it, the device
+list's `publicKey` is it, and the fingerprint is of it.
+
+The form a device is sealed to changes only when it enrolls, and the app
+enrolls only at sign-in. A device whose ML-KEM key the server holds is not
+the one it has now — its file was lost, or set aside after a password change
+that did not finish — is told to sign in again, which records the new key.
 
 ### `GET /v1/members/me/devices` ✅
 
@@ -607,6 +619,9 @@ naming what else it touched. No token or key is ever in one.
 
 - Hand a wrapped master to a device that is not approved — not to a pending
   one, not to a revoked one, not to a session that never enrolled.
+- Seal to a `devicePqPubkey` other than the one the device's latest
+  enrollment proved, or drop a recorded one for anything but an enrollment
+  that named none.
 - Store a device's pack as it came. The server opens and merges it; a pack
   it cannot open is refused, never kept.
 - Accept a pack `PUT` without a precondition, or answer a stale `If-Match`

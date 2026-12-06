@@ -30,8 +30,7 @@ use zeroize::Zeroizing;
 use super::client::{
     Device, DeviceState, EnrollChallenge, Enrolled, Lockbox, Me, Member, Session, Tenant, CLIENT_ID,
 };
-use super::enrollment::seal_to;
-use crate::crypto::{pq, random_hex_id, KdfParams, ENROLL_CHALLENGE_CONTEXT};
+use crate::crypto::{device_box, pq, random_hex_id, KdfParams, ENROLL_CHALLENGE_CONTEXT};
 use crate::sync::challenge;
 
 /// One sign-in: the two tokens it holds, and the device it was bound to by
@@ -318,6 +317,20 @@ fn pq_key_in(state: &Inner, body: &serde_json::Value) -> Result<Option<String>, 
     }
 }
 
+/// `plaintext` sealed to the device whose keys these are, as the server
+/// holds them, in base64 (`device_box::seal`): the hybrid form when it holds
+/// an ML-KEM key for the device. Keys it cannot seal to are a 400.
+fn seal_to(
+    public_key: &str,
+    pq_public_key: Option<&str>,
+    plaintext: &[u8],
+) -> Result<String, StatusCode> {
+    let decode = |key: &str| STANDARD.decode(key).map_err(|_| StatusCode::BAD_REQUEST);
+    let pq_public_key = pq_public_key.map(decode).transpose()?;
+    device_box::seal(&decode(public_key)?, pq_public_key.as_deref(), plaintext)
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
 /// What a box to `device` is sealed to besides its X25519 key: the ML-KEM
 /// key its latest enrollment proved, unless this server ignores those.
 fn pq_key_of<'a>(state: &'a Inner, device: &Device) -> Option<&'a str> {
@@ -457,8 +470,7 @@ async fn enroll_challenge(
             ]
             .concat(),
         ),
-    )
-    .map_err(|_| StatusCode::BAD_REQUEST)?;
+    )?;
     state
         .challenges
         .retain(|c| c.access != access || c.public_key != public_key);

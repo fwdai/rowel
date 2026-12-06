@@ -67,10 +67,6 @@ subtle = "2"
 rand = "0.8"
 hex = "0.4"
 base64 = "0.23"
-# The device enrollment key (`org::enrollment`): X25519, the curve the
-# broker's sealed channel already uses, with `seal` for the sealed boxes a
-# Rowel Server wraps an org lockbox's master in for each enrolled device.
-crypto_box = { version = "0.9", features = ["seal"] }
 zxcvbn = "3"
 log = "0.4.34"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
