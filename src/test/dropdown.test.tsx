@@ -4,8 +4,19 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Dropdown, DropdownItem } from '@/components/elements/Dropdown'
 
-const Harness = ({ onPick = vi.fn() }: { onPick?: (label: string) => void }) => {
+const Harness = ({
+  onPick = vi.fn(),
+  closing = false
+}: {
+  onPick?: (label: string) => void
+  /** Picking closes the menu, as a menu that chooses one of several does. */
+  closing?: boolean
+}) => {
   const [open, setOpen] = useState(false)
+  const pick = (label: string) => {
+    onPick(label)
+    if (closing) setOpen(false)
+  }
   return (
     <div className="relative">
       <button type="button" data-testid="trigger" onClick={() => setOpen(true)}>
@@ -13,13 +24,13 @@ const Harness = ({ onPick = vi.fn() }: { onPick?: (label: string) => void }) => 
       </button>
       {open && (
         <Dropdown onBlur={() => setOpen(false)}>
-          <DropdownItem testid="item-one" onClick={() => onPick('one')}>
+          <DropdownItem testid="item-one" onClick={() => pick('one')}>
             One
           </DropdownItem>
-          <DropdownItem testid="item-two" onClick={() => onPick('two')}>
+          <DropdownItem testid="item-two" onClick={() => pick('two')}>
             Two
           </DropdownItem>
-          <DropdownItem testid="item-three" onClick={() => onPick('three')}>
+          <DropdownItem testid="item-three" onClick={() => pick('three')}>
             Three
           </DropdownItem>
         </Dropdown>
@@ -61,6 +72,16 @@ describe('Dropdown', () => {
     await open()
 
     await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(screen.getByTestId('trigger')).toHaveFocus()
+  })
+
+  // The picked item goes with the menu; the keyboard is not left nowhere.
+  it('hands focus back to the trigger when a pick closes it', async () => {
+    render(<Harness closing />)
+    await userEvent.click(screen.getByTestId('trigger'))
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(screen.getByTestId('trigger')).toHaveFocus()
   })

@@ -233,7 +233,7 @@ describe('Main', () => {
 
     await userEvent.click(screen.getByTestId('view-health'))
     expect(useUi.getState().view).toBe('health')
-    expect(screen.getByTestId('list-title')).toHaveTextContent('Health')
+    expect(screen.getByTestId('list-title')).toHaveTextContent('All issues')
 
     await userEvent.click(screen.getByTestId('view-items'))
     expect(screen.getByTestId('list-title')).toHaveTextContent('All Items')

@@ -201,8 +201,9 @@ describe('views', () => {
     expect(useUi.getState()).toMatchObject({ view: 'favorites', query: 'home' })
     expect(current()?.id).toBe('home')
 
+    // The query that hid it would hide it in Health as well, so it is dropped.
     openReused('both', ['home'])
-    expect(useUi.getState()).toMatchObject({ view: 'health', healthFilter: 'reused' })
+    expect(useUi.getState()).toMatchObject({ view: 'health', healthFilter: 'reused', query: '' })
     expect(current()?.id).toBe('both')
   })
 
