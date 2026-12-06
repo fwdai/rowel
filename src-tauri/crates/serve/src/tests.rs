@@ -1233,8 +1233,8 @@ gSEArs2qe97tITZvDf7Wp/25aC5ra4qfkkzxLz5nKbKdX7o=
 ";
 
 /// Over `wss://` the key exchange is the hybrid X25519MLKEM768 for a client
-/// built as the CLI's is, and X25519 for one that offers nothing else (an
-/// older CLI); frames cross either way.
+/// on the same provider, as the CLI's is, and X25519 for one that offers
+/// nothing else (an older CLI); frames cross either way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_websocket_over_tls_prefers_the_hybrid_key_exchange() {
     let data = seeded();

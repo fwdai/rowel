@@ -56,8 +56,8 @@ percent-encoding = "2"
 form_urlencoded = "1"
 # `rowel proxy` (`proxy`): an HTTP/1.1 server on the loopback address, and
 # reqwest for the upstream with exactly the app's feature set — rustls with
-# the aws-lc-rs provider installed at startup, as `sync` does, X25519MLKEM768
-# first — so one TLS stack is linked. All already in the locked graph under
+# no provider of its own, on the aws-lc-rs one `tls` installs, X25519MLKEM768
+# first — so one TLS provider is linked. All already in the locked graph under
 # the app; tokio's `time` is the timer each of the proxy's waits is bounded by.
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

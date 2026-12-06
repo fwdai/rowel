@@ -39,6 +39,7 @@ pub mod serve;
 pub mod status;
 #[cfg(test)]
 pub(crate) mod testing;
+pub(crate) mod tls;
 pub mod transport;
 pub mod workload;
 
