@@ -1851,8 +1851,10 @@ desktop. It is unlocked from the terminal or from a key file. Details are in
 **Over the WebSocket** the sealed channel is unchanged inside TLS. Between
 the CLI on `wss://` and a broker serving `listen.tls` the key exchange is
 X25519MLKEM768, X25519 combined with ML-KEM-768. Either end falls back to
-X25519 alone with a peer that does not offer it: an older CLI or broker, or
-a reverse proxy that terminates TLS in front of one. A client
+X25519 alone with an older CLI or broker, which does not offer it. A reverse
+proxy that terminates TLS in front of the broker settles the exchange with
+the CLI itself, the hybrid or a classical group as it is configured, and its
+hop to the broker is a connection of its own. A client
 is let in only through an answered association, never by reaching the port.
 What a stranger at the port can cost is bounded: a ceiling on open
 connections, a handshake deadline, the frame cap on a message, and a short
