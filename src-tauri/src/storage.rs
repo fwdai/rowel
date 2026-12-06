@@ -48,10 +48,14 @@ pub const ICLOUD_FILE: &str = "auth/icloud.swftx";
 // sealed under the app key in `SERVERS_FILE`, since one member signs in once
 // for every org lockbox the server hands them.
 pub const ROWEL_SERVER_FILE: &str = "auth/rowel-server.swftx";
-// This install's device enrollment key (`org::enrollment`), sealed under the
-// app key. In the root like the biometric marker: a device enrolls once,
-// whichever lockbox is active, and every server wraps masters to the one key.
+// This install's device enrollment key (`org::enrollment`), its X25519 half,
+// sealed under the app key. In the root like the biometric marker: a device
+// enrolls once, whichever lockbox is active, and every server wraps masters to
+// the one key.
 pub const ENROLLMENT_KEY_FILE: &str = "enrollment.key.sealed";
+// Its ML-KEM-768 half, the 64-byte seed, sealed the same way. A file of its
+// own, so a build from before it reads the one above unchanged.
+pub const ENROLLMENT_PQ_KEY_FILE: &str = "enrollment-pq.key.sealed";
 // The Rowel Servers this install is signed in to, with their member sessions
 // (`org::connections`), sealed under the app key. One file for the install: a
 // session belongs to the member, not to any one lockbox.
