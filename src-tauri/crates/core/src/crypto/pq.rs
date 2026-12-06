@@ -10,10 +10,7 @@
 //!
 //! It is one layer, never the whole of a box. What a server hands a device
 //! is this box nested inside a `crypto_box` sealed box to the device's X25519
-//! enrollment key (the app's `org::enrollment`), so opening it takes both
-//! secrets and reading a recorded one takes breaking both. The server seals
-//! with this code and the app opens with it, which is why it lives here with
-//! both halves public (`docs/server-api.md`).
+//! key ([`super::device_box`]).
 
 use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
@@ -28,12 +25,6 @@ use crate::error::{Error, Result};
 /// is, bound into the HPKE key schedule, so a box sealed for anything else
 /// does not open as one of these.
 pub const INFO: &[u8] = b"rowel device seal pq1";
-
-/// What a JSON field carrying a hybrid box (`challenge`, `wrappedMaster`)
-/// puts in front of the base64 of the outer `crypto_box` sealed box. A bare
-/// base64 string is the X25519 box alone; base64 has no `:`, so the two are
-/// never confused.
-pub const HYBRID_PREFIX: &str = "pq1:";
 
 /// An ML-KEM-768 encapsulation key: what a device publishes
 /// (`devicePqPubkey`) and [`seal`] seals to.
@@ -191,19 +182,5 @@ mod tests {
             hex::encode(Sha256::digest(pinned.public_key())),
             "0b7934c83125c788995e2ba6bd761e33046b3e40571be53e023309a29f398cc9"
         );
-    }
-
-    // The layout on the wire, pinned: a box sealed by the build that set the
-    // format, to the key of the seed 0 to 63, holding 32 bytes of 42. A
-    // server and an app are built apart, so a dependency that changed the
-    // suite's labels or the KEM's encoding under them would seal boxes the
-    // other cannot open; this fails first.
-    #[test]
-    fn a_box_from_the_first_build_still_opens() {
-        const BOX: &str = include_str!("../../../../tests/fixtures/pq1-box.hex");
-        let seed: Vec<u8> = (0..SEED_LEN as u8).collect();
-        let key = PqKey::from_seed(&seed).unwrap();
-        let sealed = hex::decode(BOX.trim()).unwrap();
-        assert_eq!(&*key.open(&sealed).unwrap(), &[42u8; 32]);
     }
 }

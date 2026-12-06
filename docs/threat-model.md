@@ -1935,6 +1935,10 @@ and read once X25519 can be broken. Its limits:
 
 - The fingerprint people compare covers the X25519 key alone. The ML-KEM key
   rides on the enrollment, whose challenge needed both secrets to answer.
+- The server seals to the ML-KEM key an enrollment proved, never to one a
+  request names. A stolen session, without the device's secrets, cannot have
+  a master sealed to a key of its own or ask for the X25519 form, to open
+  once X25519 falls.
 - A server that ignores the field seals the X25519 box alone, and so does
   one to a device that has not enrolled since it gained the key: the app
   enrolls at every sign-in, and a session that is only ever refreshed keeps

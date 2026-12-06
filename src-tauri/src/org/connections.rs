@@ -21,12 +21,13 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::client::{session_over, DeviceState, ServerClient, Session};
-use crate::crypto;
+use super::sealed::SealedFile;
 use crate::error::{Error, Result};
 use crate::storage;
 
-/// The id the sealed file is bound to (`crypto::seal_workspace_key`).
-const SEAL_ID: &str = "servers";
+/// The file the connections are kept in.
+pub(crate) const FILE: SealedFile =
+    SealedFile::new(storage::SERVERS_FILE, "servers", "the server connections");
 
 /// One server this install is signed in to.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,26 +140,12 @@ pub(crate) fn normalize_url(url: &str) -> Result<String> {
     Ok(normalized)
 }
 
-fn path_in(root: &Path) -> PathBuf {
-    root.join(storage::SERVERS_FILE)
-}
-
 /// Every connection the install holds; none when it has never signed in.
 pub(crate) fn load(root: &Path, app_key: &[u8]) -> Result<Vec<Connection>> {
-    let path = path_in(root);
-    if !path.exists() {
-        return Ok(Vec::new());
+    match FILE.open(root, app_key)? {
+        Some(json) => Ok(serde_json::from_slice(&json)?),
+        None => Ok(Vec::new()),
     }
-    let sealed = std::fs::read_to_string(&path)?;
-    // The wrong-key verdict passes through as it is: it is the one failure a
-    // caller may act on (`org::set_aside_stale`), and wrapping it would hide it.
-    let json = crypto::open_workspace_key(app_key, SEAL_ID, &sealed).map_err(|e| match e {
-        Error::SealedUnderAnotherKey => e,
-        e => Error::Crypto(format!(
-            "the server connections do not open under the app key: {e}"
-        )),
-    })?;
-    Ok(serde_json::from_slice(&json)?)
 }
 
 /// Which record a change was worked out from, and so the only record it may
@@ -301,13 +288,11 @@ pub(crate) fn record_sign_in(app: &tauri::AppHandle, connection: Connection) -> 
 /// list removes the file: nothing is signed in, and the file saying so would
 /// only be one more thing to re-seal.
 pub(crate) fn save(root: &Path, app_key: &[u8], connections: &[Connection]) -> Result<()> {
-    let path = path_in(root);
     if connections.is_empty() {
-        return storage::remove_if_present(&path);
+        return FILE.remove(root);
     }
     let json = Zeroizing::new(serde_json::to_vec(connections)?);
-    let sealed = crypto::seal_workspace_key(app_key, SEAL_ID, &json)?;
-    storage::atomic_write_private(&path, sealed.as_bytes())
+    FILE.write(root, app_key, &json)
 }
 
 /// Add `connection`, or replace the one for the same server: a sign-in's
@@ -339,17 +324,6 @@ pub(crate) fn remove(root: &Path, app_key: &[u8], url: &str) -> Result<bool> {
 pub(crate) fn find(root: &Path, app_key: &[u8], url: &str) -> Result<Option<Connection>> {
     let url = normalize_url(url)?;
     Ok(load(root, app_key)?.into_iter().find(|c| c.url == url))
-}
-
-/// The file sealed under `new` instead of `old`: a master-password change
-/// replaced the app key (`appkey::replace_app_key`). Nothing to do when the
-/// install has never signed in.
-pub(crate) fn reseal(root: &Path, old: &[u8], new: &[u8]) -> Result<()> {
-    if !path_in(root).exists() {
-        return Ok(());
-    }
-    let connections = load(root, old)?;
-    save(root, new, &connections)
 }
 
 /// The root and the app key of the running app, for whatever reads or writes
@@ -744,11 +718,11 @@ pub(crate) mod tests {
     fn the_file_follows_the_app_key() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join(storage::SERVERS_FILE);
-        reseal(root.path(), APP_KEY, &[5u8; 32]).unwrap();
+        FILE.reseal(root.path(), APP_KEY, &[5u8; 32]).unwrap();
         assert!(!path.exists(), "nothing to re-seal is not an error");
 
         upsert(root.path(), APP_KEY, connection("https://a.example", "a1")).unwrap();
-        reseal(root.path(), APP_KEY, &[5u8; 32]).unwrap();
+        FILE.reseal(root.path(), APP_KEY, &[5u8; 32]).unwrap();
         assert!(matches!(
             load(root.path(), APP_KEY),
             Err(Error::SealedUnderAnotherKey)

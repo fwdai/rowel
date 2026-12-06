@@ -20,6 +20,8 @@
 
 use std::path::Path;
 
+use sealed::SealedFile;
+
 #[cfg(desktop)]
 pub(crate) mod approvals;
 pub(crate) mod client;
@@ -30,20 +32,24 @@ pub(crate) mod enrollment;
 #[cfg(test)]
 pub(crate) mod fake_server;
 pub(crate) mod lockboxes;
+mod sealed;
 #[cfg(test)]
 mod tests;
 
-/// Every root-level file sealed under the app key — the server connections
-/// and the two files of this device's enrollment key — re-sealed under `new`
-/// after a change of the primary's key replaced `old`
-/// (`appkey::replace_app_key`). Best effort, each on its own: a file that will
-/// not move is logged, and is set aside at the next primary unlock
-/// ([`set_aside_stale`]), after which the member signs in again.
+/// Every root-level file sealed under the app key: the server connections
+/// and the two files of this device's enrollment key.
+const SEALED_FILES: [SealedFile; 3] = [
+    connections::FILE,
+    enrollment::KEY_FILES[0],
+    enrollment::KEY_FILES[1],
+];
+
+/// Those files re-sealed under `new` after a change of the primary's key
+/// replaced `old` (`appkey::replace_app_key`). Best effort, each on its own:
+/// a file that will not move is logged, and is set aside at the next primary
+/// unlock ([`set_aside_stale`]), after which the member signs in again.
 pub(crate) fn reseal_under(root: &Path, old: &[u8], new: &[u8]) {
-    if let Err(e) = connections::reseal(root, old, new) {
-        log::warn!("could not re-seal the server connections under the new app key: {e}");
-    }
-    for file in &enrollment::KEY_FILES {
+    for file in &SEALED_FILES {
         if let Err(e) = file.reseal(root, old, new) {
             log::warn!("could not re-seal {} under the new app key: {e}", file.what);
         }
@@ -51,53 +57,13 @@ pub(crate) fn reseal_under(root: &Path, old: &[u8], new: &[u8]) {
 }
 
 /// The same files, where `app_key` — just proved to be the app key — does
-/// not open them: moved aside (`storage::set_aside`) so the next sign-in
-/// starts clean, and never deleted.
-///
-/// Moved only on the verdict that the file is whole but fails its tag under
-/// this key (`Error::SealedUnderAnotherKey`), which is what deleting the
-/// primary leaves behind. A read that fails, or a file too short or too
-/// garbled to be a sealed blob, says nothing about the key, and stays where it
-/// is. Even the verdict is not proof: to an AEAD, a blob corrupted in place
-/// fails its tag exactly as one sealed under another key does, and nothing in
-/// the file tells the two apart. So a stale file is renamed rather than
-/// removed — a wrong verdict then costs a sign-in and loses no bytes, which
-/// matters most for the enrollment key, the private half every org lockbox on
-/// the device is wrapped to.
+/// not open them: moved aside so the next sign-in starts clean, and never
+/// deleted (`SealedFile::set_aside_if_stale`). Each is judged on its own
+/// seal, and nothing is minted here. It matters most for the enrollment key,
+/// the private half every org lockbox on the device is wrapped to.
 pub(crate) fn set_aside_stale(root: &Path, app_key: &[u8]) {
-    set_aside_if_stale(
-        &root.join(crate::storage::SERVERS_FILE),
-        "the server connections",
-        || connections::load(root, app_key).map(drop),
-    );
-    for file in &enrollment::KEY_FILES {
-        set_aside_if_stale(&root.join(file.name), file.what, || {
-            file.open(root, app_key).map(drop)
-        });
-    }
-}
-
-// `open` is only asked of a file that exists, and opens that one file alone:
-// one half of the enrollment key is judged on its own seal, and nothing is
-// minted here.
-fn set_aside_if_stale(path: &Path, what: &str, open: impl FnOnce() -> crate::error::Result<()>) {
-    if !path.exists() {
-        return;
-    }
-    match open() {
-        Ok(()) => {}
-        Err(crate::error::Error::SealedUnderAnotherKey) => {
-            match crate::storage::set_aside(path) {
-                Ok(aside) => log::warn!(
-                    "{what} are sealed under an app key this device no longer has; set aside as {}",
-                    aside.display()
-                ),
-                Err(e) => log::warn!(
-                    "{what} are sealed under an app key this device no longer has, and could not be set aside: {e}"
-                ),
-            }
-        }
-        Err(e) => log::warn!("{what} could not be read and are left as they are: {e}"),
+    for file in &SEALED_FILES {
+        file.set_aside_if_stale(root, app_key);
     }
 }
 
