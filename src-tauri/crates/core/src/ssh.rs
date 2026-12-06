@@ -8,13 +8,12 @@
 //! come with it, as the generator derives them for a key made here.
 //!
 //! An RSA key is the one left as it came: OpenSSH reads it in PKCS#8 form,
-//! and the one Rust crate that would decode it carries an open timing
-//! advisory (RUSTSEC-2023-0071) that keeps it out of the build.
+//! so the `rsa` crate that would decode it is not a dependency at all.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
-use p256::pkcs8::{DecodePrivateKey, ObjectIdentifier, PrivateKeyInfo};
+use p256::elliptic_curve::sec1::ToSec1Point;
+use p256::pkcs8::{DecodePrivateKey, ObjectIdentifier, PrivateKeyInfoRef};
 use ssh_key::private::{EcdsaKeypair, Ed25519Keypair, KeypairData};
 use ssh_key::{HashAlg, LineEnding, PrivateKey, PublicKey};
 
@@ -115,7 +114,7 @@ fn pkcs8_der(pem: &str) -> Result<Vec<u8>, String> {
 // carries it beside the scalar, where PKCS#8 may leave it out. `None` is an
 // RSA key, told by its algorithm's own id, since nothing here decodes one.
 fn keypair(der: &[u8]) -> Result<Option<KeypairData>, String> {
-    let info = PrivateKeyInfo::try_from(der).map_err(|_| "not a PKCS#8 key".to_owned())?;
+    let info = PrivateKeyInfoRef::try_from(der).map_err(|_| "not a PKCS#8 key".to_owned())?;
     if info.algorithm.oid == RSA_OID {
         return Ok(None);
     }
@@ -125,7 +124,7 @@ fn keypair(der: &[u8]) -> Result<Option<KeypairData>, String> {
     if let Ok(key) = p256::SecretKey::from_pkcs8_der(der) {
         return Ok(Some(
             EcdsaKeypair::NistP256 {
-                public: key.public_key().to_encoded_point(false),
+                public: key.public_key().to_sec1_point(false),
                 private: key.into(),
             }
             .into(),
@@ -134,7 +133,7 @@ fn keypair(der: &[u8]) -> Result<Option<KeypairData>, String> {
     if let Ok(key) = p384::SecretKey::from_pkcs8_der(der) {
         return Ok(Some(
             EcdsaKeypair::NistP384 {
-                public: key.public_key().to_encoded_point(false),
+                public: key.public_key().to_sec1_point(false),
                 private: key.into(),
             }
             .into(),
@@ -143,7 +142,7 @@ fn keypair(der: &[u8]) -> Result<Option<KeypairData>, String> {
     if let Ok(key) = p521::SecretKey::from_pkcs8_der(der) {
         return Ok(Some(
             EcdsaKeypair::NistP521 {
-                public: key.public_key().to_encoded_point(false),
+                public: key.public_key().to_sec1_point(false),
                 private: key.into(),
             }
             .into(),

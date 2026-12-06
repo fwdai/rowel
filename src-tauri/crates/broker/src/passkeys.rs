@@ -99,7 +99,7 @@ use super::protocol::{str_of, Code};
 use rowel_core::crypto::PayloadCipher;
 use rowel_core::error::Result as CoreResult;
 use rowel_core::passkey::store::{PasskeyVault, SessionVault};
-use rowel_core::passkey::{Authenticator, UserConsent};
+use rowel_core::passkey::{key, Authenticator, UserConsent};
 use rowel_core::store::{Record, Result as StoreResult, SqliteStore, StoreError};
 
 /// ES256, the one algorithm the vault's keys are.
@@ -213,11 +213,7 @@ pub fn assertion(message: &Map<String, Value>) -> Result<Assertion, Code> {
             client_data_hash: Sha256::digest(&client_data_json).to_vec().into(),
             allow_list: (!allow.is_empty()).then_some(allow),
             extensions: None,
-            options: get_assertion::Options {
-                rk: false,
-                up: true,
-                uv: true,
-            },
+            options: get_assertion::Options { up: true, uv: true },
             pin_auth: None,
             pin_protocol: None,
         },
@@ -239,8 +235,7 @@ pub fn register<V: PasskeyVault>(
         .attested_credential_data
         .as_ref()
         .ok_or(Code::PasskeyUnknownError)?;
-    let public_key = passkey_authenticator::public_key_der_from_cose_key(&attested.key)
-        .map_err(|e| unknown(format!("{e:?}")))?;
+    let public_key = key::cose_to_spki(&attested.key).map_err(|e| unknown(e.to_string()))?;
     let extensions = if registration.cred_props {
         json!({ "credProps": { "rk": true } })
     } else {

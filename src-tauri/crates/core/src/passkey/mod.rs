@@ -40,7 +40,9 @@ mod tests;
 
 use std::sync::{Arc, Mutex};
 
+use coset::iana;
 use passkey_authenticator::{UiHint, UserCheck, UserValidationMethod};
+use passkey_crypto::rust_crypto::RustCryptoBackend;
 use passkey_types::ctap2::{get_assertion, make_credential, Aaguid, Ctap2Error, StatusCode};
 use passkey_types::webauthn::{PublicKeyCredentialDescriptor, PublicKeyCredentialType};
 
@@ -56,8 +58,11 @@ pub const AAGUID: Aaguid = Aaguid([
 ]);
 
 /// The CTAP2 authenticator type this module builds.
-pub type Ctap2Authenticator<V> =
-    passkey_authenticator::Authenticator<VaultCredentialStore<V>, UnlockedSession>;
+pub type Ctap2Authenticator<V> = passkey_authenticator::Authenticator<
+    VaultCredentialStore<V>,
+    UnlockedSession,
+    RustCryptoBackend,
+>;
 
 /// An account a sign-in could be as: one passkey the vault holds for the site,
 /// named the way the site named it at registration, and when it was made —
@@ -141,15 +146,23 @@ impl<V: PasskeyVault> Authenticator<V> {
     pub fn new(vault: V, consent: impl UserConsent + 'static) -> Self {
         let consent: Arc<dyn UserConsent> = Arc::new(consent);
         let chosen: Chosen = Arc::default();
+        let mut inner = passkey_authenticator::Authenticator::new(
+            AAGUID,
+            VaultCredentialStore::new(vault, chosen.clone()),
+            UnlockedSession {
+                consent: consent.clone(),
+                chosen: chosen.clone(),
+            },
+            RustCryptoBackend,
+        );
+        // The backend also offers EdDSA and ML-DSA, but the vault's records
+        // hold a P-256 key and nothing else (`key`), so a site is offered
+        // ES256 alone.
+        inner
+            .set_algorithms(&[iana::Algorithm::ES256])
+            .expect("the RustCrypto backend signs ES256");
         Self {
-            inner: passkey_authenticator::Authenticator::new(
-                AAGUID,
-                VaultCredentialStore::new(vault, chosen.clone()),
-                UnlockedSession {
-                    consent: consent.clone(),
-                    chosen: chosen.clone(),
-                },
-            ),
+            inner,
             consent,
             chosen,
         }

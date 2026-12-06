@@ -560,7 +560,7 @@ fn verify_registration(registered: &RegisteredPasskey) -> VerifyingKey {
         attested.credential_id(),
         registered.credential_id.as_slice()
     );
-    let spki = passkey_authenticator::public_key_der_from_cose_key(&attested.key).unwrap();
+    let spki = rowel_core::passkey::key::cose_to_spki(&attested.key).unwrap();
     VerifyingKey::from(p256::PublicKey::from_public_key_der(&spki).unwrap())
 }
 

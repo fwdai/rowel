@@ -4,10 +4,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use coset::{iana, CoseKeyBuilder};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
+use p256::elliptic_curve::Generate;
 use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use p256::SecretKey;
 use passkey_client::{Client, DefaultClientData};
-use passkey_types::{ctap2, encoding, rand::random_vec, webauthn, Bytes};
+use passkey_crypto::rng::{rand::RandRng, RngBackend};
+use passkey_types::{ctap2, encoding, webauthn, Bytes};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -59,11 +61,15 @@ use crate::store::{migrate, SqliteStore, VaultStore};
 const RP_ID: &str = "example.com";
 const ORIGIN: &str = "https://example.com";
 
+fn random_vec(len: usize) -> Vec<u8> {
+    RandRng::random_vec(len)
+}
+
 // --- keys -------------------------------------------------------------------
 
 // A P-256 key as any exporter would hand it to us: PKCS#8 DER, base64url.
 fn generated_key() -> (SecretKey, String) {
-    let secret = SecretKey::random(&mut rand::thread_rng());
+    let secret = SecretKey::generate();
     let der = secret.to_pkcs8_der().unwrap();
     (secret, encoding::base64url(der.as_bytes()))
 }
@@ -237,6 +243,33 @@ async fn register<V: PasskeyVault>(vault: V) -> Bytes {
         .raw_id
 }
 
+// The crypto backend could also make an Ed25519 or ML-DSA key, and takes the
+// first algorithm a site lists that it can. The vault's record holds a P-256
+// key and nothing else, so a site that prefers Ed25519 gets ES256 all the same.
+#[tokio::test]
+async fn a_site_that_prefers_another_algorithm_still_gets_es256() {
+    let vault = MemoryVault::new();
+    let mut client = Client::new(Authenticator::new(&vault, Approve).into_ctap2());
+    let origin = url::Url::parse(ORIGIN).unwrap();
+    let mut options = creation_options(None);
+    options.public_key.pub_key_cred_params.insert(
+        0,
+        webauthn::PublicKeyCredentialParameters {
+            ty: webauthn::PublicKeyCredentialType::PublicKey,
+            alg: iana::Algorithm::EdDSA,
+        },
+    );
+
+    client
+        .register(&origin, options, DefaultClientData)
+        .await
+        .expect("registration should fall through to ES256");
+
+    let stored = vault.all();
+    assert_eq!(stored.len(), 1);
+    key::pkcs8_to_cose(&stored[0].passkey.private_key).expect("a P-256 key");
+}
+
 #[tokio::test]
 async fn registers_and_signs_in_with_a_new_credential() {
     let vault = MemoryVault::new();
@@ -344,11 +377,7 @@ fn assertion_request(
                 .collect()
         }),
         extensions: None,
-        options: ctap2::get_assertion::Options {
-            rk: false,
-            up: true,
-            uv: true,
-        },
+        options: ctap2::get_assertion::Options { up: true, uv: true },
         pin_auth: None,
         pin_protocol: None,
     }

@@ -10,8 +10,8 @@ authors = ["Alex Chaplinsky"]
 # License section of the README).
 license = "MIT OR Apache-2.0"
 edition = "2021"
-# Same floor as the app: the RustCrypto 0.11 crates (1.85) and passkey-rs 0.5
-# (1.85.1) are below it, and one toolchain builds the whole workspace.
+# Same floor as the app: the RustCrypto 0.11 crates (1.85) and passkey-rs 0.6
+# (1.87) are below it, and one toolchain builds the whole workspace.
 rust-version = "1.92"
 publish = false
 
@@ -59,12 +59,15 @@ argon2 = "0.6"
 # WebAuthn authenticator core (1Password's passkey-rs, MIT OR Apache-2.0). Kept
 # in lockstep across passkey-types/-authenticator/-client: the traits pass the
 # crates' own types, so a mixed set does not compile.
-passkey-types = "0.5"
-passkey-authenticator = "0.5"
+passkey-types = "0.6"
+passkey-authenticator = "0.6"
+# The signing backend passkey-authenticator 0.6 takes as a parameter; this is
+# its RustCrypto one (the default feature), the p256 below.
+passkey-crypto = "0.1"
 # P-256 keys (PKCS#8 <-> COSE) and the COSE key type passkey-types speaks.
 # Both pinned to what passkey-authenticator itself depends on, so exactly one
 # copy of each is linked.
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 coset = "0.4"
 # `CredentialStore` and `UserValidationMethod` are async traits; implementing
 # them needs the same attribute macro passkey-authenticator declares them with.
@@ -73,13 +76,13 @@ async-trait = "0.1"
 # `ssh` kind holds (`ssh::from_pkcs8`). ssh-key is the crate the app's own
 # generator writes keys with; the algorithm crates behind its features are
 # all in the locked graph already, and only their PKCS#8 decoding is switched
-# on here. p256 above is the one of them the passkeys use too. No `rsa`: the
-# one Rust RSA crate carries an open timing advisory (RUSTSEC-2023-0071) the
-# supply-chain gate refuses, and OpenSSH reads a PKCS#8 RSA key as it is.
-ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "p256", "p384", "p521", "std"] }
-ed25519-dalek = { version = "2", default-features = false, features = ["pkcs8"] }
-p384 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
-p521 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
+# on here. p256 above is the one of them the passkeys use too. No `rsa`:
+# OpenSSH reads a PKCS#8 RSA key as it is, so nothing here has to decode one
+# and the `rsa` crate stays out of the graph.
+ssh-key = { version = "0.7.0", default-features = false, features = ["ed25519", "p256", "p384", "p521", "std"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["pkcs8"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8"] }
 # A box sealed to a device (`crypto::device_box`), its X25519 layer: the
 # curve the broker's sealed channel already uses, with `seal` for libsodium's
 # sealed box.
@@ -103,7 +106,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", 
 # passkey tests (origin checks, clientDataJSON, attestation) instead of us
 # hand-rolling CTAP2 requests. Test-only: the extension host plays the client
 # itself, for the reasons `browser::passkeys` gives.
-passkey-client = "0.5"
+passkey-client = "0.6"
 # The CredentialStore/UserValidationMethod traits are async, so the tests need
 # a runtime; `rt` (current-thread) + `macros` is the whole of it.
 tokio = { version = "1", features = ["rt", "macros"] }

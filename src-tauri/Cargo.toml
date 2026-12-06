@@ -6,7 +6,7 @@ authors = ["Alex Chaplinsky"]
 edition = "2021"
 # Floor set by the locked dependency graph: glib/gio-sys 0.22 (pulled in by the
 # tauri plugins on Linux) declare 1.92, above the RustCrypto 0.11 crates (1.85)
-# and passkey-rs 0.5 (1.85.1). The toolchain itself is pinned in
+# and passkey-rs 0.6 and ssh-key 0.7 (1.87). The toolchain itself is pinned in
 # rust-toolchain.toml.
 rust-version = "1.92"
 # Desktop application, never published to crates.io.
@@ -100,11 +100,13 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 zeroize = { version = "1.8.2", features = ["serde"] }
 tempfile = "3"
 sys-locale = "0.3"
-# OpenSSH key format (RustCrypto). ed25519 only for now: `rand_core` gives the
-# keygen, `std` the I/O impls the OpenSSH encoding needs.
-ssh-key = { version = "0.6.7", default-features = false, features = [
+# OpenSSH key format (RustCrypto). ed25519 only for now: `getrandom` gives the
+# keygen and the system RNG it draws from (ssh-key 0.7 is on rand_core 0.10,
+# which the `rand` 0.8 above does not implement), `std` the I/O impls the
+# OpenSSH encoding needs.
+ssh-key = { version = "0.7.0", default-features = false, features = [
   "ed25519",
-  "rand_core",
+  "getrandom",
   "std",
 ] }
 

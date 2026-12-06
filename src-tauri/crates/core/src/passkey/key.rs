@@ -12,6 +12,8 @@ use coset::iana::EnumI64;
 use coset::{iana, CoseKey, CoseKeyBuilder, Label, RegisteredLabel, RegisteredLabelWithPrivate};
 use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use p256::{ecdsa::SigningKey, SecretKey};
+use passkey_crypto::rust_crypto::RustCryptoPublicKey;
+use passkey_crypto::PublicKeyT;
 use passkey_types::ctap2::make_credential::PublicKeyCredentialUserEntity;
 use passkey_types::encoding;
 
@@ -34,6 +36,13 @@ pub fn cose_to_pkcs8(key: &CoseKey) -> Result<String> {
         .to_pkcs8_der()
         .map_err(|e| Error::Crypto(format!("cannot encode passkey private key: {e}")))?;
     Ok(encoding::base64url(der.as_bytes()))
+}
+
+/// The DER SubjectPublicKeyInfo of a COSE public key: what a page reads back
+/// from `getPublicKey()` after a registration.
+pub fn cose_to_spki(key: &CoseKey) -> Result<Vec<u8>> {
+    RustCryptoPublicKey::der_from_cose_key(key)
+        .map_err(|e| Error::Crypto(format!("cannot encode passkey public key: {e:?}")))
 }
 
 /// The vault record as the authenticator wants it. The counter is the reason
@@ -117,7 +126,7 @@ fn is_guid(s: &str) -> bool {
 fn cose_from_secret(secret: &SecretKey) -> CoseKey {
     let point = SigningKey::from(secret)
         .verifying_key()
-        .to_encoded_point(false);
+        .to_sec1_point(false);
     // SAFETY: an uncompressed point always carries both coordinates.
     let (x, y) = (point.x().unwrap(), point.y().unwrap());
     CoseKeyBuilder::new_ec2_priv_key(

@@ -170,9 +170,7 @@ fn verify_registration(credential: &Value, challenge: &str) -> VerifyingKey {
     // The SPKI the page hands to `getPublicKey()` is the attested COSE key.
     let spki = bytes(&response["publicKey"]);
     assert_eq!(
-        passkey_authenticator::public_key_der_from_cose_key(&attested.key)
-            .unwrap()
-            .to_vec(),
+        rowel_core::passkey::key::cose_to_spki(&attested.key).unwrap(),
         spki
     );
     assert_eq!(response["publicKeyAlgorithm"], -7);
@@ -362,8 +360,9 @@ fn a_ceremony_the_user_denies_is_cancelled() {
 }
 
 fn fresh_key() -> String {
+    use p256::elliptic_curve::Generate;
     use p256::pkcs8::EncodePrivateKey;
-    let secret = p256::SecretKey::random(&mut rand::thread_rng());
+    let secret = p256::SecretKey::generate();
     base64url(secret.to_pkcs8_der().unwrap().as_bytes())
 }
 
