@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Main from '@/components/Main'
 import Sidebar from '@/components/Main/Sidebar'
@@ -74,8 +74,19 @@ const pills = (title: string) => {
     .getAllByText(/^(breached|reused|weak)$/)
     .map(pill => pill.textContent)
 }
-const filter = (value: string) => screen.getByTestId(`health-filter-${value}`)
-const count = (value: string) => screen.getByTestId(`health-filter-${value}-count`).textContent?.trim()
+const trigger = () => screen.getByTestId('list-title')
+// Narrow the list from its title's menu, as All Items is narrowed by kind.
+const pick = async (value: string) => {
+  await userEvent.click(trigger())
+  await userEvent.click(screen.getByTestId(`scope-option-${value}`))
+}
+// A kind's figure, as its menu item gives it.
+const count = (value: string) => {
+  fireEvent.click(trigger())
+  const figure = screen.getByTestId(`scope-option-${value}-count`).textContent
+  fireEvent.click(trigger())
+  return figure
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -132,7 +143,7 @@ describe('the Health rail tile', () => {
 
   it('goes back to the report when pressed over an open item, keeping the filter', async () => {
     open()
-    await userEvent.click(filter('reused'))
+    await pick('reused')
     await userEvent.click(screen.getByText('GitHub'))
     expect(useVault.getState().currentId).toBe('github')
     expect(screen.queryByTestId('health-report')).not.toBeInTheDocument()
@@ -140,19 +151,19 @@ describe('the Health rail tile', () => {
     await userEvent.click(screen.getByTestId('view-health'))
     expect(useVault.getState().currentId).toBeNull()
     expect(screen.getByTestId('health-report')).toBeInTheDocument()
-    expect(filter('reused')).toHaveAttribute('aria-checked', 'true')
+    expect(trigger()).toHaveTextContent('Reused')
   })
 
   // The visible way back: the open item itself offers it, in Health only.
   it('offers the way back to the report on an item opened in Health', async () => {
     open()
-    await userEvent.click(filter('reused'))
+    await pick('reused')
     await userEvent.click(screen.getByText('GitHub'))
 
     await userEvent.click(await screen.findByTestId('health-back-to-report'))
     expect(useVault.getState().currentId).toBeNull()
     expect(screen.getByTestId('health-report')).toBeInTheDocument()
-    expect(filter('reused')).toHaveAttribute('aria-checked', 'true')
+    expect(trigger()).toHaveTextContent('Reused')
 
     await userEvent.click(screen.getByTestId('view-items'))
     await userEvent.click(screen.getByText('GitHub'))
@@ -160,19 +171,9 @@ describe('the Health rail tile', () => {
     expect(screen.queryByTestId('health-back-to-report')).not.toBeInTheDocument()
   })
 
-  // Five segments in rows of two: the spare one rides with the first row, so
-  // no row is a single segment.
-  it('lays the filter out with no segment alone on a row', () => {
-    open()
-    const sizes = [...screen.getByRole('radiogroup', { name: 'Filter by issue' }).children].map(
-      row => within(row as HTMLElement).getAllByRole('radio').length
-    )
-    expect(sizes).toEqual([3, 2])
-  })
-
   it('starts the filter over when Health is entered from another view', async () => {
     open()
-    await userEvent.click(filter('weak'))
+    await pick('weak')
     await userEvent.click(screen.getByTestId('view-items'))
     await userEvent.click(screen.getByTestId('view-health'))
     expect(useUi.getState().healthFilter).toBe('all')
@@ -180,21 +181,60 @@ describe('the Health rail tile', () => {
 })
 
 describe('the Health list', () => {
-  it('is titled Health, with the filter where the search would be', () => {
+  it('is titled for what it lists, and narrowed from its title as All Items is', async () => {
     open()
-    expect(screen.getByTestId('list-title')).toHaveTextContent('Health')
-    expect(screen.queryByTestId('search-input')).not.toBeInTheDocument()
+    expect(trigger()).toHaveTextContent('All issues')
+    expect(trigger()).toHaveAttribute('aria-haspopup', 'menu')
+    // The header every list has, less the sort: this one is read most urgent first.
+    expect(screen.getByTestId('search-input')).toBeInTheDocument()
     expect(screen.queryByTestId('sort-menu')).not.toBeInTheDocument()
-    expect(screen.getByRole('radiogroup', { name: 'Filter by issue' })).toBeInTheDocument()
+
+    await userEvent.click(trigger())
+    expect(screen.getByTestId('scope-option-all')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getAllByRole('menuitemradio').map(item => item.textContent)).toEqual([
+      'All issues5',
+      'Breached2',
+      'Reused4',
+      'Weak2',
+      'Unsecured0'
+    ])
   })
 
-  it('counts each filter, an entry once under All', () => {
+  it('hands the keyboard back to the title once an issue is picked', async () => {
+    open()
+    trigger().focus()
+    await userEvent.keyboard('{Enter}')
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+
+    expect(useUi.getState().healthFilter).toBe('breached')
+    expect(trigger()).toHaveFocus()
+  })
+
+  // A phone on its side: the menu is capped to the room under the title, and
+  // its options scroll inside that.
+  it('caps the menu to the room under the title', async () => {
+    open()
+    const height = window.innerHeight
+    window.innerHeight = 320
+    vi.spyOn(trigger(), 'getBoundingClientRect').mockReturnValue({
+      top: 112,
+      bottom: 144
+    } as DOMRect)
+
+    await userEvent.click(trigger())
+    expect(screen.getByRole('menu').lastElementChild).toHaveStyle({ maxHeight: '168px' })
+    window.innerHeight = height
+  })
+
+  it('counts each filter, an entry once under All', async () => {
     open()
     expect(count('all')).toBe('5')
     expect(count('breached')).toBe('2')
     expect(count('reused')).toBe('4')
     expect(count('weak')).toBe('2')
-    expect(filter('breached')).toHaveAccessibleName('Breached 2')
+
+    await pick('breached')
+    expect(trigger()).toHaveTextContent('Breached')
   })
 
   it('lists every entry once under every filter', async () => {
@@ -208,7 +248,7 @@ describe('the Health list', () => {
       ['reused', 4],
       ['weak', 2]
     ] as const) {
-      await userEvent.click(filter(value))
+      await pick(value)
       expect(titles()).toHaveLength(expected)
       once()
     }
@@ -219,10 +259,10 @@ describe('the Health list', () => {
     expect(pills('Chase')).toEqual(['breached', 'weak'])
     expect(pills('Shop')).toEqual(['reused', 'weak'])
 
-    await userEvent.click(filter('weak'))
+    await pick('weak')
     expect(pills('Chase')).toEqual(['breached', 'weak'])
 
-    await userEvent.click(filter('breached'))
+    await pick('breached')
     expect(pills('Mail')).toEqual(['breached', 'reused'])
   })
 
@@ -241,7 +281,7 @@ describe('the Health list', () => {
 
   it('gathers the reused entries by the password they share', async () => {
     open()
-    await userEvent.click(filter('reused'))
+    await pick('reused')
 
     const clusters = screen.getAllByTestId('health-cluster')
     expect(clusters).toHaveLength(2)
@@ -265,7 +305,7 @@ describe('the Health list', () => {
   // shares its password, not that it is a group of one.
   it('captions a reused entry whose fellows have no result yet', async () => {
     open(Object.fromEntries(Object.entries(AUDIT).filter(([id]) => id !== 'gitlab')))
-    await userEvent.click(filter('reused'))
+    await pick('reused')
 
     const [, lone] = screen.getAllByTestId('health-cluster')
     expect(within(lone).getAllByTestId('entry-item-title').map(t => t.textContent)).toEqual([
@@ -279,7 +319,7 @@ describe('the Health list', () => {
     open(UNLOOKED, false)
     expect(count('breached')).toBe('—')
 
-    await userEvent.click(filter('breached'))
+    await pick('breached')
     expect(rows()).toHaveLength(0)
     expect(screen.getByTestId('health-list-breach-off')).toHaveTextContent(
       'Breach monitoring is off'
@@ -312,30 +352,55 @@ describe('the Health list', () => {
   it('drops an open item the new filter does not list', async () => {
     open()
     await userEvent.click(screen.getByText('GitHub'))
-    await userEvent.click(filter('reused'))
+    await pick('reused')
     expect(useVault.getState().currentId).toBe('github')
 
-    await userEvent.click(filter('weak'))
+    await pick('weak')
     expect(useVault.getState().currentId).toBeNull()
   })
 
-  it('walks the rows with the arrows, across the clusters, from the listbox in', async () => {
+  // As in every list: the arrows walk the rows from the search field, which
+  // keeps the caret.
+  it('walks the rows with the arrows, across the clusters, from the search field', async () => {
     open()
-    await userEvent.click(filter('reused'))
-    const listbox = screen.getByTestId('list-box')
-    expect(listbox).toHaveAttribute('tabindex', '0')
+    await pick('reused')
+    const search = screen.getByTestId('search-input')
 
-    act(() => listbox.focus())
+    await userEvent.click(search)
     await userEvent.keyboard('{ArrowDown}')
     expect(useVault.getState().currentId).toBe('mail')
-    expect(rows()[0]).toHaveFocus()
-    // The row holds the tab stop now.
-    expect(listbox).not.toHaveAttribute('tabindex')
+    expect(search).toHaveFocus()
 
     await userEvent.keyboard('{ArrowDown}{ArrowDown}')
     expect(useVault.getState().currentId).toBe('github')
     await userEvent.keyboard('{ArrowUp}')
     expect(useVault.getState().currentId).toBe('shop')
+  })
+
+  // The search narrows the issues and leaves them in their own order; a
+  // cluster keeps whichever of its members match.
+  it('is narrowed by the search field, in its own order', async () => {
+    open()
+    await userEvent.type(screen.getByTestId('search-input'), 'chase')
+    expect(titles()).toEqual(['Chase'])
+    expect(pills('Chase')).toEqual(['breached', 'weak'])
+
+    await userEvent.clear(screen.getByTestId('search-input'))
+    expect(titles()).toHaveLength(5)
+
+    await pick('reused')
+    await userEvent.type(screen.getByTestId('search-input'), 'shop')
+    expect(titles()).toEqual(['Shop'])
+    expect(screen.getAllByTestId('health-cluster')).toHaveLength(1)
+  })
+
+  it('says so when the search matches no issue, and offers to clear it', async () => {
+    open()
+    await userEvent.type(screen.getByTestId('search-input'), 'zzzz')
+    expect(screen.getByTestId('empty-search')).toHaveTextContent('No matches for “zzzz”')
+
+    await userEvent.click(screen.getByTestId('empty-search-clear'))
+    expect(titles()).toHaveLength(5)
   })
 
   it('picks no batches', async () => {

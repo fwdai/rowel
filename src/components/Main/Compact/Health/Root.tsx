@@ -1,8 +1,8 @@
+import { useTranslation } from 'react-i18next'
 import { cx } from '@/utils/cx'
 import { EDGE_GUTTER } from '@/components/elements/tokens'
 import { DetailEmpty } from '../../Body/Empty'
 import { useVariant } from '../../Body/Empty/variant'
-import { useListTitle } from '../../Body/ListColumn/useListTitle'
 import Report from '../../Health/Report'
 import Checked from '../../Health/Report/Checked'
 import CheckAgain from '../../Health/Report/CheckAgain'
@@ -27,13 +27,13 @@ import AllIssues from './AllIssues'
  * call).
  */
 export default function Root() {
-  const title = useListTitle()
+  const { t } = useTranslation()
   const variant = useVariant()
 
   return (
     <div data-testid="health-screen" className="flex min-h-0 flex-1 flex-col bg-screen pt-(--safe-top)">
       <div className={`${ROOT_HEADER} px-4`}>
-        <Heading title={title} />
+        <Heading title={t('Health')} />
         {!variant && <CheckAgain className={HEADER_ACTION} />}
       </div>
 

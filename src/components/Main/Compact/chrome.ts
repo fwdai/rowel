@@ -126,3 +126,11 @@ export const ROOT_ACTION = 'z-10 inset-x-5 bottom-[124px] h-[54px]'
 
 /** What that root's scroller reserves: the button, and the bar under it. */
 export const ROOT_CLEARANCE = 'pb-[206px]'
+
+// The 44px search field's measure. Passed as classes rather than asked for by
+// a flag: the box is the same field, dressed for a finger — its surface,
+// states and motion are the field's own (`ListColumn/Search`). 8px under the
+// title row, not 16: the row is already 56px tall around a 24px title, and
+// the list under the field is what the screen is for. The right padding is
+// the 4px inset of the tag tile set into the field's end.
+export const SEARCH_FIELD = 'mt-2 h-11 gap-2.5 rounded-lg pl-3.5 pr-1 [&_input]:text-md'

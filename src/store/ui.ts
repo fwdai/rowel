@@ -285,10 +285,12 @@ export const setHealthFilter = (filter: HealthFilter) => {
  * stands, when the list shows it (`order`, the rows as the list draws them);
  * otherwise — outside Favorites or the tag on view, past the search, under
  * another Health filter — in Health under Reused, which lists it with the rest
- * of its cluster. Either way the row lit in the list is the item open beside it.
+ * of its cluster. The query goes on the way there: Health is narrowed by it
+ * too, and the one that hid the item would hide it again. Either way the row
+ * lit in the list is the item open beside it.
  */
 export const openReused = (id: string, order: readonly string[]) => {
-  if (!order.includes(id)) enterView('health', { healthFilter: 'reused' })
+  if (!order.includes(id)) enterView('health', { healthFilter: 'reused', query: '' })
   setCurrentEntry(id)
 }
 

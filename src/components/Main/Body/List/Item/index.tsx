@@ -55,17 +55,15 @@ export default function Item({ entry, onClick, issues = false }: Props) {
   const Content = kindOf(entry.type).ListRow
 
   // Keep the selected row in view when the keyboard walks past the fold, and
-  // carry focus along only when the list already had it — a row, or the
-  // listbox itself (Health's way in): arrowing from the search field must
-  // leave the caret in the field.
+  // carry focus along only when the list already had it: arrowing from the
+  // search field must leave the caret in the field.
   useEffect(() => {
     if (!current) return
     ref.current?.scrollIntoView({ block: 'nearest' })
     // Still an option at this point even when the arrows just moved off it:
     // dropping a focused row to tabIndex -1 does not blur it, so the row being
     // left keeps focus until this one takes it.
-    const role = document.activeElement?.getAttribute('role')
-    if (role === 'option' || role === 'listbox') ref.current?.focus()
+    if (document.activeElement?.getAttribute('role') === 'option') ref.current?.focus()
   }, [current])
 
   return (

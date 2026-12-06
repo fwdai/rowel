@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { useUi, useVault, runAudit, setBreachCheck } from '@/store'
 import EmptyState from '@/components/elements/EmptyState'
+import { SearchEmpty } from '../../Body/Empty/variants'
 import Item from '../../Body/List/Item'
 import { CheckGlyph, RefreshGlyph, ShieldGlyph } from '../../icons'
 import { useBreachCheck } from '../useBreachCheck'
@@ -62,11 +63,14 @@ function Nothing() {
 // The Health view's list: the entries the audit found something wrong with,
 // each once, with every issue it has. Under Reused they come in runs, one per
 // shared password; under every other filter as one run, most urgent first.
+// The search field narrows them as it does any list, and a query that leaves
+// none says so in the words every list uses.
 export default function HealthList() {
   const { t } = useTranslation()
   const audit = useVault(state => state.audit)
   const auditing = useVault(state => state.auditing)
   const reused = useUi(state => state.healthFilter === 'reused')
+  const query = useUi(state => state.query.trim())
   const runs = useHealthRows()
 
   if (!audit)
@@ -89,7 +93,7 @@ export default function HealthList() {
   // Nothing to score: the detail pane says so on its own (Body/Empty), so the
   // column stays blank rather than repeating it.
   if (Object.keys(audit).length === 0) return null
-  if (runs.length === 0) return <Nothing />
+  if (runs.length === 0) return query ? <SearchEmpty query={query} type={null} /> : <Nothing />
 
   return (
     <div className="pb-6">
