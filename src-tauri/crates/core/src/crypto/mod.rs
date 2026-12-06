@@ -19,6 +19,9 @@ use crate::models::Entry;
 pub mod kdf;
 pub use kdf::{derive, KdfParams};
 
+pub mod device_box;
+pub mod pq;
+
 mod vault;
 pub use vault::{AttachmentCipher, PayloadCipher, VaultKey};
 

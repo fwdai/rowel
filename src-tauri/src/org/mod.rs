@@ -20,6 +20,8 @@
 
 use std::path::Path;
 
+use sealed::SealedFile;
+
 #[cfg(desktop)]
 pub(crate) mod approvals;
 pub(crate) mod client;
@@ -30,71 +32,38 @@ pub(crate) mod enrollment;
 #[cfg(test)]
 pub(crate) mod fake_server;
 pub(crate) mod lockboxes;
+mod sealed;
 #[cfg(test)]
 mod tests;
 
-/// Every root-level file sealed under the app key — the server connections
-/// and this device's enrollment key — re-sealed under `new` after a change
-/// of the primary's key replaced `old` (`appkey::replace_app_key`). Best
-/// effort, each on its own: a file that will not move is logged, and is set
-/// aside at the next primary unlock ([`set_aside_stale`]), after which the
-/// member signs in again.
+/// Every root-level file sealed under the app key: the server connections
+/// and the two files of this device's enrollment key.
+const SEALED_FILES: [SealedFile; 3] = [
+    connections::FILE,
+    enrollment::KEY_FILES[0],
+    enrollment::KEY_FILES[1],
+];
+
+/// Those files re-sealed under `new` after a change of the primary's key
+/// replaced `old` (`appkey::replace_app_key`). Best effort, each on its own:
+/// a file that will not move is logged, and is set aside at the next primary
+/// unlock ([`set_aside_stale`]), after which the member signs in again.
 pub(crate) fn reseal_under(root: &Path, old: &[u8], new: &[u8]) {
-    if let Err(e) = connections::reseal(root, old, new) {
-        log::warn!("could not re-seal the server connections under the new app key: {e}");
-    }
-    if let Err(e) = enrollment::reseal(root, old, new) {
-        log::warn!("could not re-seal the enrollment key under the new app key: {e}");
-    }
-}
-
-/// The same two files, where `app_key` — just proved to be the app key —
-/// does not open them: moved aside (`storage::set_aside`) so the next
-/// sign-in starts clean, and never deleted.
-///
-/// Moved only on the verdict that the file is whole but fails its tag under
-/// this key (`Error::SealedUnderAnotherKey`), which is what deleting the
-/// primary leaves behind. A read that fails, or a file too short or too
-/// garbled to be a sealed blob, says nothing about the key, and stays where it
-/// is. Even the verdict is not proof: to an AEAD, a blob corrupted in place
-/// fails its tag exactly as one sealed under another key does, and nothing in
-/// the file tells the two apart. So a stale file is renamed rather than
-/// removed — a wrong verdict then costs a sign-in and loses no bytes, which
-/// matters most for the enrollment key, the private half every org lockbox on
-/// the device is wrapped to.
-pub(crate) fn set_aside_stale(root: &Path, app_key: &[u8]) {
-    set_aside_if_stale(
-        &root.join(crate::storage::SERVERS_FILE),
-        "the server connections",
-        || connections::load(root, app_key).map(drop),
-    );
-    set_aside_if_stale(
-        &root.join(crate::storage::ENROLLMENT_KEY_FILE),
-        "this device's enrollment key",
-        || enrollment::load_or_create(root, app_key).map(drop),
-    );
-}
-
-// `open` is only asked of a file that exists, so the enrollment key's
-// load-or-create never mints one here.
-fn set_aside_if_stale(path: &Path, what: &str, open: impl FnOnce() -> crate::error::Result<()>) {
-    if !path.exists() {
-        return;
-    }
-    match open() {
-        Ok(()) => {}
-        Err(crate::error::Error::SealedUnderAnotherKey) => {
-            match crate::storage::set_aside(path) {
-                Ok(aside) => log::warn!(
-                    "{what} are sealed under an app key this device no longer has; set aside as {}",
-                    aside.display()
-                ),
-                Err(e) => log::warn!(
-                    "{what} are sealed under an app key this device no longer has, and could not be set aside: {e}"
-                ),
-            }
+    for file in &SEALED_FILES {
+        if let Err(e) = file.reseal(root, old, new) {
+            log::warn!("could not re-seal {} under the new app key: {e}", file.what);
         }
-        Err(e) => log::warn!("{what} could not be read and are left as they are: {e}"),
+    }
+}
+
+/// The same files, where `app_key` — just proved to be the app key — does
+/// not open them: moved aside so the next sign-in starts clean, and never
+/// deleted (`SealedFile::set_aside_if_stale`). Each is judged on its own
+/// seal, and nothing is minted here. It matters most for the enrollment key,
+/// the private half every org lockbox on the device is wrapped to.
+pub(crate) fn set_aside_stale(root: &Path, app_key: &[u8]) {
+    for file in &SEALED_FILES {
+        file.set_aside_if_stale(root, app_key);
     }
 }
 
@@ -127,13 +96,17 @@ mod stale_tests {
     }
 
     // Files sealed under a key the device no longer has are moved aside with
-    // their bytes intact, and a file that opens is left where it is.
+    // their bytes intact — both halves of the enrollment key among them — and
+    // a file that opens is left where it is.
     #[test]
     fn a_file_sealed_under_another_key_is_set_aside_not_deleted() {
         let root = tempfile::tempdir().unwrap();
         sealed_files(root.path(), OTHER_KEY);
-        let enrollment_path = root.path().join(storage::ENROLLMENT_KEY_FILE);
-        let before = std::fs::read(&enrollment_path).unwrap();
+        let enrollment_files = [
+            storage::ENROLLMENT_KEY_FILE,
+            storage::ENROLLMENT_PQ_KEY_FILE,
+        ];
+        let before = enrollment_files.map(|name| std::fs::read(root.path().join(name)).unwrap());
 
         set_aside_stale(root.path(), OTHER_KEY);
         assert!(
@@ -142,17 +115,38 @@ mod stale_tests {
         );
 
         set_aside_stale(root.path(), APP_KEY);
-        assert!(!enrollment_path.exists());
         assert!(!root.path().join(storage::SERVERS_FILE).exists());
         let aside = stale_copies(root.path());
-        assert_eq!(aside.len(), 2, "{aside:?}");
-        let kept = aside
-            .iter()
-            .find(|name| name.starts_with(storage::ENROLLMENT_KEY_FILE))
-            .unwrap();
-        assert_eq!(std::fs::read(root.path().join(kept)).unwrap(), before);
+        assert_eq!(aside.len(), 3, "{aside:?}");
+        for (name, before) in enrollment_files.iter().zip(&before) {
+            assert!(!root.path().join(name).exists());
+            let kept = aside.iter().find(|aside| aside.starts_with(name)).unwrap();
+            assert_eq!(&std::fs::read(root.path().join(kept)).unwrap(), before);
+        }
         // And the next sign-in has a clean slate to enroll a fresh key in.
         assert!(enrollment::load_or_create(root.path(), APP_KEY).is_ok());
+    }
+
+    // The two halves are judged each on its own seal: an ML-KEM file left
+    // under another key goes aside, and the X25519 file beside it, which
+    // opens, stays — as does a missing ML-KEM file, which is not minted here.
+    #[test]
+    fn each_half_of_the_enrollment_key_is_judged_on_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        sealed_files(root.path(), APP_KEY);
+        let pq_path = root.path().join(storage::ENROLLMENT_PQ_KEY_FILE);
+        std::fs::remove_file(&pq_path).unwrap();
+        set_aside_stale(root.path(), APP_KEY);
+        assert!(!pq_path.exists(), "nothing minted");
+        assert!(stale_copies(root.path()).is_empty());
+
+        let pq = crate::crypto::seal_workspace_key(OTHER_KEY, "enrollment-pq", &[0u8; 64]).unwrap();
+        std::fs::write(&pq_path, pq).unwrap();
+        set_aside_stale(root.path(), APP_KEY);
+        let aside = stale_copies(root.path());
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert!(aside[0].starts_with(storage::ENROLLMENT_PQ_KEY_FILE));
+        assert!(root.path().join(storage::ENROLLMENT_KEY_FILE).exists());
     }
 
     // A file the key verdict cannot be reached for — unreadable, not base64,

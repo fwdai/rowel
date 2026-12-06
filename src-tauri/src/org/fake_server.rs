@@ -3,13 +3,14 @@
 //! (`sync::providers::rowel`), over in-memory state, on a loopback port.
 //!
 //! Faithful where the contract has teeth — PKCE is verified, a bearer is
-//! required, an enrollment proves it holds the device's key, a pending device
-//! is handed no master, the pack `PUT` is a compare-and-swap — and short
-//! everywhere else: one tenant, one member, an
-//! authorization page that redirects straight back with a code instead of
-//! sending anyone to an identity provider. The helpers at the bottom are the
-//! admin and the agent: they mint lockboxes, rotate masters, approve a first
-//! device and queue approvals.
+//! required, an enrollment proves it holds both of the device's keys and
+//! every box is sealed to the two it proved, a pending
+//! device is handed no master, the pack `PUT` is a compare-and-swap — and
+//! short everywhere else: one tenant, one member, an authorization page that
+//! redirects straight back with a code instead of sending anyone to an
+//! identity provider. The helpers at the bottom are the admin and the agent:
+//! they mint lockboxes, rotate masters, approve a first device and queue
+//! approvals.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -28,8 +29,7 @@ use zeroize::Zeroizing;
 use super::client::{
     Device, DeviceState, EnrollChallenge, Enrolled, Lockbox, Me, Member, Session, Tenant, CLIENT_ID,
 };
-use super::enrollment::seal_to;
-use crate::crypto::{random_hex_id, KdfParams, ENROLL_CHALLENGE_CONTEXT};
+use crate::crypto::{device_box, pq, random_hex_id, KdfParams, ENROLL_CHALLENGE_CONTEXT};
 use crate::sync::challenge;
 
 /// One sign-in: the two tokens it holds, and the device it was bound to by
@@ -42,10 +42,12 @@ struct Grant {
 
 /// An enrollment challenge handed out and not yet answered: the session it
 /// was issued to (by its access token, which is how this server tells
-/// sessions apart), the key it is for, and the secret sealed to that key.
+/// sessions apart), the key it is for and the ML-KEM key it was sealed to as
+/// well, and the secret sealed to them.
 struct Challenge {
     access: String,
     public_key: String,
+    pq_public_key: String,
     secret: Zeroizing<[u8; 32]>,
     expires_at_ms: i64,
 }
@@ -75,6 +77,9 @@ struct Inner {
     challenge_url: String,
     challenges: Vec<Challenge>,
     devices: Vec<Device>,
+    /// Each device's ML-KEM public key, by device id, as its latest
+    /// enrollment proved it.
+    pq_keys: HashMap<String, String>,
     lockboxes: Vec<LockboxRecord>,
     #[cfg(desktop)]
     pending: Vec<super::client::Approval>,
@@ -135,6 +140,11 @@ impl FakeServer {
     /// server relaying another one's challenge.
     pub(crate) fn seal_challenges_for(&self, url: &str) {
         self.state().challenge_url = url.into();
+    }
+
+    /// The ML-KEM public key recorded for device `id`, base64.
+    pub(crate) fn pq_key_of(&self, id: &str) -> Option<String> {
+        self.state().pq_keys.get(id).cloned()
     }
 
     /// How many challenges are waiting for an answer. Any enrollment under
@@ -279,6 +289,28 @@ fn grant<'a>(state: &'a Inner, headers: &HeaderMap) -> Result<&'a Grant, StatusC
         .ok_or(StatusCode::UNAUTHORIZED)
 }
 
+/// The `devicePqPubkey` of `body`: a 400 when it is missing or is not an
+/// ML-KEM-768 public key's 1184 bytes in base64.
+fn pq_key_in(body: &serde_json::Value) -> Result<String, StatusCode> {
+    let key = body
+        .get("devicePqPubkey")
+        .and_then(|v| v.as_str())
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    match STANDARD.decode(key) {
+        Ok(bytes) if bytes.len() == pq::PUBLIC_KEY_LEN => Ok(key.to_string()),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+/// `plaintext` sealed to the device whose keys these are, as the server
+/// holds them, in base64 (`device_box::seal`). Keys it cannot seal to are a
+/// 400.
+fn seal_to(public_key: &str, pq_public_key: &str, plaintext: &[u8]) -> Result<String, StatusCode> {
+    let decode = |key: &str| STANDARD.decode(key).map_err(|_| StatusCode::BAD_REQUEST);
+    device_box::seal(&decode(public_key)?, &decode(pq_public_key)?, plaintext)
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
 /// Whether the device the bearer is bound to is approved.
 fn approved_device(state: &Inner, headers: &HeaderMap) -> Result<Option<Device>, StatusCode> {
     let device = grant(state, headers)?.device.clone();
@@ -377,10 +409,10 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// A challenge for the bearer's session to prove it holds the secret half
-/// of `devicePubkey`: the context, the server's URL and a NUL, and 32 random
-/// bytes, sealed to the key as the server seals one. Another for the same
-/// session and key replaces it.
+/// A challenge for the bearer's session to prove it holds the secret halves
+/// of `devicePubkey` and `devicePqPubkey`: the context, the server's URL and
+/// a NUL, and 32 random bytes, sealed to both keys as the server seals a box.
+/// Another for the same session and key replaces it.
 async fn enroll_challenge(
     State(shared): App,
     headers: HeaderMap,
@@ -393,10 +425,12 @@ async fn enroll_challenge(
         .and_then(|v| v.as_str())
         .ok_or(StatusCode::BAD_REQUEST)?
         .to_string();
+    let pq_public_key = pq_key_in(&body)?;
     let mut secret = Zeroizing::new([0u8; 32]);
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut *secret);
     let challenge = seal_to(
         &public_key,
+        &pq_public_key,
         &Zeroizing::new(
             [
                 ENROLL_CHALLENGE_CONTEXT,
@@ -406,14 +440,14 @@ async fn enroll_challenge(
             ]
             .concat(),
         ),
-    )
-    .map_err(|_| StatusCode::BAD_REQUEST)?;
+    )?;
     state
         .challenges
         .retain(|c| c.access != access || c.public_key != public_key);
     state.challenges.push(Challenge {
         access,
         public_key,
+        pq_public_key,
         secret,
         expires_at_ms: now_ms() + CHALLENGE_TTL_MS,
     });
@@ -435,8 +469,10 @@ async fn enroll(
     };
     let name = field("deviceName")?;
     let public_key = field("devicePubkey")?;
+    let pq_public_key = pq_key_in(&body)?;
     // The challenge issued to this session for this key is spent by any
-    // answer, and only its own secret, within its time, is the right one.
+    // answer, and only its own secret, within its time, for the ML-KEM key
+    // it was sealed to (or none), is the right one.
     let held = state
         .challenges
         .iter()
@@ -446,8 +482,11 @@ async fn enroll(
         .ok()
         .and_then(|proof| STANDARD.decode(proof).ok())
         .unwrap_or_default();
-    let proven = held
-        .is_some_and(|c| c.expires_at_ms > now_ms() && bool::from(c.secret[..].ct_eq(&proof[..])));
+    let proven = held.is_some_and(|c| {
+        c.pq_public_key == pq_public_key
+            && c.expires_at_ms > now_ms()
+            && bool::from(c.secret[..].ct_eq(&proof[..]))
+    });
     if !proven {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -468,6 +507,9 @@ async fn enroll(
             device
         }
     };
+    // The ML-KEM key is the one this enrollment proved: new, or replacing
+    // the one an earlier enrollment did.
+    state.pq_keys.insert(device.id.clone(), pq_public_key);
     let enrolled = Enrolled {
         device_id: device.id,
         state: device.state,
@@ -520,7 +562,7 @@ async fn lockboxes(
             kdf: l.kdf.clone(),
             wrapped_master: approved
                 .as_ref()
-                .map(|d| seal_to(&d.public_key, &l.master).unwrap()),
+                .map(|d| seal_to(&d.public_key, &state.pq_keys[&d.id], &l.master).unwrap()),
             etag: l.pack.as_ref().map(|_| etag(l.etag)),
         })
         .collect();

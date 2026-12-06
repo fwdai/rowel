@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 
 use super::client::{DeviceState, ServerClient, Session};
 use super::connections::{Connection, SessionResolver};
-use super::enrollment::EnrollmentKey;
+use super::enrollment::{self, EnrollmentKey};
 use super::fake_server::{FakeServer, MEMBER_EMAIL, MEMBER_ID, TENANT};
 use crate::commands::password_sync::two_devices::Device;
 use crate::crypto::{KdfParams, VaultKey};
@@ -781,4 +781,161 @@ fn the_server_token_file_round_trips_like_any_providers() {
         .path()
         .join(Provider::RowelServer.token_file_name())
         .exists());
+}
+
+/// The master of lockbox `id` as the server lists it to `client`, still
+/// sealed.
+fn wrapped_master(client: &ServerClient, id: &str) -> String {
+    block_on(client.lockboxes())
+        .unwrap()
+        .into_iter()
+        .find(|l| l.id == id)
+        .and_then(|l| l.wrapped_master)
+        .unwrap()
+}
+
+// (h) The enrollment proves both halves of the device's key — the server
+// records the ML-KEM key its challenge was sealed to — and every master,
+// before a rotation and after, comes sealed to both.
+#[test]
+fn every_master_is_sealed_to_both_keys_the_enrollment_proved() {
+    let server = FakeServer::start();
+    let pat = Signed::approved(&server, "Pat's Mac");
+    assert_eq!(
+        server.pq_key_of(&pat.device_id),
+        Some(pat.key.pq_public_key_b64())
+    );
+    let lockbox = server.create_lockbox("Deploy");
+    for _ in 0..2 {
+        let wrapped = wrapped_master(&pat.client, &lockbox);
+        assert_eq!(
+            pat.key.unseal_master(&wrapped).unwrap(),
+            server.master_of(&lockbox)
+        );
+        server.rotate_master(&lockbox);
+    }
+}
+
+// (i) A device whose ML-KEM file was lost keeps its identity and mints a new
+// ML-KEM key. What the server seals to the old one no longer opens, and says
+// to sign in again; that sign-in enrolls the new key for the same device,
+// still approved, and its masters open.
+#[test]
+fn a_device_that_lost_its_ml_kem_key_enrolls_the_one_it_has_now() {
+    const APP_KEY: &[u8] = &[7u8; 32];
+    let root = tempfile::tempdir().unwrap();
+    let server = FakeServer::start();
+    let lockbox = server.create_lockbox("Deploy");
+
+    let key = enrollment::load_or_create(root.path(), APP_KEY).unwrap();
+    let (client, _) = Signed::sign_in(&server);
+    let enrolled = block_on(client.enroll(&key, "Pat's Mac")).unwrap();
+    server.admin_approve(&enrolled.device_id);
+    assert!(key
+        .unseal_master(&wrapped_master(&client, &lockbox))
+        .is_ok());
+
+    std::fs::remove_file(root.path().join(crate::storage::ENROLLMENT_PQ_KEY_FILE)).unwrap();
+    let key = enrollment::load_or_create(root.path(), APP_KEY).unwrap();
+    match key.unseal_master(&wrapped_master(&client, &lockbox)) {
+        Err(Error::Crypto(why)) => assert!(why.contains("sign in"), "{why}"),
+        other => panic!("sealed to the lost key, got {:?}", other.err()),
+    }
+
+    let (client, _) = Signed::sign_in(&server);
+    let again = block_on(client.enroll(&key, "Pat's Mac")).unwrap();
+    assert_eq!(again.device_id, enrolled.device_id, "the same device");
+    assert_eq!(again.state, DeviceState::Approved, "its approval stands");
+    assert_eq!(
+        key.unseal_master(&wrapped_master(&client, &lockbox))
+            .unwrap(),
+        server.master_of(&lockbox)
+    );
+}
+
+/// An enrollment of `key` sent by hand over a session of its own, naming
+/// `challenge_pq` as the `devicePqPubkey` of the challenge call and
+/// `enroll_pq` as that of the enroll call; `None` leaves the field out. The
+/// status of the call that ended it: the challenge call when the server
+/// refused that, the enroll call otherwise.
+fn enroll_by_hand(
+    server: &FakeServer,
+    key: &EnrollmentKey,
+    challenge_pq: Option<&str>,
+    enroll_pq: Option<&str>,
+) -> reqwest::StatusCode {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let (client, session) = Signed::sign_in(server);
+    block_on(async {
+        let http = http_client_builder().build().unwrap();
+        let post = |path: &str, mut body: serde_json::Value, pq: Option<&str>| {
+            if let Some(pq) = pq {
+                body["devicePqPubkey"] = pq.into();
+            }
+            http.post(format!("{}{path}", client.base_url()))
+                .bearer_auth(&session.access_token)
+                .json(&body)
+                .send()
+        };
+        let pubkey = key.public_key_b64();
+        let reply = post(
+            "/v1/members/enroll/challenge",
+            serde_json::json!({ "devicePubkey": pubkey }),
+            challenge_pq,
+        )
+        .await
+        .unwrap();
+        if !reply.status().is_success() {
+            return reply.status();
+        }
+        let challenge: serde_json::Value = reply.json().await.unwrap();
+        let challenge = challenge["challenge"].as_str().unwrap();
+        let proof = key.open_challenge(challenge, client.base_url()).unwrap();
+        post(
+            "/v1/members/enroll",
+            serde_json::json!({
+                "devicePubkey": pubkey,
+                "deviceName": "Pat's Mac",
+                "proof": STANDARD.encode(&*proof),
+            }),
+            enroll_pq,
+        )
+        .await
+        .unwrap()
+        .status()
+    })
+}
+
+// (j) The server records only an ML-KEM key its challenge was sealed to: an
+// enrollment that names another, or none, is refused, and the key the device
+// had stands. A challenge is not issued without a key the server can seal to:
+// none, the wrong length, or one FIPS 203's input check refuses.
+#[test]
+fn an_ml_kem_key_the_challenge_did_not_prove_is_never_recorded() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let server = FakeServer::start();
+    let pat = Signed::approved(&server, "Pat's Mac");
+    let own = pat.key.pq_public_key_b64();
+    let another = EnrollmentKey::generate().pq_public_key_b64();
+
+    let status = enroll_by_hand(&server, &pat.key, Some(&own), Some(&another));
+    assert_eq!(status, 403, "another key than the challenge's");
+    let status = enroll_by_hand(&server, &pat.key, Some(&own), None);
+    assert_eq!(status, 400, "no key in the enrollment");
+
+    let not_keys = [
+        ("the wrong length", STANDARD.encode([0u8; 16])),
+        (
+            "refused by the input check",
+            STANDARD.encode([0xffu8; crate::crypto::pq::PUBLIC_KEY_LEN]),
+        ),
+        ("not base64", "not base64!".to_string()),
+    ];
+    for (what, not_a_key) in &not_keys {
+        let status = enroll_by_hand(&server, &pat.key, Some(not_a_key), None);
+        assert_eq!(status, 400, "{what}");
+    }
+    let status = enroll_by_hand(&server, &pat.key, None, None);
+    assert_eq!(status, 400, "no key at all");
+    assert!(server.pq_key_of(&pat.device_id) == Some(own));
 }
