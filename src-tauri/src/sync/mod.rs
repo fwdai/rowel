@@ -177,7 +177,9 @@ pub(crate) fn device_account_tokens(provider: Provider) -> Result<Tokens> {
 #[cfg(mobile)]
 pub(crate) use account::exchange_for_tokens;
 
-/// Install the ring rustls provider, once per process.
+/// Install the aws-lc-rs rustls provider, once per process. Its key exchange
+/// offers the hybrid X25519MLKEM768 first (`prefer-post-quantum`), X25519 and
+/// the NIST curves after it.
 ///
 /// reqwest is built with `rustls-no-provider`, and building a `Client` before a
 /// provider is installed is a panic, not an error. Our own clients all come
@@ -188,7 +190,7 @@ pub(crate) use account::exchange_for_tokens;
 pub(crate) fn install_crypto_provider() {
     static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     ONCE.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 

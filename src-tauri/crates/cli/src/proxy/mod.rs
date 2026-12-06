@@ -202,7 +202,7 @@ pub struct State {
 impl State {
     /// The TLS provider is installed here, once, as the app's `sync` installs
     /// it: reqwest is built without one so the app and the CLI link the same
-    /// ring backend, and a client cannot be built before it is there. The
+    /// aws-lc-rs backend, and a client cannot be built before it is there. The
     /// client follows no redirect (see the module doc) and uses no proxy,
     /// whatever the environment or the system names: whoever starts the
     /// proxy chooses its environment, and a proxy there would be handed
@@ -213,7 +213,7 @@ impl State {
         allow_http: bool,
         timeouts: Timeouts,
     ) -> io::Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let upstream = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
