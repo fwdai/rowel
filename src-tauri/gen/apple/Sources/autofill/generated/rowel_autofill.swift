@@ -46,6 +46,13 @@ fileprivate extension ForeignBytes {
             data: rawBufferPointer.baseAddress?.assumingMemoryBound(to: UInt8.self)
         )
     }
+
+    init(mutableRawBufferPointer: UnsafeMutableRawBufferPointer) {
+        self.init(
+            len: Int32(mutableRawBufferPointer.count),
+            data: mutableRawBufferPointer.baseAddress?.assumingMemoryBound(to: UInt8.self)
+        )
+    }
 }
 
 // Converter for `&[u8]` / `[ByRef] bytes` arguments.
@@ -84,6 +91,21 @@ fileprivate enum FfiConverterByRefBytes: FfiConverter {
 
     static func write(_ value: Data, into buf: inout [UInt8]) {
         fatalError("ByRef bytes cannot be written to a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.")
+    }
+}
+
+// Converter for `&mut [u8]` / `[ByMutRef] bytes` arguments.
+//
+// Zero-copy and foreign -> Rust only, like `FfiConverterByRefBytes`, but the
+// buffer is writable: Rust's writes through the pointer land directly in the
+// caller's `Data`. The scope-bound `lower(_:_body:)` takes the `Data` `inout`
+// and runs the full FFI call inside `withUnsafeMutableBytes`, whose pointer is
+// only valid for the closure's duration.
+fileprivate enum FfiConverterByMutRefBytes {
+    static func lower<R>(_ value: inout Data, _ body: (ForeignBytes) throws -> R) rethrows -> R {
+        return try value.withUnsafeMutableBytes { rawBuf in
+            try body(ForeignBytes(mutableRawBufferPointer: rawBuf))
+        }
     }
 }
 
@@ -786,7 +808,7 @@ public func FfiConverterTypeVault_lift(_ handle: UInt64) throws -> Vault {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeVault_lower(_ value: Vault) -> UInt64 {
+@Sendable public func FfiConverterTypeVault_lower(_ value: Vault) -> UInt64 {
     return FfiConverterTypeVault.lower(value)
 }
 
@@ -859,7 +881,7 @@ public func FfiConverterTypeAssertedPasskey_lift(_ buf: RustBuffer) throws -> As
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAssertedPasskey_lower(_ value: AssertedPasskey) -> RustBuffer {
+@Sendable public func FfiConverterTypeAssertedPasskey_lower(_ value: AssertedPasskey) -> RustBuffer {
     return FfiConverterTypeAssertedPasskey.lower(value)
 }
 
@@ -926,7 +948,7 @@ public func FfiConverterTypeCredential_lift(_ buf: RustBuffer) throws -> Credent
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCredential_lower(_ value: Credential) -> RustBuffer {
+@Sendable public func FfiConverterTypeCredential_lower(_ value: Credential) -> RustBuffer {
     return FfiConverterTypeCredential.lower(value)
 }
 
@@ -1007,7 +1029,7 @@ public func FfiConverterTypePasskeyAccount_lift(_ buf: RustBuffer) throws -> Pas
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePasskeyAccount_lower(_ value: PasskeyAccount) -> RustBuffer {
+@Sendable public func FfiConverterTypePasskeyAccount_lower(_ value: PasskeyAccount) -> RustBuffer {
     return FfiConverterTypePasskeyAccount.lower(value)
 }
 
@@ -1098,7 +1120,7 @@ public func FfiConverterTypePasskeyAssertion_lift(_ buf: RustBuffer) throws -> P
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePasskeyAssertion_lower(_ value: PasskeyAssertion) -> RustBuffer {
+@Sendable public func FfiConverterTypePasskeyAssertion_lower(_ value: PasskeyAssertion) -> RustBuffer {
     return FfiConverterTypePasskeyAssertion.lower(value)
 }
 
@@ -1191,7 +1213,7 @@ public func FfiConverterTypePasskeyRegistration_lift(_ buf: RustBuffer) throws -
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePasskeyRegistration_lower(_ value: PasskeyRegistration) -> RustBuffer {
+@Sendable public func FfiConverterTypePasskeyRegistration_lower(_ value: PasskeyRegistration) -> RustBuffer {
     return FfiConverterTypePasskeyRegistration.lower(value)
 }
 
@@ -1248,7 +1270,7 @@ public func FfiConverterTypePassword_lift(_ buf: RustBuffer) throws -> Password 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePassword_lower(_ value: Password) -> RustBuffer {
+@Sendable public func FfiConverterTypePassword_lower(_ value: Password) -> RustBuffer {
     return FfiConverterTypePassword.lower(value)
 }
 
@@ -1311,7 +1333,7 @@ public func FfiConverterTypeRegisteredPasskey_lift(_ buf: RustBuffer) throws -> 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeRegisteredPasskey_lower(_ value: RegisteredPasskey) -> RustBuffer {
+@Sendable public func FfiConverterTypeRegisteredPasskey_lower(_ value: RegisteredPasskey) -> RustBuffer {
     return FfiConverterTypeRegisteredPasskey.lower(value)
 }
 
@@ -1401,7 +1423,7 @@ public func FfiConverterTypeVaultLocation_lift(_ buf: RustBuffer) throws -> Vaul
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeVaultLocation_lower(_ value: VaultLocation) -> RustBuffer {
+@Sendable public func FfiConverterTypeVaultLocation_lower(_ value: VaultLocation) -> RustBuffer {
     return FfiConverterTypeVaultLocation.lower(value)
 }
 
@@ -1561,7 +1583,7 @@ public func FfiConverterTypeAutofillError_lift(_ buf: RustBuffer) throws -> Auto
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAutofillError_lower(_ value: AutofillError) -> RustBuffer {
+@Sendable public func FfiConverterTypeAutofillError_lower(_ value: AutofillError) -> RustBuffer {
     return FfiConverterTypeAutofillError.lower(value)
 }
 
@@ -1758,34 +1780,34 @@ private enum InitializationResult {
 // the code inside is only computed once.
 private let initializationResult: InitializationResult = {
     // Get the bindings contract version from our ComponentInterface
-    let bindings_contract_version = 30
+    let bindings_contract_version = 33
     // Get the scaffolding contract version by calling the into the dylib
     let scaffolding_contract_version = ffi_rowel_autofill_uniffi_contract_version()
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_rowel_autofill_checksum_func_app_group() != 14735) {
+    if (uniffi_rowel_autofill_checksum_func_app_group() != 44287) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_func_open_vault() != 57544) {
+    if (uniffi_rowel_autofill_checksum_func_open_vault() != 53464) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_func_vault_location() != 60122) {
+    if (uniffi_rowel_autofill_checksum_func_vault_location() != 21941) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_method_vault_assert_passkey() != 63665) {
+    if (uniffi_rowel_autofill_checksum_method_vault_assert_passkey() != 1015) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_method_vault_credentials_for() != 42825) {
+    if (uniffi_rowel_autofill_checksum_method_vault_credentials_for() != 37732) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_method_vault_passkeys_for() != 38598) {
+    if (uniffi_rowel_autofill_checksum_method_vault_passkeys_for() != 50866) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_method_vault_password() != 17362) {
+    if (uniffi_rowel_autofill_checksum_method_vault_password() != 35864) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_method_vault_register_passkey() != 17262) {
+    if (uniffi_rowel_autofill_checksum_method_vault_register_passkey() != 4482) {
         return InitializationResult.apiChecksumMismatch
     }
 
