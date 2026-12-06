@@ -82,6 +82,18 @@ fn pkcs8_survives_a_round_trip_through_cose() {
     assert_eq!(key::cose_to_pkcs8(&cose).unwrap(), pkcs8);
 }
 
+// A key as a vault already holds it: this one was written by p256 0.13, which
+// released versions of the app stored passkeys with. Whatever the key crates
+// are today, it has to load, and to be written back byte for byte, since a
+// device on an older release reads the same record.
+const STORED_BY_P256_0_13: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgPa2B_AJjJR8k_fzyLIjglbUKv2T0EV6BgTQXaKm2fnmhRANCAAT_h2BxdZTw5z1lqhF1grGT_GT1-zddpHeW34h1OZIHQ50toFacC8olQGkTpYfSzsbO3HMmaeucgdCAtE_YIQGu";
+
+#[test]
+fn a_key_an_earlier_release_stored_loads_and_is_written_back_unchanged() {
+    let cose = key::pkcs8_to_cose(STORED_BY_P256_0_13).unwrap();
+    assert_eq!(key::cose_to_pkcs8(&cose).unwrap(), STORED_BY_P256_0_13);
+}
+
 #[test]
 fn padded_base64url_private_key_is_accepted() {
     let (_, pkcs8) = generated_key();

@@ -81,9 +81,10 @@ updates:
         update-types:
           - patch
     ignore:
-      # rand 0.9+ moves to a new rand_core generation. crypto_box 0.9 seals
-      # with a rand_core 0.6 RNG (`crypto::device_box`), so a lone bump breaks
-      # that handoff. Lift when crypto_box 0.10 is released.
+      # rand 0.9+ moves to a new rand_core generation. crypto_box 0.9 takes a
+      # rand_core 0.6 RNG (the device box in core, the broker's channel keys),
+      # so a lone bump breaks that handoff. Lift when crypto_box 0.10 is
+      # released.
       - dependency-name: rand
         versions: ['>=0.9']
       # libc 0.2.190 gates mach_task_self() to macOS, but num_threads 0.1.7
