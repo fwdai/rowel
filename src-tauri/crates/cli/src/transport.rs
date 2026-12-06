@@ -189,10 +189,9 @@ pub fn connect_to(broker: &Broker) -> io::Result<Socket> {
 }
 
 /// The TLS client for `wss://`: the platform's roots, and the CA
-/// `ROWEL_BROKER_CA` names, over the ring provider the proxy installs, so the
-/// CLI links one TLS stack whichever of its commands runs.
+/// `ROWEL_BROKER_CA` names, over the CLI's one provider (`tls`).
 fn tls_config() -> io::Result<Arc<rustls::ClientConfig>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls::install_provider();
     let mut roots = rustls::RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
     roots.add_parsable_certificates(native.certs);

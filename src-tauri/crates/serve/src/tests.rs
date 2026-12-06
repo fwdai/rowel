@@ -2,9 +2,16 @@
 //! over a vault in a temporary data directory, with the asks answered
 //! through the approvals API, the control socket, and the WebSocket.
 
+use std::net::TcpStream;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustls::crypto::aws_lc_rs::kx_group;
+use rustls::crypto::CryptoProvider;
+use rustls::NamedGroup;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, ServerName};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -1202,6 +1209,79 @@ async fn the_websocket_carries_frames_and_pushed_signals() {
             }
         }
         let _ = socket.close(None);
+    })
+    .await
+    .unwrap();
+}
+
+/// A self-signed certificate for `localhost` and its Ed25519 key, for
+/// `listen.tls`.
+const LOCALHOST_CERT: &str = "-----BEGIN CERTIFICATE-----
+MIIBHTCB0KADAgECAhQJQhg8jmdfB+50bGc8l80ed77PEjAFBgMrZXAwITEfMB0G
+A1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2VydDAgFw03NTAxMDEwMDAwMDBaGA80
+MDk2MDEwMTAwMDAwMFowITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2Vy
+dDAqMAUGAytlcAMhAK7Nqnve7SE2bw3+1qf9uWgua2uKn5JM8S8+ZymynV+6oxgw
+FjAUBgNVHREEDTALgglsb2NhbGhvc3QwBQYDK2VwA0EASO4ai6LBZX24Actm3n2n
+Ep9fhGRLymRfL8r4wJVMTrMOv6EttUPAtn4ygjVxVaMCOC8dlcnnin+TGPYwBiJK
+Cg==
+-----END CERTIFICATE-----
+";
+const LOCALHOST_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MFECAQEwBQYDK2VwBCIEIEnr/4mcc/g+8r8QUwegvqACc0m+qXloCbOSarkmPQrl
+gSEArs2qe97tITZvDf7Wp/25aC5ra4qfkkzxLz5nKbKdX7o=
+-----END PRIVATE KEY-----
+";
+
+/// Over `wss://` the key exchange is the hybrid X25519MLKEM768 for a client
+/// on the same provider, as the CLI's is, and X25519 for one that offers
+/// nothing else (an older CLI); frames cross either way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_websocket_over_tls_prefers_the_hybrid_key_exchange() {
+    let data = seeded();
+    let host = data.host(&Notices::default());
+    let tls = config::Tls {
+        cert: data.root.join("cert.pem"),
+        key: data.root.join("key.pem"),
+    };
+    std::fs::write(&tls.cert, LOCALHOST_CERT).unwrap();
+    std::fs::write(&tls.key, LOCALHOST_KEY).unwrap();
+    let acceptor = listen::tls_acceptor(&tls).unwrap();
+    let listener = listen::bind_ws("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(listen::serve_ws(listener, Some(acceptor), host.clone()));
+
+    tokio::task::spawn_blocking(move || {
+        let default = CryptoProvider::get_default().unwrap().clone();
+        let classical = Arc::new(CryptoProvider {
+            kx_groups: vec![kx_group::X25519],
+            ..(*default).clone()
+        });
+        for (provider, group) in [
+            (default, NamedGroup::X25519MLKEM768),
+            (classical, NamedGroup::X25519),
+        ] {
+            let mut roots = rustls::RootCertStore::empty();
+            roots
+                .add(CertificateDer::from_pem_slice(LOCALHOST_CERT.as_bytes()).unwrap())
+                .unwrap();
+            let config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let name = ServerName::try_from("localhost").unwrap();
+            let conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+            let stream = rustls::StreamOwned::new(conn, TcpStream::connect(address).unwrap());
+            let url = format!("wss://localhost:{}/", address.port());
+            let (mut socket, _) = tungstenite::client(url, stream).unwrap();
+            let mut channel = Channel::new();
+            let (request, nonce) = channel.exchange_request("rowel-mcp");
+            let reply = roundtrip(&mut socket, &request);
+            channel.accept_exchange(&nonce, &reply).unwrap();
+            let negotiated = socket.get_ref().conn.negotiated_key_exchange_group();
+            assert_eq!(negotiated.unwrap().name(), group);
+            let _ = socket.close(None);
+        }
     })
     .await
     .unwrap();

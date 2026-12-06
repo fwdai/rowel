@@ -42,7 +42,7 @@ beside cloud sync, not instead of it: a lockbox may use both.
 | A pack into a new lockbox | `sync::restore::restore_at` |
 | Subkeys of a lockbox key | `hkdf_subkey`, as `VaultKey::delete_marker_key` |
 | One run at a time | `RunClaim` in `commands/sync.rs` |
-| TLS | `rustls` 0.23 (ring) |
+| TLS | `rustls` 0.23 (aws-lc-rs, X25519MLKEM768 first) |
 | Whole-status events | the `sync:status` pattern in `commands/sync.rs` |
 
 ## 3. Exchange (`src-tauri/src/nearby/exchange.rs`, `session/sync.rs`)

@@ -76,12 +76,17 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 regex = "1"
 strsim = "0.11"
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
+# Every TLS connection the app makes or accepts runs on the aws-lc-rs provider
+# (`sync::install_crypto_provider`). `prefer-post-quantum` puts the hybrid
+# X25519MLKEM768 key exchange first; X25519 and the NIST curves follow it for a
+# peer that does not offer it. The `ring` crate above is not TLS: it is the
+# HIBP check's SHA-1.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "tls12"] }
 # The nearby channel (`nearby`). rcgen makes each install's Ed25519 key and the
-# self-signed certificate over it, on ring like the rustls provider (no aws-lc);
+# self-signed certificate over it, on aws-lc-rs like the rustls provider;
 # `zeroize` lets the key's PKCS#8 bytes it holds be scrubbed. hmac, already in
 # the locked graph under totp-rs, is the session-bound proofs on top.
-rcgen = { version = "0.14.10", default-features = false, features = ["ring", "zeroize"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "zeroize"] }
 hmac = "0.13"
 url = "2"
 percent-encoding = "2"
@@ -125,7 +130,11 @@ tauri-plugin-webdriver = "0.2"
 # predicate). None of these support a mobile target.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2"
+# Without `rustls-tls`, which would turn on rustls's ring provider beside
+# aws-lc-rs. The updater's client is still reqwest over rustls (the
+# `rustls-no-provider` above), on the provider `run()` installs before the
+# plugin is built.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["system-proxy", "zip"] }
 tauri-plugin-process = "2"
 # Only the legacy-Electron vault migration needs it, and that only ever ran on
 # desktop (see `storage::ensure_migrated`).
