@@ -24,7 +24,7 @@ use crate::error::{Error, Result};
 /// The `info` every box is sealed under: what it is for and which layout it
 /// is, bound into the HPKE key schedule, so a box sealed for anything else
 /// does not open as one of these.
-pub const INFO: &[u8] = b"rowel device seal pq1";
+pub const INFO: &[u8] = b"rowel device seal v1";
 
 /// An ML-KEM-768 encapsulation key: what a device publishes
 /// (`devicePqPubkey`) and [`seal`] seals to.

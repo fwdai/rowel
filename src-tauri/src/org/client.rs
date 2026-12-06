@@ -147,8 +147,7 @@ pub(crate) struct Enrolled {
 
 /// What the server seals to a device's enrollment key for the device to
 /// prove it holds the key (`EnrollmentKey::open_challenge`): a `crypto_box`
-/// sealed box, base64, or — from a server that was sent the device's ML-KEM
-/// key — the hybrid box, `pq1:` and base64.
+/// sealed box around an ML-KEM-768 box, base64 (`crypto::device_box`).
 #[cfg(any(desktop, test))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,8 +179,8 @@ pub(crate) struct Lockbox {
     /// The `KdfParams::External` descriptor, as the JSON string the sidecar
     /// and every pack header carry verbatim.
     pub kdf: String,
-    /// The lockbox's master, sealed to this device's enrollment key in either
-    /// of the forms a challenge comes in. `None` until the device is approved.
+    /// The lockbox's master, sealed to this device's enrollment key as a
+    /// challenge is. `None` until the device is approved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapped_master: Option<String>,
     /// The current revision of the lockbox's pack, or `None` while no device
@@ -327,9 +326,8 @@ impl ServerClient {
     /// which is how the server knows this app holds the key rather than
     /// naming another device's. The device comes back pending, or as it stood
     /// if this key enrolled before — approved stays approved — and either way
-    /// this session is the device's from now on. Both public halves go out
-    /// every time; a server that knows the ML-KEM one seals the challenge to
-    /// both and every master after it, and one that does not ignores it.
+    /// this session is the device's from now on. The server seals the
+    /// challenge, and every master after it, to both public halves.
     #[cfg(any(desktop, test))]
     pub(crate) async fn enroll(&self, key: &EnrollmentKey, device_name: &str) -> Result<Enrolled> {
         let device_pubkey = key.public_key_b64();
