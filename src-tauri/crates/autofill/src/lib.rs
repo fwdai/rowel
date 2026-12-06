@@ -505,11 +505,7 @@ impl Vault {
             client_data_hash: request.client_data_hash.into(),
             allow_list: (!allow.is_empty()).then_some(allow),
             extensions: None,
-            options: get_assertion::Options {
-                rk: false,
-                up: true,
-                uv: true,
-            },
+            options: get_assertion::Options { up: true, uv: true },
             pin_auth: None,
             pin_protocol: None,
         };

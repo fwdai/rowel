@@ -5,11 +5,10 @@
 //! session's store + payload cipher; [`VaultCredentialStore`] adapts any
 //! `PasskeyVault` to `passkey-rs`'s async [`CredentialStore`].
 
-use passkey_types::ctap2::get_assertion::Options;
 use passkey_types::ctap2::make_credential::{
-    PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity,
+    Options, PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity,
 };
-use passkey_types::ctap2::{Ctap2Error, StatusCode, U2FError};
+use passkey_types::ctap2::{Ctap2Error, StatusCode};
 use passkey_types::webauthn::PublicKeyCredentialDescriptor;
 
 use crate::crypto::PayloadCipher;
@@ -358,7 +357,7 @@ pub(super) fn same_credential(stored: &str, id: &[u8]) -> bool {
 // and keep the real reason in the log rather than in a WebAuthn response.
 fn vault_err(e: Error) -> StatusCode {
     log::error!("passkey vault error: {e}");
-    StatusCode::Ctap1(U2FError::Other)
+    StatusCode::from(Ctap2Error::Other)
 }
 
 /// An in-memory [`PasskeyVault`] for tests: one bucket of passkeys per entry id.

@@ -3,6 +3,8 @@ use crate::models::{GeneratorOptions, OtpResult, SshKeyPair};
 use crate::otp::{self, OtpCode};
 use rand::seq::SliceRandom;
 use rand::Rng;
+use ssh_key::getrandom::SysRng;
+use ssh_key::rand_core::UnwrapErr;
 use ssh_key::{private::PrivateKey, Algorithm as SshAlgorithm, HashAlg, LineEnding};
 
 const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
@@ -80,8 +82,7 @@ pub fn generate_password(options: GeneratorOptions) -> Result<String> {
 #[tauri::command]
 pub fn generate_ssh_key(comment: Option<String>) -> Result<SshKeyPair> {
     let err = |e: ssh_key::Error| Error::Other(format!("could not generate an SSH key: {e}"));
-    let mut key =
-        PrivateKey::random(&mut rand::thread_rng(), SshAlgorithm::Ed25519).map_err(err)?;
+    let mut key = PrivateKey::random(&mut UnwrapErr(SysRng), SshAlgorithm::Ed25519).map_err(err)?;
     key.set_comment(comment.unwrap_or_default());
 
     Ok(SshKeyPair {

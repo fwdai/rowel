@@ -72,6 +72,24 @@ updates:
       passkey-rs:
         patterns:
           - 'passkey-*'
+      # One RustCrypto generation: crates/core/src/ssh.rs hands keys decoded
+      # by the curve crates straight to ssh-key, so a new generation of them
+      # (p256 0.14 -> 0.15, ed25519-dalek 3 -> 4) only compiles when all five
+      # move in one PR. Minor and major only, so their patch releases stay in
+      # cargo-patch below; this group has to sit above it, since a dependency
+      # joins the first group it matches. passkey-rs is on the same
+      # generation but keeps its own group: if both have to move at once,
+      # combine the two PRs by hand.
+      rustcrypto-curves:
+        patterns:
+          - 'p256'
+          - 'p384'
+          - 'p521'
+          - 'ed25519-dalek'
+          - 'ssh-key'
+        update-types:
+          - minor
+          - major
       # Patch only: Dependabot calls 0.29 -> 0.32 a minor update, but below
       # 1.0 Cargo treats it as breaking (uniffi, passkey-rs and
       # windows-registry all broke this way), so minors arrive one per PR.
@@ -81,31 +99,10 @@ updates:
         update-types:
           - patch
     ignore:
-      # The curve and signature crates move together as one RustCrypto
-      # generation: p256/p384/p521 0.14, ed25519-dalek 3 and signature 3.
-      # crates/core/src/ssh.rs hands keys decoded by them straight to ssh-key,
-      # and ssh-key 0.6 is still on the 0.13 / dalek 2 generation (0.7, which
-      # moves, is a release candidate). passkey-rs 0.6 is on the new generation
-      # already (passkey-crypto wants p256 0.14 and dalek 3), so it and the
-      # four crates below land together with ssh-key 0.7 in one migration
-      # PR, not one Dependabot bump at a time. Lift all five rules then.
-      - dependency-name: p256
-        versions: ['>=0.14']
-      - dependency-name: p384
-        versions: ['>=0.14']
-      - dependency-name: p521
-        versions: ['>=0.14']
-      - dependency-name: ed25519-dalek
-        versions: ['>=3']
-      - dependency-name: 'passkey-*'
-        versions: ['>=0.6']
-      # passkey-rs caps coset at 0.4.0 (inclusive), so 0.4.0 itself is fine
-      # but anything above it splits the tree. Lift together with the p256 rule.
-      - dependency-name: coset
-        versions: ['>0.4.0']
-      # rand 0.9+ moves to a new rand_core generation. passkey-rs (rand ^0.8),
-      # p256 0.13 and ssh-key 0.6 (rand_core 0.6) are not there yet, so a lone
-      # bump leaves two rand generations and breaks every RNG handoff.
+      # rand 0.9+ moves to a new rand_core generation. crypto_box 0.9 takes a
+      # rand_core 0.6 RNG (the device box in core, the broker's channel keys),
+      # so a lone bump breaks that handoff. Lift when crypto_box 0.10 is
+      # released.
       - dependency-name: rand
         versions: ['>=0.9']
       # libc 0.2.190 gates mach_task_self() to macOS, but num_threads 0.1.7

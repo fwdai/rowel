@@ -36,8 +36,8 @@ crypto_box = "0.9"
 # WebAuthn authenticator core (1Password's passkey-rs, MIT OR Apache-2.0). Kept
 # in lockstep across passkey-types/-authenticator/-client: the traits pass the
 # crates' own types, so a mixed set does not compile.
-passkey-types = "0.5"
-passkey-authenticator = "0.5"
+passkey-types = "0.6"
+passkey-authenticator = "0.6"
 # The COSE key type passkey-types speaks, pinned to what passkey-authenticator
 # itself depends on, so exactly one copy is linked.
 coset = "0.4"
@@ -72,4 +72,4 @@ rowel-core = { path = "../core", features = ["test-support"] }
 tempfile = "3"
 # A relying party's half of a passkey test: read the attestation, verify the
 # signature under the key it attested (`tests/ceremonies.rs`).
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
