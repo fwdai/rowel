@@ -32,22 +32,34 @@ pub fn connect_over(
     identity: &Identity,
     expect: Option<&DeviceId>,
 ) -> Result<Channel> {
-    let provider = provider();
+    let config = client_config(provider(), identity, expect.copied())?;
+    let name = ServerName::try_from("rowel-nearby").expect("a valid DNS name");
+    open(ClientConnection::new(config, name)?.into(), sock)
+}
+
+pub fn accept(sock: TcpStream, identity: &Identity) -> Result<Channel> {
+    let config = server_config(provider(), identity)?;
+    open(ServerConnection::new(config)?.into(), sock)
+}
+
+fn client_config(
+    provider: Arc<CryptoProvider>,
+    identity: &Identity,
+    expect: Option<DeviceId>,
+) -> Result<Arc<ClientConfig>> {
     let mut config = ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(TLS13)?
         .dangerous()
-        .with_custom_certificate_verifier(PeerVerifier::new(&provider, expect.copied()))
+        .with_custom_certificate_verifier(PeerVerifier::new(&provider, expect))
         .with_client_cert_resolver(own_cert(identity));
     config.alpn_protocols = vec![ALPN.to_vec()];
     // A full handshake every time, so the verifier, and `expect` with it, sees each one.
     config.resumption = Resumption::disabled();
     config.enable_sni = false;
-    let name = ServerName::try_from("rowel-nearby").expect("a valid DNS name");
-    open(ClientConnection::new(Arc::new(config), name)?.into(), sock)
+    Ok(Arc::new(config))
 }
 
-pub fn accept(sock: TcpStream, identity: &Identity) -> Result<Channel> {
-    let provider = provider();
+fn server_config(provider: Arc<CryptoProvider>, identity: &Identity) -> Result<Arc<ServerConfig>> {
     let mut config = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(TLS13)?
         .with_client_cert_verifier(PeerVerifier::new(&provider, None))
@@ -55,9 +67,10 @@ pub fn accept(sock: TcpStream, identity: &Identity) -> Result<Channel> {
     config.alpn_protocols = vec![ALPN.to_vec()];
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.send_tls13_tickets = 0;
-    open(ServerConnection::new(Arc::new(config))?.into(), sock)
+    Ok(Arc::new(config))
 }
 
+// The process's provider: aws-lc-rs, X25519MLKEM768 first (`sync::install_crypto_provider`).
 fn provider() -> Arc<CryptoProvider> {
     crate::sync::install_crypto_provider();
     CryptoProvider::get_default()
@@ -205,13 +218,67 @@ impl ClientCertVerifier for PeerVerifier {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpStream;
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
 
+    use rustls::crypto::aws_lc_rs::kx_group;
     use rustls::sign::CertifiedKey;
+    use rustls::NamedGroup;
 
     use super::*;
     use crate::nearby::channel::tests::{connect, meet, pair};
     use crate::nearby::identity::tests::identity;
+
+    // The key exchange each end settled on, over loopback.
+    fn key_exchange(client: Arc<ClientConfig>, server: Arc<ServerConfig>) -> [NamedGroup; 2] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::scope(|s| {
+            let answered = s.spawn(move || {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut conn = ServerConnection::new(server).unwrap();
+                conn.complete_io(&mut sock).unwrap();
+                conn.negotiated_key_exchange_group().unwrap().name()
+            });
+            let mut sock = TcpStream::connect(addr).unwrap();
+            let name = ServerName::try_from("rowel-nearby").unwrap();
+            let mut conn = ClientConnection::new(client, name).unwrap();
+            conn.complete_io(&mut sock).unwrap();
+            let dialled = conn.negotiated_key_exchange_group().unwrap().name();
+            [dialled, answered.join().unwrap()]
+        })
+    }
+
+    // An older Rowel, as far as the key exchange goes: classical X25519 only.
+    fn classical() -> Arc<CryptoProvider> {
+        Arc::new(CryptoProvider {
+            kx_groups: vec![kx_group::X25519],
+            ..(*provider()).clone()
+        })
+    }
+
+    #[test]
+    fn the_key_exchange_is_the_hybrid() {
+        let (a, b) = (identity(), identity());
+        let client = client_config(provider(), &a, Some(*b.device_id())).unwrap();
+        let server = server_config(provider(), &b).unwrap();
+        assert_eq!(
+            key_exchange(client, server),
+            [NamedGroup::X25519MLKEM768; 2]
+        );
+    }
+
+    #[test]
+    fn a_peer_without_the_hybrid_gets_x25519_either_way() {
+        let (a, b) = (identity(), identity());
+        let client = client_config(classical(), &a, None).unwrap();
+        let server = server_config(provider(), &b).unwrap();
+        assert_eq!(key_exchange(client, server), [NamedGroup::X25519; 2]);
+
+        let client = client_config(provider(), &a, None).unwrap();
+        let server = server_config(classical(), &b).unwrap();
+        assert_eq!(key_exchange(client, server), [NamedGroup::X25519; 2]);
+    }
 
     // A client `connect_over` would not be: the acceptor's verdict on it.
     fn accept_raw_client(

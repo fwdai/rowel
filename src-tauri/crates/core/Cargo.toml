@@ -80,6 +80,13 @@ ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", 
 ed25519-dalek = { version = "2", default-features = false, features = ["pkcs8"] }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
 p521 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
+# The post-quantum layer of what a Rowel Server seals to a device
+# (`crypto::pq`): RFC 9180 HPKE with ML-KEM-768, HKDF-SHA256 and AES-256-GCM.
+# Only those: `mlkem` for the KEM (it also builds the X-Wing crate, which is
+# not used), `hkdfsha2` and `aes` for the rest of the suite, `alloc` and
+# `getrandom` for the single-shot calls that return a `Vec` and draw the
+# encapsulation's randomness from the OS.
+hpke = { version = "0.15.2", default-features = false, features = ["mlkem", "hkdfsha2", "aes", "alloc", "getrandom"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # `Win32_Security*` + `Win32_System_Threading` build the owner-only DACL for

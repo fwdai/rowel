@@ -60,9 +60,10 @@ pub fn serve_socket(listener: Listener, host: HeadlessHost) {
     }
 }
 
-/// A TLS acceptor from the PEM files `tls` names, over the ring provider.
+/// A TLS acceptor from the PEM files `tls` names, over the aws-lc-rs
+/// provider, X25519MLKEM768 first.
 pub fn tls_acceptor(tls: &Tls) -> io::Result<TlsAcceptor> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let certs = CertificateDer::pem_file_iter(&tls.cert)
         .map_err(|e| io::Error::other(format!("{}: {e}", tls.cert.display())))?
         .collect::<Result<Vec<_>, _>>()

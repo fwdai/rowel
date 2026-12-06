@@ -791,12 +791,9 @@ mod tests {
             connections::load(&root, NEW_KEY).unwrap()[0].access_token,
             "a1"
         );
-        assert_eq!(
-            enrollment::load_or_create(&root, NEW_KEY)
-                .unwrap()
-                .public_key_b64(),
-            minted.public_key_b64()
-        );
+        let moved = enrollment::load_or_create(&root, NEW_KEY).unwrap();
+        assert_eq!(moved.public_key_b64(), minted.public_key_b64());
+        assert_eq!(moved.pq_public_key_b64(), minted.pq_public_key_b64());
 
         // The primary deleted and another key proved in its place: the files
         // the old key sealed do not open, and are not left to fail forever —
@@ -805,12 +802,13 @@ mod tests {
         open_all_in(&state, &root, X_KEY);
         assert!(!root.join(storage::SERVERS_FILE).exists());
         assert!(!root.join(storage::ENROLLMENT_KEY_FILE).exists());
+        assert!(!root.join(storage::ENROLLMENT_PQ_KEY_FILE).exists());
         let aside = fs::read_dir(&root)
             .unwrap()
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
             .filter(|name| name.contains(".stale-"))
             .count();
-        assert_eq!(aside, 2);
+        assert_eq!(aside, 3);
     }
 
     #[test]

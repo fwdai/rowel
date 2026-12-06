@@ -49,13 +49,14 @@ zeroize = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # The WebSocket listener (`listen`): tokio for the accept loop and the
 # per-connection reader and writer tasks, `tokio-tungstenite` for the frames,
-# `tokio-rustls` for TLS from PEM files over the ring provider the CLI's own
-# TLS stack uses, so one provider is linked whichever way the broker is
-# reached. `futures-util` splits the socket into its two halves.
+# `tokio-rustls` for TLS from PEM files over the aws-lc-rs provider the CLI's
+# own TLS stack uses, X25519MLKEM768 first, so one provider is linked
+# whichever way the broker is reached. `futures-util` splits the socket into
+# its two halves.
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "signal", "time"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "tls12"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 # The vault the `test-support` helpers make.
