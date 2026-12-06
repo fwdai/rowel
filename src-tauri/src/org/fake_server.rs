@@ -3,15 +3,14 @@
 //! (`sync::providers::rowel`), over in-memory state, on a loopback port.
 //!
 //! Faithful where the contract has teeth — PKCE is verified, a bearer is
-//! required, an enrollment proves it holds the device's keys, a device whose
-//! ML-KEM key was proved is sealed every box in the hybrid form, a pending
+//! required, an enrollment proves it holds both of the device's keys and
+//! every box is sealed to the two it proved, a pending
 //! device is handed no master, the pack `PUT` is a compare-and-swap — and
 //! short everywhere else: one tenant, one member, an authorization page that
 //! redirects straight back with a code instead of sending anyone to an
 //! identity provider. The helpers at the bottom are the admin and the agent:
 //! they mint lockboxes, rotate masters, approve a first device and queue
-//! approvals; and [`FakeServer::ignore_pq_keys`] makes it a server from before
-//! `devicePqPubkey`.
+//! approvals.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -44,11 +43,11 @@ struct Grant {
 /// An enrollment challenge handed out and not yet answered: the session it
 /// was issued to (by its access token, which is how this server tells
 /// sessions apart), the key it is for and the ML-KEM key it was sealed to as
-/// well, if any, and the secret sealed to them.
+/// well, and the secret sealed to them.
 struct Challenge {
     access: String,
     public_key: String,
-    pq_public_key: Option<String>,
+    pq_public_key: String,
     secret: Zeroizing<[u8; 32]>,
     expires_at_ms: i64,
 }
@@ -81,9 +80,6 @@ struct Inner {
     /// Each device's ML-KEM public key, by device id, as its latest
     /// enrollment proved it.
     pq_keys: HashMap<String, String>,
-    /// Whether this is a server from before `devicePqPubkey`, which reads
-    /// past the field and seals every box to the X25519 key alone.
-    ignores_pq: bool,
     lockboxes: Vec<LockboxRecord>,
     #[cfg(desktop)]
     pending: Vec<super::client::Approval>,
@@ -144,13 +140,6 @@ impl FakeServer {
     /// server relaying another one's challenge.
     pub(crate) fn seal_challenges_for(&self, url: &str) {
         self.state().challenge_url = url.into();
-    }
-
-    /// From now on, be a server from before `devicePqPubkey` (`true`) or one
-    /// that knows it (`false`, as it starts). Keys recorded meanwhile are
-    /// kept, and used again once it knows the field again: an upgrade.
-    pub(crate) fn ignore_pq_keys(&self, ignore: bool) {
-        self.state().ignores_pq = ignore;
     }
 
     /// The ML-KEM public key recorded for device `id`, base64.
@@ -300,44 +289,26 @@ fn grant<'a>(state: &'a Inner, headers: &HeaderMap) -> Result<&'a Grant, StatusC
         .ok_or(StatusCode::UNAUTHORIZED)
 }
 
-/// The `devicePqPubkey` of `body`: `None` when it is absent or this server
-/// ignores the field, a 400 when it is not an ML-KEM-768 public key's 1184
-/// bytes in base64.
-fn pq_key_in(state: &Inner, body: &serde_json::Value) -> Result<Option<String>, StatusCode> {
-    match body.get("devicePqPubkey") {
-        _ if state.ignores_pq => Ok(None),
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(value) => {
-            let key = value.as_str().ok_or(StatusCode::BAD_REQUEST)?;
-            match STANDARD.decode(key) {
-                Ok(bytes) if bytes.len() == pq::PUBLIC_KEY_LEN => Ok(Some(key.to_string())),
-                _ => Err(StatusCode::BAD_REQUEST),
-            }
-        }
+/// The `devicePqPubkey` of `body`: a 400 when it is missing or is not an
+/// ML-KEM-768 public key's 1184 bytes in base64.
+fn pq_key_in(body: &serde_json::Value) -> Result<String, StatusCode> {
+    let key = body
+        .get("devicePqPubkey")
+        .and_then(|v| v.as_str())
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    match STANDARD.decode(key) {
+        Ok(bytes) if bytes.len() == pq::PUBLIC_KEY_LEN => Ok(key.to_string()),
+        _ => Err(StatusCode::BAD_REQUEST),
     }
 }
 
 /// `plaintext` sealed to the device whose keys these are, as the server
-/// holds them, in base64 (`device_box::seal`): the hybrid form when it holds
-/// an ML-KEM key for the device. Keys it cannot seal to are a 400.
-fn seal_to(
-    public_key: &str,
-    pq_public_key: Option<&str>,
-    plaintext: &[u8],
-) -> Result<String, StatusCode> {
+/// holds them, in base64 (`device_box::seal`). Keys it cannot seal to are a
+/// 400.
+fn seal_to(public_key: &str, pq_public_key: &str, plaintext: &[u8]) -> Result<String, StatusCode> {
     let decode = |key: &str| STANDARD.decode(key).map_err(|_| StatusCode::BAD_REQUEST);
-    let pq_public_key = pq_public_key.map(decode).transpose()?;
-    device_box::seal(&decode(public_key)?, pq_public_key.as_deref(), plaintext)
+    device_box::seal(&decode(public_key)?, &decode(pq_public_key)?, plaintext)
         .map_err(|_| StatusCode::BAD_REQUEST)
-}
-
-/// What a box to `device` is sealed to besides its X25519 key: the ML-KEM
-/// key its latest enrollment proved, unless this server ignores those.
-fn pq_key_of<'a>(state: &'a Inner, device: &Device) -> Option<&'a str> {
-    if state.ignores_pq {
-        return None;
-    }
-    state.pq_keys.get(&device.id).map(String::as_str)
 }
 
 /// Whether the device the bearer is bound to is approved.
@@ -438,11 +409,10 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// A challenge for the bearer's session to prove it holds the secret half
-/// of `devicePubkey`, and of `devicePqPubkey` when the body names one: the
-/// context, the server's URL and a NUL, and 32 random bytes, sealed to the
-/// key — to both, in the hybrid form — as the server seals one. Another for
-/// the same session and key replaces it.
+/// A challenge for the bearer's session to prove it holds the secret halves
+/// of `devicePubkey` and `devicePqPubkey`: the context, the server's URL and
+/// a NUL, and 32 random bytes, sealed to both keys as the server seals a box.
+/// Another for the same session and key replaces it.
 async fn enroll_challenge(
     State(shared): App,
     headers: HeaderMap,
@@ -455,12 +425,12 @@ async fn enroll_challenge(
         .and_then(|v| v.as_str())
         .ok_or(StatusCode::BAD_REQUEST)?
         .to_string();
-    let pq_public_key = pq_key_in(&state, &body)?;
+    let pq_public_key = pq_key_in(&body)?;
     let mut secret = Zeroizing::new([0u8; 32]);
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut *secret);
     let challenge = seal_to(
         &public_key,
-        pq_public_key.as_deref(),
+        &pq_public_key,
         &Zeroizing::new(
             [
                 ENROLL_CHALLENGE_CONTEXT,
@@ -499,7 +469,7 @@ async fn enroll(
     };
     let name = field("deviceName")?;
     let public_key = field("devicePubkey")?;
-    let pq_public_key = pq_key_in(&state, &body)?;
+    let pq_public_key = pq_key_in(&body)?;
     // The challenge issued to this session for this key is spent by any
     // answer, and only its own secret, within its time, for the ML-KEM key
     // it was sealed to (or none), is the right one.
@@ -537,14 +507,9 @@ async fn enroll(
             device
         }
     };
-    // The ML-KEM key is the one this enrollment proved: new, replacing an
-    // earlier one, or — from an app that sent none — none.
-    if !state.ignores_pq {
-        match pq_public_key {
-            Some(key) => state.pq_keys.insert(device.id.clone(), key),
-            None => state.pq_keys.remove(&device.id),
-        };
-    }
+    // The ML-KEM key is the one this enrollment proved: new, or replacing
+    // the one an earlier enrollment did.
+    state.pq_keys.insert(device.id.clone(), pq_public_key);
     let enrolled = Enrolled {
         device_id: device.id,
         state: device.state,
@@ -597,7 +562,7 @@ async fn lockboxes(
             kdf: l.kdf.clone(),
             wrapped_master: approved
                 .as_ref()
-                .map(|d| seal_to(&d.public_key, pq_key_of(&state, d), &l.master).unwrap()),
+                .map(|d| seal_to(&d.public_key, &state.pq_keys[&d.id], &l.master).unwrap()),
             etag: l.pack.as_ref().map(|_| etag(l.etag)),
         })
         .collect();

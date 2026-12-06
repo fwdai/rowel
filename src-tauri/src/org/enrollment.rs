@@ -13,8 +13,8 @@
 //!
 //! The key is two: an X25519 key, the device's identity — the server knows
 //! the device by its public half, and the fingerprint is of it alone — and an
-//! ML-KEM-768 key, a second lock on the same boxes for a server that knows
-//! its public half. Each lives in a root-level file of its own
+//! ML-KEM-768 key, a second lock on the same boxes, so that one recorded on
+//! its way stays shut until both are broken. Each lives in a root-level file of its own
 //! ([`KEY_FILES`]), sealed under the app key like every non-primary
 //! workspace's key: without an unlocked vault there is no enrollment key, so
 //! a stolen disk holds nothing a server would hand a master to.
@@ -108,7 +108,7 @@ impl EnrollmentKey {
     }
 
     /// The master inside a box the server wrapped to this key
-    /// (`Lockbox::wrapped_master`), in either form. Anything that opens to
+    /// (`Lockbox::wrapped_master`). Anything that opens to
     /// other than 32 bytes is refused: it is not a master, whoever sealed it.
     pub(crate) fn unseal_master(&self, sealed: &str) -> Result<Zeroizing<Vec<u8>>> {
         let master = self.open_sealed("the wrapped master", sealed)?;
@@ -122,8 +122,8 @@ impl EnrollmentKey {
     }
 
     /// The secret inside an enrollment challenge the server at `server_url`
-    /// (as `connections::normalize_url` spells it) sealed to this key, in
-    /// either form, which `ServerClient::enroll` hands back as the proof that
+    /// (as `connections::normalize_url` spells it) sealed to this key,
+    /// which `ServerClient::enroll` hands back as the proof that
     /// this app holds the key. Only a challenge for that server is opened:
     /// the context `ENROLL_CHALLENGE_CONTEXT`, then `server_url` and a NUL,
     /// then the 32 bytes. A wrapped master sent in its place is refused
@@ -157,11 +157,6 @@ impl EnrollmentKey {
     fn open_sealed(&self, what: &str, sealed: &str) -> Result<Zeroizing<Vec<u8>>> {
         self.0.open(sealed).map_err(|why| {
             Error::Crypto(match why {
-                Unopened::UnknownForm => {
-                    format!(
-                        "{what} is sealed in a form this build does not read; a newer Rowel may"
-                    )
-                }
                 Unopened::NotBase64 => format!("{what} is not base64"),
                 Unopened::NotThisKey => {
                     format!("{what} does not open under this device's enrollment key")
@@ -224,104 +219,80 @@ mod tests {
 
     const APP_KEY: &[u8] = &[7u8; 32];
 
-    /// `plaintext` sealed to `key` as a server seals it, in each form: the
-    /// X25519 box alone, then the hybrid.
-    fn both_forms(key: &EnrollmentKey, plaintext: &[u8]) -> [String; 2] {
-        let pq_key = key.0.pq_public_key();
-        [None, Some(pq_key.as_slice())]
-            .map(|pq_key| device_box::seal(&key.0.public_key(), pq_key, plaintext).unwrap())
+    /// `plaintext` sealed to `key` as a server seals it.
+    fn sealed_to(key: &EnrollmentKey, plaintext: &[u8]) -> String {
+        device_box::seal(&key.0.public_key(), &key.0.pq_public_key(), plaintext).unwrap()
     }
 
     #[test]
-    fn a_master_opens_in_either_form_and_nothing_else_does() {
+    fn a_master_opens_under_its_key_and_nothing_else_does() {
         let key = EnrollmentKey::generate();
         let master = [42u8; 32];
-        for sealed in both_forms(&key, &master) {
-            assert_eq!(&*key.unseal_master(&sealed).unwrap(), &master[..]);
-            let other = EnrollmentKey::generate();
-            assert!(other.unseal_master(&sealed).is_err(), "not this device");
-        }
-        for short in both_forms(&key, &[1u8; 16]) {
-            assert!(key.unseal_master(&short).is_err(), "not a master");
-        }
+        let sealed = sealed_to(&key, &master);
+        assert_eq!(&*key.unseal_master(&sealed).unwrap(), &master[..]);
+        let other = EnrollmentKey::generate();
+        assert!(other.unseal_master(&sealed).is_err(), "not this device");
+        let short = sealed_to(&key, &[1u8; 16]);
+        assert!(key.unseal_master(&short).is_err(), "not a master");
         assert!(key.unseal_master("not base64!").is_err());
-        // A hybrid box stripped of its prefix opens to its inner box, which
-        // is no master.
-        let [_, hybrid] = both_forms(&key, &master);
-        assert!(key
-            .unseal_master(hybrid.strip_prefix("pq1:").unwrap())
-            .is_err());
     }
 
     // The proof a challenge is answered with is what it opened to, so a
     // master sent as a challenge must not open as one — the context sets the
     // two apart, and the length alone does not — and neither may a challenge
-    // another server issued. In either form.
+    // another server issued.
     #[test]
     fn a_challenge_opens_to_its_secret_for_its_server_alone() {
         const SERVER: &str = "https://rowel.acme.example";
         let key = EnrollmentKey::generate();
         let secret = [9u8; 32];
-        let challenge = |url: &str| {
-            [
+        let challenge_for = |url: &str| {
+            let plaintext = [
                 crypto::ENROLL_CHALLENGE_CONTEXT,
                 url.as_bytes(),
                 &[0],
                 &secret,
-            ]
-            .concat()
+            ];
+            sealed_to(&key, &plaintext.concat())
         };
-        let forms = ["X25519", "hybrid"];
-        for (form, sealed) in forms.iter().zip(both_forms(&key, &challenge(SERVER))) {
-            assert_eq!(
-                &*key.open_challenge(&sealed, SERVER).unwrap(),
-                &secret[..],
-                "{form}"
-            );
-            assert!(key.unseal_master(&sealed).is_err(), "{form}: not a master");
-            assert!(
-                EnrollmentKey::generate()
-                    .open_challenge(&sealed, SERVER)
-                    .is_err(),
-                "{form}"
-            );
-        }
-        let refused = |what: &str, plaintext: &[u8]| {
-            for (form, sealed) in forms.iter().zip(both_forms(&key, plaintext)) {
-                assert!(
-                    key.open_challenge(&sealed, SERVER).is_err(),
-                    "{form}: {what}"
-                );
-            }
-        };
+        let sealed = challenge_for(SERVER);
+        assert_eq!(&*key.open_challenge(&sealed, SERVER).unwrap(), &secret[..]);
+        assert!(key.unseal_master(&sealed).is_err(), "not a master");
+        assert!(EnrollmentKey::generate()
+            .open_challenge(&sealed, SERVER)
+            .is_err());
+
         for elsewhere in [
             "https://rowel.evil.example",
             "https://rowel.acme.example/x",
             "",
         ] {
-            refused(elsewhere, &challenge(elsewhere));
+            let refused = key.open_challenge(&challenge_for(elsewhere), SERVER);
+            assert!(refused.is_err(), "{elsewhere:?}");
         }
-        refused("a master, not a challenge", &[42u8; 32]);
-        refused("no context", &[SERVER.as_bytes(), &[0], &secret].concat());
+        let master = sealed_to(&key, &[42u8; 32]);
+        assert!(
+            key.open_challenge(&master, SERVER).is_err(),
+            "a master is not a challenge"
+        );
+        let unlabelled = sealed_to(&key, &[SERVER.as_bytes(), &[0], &secret].concat());
+        assert!(
+            key.open_challenge(&unlabelled, SERVER).is_err(),
+            "no context"
+        );
     }
 
-    // Why a box did not open is said in words a member can act on: a form
-    // from a newer build, and an ML-KEM key the server holds that this device
-    // no longer does, which the next sign-in replaces.
+    // A box sealed to this device's X25519 key and to an ML-KEM key it does
+    // not hold says what puts that right: the next sign-in enrolls the key
+    // the device has.
     #[test]
-    fn a_box_that_does_not_open_says_why() {
+    fn a_box_to_an_ml_kem_key_the_device_lost_says_to_sign_in_again() {
         let key = EnrollmentKey::generate();
-        let [x25519, hybrid] = both_forms(&key, &[42u8; 32]);
-        let why = |sealed: &str| match key.unseal_master(sealed) {
-            Err(Error::Crypto(why)) => why,
-            other => panic!("{sealed:.8}: refused with a reason, got {:?}", other.err()),
-        };
-        assert!(why(&format!("pq2:{x25519}")).contains("does not read"));
-        assert!(why(&format!("pq1:{x25519}")).contains("sign in"));
-        let other = EnrollmentKey::generate();
-        match other.unseal_master(&hybrid) {
-            Err(Error::Crypto(why)) => assert!(why.contains("enrollment key"), "{why}"),
-            other => panic!("another device opens nothing, got {:?}", other.err()),
+        let lost = EnrollmentKey::generate().0.pq_public_key();
+        let sealed = device_box::seal(&key.0.public_key(), &lost, &[42u8; 32]).unwrap();
+        match key.unseal_master(&sealed) {
+            Err(Error::Crypto(why)) => assert!(why.contains("sign in"), "{why}"),
+            other => panic!("refused with a reason, got {:?}", other.err()),
         }
     }
 
