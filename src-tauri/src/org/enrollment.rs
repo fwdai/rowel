@@ -34,6 +34,7 @@ use crypto_box::SecretKey;
 use rand::RngCore;
 use zeroize::Zeroizing;
 
+use super::sealed::SealedFile;
 use crate::crypto::{self, pq, pq::PqKey};
 use crate::error::{Error, Result};
 use crate::storage;
@@ -48,81 +49,41 @@ const CHALLENGE_LEN: usize = 32;
 /// An X25519 secret scalar.
 const X25519_LEN: usize = 32;
 
-/// One of the files the key is kept in: sealed under the app key
-/// (`crypto::seal_workspace_key`) and bound to an id of its own, so neither
-/// opens under the other's name, nor a sidecar moved under either.
-pub(crate) struct KeyFile {
-    /// Its name in the root.
-    pub(crate) name: &'static str,
-    seal_id: &'static str,
-    /// What it holds, as a message names it.
-    pub(crate) what: &'static str,
-}
-
 /// The X25519 secret's 32 bytes, in the file every build has read.
-const X25519_FILE: KeyFile = KeyFile {
-    name: storage::ENROLLMENT_KEY_FILE,
-    seal_id: "enrollment",
-    what: "this device's enrollment key",
-};
+const X25519_FILE: SealedFile = SealedFile::new(
+    storage::ENROLLMENT_KEY_FILE,
+    "enrollment",
+    "this device's enrollment key",
+);
 
 /// The ML-KEM-768 key's 64-byte seed.
-const PQ_FILE: KeyFile = KeyFile {
-    name: storage::ENROLLMENT_PQ_KEY_FILE,
-    seal_id: "enrollment-pq",
-    what: "this device's ML-KEM enrollment key",
-};
+const PQ_FILE: SealedFile = SealedFile::new(
+    storage::ENROLLMENT_PQ_KEY_FILE,
+    "enrollment-pq",
+    "this device's ML-KEM enrollment key",
+);
 
 /// Both files, for what handles every file sealed under the app key
 /// (`org::reseal_under`, `org::set_aside_stale`).
-pub(crate) const KEY_FILES: [KeyFile; 2] = [X25519_FILE, PQ_FILE];
+pub(crate) const KEY_FILES: [SealedFile; 2] = [X25519_FILE, PQ_FILE];
 
-impl KeyFile {
-    /// The secret the file holds under `app_key`, or `None` when there is no
-    /// file. Never mints one. The wrong-key verdict passes through as it is:
-    /// the one failure a caller may act on (`org::set_aside_stale`).
-    pub(crate) fn open(&self, root: &Path, app_key: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        let path = root.join(self.name);
-        if !path.exists() {
-            return Ok(None);
-        }
-        let sealed = std::fs::read_to_string(&path)?;
-        crypto::open_workspace_key(app_key, self.seal_id, &sealed)
-            .map(Some)
-            .map_err(|e| match e {
-                Error::SealedUnderAnotherKey => e,
-                e => Error::Crypto(format!(
-                    "{} does not open under the app key: {e}",
-                    self.what
-                )),
-            })
+/// The secret `file` holds, or — when there is no file — `len` fresh random
+/// bytes, sealed into one first. Random bytes are what a new key of either
+/// kind is: an X25519 secret scalar, and the FIPS 203 seed an ML-KEM key is
+/// generated from.
+fn open_or_mint(
+    file: &SealedFile,
+    root: &Path,
+    app_key: &[u8],
+    len: usize,
+) -> Result<Zeroizing<Vec<u8>>> {
+    if let Some(secret) = file.open(root, app_key)? {
+        return Ok(secret);
     }
-
-    /// The secret the file holds, or — when there is no file — `len` fresh
-    /// random bytes, sealed into one first. Random bytes are what a new key
-    /// of either kind is: an X25519 secret scalar, and the FIPS 203 seed an
-    /// ML-KEM key is generated from.
-    fn open_or_mint(&self, root: &Path, app_key: &[u8], len: usize) -> Result<Zeroizing<Vec<u8>>> {
-        if let Some(secret) = self.open(root, app_key)? {
-            return Ok(secret);
-        }
-        let mut secret = Zeroizing::new(vec![0u8; len]);
-        rand::thread_rng().fill_bytes(&mut secret);
-        let sealed = crypto::seal_workspace_key(app_key, self.seal_id, &secret)?;
-        storage::atomic_write_private(&root.join(self.name), sealed.as_bytes())?;
-        Ok(secret)
-    }
-
-    /// The file sealed under `new` instead of `old`: a master-password change
-    /// replaced the app key (`appkey::replace_app_key`). Nothing to do for a
-    /// file not minted yet.
-    pub(crate) fn reseal(&self, root: &Path, old: &[u8], new: &[u8]) -> Result<()> {
-        let Some(secret) = self.open(root, old)? else {
-            return Ok(());
-        };
-        let sealed = crypto::seal_workspace_key(new, self.seal_id, &secret)?;
-        storage::atomic_write_private(&root.join(self.name), sealed.as_bytes())
-    }
+    let mut secret = Zeroizing::new(vec![0u8; len]);
+    rand::thread_rng().fill_bytes(&mut secret);
+    file.write(root, app_key, &secret)?;
+    Ok(secret)
 }
 
 pub(crate) struct EnrollmentKey {
@@ -305,8 +266,8 @@ pub(crate) fn seal_to(
 /// enrolled, and a fresh one would leave every org lockbox wrapped to a key
 /// this device no longer has, with nothing to say why.
 pub(crate) fn load_or_create(root: &Path, app_key: &[u8]) -> Result<EnrollmentKey> {
-    let x25519 = X25519_FILE.open_or_mint(root, app_key, X25519_LEN)?;
-    let pq_seed = PQ_FILE.open_or_mint(root, app_key, pq::SEED_LEN)?;
+    let x25519 = open_or_mint(&X25519_FILE, root, app_key, X25519_LEN)?;
+    let pq_seed = open_or_mint(&PQ_FILE, root, app_key, pq::SEED_LEN)?;
     EnrollmentKey::from_secrets(&x25519, &pq_seed)
 }
 
@@ -584,7 +545,7 @@ mod tests {
         // beside an X25519 file that does, and is not replaced either.
         let [_, pq_path] = &paths;
         let elsewhere =
-            crypto::seal_workspace_key(&[9u8; 32], PQ_FILE.seal_id, &[0u8; 64]).unwrap();
+            crypto::seal_workspace_key(&[9u8; 32], "enrollment-pq", &[0u8; 64]).unwrap();
         std::fs::write(pq_path, &elsewhere).unwrap();
         assert!(matches!(
             load_or_create(root.path(), APP_KEY),
