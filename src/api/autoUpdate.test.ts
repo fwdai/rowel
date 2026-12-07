@@ -5,7 +5,8 @@ import { checkForUpdate } from './autoUpdate'
 const mockUpdate = (version: string, body?: string) => ({
   version,
   body,
-  downloadAndInstall: vi.fn().mockResolvedValue(undefined)
+  downloadAndInstall: vi.fn().mockResolvedValue(undefined),
+  close: vi.fn().mockResolvedValue(undefined)
 })
 
 beforeEach(() => vi.clearAllMocks())
@@ -15,25 +16,52 @@ describe('checkForUpdate', () => {
     const update = mockUpdate('1.2.0', 'Bug fixes')
     vi.mocked(check).mockResolvedValue(update as never)
 
-    const result = await checkForUpdate()
+    const result = await checkForUpdate(() => true)
 
     expect(update.downloadAndInstall).toHaveBeenCalledOnce()
     expect(result).toEqual({ kind: 'staged', version: '1.2.0', notes: 'Bug fixes' })
   })
 
+  it('reports a found update without downloading it when not asked to install', async () => {
+    const update = mockUpdate('1.2.0', 'Bug fixes')
+    vi.mocked(check).mockResolvedValue(update as never)
+
+    const result = await checkForUpdate(() => false)
+
+    expect(update.downloadAndInstall).not.toHaveBeenCalled()
+    expect(update.close).toHaveBeenCalledOnce()
+    expect(result).toEqual({ kind: 'available', version: '1.2.0', notes: 'Bug fixes' })
+  })
+
+  // The answer is read once the endpoint has replied: a preference switched
+  // off while the request was out must not be overruled by the one it left with.
+  it('asks whether to install only after the check has answered', async () => {
+    const update = mockUpdate('1.2.0')
+    let answer!: (found: never) => void
+    vi.mocked(check).mockReturnValue(new Promise(resolve => (answer = resolve)))
+
+    let install = true
+    const checking = checkForUpdate(() => install)
+    install = false
+    answer(update as never)
+
+    expect(await checking).toMatchObject({ kind: 'available', version: '1.2.0' })
+    expect(update.downloadAndInstall).not.toHaveBeenCalled()
+  })
+
   it('collapses blank release notes to null', async () => {
     vi.mocked(check).mockResolvedValue(mockUpdate('1.2.0', '   ') as never)
-    expect(await checkForUpdate()).toEqual({ kind: 'staged', version: '1.2.0', notes: null })
+    expect(await checkForUpdate(() => true)).toEqual({ kind: 'staged', version: '1.2.0', notes: null })
   })
 
   it('reports up to date when no update is available', async () => {
     vi.mocked(check).mockResolvedValue(null)
-    expect(await checkForUpdate()).toEqual({ kind: 'uptodate' })
+    expect(await checkForUpdate(() => true)).toEqual({ kind: 'uptodate' })
   })
 
   it('maps a thrown error to an error result instead of throwing', async () => {
     vi.mocked(check).mockRejectedValue(new Error('offline'))
-    const result = await checkForUpdate()
+    const result = await checkForUpdate(() => true)
     expect(result.kind).toBe('error')
     expect(result).toMatchObject({ kind: 'error', message: expect.stringContaining('offline') })
   })
@@ -46,7 +74,7 @@ describe('checkForUpdate', () => {
     vi.doMock('@/lib/platform', () => ({ isIOS: true, isAndroid: false, isMobile: true }))
     try {
       const mobile = await import('./autoUpdate')
-      expect(await mobile.checkForUpdate()).toEqual({ kind: 'unsupported' })
+      expect(await mobile.checkForUpdate(() => true)).toEqual({ kind: 'unsupported' })
     } finally {
       vi.doUnmock('@/lib/platform')
       vi.resetModules()

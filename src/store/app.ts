@@ -7,18 +7,18 @@ import type { Provider } from '@/api/provider'
 import type { RemotePack } from '@/api/setup'
 import { syncNow, syncProvider, type SyncStatus } from '@/api/sync'
 import type { NearbyStatus } from '@/api/nearby'
-import { checkForUpdate } from '@/api/autoUpdate'
+import { checkForUpdate, type UpdateCheckResult } from '@/api/autoUpdate'
 import { resetEmblems } from '@/hooks/useEmblem'
 import { resetFavicons } from '@/hooks/useFavicon'
 import { setEntries, resetVault } from './vault'
 import { isMobile } from '@/lib/platform'
 import { focusSearch, openSettings, resetUi } from './ui'
-import { hydratePrefs, hydrateFromProbe, prefsMark } from './prefs'
+import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs } from './prefs'
 
 /**
  * State that lives as long as the app does, across locks: which flow is on
  * screen and the lock screen's gate, the backend's sync and first-run account
- * probe as it reports them, and a staged update.
+ * probe as it reports them, and a newer release a check found.
  */
 
 export type FlowName = 'setup' | 'auth' | 'main'
@@ -138,13 +138,18 @@ export interface AppState {
   /** The newest of Rust's tellings of that to have been applied. */
   exchangeChange: number
   update: {
-    // Version + release notes of a staged update awaiting restart (null = none).
-    readyVersion: string | null
-    readyNotes: string | null
+    // Version + release notes of a newer release a check found (null = none).
+    version: string | null
+    notes: string | null
+    // Whether that release is downloaded and waiting for a restart, or only
+    // known of: found with automatic updates off and not asked for yet.
+    staged: boolean
     // Transient status of a manual update check (null = idle).
     status: UpdateCheckStatus
   }
 }
+
+const NO_UPDATE: AppState['update'] = { version: null, notes: null, staged: false, status: null }
 
 const ACCOUNT_IDLE: SetupAccountState = {
   status: 'idle',
@@ -180,7 +185,7 @@ export const initialApp: AppState = {
   openedFile: null,
   exchange: null,
   exchangeChange: 0,
-  update: { readyVersion: null, readyNotes: null, status: null }
+  update: NO_UPDATE
 }
 
 export const useApp = create<AppState>()(() => initialApp)
@@ -568,29 +573,36 @@ export const selectedRemotePack = (state: AppState): RemotePack | null =>
 
 // --- updates ----------------------------------------------------------------------
 
-// Records a staged update (drives the restart toast).
-export const setUpdateReady = (version: string, notes: string | null) =>
+type FoundUpdate = Extract<UpdateCheckResult, { kind: 'available' | 'staged' }>
+
+// Records a release a check found (drives the install / restart toast). One
+// that is only available never takes the place of a staged one: the staged
+// release is on disk and still waiting for its restart, whichever check
+// answered last.
+export const setUpdateFound = ({ kind, version, notes }: FoundUpdate) =>
   useApp.setState(state => ({
-    update: { ...state.update, readyVersion: version, readyNotes: notes }
+    update:
+      kind === 'available' && state.update.staged
+        ? { ...state.update, status: null }
+        : { version, notes, staged: kind === 'staged', status: null }
   }))
 
-// Dismisses the restart toast; the staged update still applies on next launch.
+// Dismisses the toast. A staged update still applies on next launch; one that
+// was only found is offered again by the next check.
 export const dismissUpdate = () =>
-  useApp.setState(state => ({ update: { ...state.update, readyVersion: null, readyNotes: null } }))
+  useApp.setState(state => ({ update: { ...NO_UPDATE, status: state.update.status } }))
 
 const setUpdateStatus = (status: UpdateCheckStatus) =>
   useApp.setState(state => ({ update: { ...state.update, status } }))
 
-// On-demand check with visible feedback for every outcome.
-export const runUpdateCheck = async () => {
+// One check with visible feedback for every outcome.
+const checkAndReport = async (install: () => boolean) => {
   if (useApp.getState().update.status === 'checking') return
   setUpdateStatus('checking')
 
-  const result = await checkForUpdate()
-  if (result.kind === 'staged') {
-    useApp.setState({
-      update: { readyVersion: result.version, readyNotes: result.notes, status: null }
-    })
+  const result = await checkForUpdate(install)
+  if (result.kind === 'available' || result.kind === 'staged') {
+    setUpdateFound(result)
     return
   }
   // Nothing to report on a build without an updater (mobile ships through the
@@ -601,11 +613,32 @@ export const runUpdateCheck = async () => {
   }
 
   const status = result.kind === 'uptodate' ? 'uptodate' : 'error'
-  setUpdateStatus(status)
+  // A release that was only found gives way to the outcome, which the toast
+  // would otherwise sit on top of. A staged one stays: it is already on disk.
+  useApp.setState(state => ({
+    update: state.update.staged ? { ...state.update, status } : { ...NO_UPDATE, status }
+  }))
   setTimeout(
     () => {
       if (useApp.getState().update.status === status) setUpdateStatus(null)
     },
     status === 'uptodate' ? 4000 : 6000
   )
+}
+
+const automatic = () => usePrefs.getState().autoUpdate
+
+// On-demand check. Installs what it finds only when automatic updates are on.
+export const runUpdateCheck = () => checkAndReport(automatic)
+
+// The user asked for the release a check found: download and stage it.
+export const installUpdate = () => checkAndReport(() => true)
+
+// Launch check: silent unless it finds something, and a no-op in dev (unsigned,
+// no endpoint). Follows the same preference as the on-demand one.
+export const runStartupUpdateCheck = async () => {
+  if (import.meta.env.DEV) return
+
+  const result = await checkForUpdate(automatic)
+  if (result.kind === 'available' || result.kind === 'staged') setUpdateFound(result)
 }

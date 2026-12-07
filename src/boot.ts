@@ -2,8 +2,7 @@ import { createElement, StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import App from '@/App'
 import { appReady, appStatus, type AppStatus } from '@/api/app'
-import { flowSetup, hydratePrefs, setApp, setUpdateReady, usePrefs } from '@/store'
-import { runStartupUpdateCheck } from '@/api/autoUpdate'
+import { flowSetup, hydratePrefs, runStartupUpdateCheck, setApp, usePrefs } from '@/store'
 import { applyAccent, applyTheme } from '@/theme'
 import { changeLocale, DEFAULT_LOCALE, getLocale, initI18n } from '@/i18n'
 import { followSystemInsets } from '@/lib/android'
@@ -24,9 +23,9 @@ import { startSplash } from '@/lib/splash'
  */
 
 // Long enough to be after the first commit on any machine, short enough that a
-// staged update is still found in the session it was published in. Off the boot
-// path entirely: the check makes a network request and writes to disk, and
-// nothing on screen waits for it.
+// new release is still found in the session it was published in. Off the boot
+// path entirely: the check makes a network request and, with automatic updates
+// on, writes the download to disk, and nothing on screen waits for it.
 const UPDATE_CHECK_DELAY_MS = 2_000
 
 /**
@@ -115,5 +114,5 @@ export const boot = async (): Promise<void> => {
   )
 
   if (status) void adoptLegacyPrefs(status).catch(() => {})
-  setTimeout(() => void runStartupUpdateCheck(setUpdateReady), UPDATE_CHECK_DELAY_MS)
+  setTimeout(() => void runStartupUpdateCheck(), UPDATE_CHECK_DELAY_MS)
 }
