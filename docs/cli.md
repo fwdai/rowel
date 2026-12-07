@@ -261,7 +261,9 @@ The agent gets the grant id and the line to run; the value goes to the sidecar
 that runs it — `rowel run` for env, `rowel proxy` for header and body.
 The line names the tool as the server itself was started: with a full path in
 the MCP config the agent runs that same binary, whether or not `rowel` is on
-its shell's `PATH`.
+its shell's `PATH`. On Windows the path is written with forward slashes, which
+PowerShell, cmd and Git Bash all run; a path with a space in it is left as
+`rowel`, which the `PATH` then has to find.
 
 A `pending` *with* `retryAfterMs` means Rowel's one consent dialog was busy
 with something else (another extension's ask, a passkey) and the request was

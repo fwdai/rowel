@@ -80,11 +80,11 @@ impl Servers {
             .ok_or_else(unreadable)?;
         change(servers);
 
-        // Written beside the file and moved over it, so the agent never
-        // reads half of one.
-        let partial = path.with_extension("partial");
-        fs::write(&partial, format!("{file:#}\n"))?;
-        fs::rename(&partial, &path)
+        // Moved over the file whole, so the agent never reads half of one,
+        // and readable by its owner only: the entries beside ours may carry
+        // other servers' tokens, whatever the file allowed before.
+        rowel_core::atomic::atomic_write_private(&path, format!("{file:#}\n").as_bytes())
+            .map_err(|e| io::Error::other(e.to_string()))
     }
 }
 
@@ -136,6 +136,25 @@ mod tests {
         let error = SERVERS.set(home.path(), "rowel", json!({})).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+    }
+
+    // The file may hold other servers' tokens: a new one is its owner's
+    // alone, and one that was stays so through a change.
+    #[cfg(unix)]
+    #[test]
+    fn the_file_is_written_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let path = SERVERS.path(home.path());
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+
+        SERVERS.set(home.path(), "rowel", json!({})).unwrap();
+        assert_eq!(mode(), 0o600, "a new file");
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        SERVERS.remove(home.path(), "rowel").unwrap();
+        assert_eq!(mode(), 0o600, "one that was readable by others");
     }
 
     #[test]

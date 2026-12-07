@@ -47,7 +47,25 @@ static PROGRAM: OnceLock<String> = OnceLock::new();
 /// agent's MCP config gives — so the line an agent runs finds the same binary
 /// whether or not `rowel` is on its shell's PATH.
 pub fn started_as(program: &str) {
-    let _ = PROGRAM.set(command::quote(program));
+    let _ = PROGRAM.set(runnable(program, cfg!(windows)));
+}
+
+/// `program` as a word that runs when a shell reads it first on a line. A
+/// POSIX shell runs a quoted word, so the one rule ([`command::quote`])
+/// serves. PowerShell and cmd do not, and a Windows path's backslashes would
+/// have it quoted, so there the path is written with forward slashes, which
+/// those two and Git Bash all take bare; one that would still need quoting
+/// (a space in it) is left as `rowel`, for the PATH to find.
+fn runnable(program: &str, windows: bool) -> String {
+    if !windows {
+        return command::quote(program);
+    }
+    let slashed = program.replace('\\', "/");
+    if command::quote(&slashed) == slashed {
+        slashed
+    } else {
+        "rowel".to_string()
+    }
 }
 
 fn program() -> &'static str {
@@ -477,6 +495,29 @@ impl From<AgentError> for ToolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // What a use hint starts with has to run as a shell reads it. A POSIX
+    // shell runs a quoted word; PowerShell and cmd run a bare one only, which
+    // a Windows path is with forward slashes and no space in it.
+    #[test]
+    fn the_program_is_written_as_the_platforms_shell_runs_it() {
+        let bundled = "/Applications/Rowel.app/Contents/MacOS/rowel-cli";
+        assert_eq!(runnable(bundled, false), bundled);
+        assert_eq!(
+            runnable("/Users/a b/rowel-cli", false),
+            "'/Users/a b/rowel-cli'"
+        );
+
+        assert_eq!(
+            runnable(r"C:\Users\me\AppData\Local\Rowel\rowel-cli.exe", true),
+            "C:/Users/me/AppData/Local/Rowel/rowel-cli.exe"
+        );
+        assert_eq!(
+            runnable(r"C:\Users\a b\AppData\Local\Rowel\rowel-cli.exe", true),
+            "rowel"
+        );
+        assert_eq!(runnable("rowel", true), "rowel");
+    }
 
     #[test]
     fn a_site_becomes_its_origin() {
