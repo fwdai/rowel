@@ -44,6 +44,7 @@ export const DEFAULT_PREFS: Settings = {
   autolockFollowsOs: false,
   clipboardTimeoutMs: 30_000,
   hideOnCopy: false,
+  autoUpdate: true,
   dateFormat: 'MM/DD/YYYY',
   locale: null,
   generator: {
@@ -86,6 +87,8 @@ const sanitize = (raw: Partial<Settings>): Settings => {
         ? raw.clipboardTimeoutMs
         : DEFAULT_PREFS.clipboardTimeoutMs,
     hideOnCopy: raw.hideOnCopy === true,
+    // On unless the file says off: a file from before the setting has no key.
+    autoUpdate: raw.autoUpdate !== false,
     dateFormat: DATE_FORMATS.includes(raw.dateFormat as DateFormat)
       ? (raw.dateFormat as DateFormat)
       : DEFAULT_PREFS.dateFormat,

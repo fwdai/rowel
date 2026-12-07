@@ -1,66 +1,82 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TKey } from '@/i18n'
-import { useApp, dismissUpdate } from '@/store'
+import { useApp, dismissUpdate, installUpdate } from '@/store'
 import { restartForUpdate } from '@/api/autoUpdate'
 import Button from './Button'
 import { TOAST } from './tokens'
 import { DownloadGlyph } from '../Main/icons'
 
-// Bottom-right toast. Prefers the sticky "update ready → restart" prompt when one
-// is staged; otherwise shows transient feedback from a manual check. Renders
-// nothing when there is neither.
+// Bottom-right toast. Prefers the sticky prompt for a newer release — "restart"
+// once it is staged, "install" while it is only known of — and otherwise shows
+// transient feedback from a manual check. Renders nothing when there is neither.
 export default function UpdateToast() {
-  const { readyVersion, readyNotes, status } = useApp(state => state.update)
+  const { version, notes, staged, status } = useApp(state => state.update)
 
-  if (readyVersion) return <ReadyToast version={readyVersion} notes={readyNotes} />
+  if (version) return <FoundToast version={version} notes={notes} staged={staged} />
   if (status) return <StatusToast status={status} />
   return null
 }
 
 const shell = `${TOAST} bottom-5 right-5`
 
-function ReadyToast({ version, notes }: { version: string; notes: string | null }) {
+interface FoundProps {
+  version: string
+  notes: string | null
+  staged: boolean
+}
+
+function FoundToast({ version, notes, staged }: FoundProps) {
   const { t } = useTranslation()
-  const [restarting, setRestarting] = useState(false)
+  const [busy, setBusy] = useState(false)
 
   const onRestart = async () => {
-    setRestarting(true)
+    setBusy(true)
     try {
       await restartForUpdate()
     } catch {
       // Relaunch shouldn't fail, but if it does don't trap the user — let them
       // dismiss and restart manually later.
-      setRestarting(false)
+      setBusy(false)
     }
+  }
+
+  // Whatever the download comes to, the store says it: the toast turns into
+  // the restart prompt, or gives way to the failure.
+  const onInstall = async () => {
+    setBusy(true)
+    await installUpdate()
+    setBusy(false)
   }
 
   return (
     <div className={`${shell} flex gap-3 p-4`} role="alert">
       <DownloadGlyph size={18} className="mt-0.5 flex-none text-accent" />
       <div className="flex flex-col gap-1">
-        <strong className="text-base">{t('Update Ready')}</strong>
+        <strong className="text-base">
+          {staged ? t('Update Ready') : t('Update Available')}
+        </strong>
         <span className="text-base text-text2">
-          {t('Version {{v}} has been downloaded.', { v: version })}
+          {staged
+            ? t('Version {{v}} has been downloaded.', { v: version })
+            : t('Version {{v}} is available.', { v: version })}
         </span>
         {notes && (
           <p className="mt-1 whitespace-pre-wrap text-base text-text3">{notes}</p>
         )}
         <div className="mt-3 flex gap-2">
-          <Button
-            variant="pale"
-            size="md"
-            onClick={restarting ? undefined : dismissUpdate}
-          >
+          <Button variant="pale" size="md" onClick={busy ? undefined : dismissUpdate}>
             {t('Later')}
           </Button>
-          <Button
-            size="md"
-            loading={restarting}
-            onClick={restarting ? undefined : onRestart}
-          >
-            {restarting ? t('Restarting…') : t('Restart Now')}
-          </Button>
+          {staged ? (
+            <Button size="md" loading={busy} onClick={busy ? undefined : onRestart}>
+              {busy ? t('Restarting…') : t('Restart Now')}
+            </Button>
+          ) : (
+            <Button size="md" loading={busy} onClick={busy ? undefined : onInstall}>
+              {busy ? t('Downloading…') : t('Install')}
+            </Button>
+          )}
         </div>
       </div>
     </div>

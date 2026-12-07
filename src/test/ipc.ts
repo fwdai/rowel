@@ -50,6 +50,7 @@ const DEFAULT_SETTINGS: Settings = {
   autolockFollowsOs: false,
   clipboardTimeoutMs: 30000,
   hideOnCopy: false,
+  autoUpdate: true,
   dateFormat: 'MM/DD/YYYY',
   sort: 'recent',
   theme: 'light',

@@ -34,7 +34,9 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   password or a key, and a file written without the key fails authentication.
 - **Updates.** Desktop updates are minisign-signed and verified against a
   public key compiled into the app. A verified update is applied at the next
-  launch. The app does not relaunch itself.
+  launch. The app does not relaunch itself. With "Install updates
+  automatically" off in Settings › General, a new version is only announced
+  and nothing is downloaded until the user asks for it.
 - **Agents.** An AI agent never receives a secret value. Each use needs a
   grant that a person approved or a standing rule covers, limited to one item,
   one place and one mode, and is written to a hash-chained log.
@@ -124,7 +126,7 @@ makes the request, over HTTPS.
 
 | Host | When | What it receives |
 | --- | --- | --- |
-| `github.com` and the hosts it redirects release downloads to | Desktop: two seconds after launch, and on a manual update check | A request for `latest.json`, then for the signed update. Nothing about the vault. |
+| `github.com` and the hosts it redirects release downloads to | Desktop: two seconds after launch, and on a manual update check | A request for `latest.json`, then for the signed update: at once with "Install updates automatically" on (the default), otherwise only when the user chooses Install. Nothing about the vault. |
 | The host of each saved website, and any public HTTPS host that site's page names for its icon or redirects to (a CDN, for example) | While unlocked, once per saved host per lockbox; a miss is cached for 7 days. No setting turns it off. | A request for the page, then for an icon, with the User-Agent `Rowel-Password-Manager`. Never sent to an IP literal, a local-only name or an address that is not public. |
 | `rowel.app` | While unlocked, when a passport item is drawn: the emblem set's `version.json` at most every 6 hours, and one emblem per issuing country, then cached in the lockbox | The issuing country's three-letter code, in the URL path |
 | `api.pwnedpasswords.com` | Only with Breach monitoring on in Settings › Health (off by default), each time the audit runs | The first 5 hex characters of each distinct password's SHA-1 hash, with response padding requested |
@@ -1027,8 +1029,11 @@ Have I Been Pwned's range API.
 
 **Updates** (desktop). The updater requests
 `https://github.com/fwdai/rowel/releases/latest/download/latest.json` two
-seconds after launch and on a manual check (`src/api/autoUpdate.ts`). iOS
-updates come through the App Store.
+seconds after launch and on a manual check (`src/api/autoUpdate.ts`). With
+"Install updates automatically" on (Settings › General, the default) a found
+update is downloaded straight away; off, the check stops at `latest.json` and
+the download waits for the user to choose Install. iOS updates come through
+the App Store.
 
 **No telemetry.** The app has no analytics, crash reporting or usage
 reporting.
@@ -1077,7 +1082,10 @@ reporting.
   against the public key in `src-tauri/tauri.conf.json`. An unsigned or
   modified artifact is rejected. A verified update is downloaded and staged
   in the background, and the app shows a restart prompt. It is applied when
-  the user restarts, or the next time they quit and reopen.
+  the user restarts, or the next time they quit and reopen. The signature
+  says the artifact came from the release pipeline, not that the pipeline was
+  sound: a user who would rather wait out a new release turns "Install
+  updates automatically" off, and is then only told that a version exists.
 
 ## Sharing a secret
 

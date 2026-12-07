@@ -48,6 +48,11 @@ export interface Settings {
   clipboardTimeoutMs: number
   /** Desktop, off by default: a copy sends the window away (`services/copy`). */
   hideOnCopy: boolean
+  /**
+   * Desktop, on by default: a found update is downloaded and staged without
+   * asking. Off, it is only announced (`api/autoUpdate`).
+   */
+  autoUpdate: boolean
   dateFormat: DateFormat
   /** An explicit language choice; null means "follow the OS". */
   locale: string | null

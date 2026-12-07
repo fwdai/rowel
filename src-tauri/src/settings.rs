@@ -144,6 +144,11 @@ pub struct Settings {
     /// the app the value is for. Off by default; read by the frontend, which
     /// calls `hide_window` (see `services/copy.ts`).
     pub hide_on_copy: bool,
+    /// Desktop: download and stage a new version as soon as a check finds
+    /// one. On by default. Off, a check only reports the version and nothing
+    /// is downloaded until the user asks for it. Read by the frontend, which
+    /// drives the updater (`api/autoUpdate.ts`).
+    pub auto_update: bool,
     pub generator: GeneratorDefaults,
     pub browser: BrowserSettings,
     /// Desktop: the keyboard shortcuts moved off their default key, by action,
@@ -166,6 +171,7 @@ impl Default for Settings {
             locale: None,
             breach_check: false,
             hide_on_copy: false,
+            auto_update: true,
             generator: GeneratorDefaults::default(),
             browser: BrowserSettings::default(),
             shortcuts: BTreeMap::new(),
@@ -373,6 +379,7 @@ mod tests {
         assert_eq!(settings.locale, None);
         assert!(!settings.breach_check);
         assert!(!settings.hide_on_copy);
+        assert!(settings.auto_update);
         assert_eq!(settings.generator, GeneratorDefaults::default());
         assert_eq!(settings.generator.length, 20);
         assert!(!settings.browser.enabled);
@@ -440,6 +447,19 @@ mod tests {
         let merged = merge(&stored, &serde_json::json!({ "hideOnCopy": true })).unwrap();
         assert!(merged.hide_on_copy);
         assert!(merged.breach_check);
+    }
+
+    // A file from before the setting existed keeps updating itself, which is
+    // all it ever did; turning it off survives a later, unrelated patch.
+    #[test]
+    fn an_older_file_reads_auto_update_as_on() {
+        let stored: Settings = serde_json::from_str(r#"{"breachCheck":true}"#).unwrap();
+        assert!(stored.auto_update);
+
+        let off = merge(&stored, &serde_json::json!({ "autoUpdate": false })).unwrap();
+        assert!(!off.auto_update);
+        let later = merge(&off, &serde_json::json!({ "theme": "dark" })).unwrap();
+        assert!(!later.auto_update);
     }
 
     #[test]

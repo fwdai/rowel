@@ -12,6 +12,7 @@ import { isMobile } from '@/lib/platform'
 import { CalendarGlyph, GlobeGlyph, PaletteGlyph } from '@/components/Main/icons'
 import ThemePicker from './General/ThemePicker'
 import CommandLineTool from './General/CommandLineTool'
+import UpdatesGroup from './General/UpdatesGroup'
 
 // Each language named in its own tongue, with its locale code beside it.
 const LOCALES = Object.entries(LANGUAGES).map(([value, label]) => ({ value, label, meta: value }))
@@ -93,6 +94,7 @@ export default function Language() {
         </div>
       </section>
 
+      {!isMobile && <UpdatesGroup />}
       {!isMobile && <CommandLineTool />}
     </>
   )

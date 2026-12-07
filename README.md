@@ -49,7 +49,7 @@ or install with the [GitHub CLI](https://cli.github.com), grab the latest instal
 gh release download --repo fwdai/rowel --pattern 'Rowel_universal.dmg'   # macOS; use Rowel_x64-setup.exe (Windows), Rowel_amd64.deb, Rowel_x86_64.rpm or Rowel_amd64.AppImage (Linux)
 ```
 
-On desktop, Rowel updates itself after that, and it only installs updates whose signature checks out.
+On desktop, Rowel updates itself after that, and it only installs updates whose signature checks out. If you would rather decide when, turn off **Install updates automatically** in Settings › General and Rowel will only tell you a new version is out.
 
 ## Get started
 
