@@ -259,11 +259,11 @@ body, such as an OAuth token exchange: the dialog tells the user the API may
 keep or pass on what it receives there, and never offers "for N days" for it.
 The agent gets the grant id and the line to run; the value goes to the sidecar
 that runs it — `rowel run` for env, `rowel proxy` for header and body.
-The line names the tool as the server itself was started: with a full path in
-the MCP config the agent runs that same binary, whether or not `rowel` is on
-its shell's `PATH`. On Windows the path is written with forward slashes, which
-PowerShell, cmd and Git Bash all run; a path with a space in it is left as
-`rowel`, which the `PATH` then has to find.
+The line names the command `rowel`, and says after it where that program
+is: the full path of the binary serving the call. An agent whose shell does
+not find `rowel` on its `PATH` runs it by that path. The path is given as it
+is, not as a command line: which shell the agent runs, and how that shell
+quotes a path, only the agent knows.
 
 A `pending` *with* `retryAfterMs` means Rowel's one consent dialog was busy
 with something else (another extension's ask, a passkey) and the request was

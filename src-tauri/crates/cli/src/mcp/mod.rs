@@ -58,14 +58,12 @@ pub const CALL_BUDGET: Duration = Duration::from_secs(50);
 const WITHDRAW_AGAIN: Duration = Duration::from_secs(1);
 
 /// Serve stdin to stdout as an agent from `platform`, named `name` until the
-/// app's dialog names it, until stdin closes. `program` is what this binary
-/// was started as, which the use hints name (`tools::started_as`). Without `--platform` the
+/// app's dialog names it, until stdin closes. Without `--platform` the
 /// platform is `$ROWEL_PLATFORM`, else what the client calls itself in
 /// `initialize`, else the environment's markers (`agent::mcp_platform`);
 /// the agent, and its key, are made at the first tool call, once that is
 /// known.
-pub fn run(program: &str, platform: Option<String>, name: Option<String>) -> i32 {
-    tools::started_as(program);
+pub fn run(platform: Option<String>, name: Option<String>) -> i32 {
     if keys::path_for(Role::Agent).is_none() {
         eprintln!("rowel-cli: no config directory for this user");
         return 1;
