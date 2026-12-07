@@ -259,6 +259,9 @@ body, such as an OAuth token exchange: the dialog tells the user the API may
 keep or pass on what it receives there, and never offers "for N days" for it.
 The agent gets the grant id and the line to run; the value goes to the sidecar
 that runs it — `rowel run` for env, `rowel proxy` for header and body.
+The line names the tool as the server itself was started: with a full path in
+the MCP config the agent runs that same binary, whether or not `rowel` is on
+its shell's `PATH`.
 
 A `pending` *with* `retryAfterMs` means Rowel's one consent dialog was busy
 with something else (another extension's ask, a passkey) and the request was
@@ -653,6 +656,10 @@ Two switches in Rowel first: Settings › Browser & agents › **Agents** must b
 on, and the lockbox the agent should see must have its agent access on. With
 Agents off, every tool call answers *Turn on Agents in Rowel › Settings ›
 Browser & agents*.
+
+For Claude Code, Codex and Cursor, **Connect** in Settings › Browser & agents
+› AI agents writes the configuration below for you
+([agents.md](agents.md#coding-agents)).
 
 A login is filled by the Rowel browser extension, so for `rowel_request_login`
 the agent must drive a browser profile that has the extension installed and

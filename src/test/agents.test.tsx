@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { EVENTS } from '@/api/events'
-import type { AgentGrant, AgentRule, BrowserStatus } from '@/api/browser'
+import type { AgentGrant, AgentRule, BrowserStatus, LocalAgent } from '@/api/browser'
 import Settings from '@/components/Main/Sidebar/Settings'
 import { openSettings } from '@/store'
 import { subscribeToEvents } from '@/store/events'
@@ -217,6 +217,61 @@ describe('Settings › Browser & agents › Agents', () => {
 
     expect(await screen.findByTestId('settings-agents-rule')).toHaveTextContent('GitHub')
     expect(await screen.findByTestId('settings-agents-grant')).toHaveTextContent('Work Chrome')
+  })
+})
+
+describe('Settings › Browser & agents › AI agents', () => {
+  const agents = (connected: boolean): LocalAgent[] => [
+    { id: 'claude-code', label: 'Claude Code', detected: true, connected },
+    { id: 'cursor', label: 'Cursor', detected: false, connected: false }
+  ]
+
+  it('is out of sight while agents are off', async () => {
+    mockCommand('browser_status', () => status())
+    mockCommand('local_agents_status', () => agents(false))
+    await openSection()
+
+    expect(screen.queryByTestId('settings-local-agent-claude-code')).not.toBeInTheDocument()
+  })
+
+  it('connects an agent found here and disconnects it again, and offers neither for one that is not', async () => {
+    mockCommand('browser_status', agentsOn)
+    mockCommand('local_agents_status', () => agents(false))
+    mockCommand('local_agent_connect', () => agents(true))
+    mockCommand('local_agent_disconnect', () => agents(false))
+    await openSection()
+
+    const row = await screen.findByTestId('settings-local-agent-claude-code')
+    expect(row).toHaveTextContent('Not connected')
+    const missing = screen.getByTestId('settings-local-agent-cursor')
+    expect(missing).toHaveTextContent('Not found')
+    expect(within(missing).queryByRole('button')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('settings-local-agent-claude-code-connect'))
+    expect(calls('local_agent_connect')).toEqual([{ id: 'claude-code' }])
+    await waitFor(() => expect(row).toHaveTextContent('Connected'))
+
+    await userEvent.click(screen.getByTestId('settings-local-agent-claude-code-disconnect'))
+    expect(calls('local_agent_disconnect')).toEqual([{ id: 'claude-code' }])
+    await waitFor(() => expect(row).toHaveTextContent('Not connected'))
+  })
+
+  it('says why an agent could not be connected', async () => {
+    mockCommand('browser_status', agentsOn)
+    mockCommand('local_agents_status', () => agents(false))
+    mockCommand('local_agent_connect', () =>
+      Promise.reject({
+        kind: 'other',
+        message: 'the command line tool is not bundled with this build'
+      })
+    )
+    await openSection()
+
+    await userEvent.click(await screen.findByTestId('settings-local-agent-claude-code-connect'))
+
+    expect(await screen.findByTestId('settings-local-agents-error')).toHaveTextContent(
+      'not bundled with this build'
+    )
   })
 })
 

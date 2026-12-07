@@ -78,6 +78,19 @@ ends every active grant.
 
 ## Coding agents
 
+With **Agents** on, Settings › Browser & agents lists the agents Rowel can
+connect under **AI agents**: Claude Code, Codex and Cursor. **Connect** registers Rowel's MCP
+server with that agent, under the name `rowel` and by the tool's full path, so
+nothing has to be on your `PATH`. Claude Code and Codex are asked to add it
+through their own `mcp add` commands; for Cursor, which has no such command,
+one entry is written to `~/.cursor/mcp.json`. **Disconnect** takes it out
+again. A session of the agent that is already open finds the server the next
+time it starts. *Not found* means Rowel did not find the agent's command
+(`claude`, `codex`) or its folder (`~/.cursor`).
+
+The rest of this section connects an agent by hand: one Rowel does not list,
+or one it did not find.
+
 Install the command line tool from Settings › General › **Command line tool**.
 **Install** puts it on your `PATH` as `rowel`. On macOS and Linux that is a
 link in `/usr/local/bin` when you can write there, else in `~/.local/bin`; the

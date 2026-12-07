@@ -839,6 +839,7 @@
   "Browser & agents": "Przeglądarka i agenci",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Wypełniaj dane logowania z tego sejfu w przeglądarce i pozwól agentom używać ich za Twoją zgodą.",
   "Agents": "Agenci",
+  "AI agents": "Agenci AI",
   "Let AI agents use logins through the browser extension": "Pozwól agentom AI używać danych logowania przez rozszerzenie przeglądarki",
   "Every fill is a grant you approve in {{appName}}, or a rule you wrote. Off by default.": "Każde wypełnienie to zgoda, którą zatwierdzasz w {{appName}}, albo reguła, którą napisałeś. Domyślnie wyłączone.",
   "Default length of a standing rule": "Domyślny czas trwania stałej reguły",

@@ -10,6 +10,8 @@
 //! its own. This tool is listed now that the host serves such grants: a
 //! listed tool that always fails would teach an agent to retry it.
 
+use std::sync::OnceLock;
+
 use rowel_broker::grant::{host_pattern_is_bounded, http_target_fits, ItemSelector, Mode, Target};
 use rowel_broker::reference::Reference;
 use serde_json::{json, Map, Value};
@@ -36,6 +38,21 @@ const GRANT_FIELDS: &[&str] = &[
     "uses",
     "items",
 ];
+
+/// What the use hints call this binary: `rowel`, until [`started_as`] says
+/// otherwise.
+static PROGRAM: OnceLock<String> = OnceLock::new();
+
+/// Name the binary in the use hints as it was started — the full path an
+/// agent's MCP config gives — so the line an agent runs finds the same binary
+/// whether or not `rowel` is on its shell's PATH.
+pub fn started_as(program: &str) {
+    let _ = PROGRAM.set(command::quote(program));
+}
+
+fn program() -> &'static str {
+    PROGRAM.get().map_or("rowel", String::as_str)
+}
 
 /// How long a request call may take, as its description says it: the
 /// server's own bound ([`CALL_BUDGET`]), and the association that comes
@@ -249,18 +266,19 @@ fn command_target(text: &str) -> Option<String> {
 /// line says where in the request the grant lets it go — and that anywhere
 /// else is refused.
 fn use_hint(grant_id: &str, reference: &Reference, mode: Mode, target: &Target) -> String {
+    let rowel = program();
     match (mode, target) {
         (Mode::Env, Target::Command(line)) => format!(
-            "rowel run --grant {grant_id} --env NAME={reference} -- {line}  (NAME is the variable the command reads)"
+            "{rowel} run --grant {grant_id} --env NAME={reference} -- {line}  (NAME is the variable the command reads)"
         ),
         (Mode::Header, Target::Http { host, .. }) => format!(
-            "Run `rowel proxy` (it listens on http://127.0.0.1:7400) and call http://127.0.0.1:7400/https/{host}/<path> with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value in a request header, such as Authorization; the proxy swaps the placeholder for the value on the way out and the value never reaches you. This grant covers request headers only: a placeholder in the body is refused."
+            "Run `{rowel} proxy` (it listens on http://127.0.0.1:7400) and call http://127.0.0.1:7400/https/{host}/<path> with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value in a request header, such as Authorization; the proxy swaps the placeholder for the value on the way out and the value never reaches you. This grant covers request headers only: a placeholder in the body is refused."
         ),
         (Mode::Body, Target::Http { host, .. }) => format!(
-            "Run `rowel proxy` (it listens on http://127.0.0.1:7400) and call http://127.0.0.1:7400/https/{host}/<path> with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value in a JSON body (Content-Type: application/json) or a form body (Content-Type: application/x-www-form-urlencoded); the proxy swaps the placeholder for the value on the way out and the value never reaches you. This grant covers the body only: a placeholder in a header is refused."
+            "Run `{rowel} proxy` (it listens on http://127.0.0.1:7400) and call http://127.0.0.1:7400/https/{host}/<path> with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value in a JSON body (Content-Type: application/json) or a form body (Content-Type: application/x-www-form-urlencoded); the proxy swaps the placeholder for the value on the way out and the value never reaches you. This grant covers the body only: a placeholder in a header is refused."
         ),
         _ => format!(
-            "Run `rowel proxy` and send the request through it with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value."
+            "Run `{rowel} proxy` and send the request through it with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value."
         ),
     }
 }

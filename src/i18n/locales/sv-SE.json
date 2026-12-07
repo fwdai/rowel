@@ -815,6 +815,7 @@
   "Browser & agents": "Webbläsare och agenter",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Fyll i inloggningar från det här valvet i webbläsaren, och låt agenter använda dem med ditt godkännande.",
   "Agents": "Agenter",
+  "AI agents": "AI-agenter",
   "Let AI agents use logins through the browser extension": "Låt AI-agenter använda inloggningar via webbläsartillägget",
   "Every fill is a grant you approve in {{appName}}, or a rule you wrote. Off by default.": "Varje ifyllning är ett tillstånd som du godkänner i {{appName}}, eller en regel som du har skrivit. Av som standard.",
   "Default length of a standing rule": "Standardlängd för en stående regel",

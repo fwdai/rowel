@@ -57,7 +57,8 @@ pub const CLIENT_ID: &str = "rowel-mcp";
 
 /// Run the command the arguments name and return the process's exit code.
 /// `program` is what this binary was invoked as, which the hook writes into
-/// the command it rewrites so the platform's shell finds the same binary.
+/// the command it rewrites, and the MCP server into the lines it tells an
+/// agent to run, so the platform's shell finds the same binary.
 pub fn run(program: &str, args: impl Iterator<Item = String>) -> i32 {
     let parsed = args::parse(args);
     let (name, level) = logging(&parsed);
@@ -68,7 +69,7 @@ pub fn run(program: &str, args: impl Iterator<Item = String>) -> i32 {
             0
         }
         Ok(args::Command::Status) => status::run(),
-        Ok(args::Command::Mcp { platform, name }) => mcp::run(platform, name),
+        Ok(args::Command::Mcp { platform, name }) => mcp::run(program, platform, name),
         Ok(args::Command::Run(run)) => {
             let Some(mut sidecar) = sidecar() else {
                 return 1;

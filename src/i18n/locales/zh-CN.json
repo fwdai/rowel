@@ -803,6 +803,7 @@
   "Browser & agents": "浏览器与代理",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "在浏览器中填充此保险库的登录信息，并在你许可下让代理使用。",
   "Agents": "代理",
+  "AI agents": "AI 代理",
   "Let AI agents use logins through the browser extension": "允许 AI 代理通过浏览器扩展使用登录信息",
   "Every fill is a grant you approve in {{appName}}, or a rule you wrote. Off by default.": "每次填充都是你在 {{appName}} 中批准的一次授权，或你写下的一条规则。默认关闭。",
   "Default length of a standing rule": "常设规则的默认时长",
