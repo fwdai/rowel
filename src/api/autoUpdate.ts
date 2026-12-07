@@ -17,10 +17,12 @@ export type UpdateCheckResult =
   | { kind: 'unsupported' }
   | { kind: 'error'; message: string }
 
-// Checks once and, if a newer release exists, either downloads + stages it
-// (`install`) or reports it. Never throws — offline / endpoint down / bad
-// manifest all come back as `error`.
-export const checkForUpdate = async (install: boolean): Promise<UpdateCheckResult> => {
+// Checks once and, if a newer release exists, either downloads + stages it or
+// reports it. `install` is asked once the endpoint has answered rather than
+// before the request goes out, so a preference switched off while the check
+// was in flight is the one that decides. Never throws — offline / endpoint
+// down / bad manifest all come back as `error`.
+export const checkForUpdate = async (install: () => boolean): Promise<UpdateCheckResult> => {
   // The App Store ships mobile updates; the updater plugin isn't even linked
   // there. Not `uptodate` — no version was queried, so claiming the app is
   // current would be a guess dressed up as an answer.
@@ -31,7 +33,7 @@ export const checkForUpdate = async (install: boolean): Promise<UpdateCheckResul
     if (!update) return { kind: 'uptodate' }
 
     const found = { version: update.version, notes: update.body?.trim() || null }
-    if (!install) {
+    if (!install()) {
       // The handle is not kept: installing later checks again, so what is
       // installed is the newest release at that moment.
       await update.close().catch(() => {})

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Language from '@/components/Main/Sidebar/Settings/Sections/Language'
-import { runStartupUpdateCheck, runUpdateCheck, useApp, usePrefs } from '@/store'
+import { installUpdate, runStartupUpdateCheck, runUpdateCheck, useApp, usePrefs } from '@/store'
 import { check } from '@tauri-apps/plugin-updater'
 import { calls } from './ipc'
 
@@ -58,6 +58,47 @@ describe('automatic updates', () => {
     vi.mocked(check).mockRejectedValue(new Error('offline'))
     await runUpdateCheck()
     expect(useApp.getState().update).toMatchObject({ version: '1.2.0', staged: true })
+  })
+
+  // The release is on disk once Install has run; a check that only finds it
+  // again must leave the restart prompt alone.
+  it('keeps the restart prompt when a later check finds the same release', async () => {
+    usePrefs.setState({ autoUpdate: false })
+    vi.mocked(check).mockResolvedValue(release() as never)
+    await installUpdate()
+    expect(useApp.getState().update.staged).toBe(true)
+
+    await runUpdateCheck()
+    expect(useApp.getState().update).toMatchObject({ version: '1.2.0', staged: true })
+  })
+
+  it('keeps the restart prompt when the launch check answers after an install', async () => {
+    usePrefs.setState({ autoUpdate: false })
+    let answer!: (found: never) => void
+    vi.mocked(check).mockReturnValueOnce(new Promise(resolve => (answer = resolve)))
+    const atLaunch = runStartupUpdateCheck()
+
+    vi.mocked(check).mockResolvedValueOnce(release() as never)
+    await installUpdate()
+    expect(useApp.getState().update.staged).toBe(true)
+
+    answer(release() as never)
+    await atLaunch
+    expect(useApp.getState().update).toMatchObject({ version: '1.2.0', staged: true })
+  })
+
+  it('leaves a release alone when the setting goes off while the check is out', async () => {
+    const update = release()
+    let answer!: (found: never) => void
+    vi.mocked(check).mockReturnValue(new Promise(resolve => (answer = resolve)))
+    const checking = runUpdateCheck()
+
+    usePrefs.setState({ autoUpdate: false })
+    answer(update as never)
+    await checking
+
+    expect(update.downloadAndInstall).not.toHaveBeenCalled()
+    expect(useApp.getState().update).toMatchObject({ version: '1.2.0', staged: false })
   })
 
   it('is on for a fresh install and switched off from Settings › General', async () => {

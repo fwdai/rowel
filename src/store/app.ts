@@ -575,9 +575,17 @@ export const selectedRemotePack = (state: AppState): RemotePack | null =>
 
 type FoundUpdate = Extract<UpdateCheckResult, { kind: 'available' | 'staged' }>
 
-// Records a release a check found (drives the install / restart toast).
+// Records a release a check found (drives the install / restart toast). One
+// that is only available never takes the place of a staged one: the staged
+// release is on disk and still waiting for its restart, whichever check
+// answered last.
 export const setUpdateFound = ({ kind, version, notes }: FoundUpdate) =>
-  useApp.setState({ update: { version, notes, staged: kind === 'staged', status: null } })
+  useApp.setState(state => ({
+    update:
+      kind === 'available' && state.update.staged
+        ? { ...state.update, status: null }
+        : { version, notes, staged: kind === 'staged', status: null }
+  }))
 
 // Dismisses the toast. A staged update still applies on next launch; one that
 // was only found is offered again by the next check.
@@ -588,7 +596,7 @@ const setUpdateStatus = (status: UpdateCheckStatus) =>
   useApp.setState(state => ({ update: { ...state.update, status } }))
 
 // One check with visible feedback for every outcome.
-const checkAndReport = async (install: boolean) => {
+const checkAndReport = async (install: () => boolean) => {
   if (useApp.getState().update.status === 'checking') return
   setUpdateStatus('checking')
 
@@ -618,17 +626,19 @@ const checkAndReport = async (install: boolean) => {
   )
 }
 
+const automatic = () => usePrefs.getState().autoUpdate
+
 // On-demand check. Installs what it finds only when automatic updates are on.
-export const runUpdateCheck = () => checkAndReport(usePrefs.getState().autoUpdate)
+export const runUpdateCheck = () => checkAndReport(automatic)
 
 // The user asked for the release a check found: download and stage it.
-export const installUpdate = () => checkAndReport(true)
+export const installUpdate = () => checkAndReport(() => true)
 
 // Launch check: silent unless it finds something, and a no-op in dev (unsigned,
 // no endpoint). Follows the same preference as the on-demand one.
 export const runStartupUpdateCheck = async () => {
   if (import.meta.env.DEV) return
 
-  const result = await checkForUpdate(usePrefs.getState().autoUpdate)
+  const result = await checkForUpdate(automatic)
   if (result.kind === 'available' || result.kind === 'staged') setUpdateFound(result)
 }
