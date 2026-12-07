@@ -28,6 +28,11 @@ all-features = false
 # reach it, why this build is not exposed, and the release that lifts it. An
 # ignore that stops matching shows up as `advisory-not-detected`: drop it.
 # Reviewed 2026-12-06.
+#
+# `unmaintained` is set rather than left to the default: cargo-deny 0.22 looks
+# only at the workspace's direct dependencies unless told otherwise, and the
+# transitive ones are the ones listed here.
+unmaintained = "all"
 ignore = [
   # --- Transitive unmaintained crates (informational, no CVE) ---
   { id = "RUSTSEC-2024-0370", reason = "proc-macro-error unmaintained; transitive build-time dep, no runtime impact — 2026-08-31" },
