@@ -839,6 +839,7 @@
   "Browser & agents": "Браузер і агенти",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Заповнювати логіни з цього сховища в браузері та дозволяти агентам використовувати їх із вашої згоди.",
   "Agents": "Агенти",
+  "AI agents": "ШІ-агенти",
   "Let AI agents use logins through the browser extension": "Дозволити ШІ-агентам використовувати логіни через розширення браузера",
   "Every fill is a grant you approve in {{appName}}, or a rule you wrote. Off by default.": "Кожне заповнення — це дозвіл, який ви підтверджуєте в {{appName}}, або правило, яке ви написали. Типово вимкнено.",
   "Default length of a standing rule": "Типовий термін постійного правила",

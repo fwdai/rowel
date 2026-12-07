@@ -32,7 +32,11 @@ pub mod browser;
 // link goes. Desktop only, like the sidecar.
 #[cfg(desktop)]
 mod cli;
+// The agents on this machine, and the tool's MCP server registered with
+// them. Desktop only, like the tool.
 mod commands;
+#[cfg(desktop)]
+mod local_agents;
 // What iOS suggests above the keyboard for the AutoFill extension. Empty on
 // every other platform.
 mod credential_identities;
@@ -430,6 +434,14 @@ pub fn run() {
             commands::cli::cli_install,
             #[cfg(desktop)]
             commands::cli::cli_uninstall,
+            // The agents the tool's MCP server is registered with, for
+            // Settings › Browser & agents.
+            #[cfg(desktop)]
+            commands::local_agents::local_agents_status,
+            #[cfg(desktop)]
+            commands::local_agents::local_agent_connect,
+            #[cfg(desktop)]
+            commands::local_agents::local_agent_disconnect,
             // E2E-only vault reset. `generate_handler!` honours per-command
             // attributes, so in a release build the match arm — and with it the
             // only reference to the (also cfg'd-out) module — simply is not

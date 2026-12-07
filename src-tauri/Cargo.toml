@@ -141,6 +141,9 @@ tauri-plugin-process = "2"
 # Only the legacy-Electron vault migration needs it, and that only ever ran on
 # desktop (see `storage::ensure_migrated`).
 dirs = "7"
+# Reading the one agent config that is TOML (`local_agents::servers`), to say
+# whether the agent is connected. Already in the locked graph through Tauri.
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 # The browser extension host (`browser`): the protocol's half is the broker
 # crate, and `interprocess` is the one API over the Unix socket and the
 # Windows named pipe the extension's proxy process reaches the app through.

@@ -815,6 +815,7 @@
   "Browser & agents": "Browser & agents",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Fill logins in your browser from this vault, and let agents use them with your say-so.",
   "Agents": "Agents",
+  "AI agents": "AI agents",
   "Let AI agents use logins through the browser extension": "Let AI agents use logins through the browser extension",
   "Every fill is a grant you approve in {{appName}}, or a rule you wrote. Off by default.": "Every fill is a grant you approve in {{appName}}, or a rule you wrote. Off by default.",
   "Default length of a standing rule": "Default length of a standing rule",

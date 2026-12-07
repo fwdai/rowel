@@ -827,6 +827,7 @@
   "Browser & agents": "Navigateur et agents",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Remplir les identifiants de ce coffre dans votre navigateur, et laisser les agents les utiliser avec votre accord.",
   "Agents": "Agents",
+  "AI agents": "Agents IA",
   "Let AI agents use logins through the browser extension": "Laisser les agents IA utiliser des identifiants via l’extension de navigateur",
   "Every fill is a grant you approve in {{appName}}, or a rule you wrote. Off by default.": "Chaque remplissage est une autorisation que vous approuvez dans {{appName}}, ou une règle que vous avez écrite. Désactivé par défaut.",
   "Default length of a standing rule": "Durée par défaut d’une règle permanente",

@@ -63,15 +63,19 @@ pub fn status(local_data: &Path) -> CliStatus {
     platform_status(bundled.as_deref(), local_data)
 }
 
-/// Put the `rowel` command in place and say how things stand after.
-pub fn install(local_data: &Path) -> io::Result<CliStatus> {
-    let bundled = bundled(local_data).ok_or_else(|| {
+/// The binary agents are to run, or why there is none to name.
+pub fn tool(local_data: &Path) -> io::Result<PathBuf> {
+    bundled(local_data).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             "the command line tool is not bundled with this build",
         )
-    })?;
-    platform_install(&bundled, local_data)?;
+    })
+}
+
+/// Put the `rowel` command in place and say how things stand after.
+pub fn install(local_data: &Path) -> io::Result<CliStatus> {
+    platform_install(&tool(local_data)?, local_data)?;
     Ok(status(local_data))
 }
 

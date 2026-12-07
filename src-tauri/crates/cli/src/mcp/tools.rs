@@ -10,6 +10,8 @@
 //! its own. This tool is listed now that the host serves such grants: a
 //! listed tool that always fails would teach an agent to retry it.
 
+use std::path::Path;
+
 use rowel_broker::grant::{host_pattern_is_bounded, http_target_fits, ItemSelector, Mode, Target};
 use rowel_broker::reference::Reference;
 use serde_json::{json, Map, Value};
@@ -223,7 +225,8 @@ fn request_secret(
     let mut result = granted(decided(broker, &ask, budget)?);
     if result["state"] == "active" {
         if let Some(grant_id) = result["grantId"].as_str() {
-            result["use"] = use_hint(grant_id, &reference, mode, &ask.targets[0]).into();
+            let hint = use_hint(grant_id, &reference, mode, &ask.targets[0]);
+            result["use"] = located(hint, std::env::current_exe().ok().as_deref()).into();
         }
     }
     Ok(result)
@@ -262,6 +265,22 @@ fn use_hint(grant_id: &str, reference: &Reference, mode: Mode, target: &Target) 
         _ => format!(
             "Run `rowel proxy` and send the request through it with the header X-Rowel-Grant: {grant_id} and {reference} in place of the value."
         ),
+    }
+}
+
+/// `hint`, and after it where its `rowel` is: this program. A hint names the
+/// command as the documentation does, and whether a shell finds it under
+/// that name is for the agent's PATH to say. Which shell that is, and how it
+/// quotes a path, only the agent knows, so the path is given as it is, for
+/// the agent to write as its shell needs — never as a command line of this
+/// server's making, which would run in one shell and not the next.
+fn located(hint: String, program: Option<&Path>) -> String {
+    match program {
+        Some(path) => format!(
+            "{hint} `rowel` is the program at {}: where your shell does not find `rowel`, run it by that path, quoted as your shell requires.",
+            path.display()
+        ),
+        None => hint,
     }
 }
 
@@ -459,6 +478,22 @@ impl From<AgentError> for ToolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The path is told as it is, on any platform and whatever is in it: the
+    // quoting is the agent's, for the shell it runs.
+    #[test]
+    fn a_hint_says_where_rowel_is_and_leaves_the_quoting_to_the_agent() {
+        let hint = || "rowel run --grant g -- true".to_string();
+        assert_eq!(located(hint(), None), hint());
+        for path in [
+            "/Applications/Rowel.app/Contents/MacOS/rowel-cli",
+            r"C:\Program Files\Rowel\rowel-cli.exe",
+        ] {
+            let told = located(hint(), Some(Path::new(path)));
+            assert!(told.starts_with(&hint()), "{told}");
+            assert!(told.contains(&format!("the program at {path}:")), "{told}");
+        }
+    }
 
     #[test]
     fn a_site_becomes_its_origin() {

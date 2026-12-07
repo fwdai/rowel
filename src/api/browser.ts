@@ -399,3 +399,30 @@ export const cliInstall = (): Promise<CliStatus> => call('cli_install')
 
 /** Take `rowel` off the PATH again; whatever else has the name stays. */
 export const cliUninstall = (): Promise<CliStatus> => call('cli_uninstall')
+
+/**
+ * An agent Rust knows how to connect to the command line tool's MCP
+ * server: `detected` when it is on this machine, `connected` when its own
+ * config lists the server. Desktop only.
+ */
+export interface LocalAgent {
+  id: string
+  label: string
+  detected: boolean
+  connected: boolean
+}
+
+export const localAgentsStatus = (): Promise<LocalAgent[]> => call('local_agents_status')
+
+/**
+ * Register the MCP server with the agent `id`, through the agent's own
+ * command line where it has one. Rust refuses with the reason when this build
+ * carries no tool or the agent would not take it. Answers every agent's
+ * status after.
+ */
+export const localAgentConnect = (id: string): Promise<LocalAgent[]> =>
+  call('local_agent_connect', { id })
+
+/** Take the MCP server away from the agent `id` again. */
+export const localAgentDisconnect = (id: string): Promise<LocalAgent[]> =>
+  call('local_agent_disconnect', { id })

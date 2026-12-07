@@ -815,6 +815,7 @@
   "Browser & agents": "Tarayıcı ve ajanlar",
   "Fill logins in your browser from this vault, and let agents use them with your say-so.": "Bu kasadaki girişleri tarayıcıda doldurun ve ajanların onları onayınızla kullanmasına izin verin.",
   "Agents": "Ajanlar",
+  "AI agents": "Yapay zekâ ajanları",
   "Let AI agents use logins through the browser extension": "Yapay zekâ ajanlarının tarayıcı uzantısı üzerinden girişleri kullanmasına izin ver",
   "Every fill is a grant you approve in {{appName}}, or a rule you wrote. Off by default.": "Her doldurma, {{appName}} içinde onayladığınız bir izin ya da yazdığınız bir kuraldır. Varsayılan olarak kapalı.",
   "Default length of a standing rule": "Kalıcı kuralın varsayılan süresi",
