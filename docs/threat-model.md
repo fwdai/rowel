@@ -628,11 +628,11 @@ What can reach the disk while the vault is unlocked:
   Past it the memory is still wiped but may be swapped.
 - **The Rust copies of the key** (`appkey::Keyring`, `VaultKey` and the
   subkeys derived from them) are `Zeroizing` buffers, scrubbed when dropped
-  but not locked, so the OS may write them to swap. So may a revealed secret
-  on its way to the webview, and the webview's own memory. Locking them
-  would take allocations of their own, page-aligned so that unlocking one
-  cannot unlock another on the same page, in every place a key is built or
-  copied.
+  but not locked, so the OS may write them to swap. Locking them would take
+  allocations of their own, page-aligned so that unlocking one cannot
+  unlock another on the same page, in every place a key is built or copied.
+  A revealed secret on its way to the webview, and the webview's own
+  memory, are not locked either.
 - **A hibernation file** holds all of memory, locked pages included.
 
 ### Lock
