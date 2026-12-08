@@ -41,6 +41,10 @@ const INFO_NEARBY_PROOF: &[u8] = b"nearby-proof-key";
 // Tags this vault in a local network advertisement so that only its holders
 // recognise it.
 const INFO_NEARBY_DISCOVERY: &[u8] = b"nearby-discovery-key";
+// Seals what only a holder of this vault's key may write into its recovery
+// slot (`super::recovery`): a kit's code and when it was made, or when it was
+// removed.
+const INFO_RECOVERY: &[u8] = b"recovery-code-key";
 
 /// The active vault key. Held by the session; scrubbed on drop.
 pub enum VaultKey {
@@ -134,6 +138,17 @@ impl VaultKey {
             self.biometric_material(),
             INFO_NEARBY_DISCOVERY,
         ))
+    }
+
+    /// The AES-256-GCM key of this vault's recovery slot (`super::recovery`):
+    /// a slot that opens under it was written by a holder of this vault's key.
+    /// `None` for a legacy-keyed vault, which has no slot: its key is not a
+    /// master a kit could carry.
+    pub fn recovery_key(&self) -> Option<Zeroizing<[u8; KEY_LEN]>> {
+        match self {
+            Self::Argon2 { master } => Some(Zeroizing::new(hkdf_subkey(master, INFO_RECOVERY))),
+            Self::Legacy { .. } => None,
+        }
     }
 
     /// The opaque bytes to persist in the OS secure store for biometric unlock,
@@ -326,6 +341,27 @@ mod tests {
         let legacy = VaultKey::legacy_from_password("pw");
         assert_ne!(*legacy.nearby_proof_key(), *legacy.nearby_discovery_key());
         assert_ne!(*legacy.nearby_proof_key(), *proof);
+    }
+
+    // The recovery key is a subkey of its own, and a legacy-keyed vault has
+    // none, since it has no slot.
+    #[test]
+    fn the_recovery_key_is_its_own_and_argon2_only() {
+        let k = argon2_key();
+        let recovery = k.recovery_key().unwrap();
+        for other in [
+            k.sqlcipher_key(),
+            k.delete_marker_key(),
+            k.retired_keys_key(),
+            k.nearby_proof_key(),
+            k.nearby_discovery_key(),
+        ] {
+            assert_ne!(*recovery, *other);
+        }
+        assert_eq!(*recovery, *argon2_key().recovery_key().unwrap());
+        assert!(VaultKey::legacy_from_password("pw")
+            .recovery_key()
+            .is_none());
     }
 
     #[test]
