@@ -1666,6 +1666,31 @@ mod tests {
         assert_eq!(remote.uploads(), 0);
     }
 
+    // The same future build, but one whose migrations left what sync carries
+    // alone — an index, a cache. This device is not behind in anything a run
+    // reads, so the run goes both ways as with any other device.
+    #[test]
+    fn a_remote_from_a_future_build_that_changed_nothing_synced_merges() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+
+        let future = Device::seeded(&[record("2", 300, b"two")]);
+        future.store.set_user_version(99).unwrap();
+        future.store.set_reader_floor(Some(1)).unwrap();
+        let remote = FakeRemote::with(future.pack_bytes());
+
+        let outcome = sync(&remote, &a, NOW).unwrap();
+
+        assert_eq!(outcome.merged, 1);
+        assert!(outcome.pushed);
+        let mut ids = a.ids();
+        ids.sort();
+        assert_eq!(ids, ["1", "2"]);
+        // What went back up is this build's own pack, holding both sides.
+        let pushed = pack::unpack(&remote.content().unwrap()).unwrap();
+        let back = records_from_snapshot(&pushed.snapshot, &key_bytes(), &tmp_dir()).unwrap();
+        assert_eq!(back.records.len(), 2);
+    }
+
     #[test]
     fn a_pack_stamped_with_an_unknown_format_says_update_the_app() {
         let a = Device::seeded(&[record("1", 200, b"one")]);

@@ -29,9 +29,11 @@ pub struct Contents {
 /// caller tells the user something different for each.
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotError {
-    /// Stamped by a build newer than this one: "update the app", never "your
-    /// remote vault is damaged" and never "wrong password" — for a password
-    /// manager, a fake "wrong password" is the worst possible misdiagnosis.
+    /// Written by a newer build that changed what sync carries, so this one
+    /// would read it wrong: "update the app", never "your remote vault is
+    /// damaged" and never "wrong password" — for a password manager, a fake
+    /// "wrong password" is the worst possible misdiagnosis. A newer build
+    /// that left those tables alone is read like any other.
     #[error("vault file was written by a newer version of the app")]
     SchemaNewer,
     /// Not a database `key` opens: truncated, replaced by an unrelated file,
@@ -57,7 +59,7 @@ pub fn read(snapshot: &[u8], key: &[u8], scratch_dir: &Path) -> Result<Contents,
     let scratch = Scratch::new(scratch_dir, "remote")?;
     fs::write(scratch.path(), snapshot)?;
 
-    let store = SqliteStore::open(scratch.path(), key).map_err(|e| match e {
+    let store = SqliteStore::open_snapshot(scratch.path(), key).map_err(|e| match e {
         StoreError::SchemaNewer => SnapshotError::SchemaNewer,
         _ => SnapshotError::Invalid,
     })?;
@@ -160,6 +162,39 @@ mod tests {
         let store = SqliteStore::open(&dir.join("vault.db"), KEY).unwrap();
         store.set_user_version(99).unwrap();
         let snapshot = dir.join("snapshot.db");
+        store.snapshot_to(&snapshot, KEY).unwrap();
+
+        let result = read(&fs::read(&snapshot).unwrap(), KEY, &dir.join("scratch"));
+
+        assert!(matches!(result, Err(SnapshotError::SchemaNewer)));
+    }
+
+    // A newer build whose migrations left what sync carries alone — an index,
+    // a cache — still syncs with this one.
+    #[test]
+    fn a_newer_schema_that_left_what_syncs_alone_reads() {
+        let dir = tmp_dir();
+        let (store, _) = seeded_snapshot(&dir);
+        store.set_user_version(99).unwrap();
+        store.set_reader_floor(Some(1)).unwrap();
+        let snapshot = dir.join("newer.db");
+        store.snapshot_to(&snapshot, KEY).unwrap();
+
+        let contents = read(&fs::read(&snapshot).unwrap(), KEY, &dir.join("scratch")).unwrap();
+
+        assert_eq!(contents.records, store.export_for_sync().unwrap());
+        assert_eq!(contents.name.as_deref(), Some("Home"));
+    }
+
+    // A build from before floors existed stamped none, and nothing says what
+    // its migrations touched: a newer schema without one is refused.
+    #[test]
+    fn a_newer_schema_with_no_floor_is_refused() {
+        let dir = tmp_dir();
+        let (store, _) = seeded_snapshot(&dir);
+        store.set_user_version(99).unwrap();
+        store.set_reader_floor(None).unwrap();
+        let snapshot = dir.join("newer.db");
         store.snapshot_to(&snapshot, KEY).unwrap();
 
         let result = read(&fs::read(&snapshot).unwrap(), KEY, &dir.join("scratch"));

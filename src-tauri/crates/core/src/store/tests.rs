@@ -736,6 +736,39 @@ fn future_schema_fails_as_schema_newer_not_wrong_key() {
     }
 }
 
+// A vault a future build migrated to version 99, carrying `floor`.
+fn future_db(floor: Option<i64>) -> std::path::PathBuf {
+    let path = tmp_db();
+    let store = SqliteStore::open(&path, KEY).unwrap();
+    store.set_user_version(99).unwrap();
+    store.set_reader_floor(floor).unwrap();
+    path
+}
+
+// The device's own vault is read and written in full, so a floor this build
+// is past does not open it: only a snapshot is read on those terms.
+#[test]
+fn a_reader_floor_opens_a_newer_schema_as_a_snapshot_only() {
+    let path = future_db(Some(1));
+    assert!(matches!(
+        SqliteStore::open(&path, KEY),
+        Err(StoreError::SchemaNewer)
+    ));
+    assert!(SqliteStore::open_snapshot(&path, KEY).is_ok());
+}
+
+// A floor is the number of a migration that ran. One that is not, or none at
+// all, says nothing this build can go by, and the snapshot is refused.
+#[test]
+fn a_newer_schema_without_a_floor_that_makes_sense_is_refused() {
+    for floor in [None, Some(0), Some(100)] {
+        assert!(matches!(
+            SqliteStore::open_snapshot(&future_db(floor), KEY),
+            Err(StoreError::SchemaNewer)
+        ));
+    }
+}
+
 // A version below zero is one no build ever stamped. It must fail the open,
 // not pass for a fully migrated schema.
 #[test]
