@@ -63,7 +63,9 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   is cleared. On iOS a lock does not clear it: a copied secret stays until
   the expiry set when it was copied, which is the chosen timeout, or 24
   hours when the timeout is "Never".
-- **Physical memory attacks** (cold boot, DMA) against an unlocked session.
+- **Physical memory attacks** (cold boot, DMA) against an unlocked session,
+  and key material the OS wrote to swap or a hibernation file while it was
+  unlocked ([In memory](#in-memory)).
 - **An org lockbox, from the company's Rowel Server.** A company that runs a
   Rowel Server can hand its members org lockboxes. The server stores them
   and holds their keys, so it can read them, and a breach of it exposes
@@ -606,6 +608,26 @@ that zeroizes on drop), beside the open encrypted store handle. A decrypted
 copy of the vault is never held. The key does not cross to the webview.
 What keeps other processes out of that memory is in
 [Process hardening](#process-hardening).
+
+What can reach the disk while the vault is unlocked:
+
+- **SQLCipher and SQLite.** SQLCipher keeps its copies of the database key
+  in memory it locks against swap and wipes when freed. With
+  `cipher_memory_security` on (`store/sqlite.rs`) it does the same for
+  every allocation SQLite makes, the page cache included, which holds
+  decrypted pages and so the plaintext metadata columns. A lock closes the
+  store, and what it freed is wiped. Locking is bounded by the system's
+  limit on locked memory: about 200 KiB by default on Windows (the minimum
+  working set), 8 MiB on current Linux kernels and 64 KiB on older ones.
+  Past it the memory is still wiped but may be swapped.
+- **The Rust copies of the key** (`appkey::Keyring`, `VaultKey` and the
+  subkeys derived from them) are `Zeroizing` buffers, scrubbed when dropped
+  but not locked, so the OS may write them to swap. So may a revealed secret
+  on its way to the webview, and the webview's own memory. Locking them
+  would take allocations of their own, page-aligned so that unlocking one
+  cannot unlock another on the same page, in every place a key is built or
+  copied.
+- **A hibernation file** holds all of memory, locked pages included.
 
 ### Lock
 
@@ -2347,7 +2369,9 @@ lockbox it does not hold the key to.
   timeout is "Never". On Linux there is no marker, so a clipboard manager
   may keep a copy that no clear reaches.
 - **Physical memory attacks.** Cold-boot or DMA attacks against an unlocked
-  session are out of scope.
+  session are out of scope, and so is key material the OS wrote to swap or
+  a hibernation file while the vault was unlocked: Rowel does not lock its
+  own copies of the key into RAM ([In memory](#in-memory)).
 
 ### Offline guessing
 

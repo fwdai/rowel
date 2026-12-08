@@ -551,8 +551,16 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     // which is what "delete forever" has to mean to anyone who later gets
     // the database key. No foreign_keys pragma: the schema has no
     // relations. SQLCipher has no such default pragmas.
+    //
+    // cipher_memory_security has SQLCipher lock every allocation SQLite
+    // makes against swap, where the system's lock limit allows, and wipe it
+    // when it is freed, so the decrypted pages the cache held (plaintext
+    // metadata) do not linger in freed memory after a lock closes the store.
+    // It is process-wide and cannot be turned off again; SQLCipher keeps its
+    // own copies of the key in such memory either way.
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA cipher_memory_security = ON;
+             PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA temp_store = MEMORY;
              PRAGMA busy_timeout = 5000;
@@ -2304,6 +2312,24 @@ mod park_tests {
         ));
         let reopened = SqliteStore::open(&path, new_key).unwrap();
         assert_eq!(reopened.meta_get("k").unwrap().as_deref(), Some("v"));
+    }
+}
+
+// SQLite's memory is locked and wiped from the first open on.
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn an_open_store_has_sqlcipher_lock_and_wipe_sqlites_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("vault.db"), &[0x66; 32]).unwrap();
+        let on: String = store
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA cipher_memory_security", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(on, "1");
     }
 }
 
