@@ -164,6 +164,10 @@ pub struct RekeyPaths {
     /// sidecar names, and so snapshotted and rolled back with it.
     pub retired: PathBuf,
     pub retired_backup: PathBuf,
+    /// The recovery slot (`crate::recovery`), sealed under the key the sidecar
+    /// names, and so snapshotted and rolled back with it.
+    pub recovery_slot: PathBuf,
+    pub recovery_slot_backup: PathBuf,
 }
 
 impl RekeyPaths {
@@ -179,6 +183,8 @@ impl RekeyPaths {
             sidecar_backup: dir.join(storage::KDF_SIDECAR_REKEY_BACKUP_FILE),
             retired: dir.join(storage::RETIRED_KEYS_FILE),
             retired_backup: dir.join(storage::RETIRED_KEYS_REKEY_BACKUP_FILE),
+            recovery_slot: dir.join(storage::RECOVERY_SIDECAR_FILE),
+            recovery_slot_backup: dir.join(storage::RECOVERY_SIDECAR_REKEY_BACKUP_FILE),
         }
     }
 
@@ -204,8 +210,9 @@ impl RekeyPaths {
 /// The whole destructive half of a password change: snapshot, re-seal every
 /// payload under `new_key`, re-key the database, rewrite the KDF sidecar with
 /// `params_json` (written verbatim: an adopted pack header has to match the
-/// account's byte for byte), and keep the epoch being left in the retired-keys
-/// list of `workspace_id`. Correct even if slow: touches every row once.
+/// account's byte for byte), keep the epoch being left in the retired-keys
+/// list of `workspace_id`, and carry the recovery slot onto `new_key`. Correct
+/// even if slow: touches every row once.
 ///
 /// Crash-consistency: the destructive on-disk steps (import -> rekey -> sidecar)
 /// are guarded by snapshots of *both* files that decide whether the vault opens —
@@ -383,15 +390,34 @@ fn publish_snapshot(store: &SqliteStore, old_key: &VaultKey, paths: &RekeyPaths)
         }
         Err(e) => return Err(e.into()),
     }
-    // The retired-keys list the same way: absent means "restore to none".
-    match fs::read(&paths.retired) {
-        Ok(sealed) => storage::atomic_write_private(&paths.retired_backup, &sealed)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let _ = fs::remove_file(&paths.retired_backup);
-        }
-        Err(e) => return Err(e.into()),
-    }
+    // The retired-keys list and the recovery slot the same way: absent means
+    // "restore to none".
+    back_up(&paths.retired, &paths.retired_backup)?;
+    back_up(&paths.recovery_slot, &paths.recovery_slot_backup)?;
     fs::rename(&paths.staging, &paths.db_backup)?;
+    Ok(())
+}
+
+// Snapshot one of the owner-only files sealed under the key the sidecar names,
+// or note that there was none by leaving no snapshot.
+fn back_up(file: &Path, backup: &Path) -> Result<()> {
+    match fs::read(file) {
+        Ok(sealed) => storage::atomic_write_private(backup, &sealed),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let _ = fs::remove_file(backup);
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+// Put back what [`back_up`] took: the snapshot, or no file when there was none.
+fn put_back(file: &Path, backup: &Path) -> Result<()> {
+    if backup.exists() {
+        fs::copy(backup, file)?;
+    } else {
+        let _ = fs::remove_file(file);
+    }
     Ok(())
 }
 
@@ -405,6 +431,7 @@ fn discard_snapshot(paths: &RekeyPaths) -> Result<()> {
     remove_marker(&paths.db_backup)?;
     let _ = fs::remove_file(&paths.sidecar_backup);
     let _ = fs::remove_file(&paths.retired_backup);
+    let _ = fs::remove_file(&paths.recovery_slot_backup);
     Ok(())
 }
 
@@ -490,28 +517,28 @@ fn restore_rekey_backup(paths: &RekeyPaths) -> Result<bool> {
     } else {
         let _ = fs::remove_file(&paths.sidecar);
     }
-    // The retired-keys list is sealed under the key the sidecar names, so it
-    // goes back with it — to none, when the vault had none.
-    if paths.retired_backup.exists() {
-        fs::copy(&paths.retired_backup, &paths.retired)?;
-    } else {
-        let _ = fs::remove_file(&paths.retired);
-    }
-    // Both go only once the pair is back in place: until then a second crash has
-    // to find the marker still there and try again. A marker that will not go
-    // is an error — the vault is on the restored pair, but must not open as a
-    // writable session while recovery still has a snapshot to apply over it.
+    // The retired-keys list and the recovery slot are sealed under the key the
+    // sidecar names, so they go back with it — to none, when the vault had
+    // none.
+    put_back(&paths.retired, &paths.retired_backup)?;
+    put_back(&paths.recovery_slot, &paths.recovery_slot_backup)?;
+    // The snapshots go only once the pair is back in place: until then a second
+    // crash has to find the marker still there and try again. A marker that
+    // will not go is an error — the vault is on the restored pair, but must not
+    // open as a writable session while recovery still has a snapshot to apply
+    // over it.
     remove_marker(&paths.db_backup)?;
     let _ = fs::remove_file(&paths.sidecar_backup);
     let _ = fs::remove_file(&paths.retired_backup);
+    let _ = fs::remove_file(&paths.recovery_slot_backup);
     let _ = fs::remove_file(&paths.staging);
     Ok(true)
 }
 
 // The destructive on-disk sequence, isolated so a single `?` failure triggers the
-// snapshot rollback in the caller. The retired-keys list and the sidecar (both
-// atomic) are written last, after the rekey: the list first, while the sidecar
-// still names the epoch it is about to retire.
+// snapshot rollback in the caller. The retired-keys list, the recovery slot and
+// the sidecar (all atomic) are written last, after the rekey: the list and the
+// slot first, while the sidecar still names the epoch they are moved off.
 fn rekey_vault(
     store: &SqliteStore,
     old_key: &VaultKey,
@@ -544,6 +571,7 @@ fn rekey_vault(
         new_key,
         params_json,
     )?;
+    crate::recovery::reseal(&paths.recovery_slot, old_key, new_key)?;
     storage::atomic_write_file(&paths.sidecar, params_json)?;
     Ok(())
 }
@@ -1260,7 +1288,8 @@ mod recovery_tests {
         assert!(store.export_for_sync().unwrap()[0].payload.is_empty());
     }
 
-    // A vault that had no list before the change has none after a rollback.
+    // A vault that had no list or slot before the change has none after a
+    // rollback.
     #[test]
     fn a_rollback_to_a_vault_without_a_list_removes_the_new_one() {
         let (_dir, p) = paths();
@@ -1269,10 +1298,59 @@ mod recovery_tests {
         fs::write(&p.sidecar, "new-params").unwrap();
         fs::write(&p.sidecar_backup, "old-params").unwrap();
         fs::write(&p.retired, "sealed under the new key").unwrap();
+        fs::write(&p.recovery_slot, "sealed under the new key").unwrap();
 
         assert!(restore_rekey_backup(&p).unwrap());
 
         assert!(!p.retired.exists());
+        assert!(!p.recovery_slot.exists());
+    }
+
+    // --- the recovery slot rides with the sidecar too ---------------------------
+
+    #[test]
+    fn a_rekey_carries_the_recovery_slot_onto_the_new_key() {
+        let (dir, p) = paths();
+        let old = argon(1);
+        fs::write(&p.sidecar, "old-params").unwrap();
+        drop(store_with_one_entry(&p.db, &old));
+        let code = crate::recovery::create_kit(&p.recovery_slot, &cheap_params_json(), &old, 1_000)
+            .unwrap();
+
+        rekey_workspace(dir.path(), "ws", old, argon(2), &cheap_params_json()).unwrap();
+
+        let slot = crate::recovery::load(&p.recovery_slot).unwrap();
+        assert_eq!(slot.verify(&argon(2)), Some(1_000), "the kit's own time");
+        assert_eq!(slot.verify(&argon(1)), None);
+        assert_eq!(&**slot.open_with_code(&code).unwrap(), &[2u8; 32][..]);
+        assert!(!p.recovery_slot_backup.exists());
+    }
+
+    // A crash after the slot was resealed, before the snapshot was retired:
+    // recovery puts the old key back, and the slot sealed under it.
+    #[test]
+    fn a_rolled_back_change_restores_the_recovery_slot_with_the_sidecar() {
+        let (_dir, p) = paths();
+        let old = argon(1);
+        fs::write(&p.sidecar, "old-params").unwrap();
+        let code = crate::recovery::create_kit(&p.recovery_slot, &cheap_params_json(), &old, 1_000)
+            .unwrap();
+        let before = fs::read(&p.recovery_slot).unwrap();
+        let store = store_with_one_entry(&p.db, &old);
+
+        publish_snapshot(&store, &old, &p).unwrap();
+        assert_eq!(fs::read(&p.recovery_slot_backup).unwrap(), before);
+        rekey_vault(&store, &old, &argon(2), &cheap_params_json(), &p, "ws").unwrap();
+        drop(store);
+        assert_ne!(fs::read(&p.recovery_slot).unwrap(), before);
+
+        assert!(restore_rekey_backup(&p).unwrap());
+
+        assert_eq!(fs::read(&p.recovery_slot).unwrap(), before);
+        assert!(!p.recovery_slot_backup.exists());
+        let slot = crate::recovery::load(&p.recovery_slot).unwrap();
+        assert_eq!(slot.verify(&old), Some(1_000));
+        assert_eq!(&**slot.open_with_code(&code).unwrap(), &[1u8; 32][..]);
     }
 
     // The workspace is on a password of its own. Nothing is touched, and the

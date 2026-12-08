@@ -799,6 +799,69 @@ fn lockboxes_beside_follow_only_on_the_same_password() {
     assert_eq!(b3.sidecar(), own0, "left on its own password");
 }
 
+// --- the recovery slot ----------------------------------------------------------
+
+// The slot is the lockbox's on every device. It reaches a device that restores
+// from the account, follows a password change on the device that made it and
+// the adopt on the other, and each time still opens with the code the user
+// wrote down, to the lockbox's key of the moment. A kit sealed under the
+// replaced password and planted in the account's header is not taken, however
+// late its time.
+#[test]
+fn a_recovery_kit_follows_the_lockbox_through_a_password_change() {
+    let account = FakeStore::default();
+    let gen0 = params(41, 0);
+    let mut a = Device::create("a", "v1", OLD, &gen0);
+    a.write("1", "first");
+    let code = a.make_kit(NOW);
+    assert!(a.sync(&account).unwrap().pushed);
+
+    let mut b = Device::restore("b", "v1", &account, OLD).unwrap();
+    assert_eq!(b.slot(), a.slot());
+    assert!(!b.sync(&account).unwrap().pushed);
+
+    let opens = |device: &Device| {
+        let master = device.slot().unwrap().open_with_code(&code).unwrap();
+        assert_eq!(&**master, device.key.biometric_material());
+        assert_eq!(device.slot().unwrap().verify(&device.key), Some(NOW));
+    };
+    let gen1 = params(42, 1);
+    a.rekey(derive(NEW, &gen1), &gen1);
+    opens(&a);
+    assert!(a.sync(&account).unwrap().rekeyed_remote);
+    assert_eq!(account_slot(&account), a.slot());
+
+    let (adopted, key) = b.key_for_account(&account, NEW).unwrap().unwrap();
+    b.rekey(key, &adopted);
+    opens(&b);
+    b.sync(&account).unwrap();
+    a.sync(&account).unwrap();
+    assert_eq!(a.slot(), b.slot());
+    opens(&b);
+    assert!(!b.sync(&account).unwrap().pushed);
+
+    let held = a.slot();
+    let old_kit = RecoverySlot::kit(&derive(OLD, &gen0), &RecoveryCode::generate(), NOW * 2);
+    let current = pack::unpack(&account.bytes(&layout::vault_file_name("v1")).unwrap()).unwrap();
+    let planted = pack::pack(
+        &current.kdf_params_json,
+        Some(&old_kit.unwrap()),
+        &current.snapshot,
+    );
+    account.put(&layout::vault_file_name("v1"), &planted);
+    for device in [&a, &b] {
+        device.sync(&account).unwrap();
+        assert_eq!(device.slot(), held);
+    }
+    assert_eq!(account_slot(&account), held);
+}
+
+fn account_slot(account: &FakeStore) -> Option<RecoverySlot> {
+    pack::unpack(&account.bytes(&layout::vault_file_name("v1")).unwrap())
+        .unwrap()
+        .recovery
+}
+
 // --- the audit log ------------------------------------------------------------
 //
 // Each device writes its own chain under its own id. A run carries every chain

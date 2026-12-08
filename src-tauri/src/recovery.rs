@@ -1,12 +1,14 @@
 //! A lockbox's recovery slot on this device (`crypto::recovery`): the sidecar
 //! beside its database, `vault.recovery.json`, and what every path that moves
-//! a pack does with it.
+//! a pack or re-keys a lockbox does with it.
 //!
 //! - Every pack of the lockbox carries the slot the sidecar holds, when it
 //!   verifies under the lockbox's key ([`held`]).
 //! - A pack opened under the lockbox's current key, a restore's included, has
 //!   the slot in its header taken in when that one wins ([`take`]). It is
 //!   verified first: a header is writable by whoever can write the account.
+//! - A re-key reseals it under the new key, inside the saga that snapshots and
+//!   rolls it back with the KDF sidecar ([`reseal`]).
 //!
 //! An org lockbox, whose key its server holds, never has a slot ([`carries`]),
 //! and a lockbox on the legacy key scheme has none that verifies. Nothing but
@@ -79,6 +81,23 @@ pub fn take(
     }
     save(path, theirs)?;
     Ok(true)
+}
+
+/// The re-key's step: the slot kept at `path`, sealed under `old`, resealed
+/// under `new` with its code and time. One that does not verify under `old`
+/// is left as it is: nothing could carry it over, and it opens nothing before
+/// the re-key or after.
+pub(crate) fn reseal(path: &Path, old: &VaultKey, new: &VaultKey) -> Result<()> {
+    let Some(slot) = load(path) else {
+        return Ok(());
+    };
+    match slot.reseal(old, new) {
+        Ok(resealed) => save(path, &resealed),
+        Err(e) => {
+            log::warn!("the recovery slot does not verify under the key being left: {e}");
+            Ok(())
+        }
+    }
 }
 
 /// A new kit for the lockbox under `key` and `kdf_params_json`, kept at
@@ -186,6 +205,24 @@ mod tests {
         assert!(take(&path, &kdf(), &key(1), &newer).unwrap());
         assert!(!take(&path, &kdf(), &key(1), &older).unwrap());
         assert_eq!(load(&path), Some(newer));
+    }
+
+    #[test]
+    fn a_reseal_carries_the_slot_to_the_new_key_and_leaves_a_stranger_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        reseal(&path, &key(1), &key(2)).unwrap();
+        assert!(!path.exists(), "no slot, nothing written");
+
+        let code = create_kit(&path, &kdf(), &key(1), 1_000).unwrap();
+        reseal(&path, &key(1), &key(2)).unwrap();
+        let moved = held(&path, &kdf(), &key(2)).unwrap();
+        assert_eq!(moved.verify(&key(2)), Some(1_000));
+        assert_eq!(&**moved.open_with_code(&code).unwrap(), &[2u8; 32][..]);
+
+        let before = std::fs::read(&path).unwrap();
+        reseal(&path, &key(7), &key(8)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
