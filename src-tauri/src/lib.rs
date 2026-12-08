@@ -194,8 +194,12 @@ pub fn run() {
                 // the terminal and the file twice.
                 .targets([
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stderr),
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
-                        file_name: None,
+                    tauri_plugin_log::Target::new(match storage::portable_root() {
+                        Some(root) => tauri_plugin_log::TargetKind::Folder {
+                            path: root.join(storage::PORTABLE_LOGS_DIR),
+                            file_name: None,
+                        },
+                        None => tauri_plugin_log::TargetKind::LogDir { file_name: None },
                     }),
                 ])
                 .build(),
@@ -237,6 +241,8 @@ pub fn run() {
             // manifests again is idempotent, and one another host owns is
             // left alone (`browser::register_host`). A manifest from before Rowel
             // had a host name of its own is rewritten or taken back here too.
+            // Never from a portable copy, whose settings may have come from
+            // an installed one with the host on (`browser::register_host`).
             // The command line tool's copies follow the app's own: an
             // AppImage's out of the mount, an update's onto the PATH. Off the
             // main thread, since a copy is the whole binary.
@@ -247,7 +253,7 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 let host = settings::current(app.handle()).browser;
-                if host.enabled {
+                if host.enabled && storage::portable_root().is_none() {
                     browser::register_host(&root, host.keepassxc_compat);
                     browser::server::start(app.handle());
                 }

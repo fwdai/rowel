@@ -11,6 +11,7 @@ use crate::sync::Provider;
 // The atomic writers, and the names another process has to agree on to open
 // the same vault (the iOS AutoFill extension), are in the core.
 pub use rowel_core::atomic::{atomic_write_file, atomic_write_private};
+pub use rowel_core::layout::portable_root;
 pub use rowel_core::layout::{
     BIOMETRIC_FILE, DB_FILE, DB_REKEY_BACKUP_FILE, KDF_SIDECAR_FILE, KDF_SIDECAR_REKEY_BACKUP_FILE,
     RETIRED_KEYS_FILE, RETIRED_KEYS_REKEY_BACKUP_FILE, WRAPPED_KEY_FILE,
@@ -60,6 +61,11 @@ pub const ENROLLMENT_PQ_KEY_FILE: &str = "enrollment-pq.key.sealed";
 // (`org::connections`), sealed under the app key. One file for the install: a
 // session belongs to the member, not to any one lockbox.
 pub const SERVERS_FILE: &str = "servers.sealed";
+// What a portable copy keeps in its data folder (`portable_root`) because the
+// user's profile is where an installed one has them: the log files, and the
+// webview's own profile.
+pub const PORTABLE_LOGS_DIR: &str = "logs";
+pub const PORTABLE_WEBVIEW_DIR: &str = "webview";
 // Working space for the sync engine, inside the workspace's own directory (see
 // `sync_scratch_dir`).
 const SYNC_SCRATCH_DIR: &str = "sync-scratch";
@@ -133,8 +139,12 @@ pub fn root_dir(app: &AppHandle) -> Result<PathBuf> {
     Ok(dir)
 }
 
-// Where the data dir has always been: the app's own data directory.
+// Where the data dir has always been: the app's own data directory. A
+// portable copy's is the folder it carries beside its executable instead.
 fn app_data_root(app: &AppHandle) -> Result<PathBuf> {
+    if let Some(dir) = portable_root() {
+        return Ok(dir);
+    }
     let dir = app
         .path()
         .app_data_dir()

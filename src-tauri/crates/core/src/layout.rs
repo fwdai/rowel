@@ -4,6 +4,7 @@
 //! container. The rest of the layout stays with the app (`storage.rs`).
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::app::APP_GROUP_DATA_DIR;
 
@@ -82,9 +83,64 @@ pub fn dev_subdir(dir: PathBuf) -> PathBuf {
     }
 }
 
+/// The folder beside the executable that makes a copy of the app portable, and
+/// holds everything that copy writes.
+pub const PORTABLE_DIR: &str = "data";
+
+/// The data dir of a portable copy: [`PORTABLE_DIR`] beside this executable,
+/// when it is there. Windows only, where an app is a folder the user can
+/// carry; `None` everywhere else.
+///
+/// A folder rather than a variable in the environment, which a release build
+/// never lets decide where the vault is: making one takes write access to the
+/// app's own directory, and whoever has that could replace the executable.
+///
+/// Answered once per process: a folder that goes away while the app runs — the
+/// drive was pulled — must not send what is written next to the user's profile.
+pub fn portable_root() -> Option<PathBuf> {
+    static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        if !cfg!(windows) {
+            return None;
+        }
+        portable_beside(&std::env::current_exe().ok()?)
+    })
+    .clone()
+}
+
+/// [`PORTABLE_DIR`] beside the executable `exe`, when it is a folder there.
+pub fn portable_beside(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?.join(PORTABLE_DIR);
+    dir.is_dir().then_some(dir)
+}
+
 /// The data dir inside the iOS App Group container at `container`. A debug
 /// build's is the `dev` subdir of it, as everywhere else ([`dev_subdir`]) — so
 /// the extension finds the vault of the app built the same way it was.
 pub fn app_group_root(container: &Path) -> PathBuf {
     dev_subdir(container.join(APP_GROUP_DATA_DIR))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_data_folder_beside_the_executable_is_the_portable_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("rowel.exe");
+        assert_eq!(portable_beside(&exe), None);
+
+        std::fs::create_dir(dir.path().join(PORTABLE_DIR)).unwrap();
+        assert_eq!(portable_beside(&exe), Some(dir.path().join(PORTABLE_DIR)));
+    }
+
+    // A file of that name is not a place to keep a vault: the app runs as an
+    // installed one rather than fail on every write.
+    #[test]
+    fn a_file_named_data_is_not_a_portable_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PORTABLE_DIR), b"").unwrap();
+        assert_eq!(portable_beside(&dir.path().join("rowel.exe")), None);
+    }
 }

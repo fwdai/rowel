@@ -61,7 +61,9 @@ Setting `ROWEL_DB_DIR` yourself overrides that and keeps the same directory
 across runs, which is how you set a throwaway vault up once and then relaunch
 into its unlock screen. Nothing here ever deletes a data directory; to start
 that one over, remove it yourself. Debug builds only: a release build ignores
-the variable and always uses the OS app-data directory.
+the variable and always uses the OS app-data directory — or, for a portable
+copy on Windows, the `data` folder beside its executable
+(`rowel_core::layout::portable_root`).
 
 ## Running the Android app
 
