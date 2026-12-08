@@ -178,6 +178,16 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_webdriver::init());
     }
 
+    // The single-instance plugin names its lock by the app's identifier, so a
+    // portable copy runs under one of its own (`storage::portable_identifier`).
+    // Everything else Tauri derives from the identifier is a directory in the
+    // user's profile, which such a copy does not use.
+    let mut context = tauri::generate_context!();
+    if let Some(root) = storage::portable_root() {
+        let identifier = storage::portable_identifier(&context.config().identifier, &root);
+        context.config_mut().identifier = identifier;
+    }
+
     builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -194,8 +204,12 @@ pub fn run() {
                 // the terminal and the file twice.
                 .targets([
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stderr),
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
-                        file_name: None,
+                    tauri_plugin_log::Target::new(match storage::portable_root() {
+                        Some(root) => tauri_plugin_log::TargetKind::Folder {
+                            path: root.join(storage::PORTABLE_LOGS_DIR),
+                            file_name: None,
+                        },
+                        None => tauri_plugin_log::TargetKind::LogDir { file_name: None },
                     }),
                 ])
                 .build(),
@@ -241,6 +255,8 @@ pub fn run() {
             // manifests again is idempotent, and one another host owns is
             // left alone (`browser::register_host`). A manifest from before Rowel
             // had a host name of its own is rewritten or taken back here too.
+            // Never from a portable copy, whose settings may have come from
+            // an installed one with the host on (`browser::register_host`).
             // The command line tool's copies follow the app's own: an
             // AppImage's out of the mount, an update's onto the PATH. Off the
             // main thread, since a copy is the whole binary.
@@ -251,7 +267,7 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 let host = settings::current(app.handle()).browser;
-                if host.enabled {
+                if host.enabled && storage::portable_root().is_none() {
                     browser::register_host(&root, host.keepassxc_compat);
                     browser::server::start(app.handle());
                 }
@@ -453,7 +469,7 @@ pub fn run() {
             #[cfg(debug_assertions)]
             commands::e2e::e2e_reset,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|_app, _event| {
             // macOS hands a document over as an event rather than on the

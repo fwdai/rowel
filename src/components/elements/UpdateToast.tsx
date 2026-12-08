@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import type { TKey } from '@/i18n'
 import { useApp, dismissUpdate, installUpdate } from '@/store'
 import { restartForUpdate } from '@/api/autoUpdate'
+import { openLink } from '@/api/openLink'
+import { isPortable, PORTABLE_DOWNLOAD_URL } from '@/lib/portable'
 import Button from './Button'
 import { TOAST } from './tokens'
 import { DownloadGlyph } from '../Main/icons'
@@ -10,6 +12,8 @@ import { DownloadGlyph } from '../Main/icons'
 // Bottom-right toast. Prefers the sticky prompt for a newer release — "restart"
 // once it is staged, "install" while it is only known of — and otherwise shows
 // transient feedback from a manual check. Renders nothing when there is neither.
+// A portable copy is updated by unpacking a newer one over it, so there the
+// prompt hands the download to the browser instead.
 export default function UpdateToast() {
   const { version, notes, staged, status } = useApp(state => state.update)
 
@@ -49,6 +53,11 @@ function FoundToast({ version, notes, staged }: FoundProps) {
     setBusy(false)
   }
 
+  const onDownload = () => {
+    openLink(PORTABLE_DOWNLOAD_URL)
+    dismissUpdate()
+  }
+
   return (
     <div className={`${shell} flex gap-3 p-4`} role="alert">
       <DownloadGlyph size={18} className="mt-0.5 flex-none text-accent" />
@@ -71,6 +80,10 @@ function FoundToast({ version, notes, staged }: FoundProps) {
           {staged ? (
             <Button size="md" loading={busy} onClick={busy ? undefined : onRestart}>
               {busy ? t('Restarting…') : t('Restart Now')}
+            </Button>
+          ) : isPortable ? (
+            <Button size="md" onClick={onDownload}>
+              {t('Download')}
             </Button>
           ) : (
             <Button size="md" loading={busy} onClick={busy ? undefined : onInstall}>

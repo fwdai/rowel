@@ -9,6 +9,7 @@ import MenuSelect from '@/components/elements/MenuSelect'
 import AccentSwatches from '@/components/elements/AccentSwatches'
 import { CARD, CARD_OPEN, LABEL } from '@/components/elements/tokens'
 import { isMobile } from '@/lib/platform'
+import { isPortable } from '@/lib/portable'
 import { CalendarGlyph, GlobeGlyph, PaletteGlyph } from '@/components/Main/icons'
 import ThemePicker from './General/ThemePicker'
 import CommandLineTool from './General/CommandLineTool'
@@ -94,8 +95,8 @@ export default function Language() {
         </div>
       </section>
 
-      {!isMobile && <UpdatesGroup />}
-      {!isMobile && <CommandLineTool />}
+      {!isMobile && !isPortable && <UpdatesGroup />}
+      {!isMobile && !isPortable && <CommandLineTool />}
     </>
   )
 }

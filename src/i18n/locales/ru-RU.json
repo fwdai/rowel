@@ -148,6 +148,7 @@
   "Update Available": "Доступно обновление",
   "Version {{v}} is available.": "Доступна версия {{v}}.",
   "Downloading…": "Загрузка…",
+  "Download": "Скачать",
   "Updates": "Обновления",
   "Install updates automatically": "Устанавливать обновления автоматически",
   "New versions download in the background and apply on restart. When off, you are told about a new version and choose when to install it.": "Новые версии загружаются в фоне и применяются при перезапуске. Если параметр выключен, вы получаете сообщение о новой версии и сами решаете, когда её установить.",

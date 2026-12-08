@@ -148,6 +148,7 @@
   "Update Available": "Доступне оновлення",
   "Version {{v}} is available.": "Доступна версія {{v}}.",
   "Downloading…": "Завантаження…",
+  "Download": "Завантажити",
   "Updates": "Оновлення",
   "Install updates automatically": "Установлювати оновлення автоматично",
   "New versions download in the background and apply on restart. When off, you are told about a new version and choose when to install it.": "Нові версії завантажуються у фоні й застосовуються після перезапуску. Якщо параметр вимкнено, ви отримуєте сповіщення про нову версію й самі вирішуєте, коли її встановити.",

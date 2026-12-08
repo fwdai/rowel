@@ -323,6 +323,26 @@ jobs:
           esac
           ls -l extra-assets
 
+      # --- The portable copy (Windows) ------------------------------------
+      # The executable the installer carries, unsigned like it, beside a
+      # `data` folder. The folder is what makes a copy portable
+      # (`rowel_core::layout::portable_root`), so it ships with a file in it:
+      # an empty folder is the first thing an unpacker drops, and the app
+      # would then run as an installed one. The command line tool is left
+      # out, which is what takes it and the agents out of Settings there.
+      # Under a version-free name only: the app's own update prompt links to
+      # it (`src/lib/portable.ts`), as the README does.
+      - name: Pack the portable copy
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p extra-assets portable-stage/data
+          cp src-tauri/target/release/rowel.exe portable-stage/rowel.exe
+          cp src-tauri/windows/portable-readme.txt portable-stage/data/README.txt
+          (cd portable-stage && 7z a -tzip ../extra-assets/Rowel_x64-portable.zip rowel.exe data)
+          ls -l extra-assets
+
       # --- Browser extension packages -------------------------------------
       # The Chromium and Firefox packages, built as CI's `extension` job
       # builds them and checked the same way, for testers to load and for the
@@ -433,7 +453,8 @@ jobs:
       # its provenance. `--clobber` keeps a re-run against an existing draft
       # idempotent; the names are disjoint per platform, so the three jobs do
       # not race each other. The extra assets are the command line tool's
-      # archive (macOS, Windows) and the extension packages (Linux).
+      # archive (macOS, Windows), the portable copy (Windows) and the
+      # extension packages (Linux).
       - name: Upload the version-free copies and extra assets to the release
         shell: bash
         env:

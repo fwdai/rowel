@@ -27,7 +27,7 @@ Download it directly — every link gives you the newest release:
 | Platform          | Download                                                                                                                                                                                                                                                       |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | macOS (Universal) | [.dmg](https://github.com/fwdai/rowel/releases/latest/download/Rowel_universal.dmg)                                                                                                                                                                            |
-| Windows (x64)     | [setup .exe](https://github.com/fwdai/rowel/releases/latest/download/Rowel_x64-setup.exe)                                                                                                                                                                      |
+| Windows (x64)     | [setup .exe](https://github.com/fwdai/rowel/releases/latest/download/Rowel_x64-setup.exe) · [portable .zip](https://github.com/fwdai/rowel/releases/latest/download/Rowel_x64-portable.zip)                                                                    |
 | Linux (x86_64)    | [.deb](https://github.com/fwdai/rowel/releases/latest/download/Rowel_amd64.deb) · [.rpm](https://github.com/fwdai/rowel/releases/latest/download/Rowel_x86_64.rpm) · [.AppImage](https://github.com/fwdai/rowel/releases/latest/download/Rowel_amd64.AppImage) |
 | iOS               | [App Store](https://apps.apple.com/app/rowel-mobile/id6811798288)                                                                                                                                                                                              |
 
@@ -50,6 +50,10 @@ gh release download --repo fwdai/rowel --pattern 'Rowel_universal.dmg'   # macOS
 ```
 
 On desktop, Rowel updates itself after that, and it only installs updates whose signature checks out. If you would rather decide when, turn off **Install updates automatically** in Settings › General and Rowel will only tell you a new version is out.
+
+### Portable (Windows)
+
+The portable zip runs from wherever you unpack it, a USB drive included, and keeps everything it writes in the `data` folder beside `rowel.exe`: nothing goes to your user profile or the registry. To update, quit Rowel and unpack the newer zip over the old copy; Rowel tells you when there is one. A portable copy leaves out what would leave something on the computer it runs on: automatic updates, Windows Hello unlock, the browser extension and agents, and the `rowel` command. It needs the WebView2 runtime, which Windows 11 has built in.
 
 ## Get started
 

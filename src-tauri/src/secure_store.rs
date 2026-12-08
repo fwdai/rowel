@@ -72,23 +72,44 @@ pub trait KeyStore {
 }
 
 /// The real, platform-backed key store.
+///
+/// A portable copy (`storage::portable_root`) has none: the store is the
+/// machine's, and such a copy neither leaves anything on the machine it is
+/// run on nor touches what an installed Rowel keeps there. So nothing is
+/// stored, nothing is found — which is what clears an enrollment marker
+/// carried in from an installed copy's data — and a delete has nothing to do.
 pub struct Platform;
 
 impl KeyStore for Platform {
     fn store(&self, key: &[u8]) -> Result<GateMode> {
+        if portable() {
+            return Err(Error::Other(
+                "a portable copy keeps no key in the system's store".into(),
+            ));
+        }
         imp::store(key)
     }
     fn retrieve(&self, mode: GateMode) -> Result<Zeroizing<Vec<u8>>> {
+        if portable() {
+            return Err(Error::NotFound);
+        }
         imp::retrieve(mode)
     }
     fn delete(&self) -> Result<()> {
+        if portable() {
+            return Ok(());
+        }
         imp::delete()
     }
 }
 
+fn portable() -> bool {
+    crate::storage::portable_root().is_some()
+}
+
 /// Whether this platform can biometric-gate the secure store at all.
 pub fn is_supported() -> bool {
-    imp::SUPPORTED && hello_key_store_available()
+    !portable() && imp::SUPPORTED && hello_key_store_available()
 }
 
 // Windows binds the stored material to a Hello *key credential*, so a device
