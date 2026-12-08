@@ -138,18 +138,25 @@ pub fn record_failed_attempt(mut state: LockoutState, now_ms: i64) -> LockoutSta
 // the interval has to run across sleep and restarts.
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+// How far ahead of the clock a proof may be stamped and still count as just
+// made: a clock that syncs back by a few seconds or minutes after the password
+// was typed is not one set back to hold the interval open.
+const CLOCK_SLACK_MS: i64 = 5 * 60 * 1000;
 
 /// Whether biometric unlock must refuse and ask for the master password: a
 /// typed proof is on record and is at least `days` old at `now_ms`.
 ///
 /// No proof on record is never due: the rule arms with the first proof, so an
 /// update cannot lock out someone who already relies on biometrics alone. A
-/// proof stamped after `now_ms` is due, so a clock set back since cannot
-/// stretch the interval; the next typed proof stamps the corrected time.
+/// proof stamped more than [`CLOCK_SLACK_MS`] after `now_ms` is due, so a
+/// clock set back since cannot stretch the interval; the next typed proof
+/// stamps the corrected time.
 pub fn reentry_due(proved_ms: Option<i64>, days: u32, now_ms: i64) -> bool {
     match proved_ms {
         None => false,
-        Some(proved) => proved > now_ms || now_ms - proved >= i64::from(days) * DAY_MS,
+        Some(proved) => {
+            proved - now_ms > CLOCK_SLACK_MS || now_ms - proved >= i64::from(days) * DAY_MS
+        }
     }
 }
 
@@ -894,8 +901,15 @@ mod reentry_tests {
     // for as long as it stays behind.
     #[test]
     fn a_proof_stamped_in_the_future_is_due() {
-        assert!(reentry_due(Some(NOW + 1), 14, NOW));
+        assert!(reentry_due(Some(NOW + CLOCK_SLACK_MS + 1), 14, NOW));
         assert!(reentry_due(Some(NOW + 365 * DAY_MS), 30, NOW));
+    }
+
+    // A clock that syncs back a little right after the password was typed.
+    #[test]
+    fn a_proof_a_moment_ahead_of_the_clock_is_not_due() {
+        assert!(!reentry_due(Some(NOW + 1), 14, NOW));
+        assert!(!reentry_due(Some(NOW + CLOCK_SLACK_MS), 14, NOW));
     }
 }
 

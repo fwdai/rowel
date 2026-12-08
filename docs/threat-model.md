@@ -712,10 +712,10 @@ records a new proof.
   and moves within its bounds. Deleting `settings.json` removes the record,
   which disarms the rule and grants nothing else.
 - **Wall-clock time**, as the auto-lock measures it, so the interval runs
-  across sleep and restarts (`auth::reentry_due`). A record stamped later than
-  the current time, after a clock set back, counts as due, so setting the
-  clock back does not hold the interval open. Setting it forward only brings
-  the prompt sooner.
+  across sleep and restarts (`auth::reentry_due`). A record stamped more than
+  five minutes later than the current time, after a clock set back, counts as
+  due, so setting the clock back does not hold the interval open by more than
+  that. Setting it forward only brings the prompt sooner.
 - **A memory aid, not a gate.** Whoever passes the biometric check still
   reaches the vault through the iOS AutoFill extension, which has no password
   field and is exempt (see [The extension](#the-extension)).
