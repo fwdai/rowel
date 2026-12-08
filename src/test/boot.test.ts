@@ -65,7 +65,8 @@ describe('boot', () => {
     mockCommand('app_status', () => probe.promise)
     window.__ROWEL_BOOT__ = {
       locale: 'de-DE',
-      settings: { ...appStatusDefault().settings, theme: 'dark' }
+      settings: { ...appStatusDefault().settings, theme: 'dark' },
+      portable: false
     }
 
     const booted = boot()

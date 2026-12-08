@@ -33,7 +33,7 @@ const UPDATE_CHECK_DELAY_MS = 2_000
  * plain browser). Checked field by field rather than trusted: it is the one
  * input that arrives before the app can have validated anything.
  */
-const injectedBoot = (): RowelBoot | null => {
+const injectedBoot = (): Pick<RowelBoot, 'locale' | 'settings'> | null => {
   const boot: unknown = window.__ROWEL_BOOT__
   if (!boot || typeof boot !== 'object') return null
   const { locale, settings } = boot as Partial<RowelBoot>

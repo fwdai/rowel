@@ -13,6 +13,8 @@ declare const __TAURI_PLATFORM__: string
 interface RowelBoot {
   locale: string
   settings: import('@/api/app').Settings
+  /** A portable copy; see `lib/portable`. */
+  portable: boolean
 }
 
 interface Window {

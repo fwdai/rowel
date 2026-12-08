@@ -377,6 +377,13 @@ the row kept) so that sync can propagate it.
 - The retired-keys list and the recovery slot (`vault.recovery.json`, see
   [The recovery slot](#the-recovery-slot)) are ciphertext, written the same
   way and owner-only.
+- A portable copy on Windows keeps all of this in the `data` folder beside
+  its executable (`layout::portable_root`), usually on a removable drive.
+  Such a drive is commonly exFAT or FAT32, which store no access-control
+  lists, so nothing above about file permissions holds there: whoever holds
+  the drive reads every file on it, and what protects the vault is its
+  encryption alone. The plaintext state files (settings, the lockout
+  counter, the last-backup date) are readable to them as they are.
 
 ### Key derivation
 

@@ -148,6 +148,7 @@
   "Update Available": "Uppdatering tillgänglig",
   "Version {{v}} is available.": "Version {{v}} är tillgänglig.",
   "Downloading…": "Laddar ner…",
+  "Download": "Ladda ner",
   "Updates": "Uppdateringar",
   "Install updates automatically": "Installera uppdateringar automatiskt",
   "New versions download in the background and apply on restart. When off, you are told about a new version and choose when to install it.": "Nya versioner laddas ner i bakgrunden och börjar gälla vid omstart. När det är av får du veta att en ny version finns och väljer själv när den ska installeras.",

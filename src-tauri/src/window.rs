@@ -1,5 +1,5 @@
 use crate::grants::{PathGrants, Purpose};
-use crate::{autolock, commands, scan};
+use crate::{autolock, commands, scan, storage};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, DragDropEvent, Manager, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
@@ -39,12 +39,17 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .clone();
 
     let handle = app.clone();
-    let builder = WebviewWindowBuilder::from_config(app, &config)?
+    let mut builder = WebviewWindowBuilder::from_config(app, &config)?
         .on_navigation(move |url| navigate(&handle, url))
         // The theme and the language, before any script of ours runs, so the
         // first frame is themed and the catalogue starts loading without a round
         // trip in front of it (see `commands::app::boot_script`).
         .initialization_script(commands::app::boot_script(app));
+    // The webview keeps a profile of its own, which Tauri puts in the user's
+    // local app data unless told where.
+    if let Some(root) = storage::portable_root() {
+        builder = builder.data_directory(root.join(storage::PORTABLE_WEBVIEW_DIR));
+    }
 
     let window = builder.build()?;
     #[cfg(target_os = "ios")]
