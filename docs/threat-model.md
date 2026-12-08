@@ -115,13 +115,11 @@ Each of these is described in the section named.
   its icon or redirects to, and a passport item fetches its cover emblem
   from `rowel.app` by issuing country.
   ([Outside hosts](#outside-hosts))
-- **Platform gaps.** On Windows the database file has no access-control list
-  of its own, and on Windows 10 and Windows 11 before 24H2 a program running
-  as the user can still open the app's process through its window. On Linux
-  a copied secret carries no concealment marker and there is no biometric
-  unlock. On iOS a lock does not clear a copied secret.
-  ([What sits on disk](#what-sits-on-disk), [Lock](#lock),
-  [Process hardening](#process-hardening))
+- **Platform gaps.** On Windows 10 and Windows 11 before 24H2 a program
+  running as the user can still open the app's process through its window.
+  On Linux a copied secret carries no concealment marker and there is no
+  biometric unlock. On iOS a lock does not clear a copied secret.
+  ([Lock](#lock), [Process hardening](#process-hardening))
 
 ### Outside hosts
 
@@ -369,9 +367,16 @@ the row kept) so that sync can propagate it.
 - On Unix the database file is created `0600` before SQLite opens it, in a
   `0700` directory, so it and the `-wal` and `-shm` files SQLite creates with
   the same mode never exist under the umask's default.
-- On Windows the database file gets no access-control list of its own
-  (`restrict` is a no-op off Unix in `store/sqlite.rs`). It has the
-  permissions it inherits from the app-data directory.
+- On Windows the database file is created with a protected DACL granting
+  the current user and SYSTEM alone (`owner_only.rs`), so nothing is
+  inherited from the app-data directory. A database an older build left
+  under the directory's permissions is narrowed to the same DACL each time
+  it is opened. SQLite creates the `-wal` and `-shm` beside it with the
+  directory's permissions, and each open narrows them once it has made
+  them, so for the moment of an open they are as readable as the directory
+  lets them be. The `-wal` holds pages encrypted like the database's, and
+  the `-shm` an index of where they are. Other administrators of the machine
+  are not granted access, but one can still take ownership of the files.
 - Plaintext exports, saved `.env` files and the sealed sync-account files are
   written through `storage::atomic_write_private`: `0600` on Unix, and on
   Windows a protected DACL granting the current user and SYSTEM alone

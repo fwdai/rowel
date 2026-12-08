@@ -10,6 +10,11 @@
 //! backup, indexing and antivirus services run as) and nobody else, handed to
 //! `CreateFile` in the security attributes so the file is born with it.
 //!
+//! A file someone else made, or that was made before, is narrowed to the same
+//! DACL afterwards (`restrict`, Windows): the database an older build left
+//! under the folder's permissions, and the `-wal` and `-shm` SQLite creates
+//! beside it with no security attributes of its own.
+//!
 //! The same descriptor is what the broker creates its named pipe under
 //! ([`current_user_sddl`]), and a client of that pipe checks the owner it
 //! names before it sends anything ([`owned_by_current_user`]).
@@ -68,6 +73,37 @@ pub fn create_new(path: &Path) -> io::Result<File> {
     }
     .map_err(win)?;
     Ok(unsafe { File::from_raw_handle(handle.0) })
+}
+
+/// Narrow the file at `path`, made before, to the DACL [`create_new`]
+/// creates one under: protected, the current user and SYSTEM. Its owner is
+/// left as it is. A handle opened before keeps the access it was opened
+/// with.
+#[cfg(windows)]
+pub fn restrict(path: &Path) -> io::Result<()> {
+    use windows::core::HSTRING;
+    use windows::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows::Win32::Security::{
+        DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let descriptor = Descriptor::from_sddl(&current_user_sddl()?)?;
+    let name = HSTRING::from(path.as_os_str());
+    // Safety: `name` and the DACL, which lives in `descriptor`, outlive the
+    // call.
+    unsafe {
+        SetNamedSecurityInfoW(
+            &name,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(descriptor.dacl()?),
+            None,
+        )
+    }
+    .ok()
+    .map_err(win)
 }
 
 // The SDDL for "owned by this user; this user and SYSTEM, full access, nothing
@@ -318,19 +354,64 @@ mod windows_tests {
         let file = File::open(path).unwrap();
         assert!(!owned_by_current_user(file.as_handle()).unwrap());
     }
+
+    // Born and narrowed alike: the folder's inherited entries are gone and
+    // the user can still read and write it.
+    #[test]
+    fn a_file_made_before_is_narrowed_to_the_user_and_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let born = dir.path().join("born");
+        drop(create_new(&born).unwrap());
+        dacl::assert_owner_only(&born);
+
+        let made = dir.path().join("made");
+        std::fs::write(&made, b"s").unwrap();
+        restrict(&made).unwrap();
+        dacl::assert_owner_only(&made);
+        std::fs::write(&made, b"t").unwrap();
+        assert_eq!(std::fs::read(&made).unwrap(), b"t");
+    }
 }
 
 /// DACLs read back as SDDL, for the tests that check what was set.
 #[cfg(all(test, windows))]
 pub(crate) mod dacl {
     use super::*;
-    use windows::core::PWSTR;
+    use windows::core::{HSTRING, PWSTR};
     use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
     use windows::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-        SE_KERNEL_OBJECT,
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+        GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
     };
     use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+    /// That the file at `path` has the owner-only DACL: protected, so
+    /// nothing is inherited from the folder, and the user and SYSTEM alone.
+    pub fn assert_owner_only(path: &Path) {
+        let name = HSTRING::from(path.as_os_str());
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // Safety: `name` outlives the call, and `descriptor` is a local the
+        // call fills with an allocation freed below.
+        unsafe {
+            GetNamedSecurityInfoW(
+                &name,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                None,
+                None,
+                &mut descriptor,
+            )
+        }
+        .ok()
+        .unwrap();
+        let set = render_and_free(descriptor);
+        let expected = parsed(&current_user_sddl().unwrap());
+        // `D:P`, or `D:PAI` where the system marks the DACL auto-inherited.
+        assert!(set.starts_with("D:P"), "{}: {set}", path.display());
+        assert_eq!(aces(&set), aces(&expected), "{}", path.display());
+    }
 
     /// The DACL of the kernel object `handle` is open on.
     pub fn of_handle(handle: HANDLE) -> String {
