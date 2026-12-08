@@ -19,16 +19,17 @@ use zeroize::Zeroizing;
 
 use super::{key_for_pack, key_for_packs};
 use crate::auth::{self, LockoutState, RekeyPaths};
+use crate::crypto::recovery::{RecoveryCode, RecoverySlot};
 use crate::crypto::{self, KdfParams, VaultKey};
 use crate::error::{Error, Result};
 use crate::models::Entry;
-use crate::retired;
 use crate::session::store_err;
 use crate::storage;
 use crate::store::{identity, migrate, Record, SqliteStore, VaultStore};
 use crate::sync::engine::{self, LocalVault, Reclaim, Snapshot, SyncOutcome};
 use crate::sync::store::fake::FakeStore;
 use crate::sync::{layout, pack, restore, PackRemote, Provider};
+use crate::{recovery, retired};
 
 pub(crate) const NOW: i64 = 1_700_000_000_000;
 pub(crate) const OLD: &str = "old password";
@@ -163,6 +164,21 @@ impl Device {
         storage::sync_scratch_dir_in(self.path())
     }
 
+    pub(crate) fn recovery_path(&self) -> PathBuf {
+        recovery::path_in(self.path())
+    }
+
+    /// A recovery kit made on this device at `at_ms`, and the code that
+    /// opens it.
+    pub(crate) fn make_kit(&self, at_ms: i64) -> RecoveryCode {
+        recovery::create_kit(&self.recovery_path(), &self.sidecar(), &self.key, at_ms).unwrap()
+    }
+
+    /// The slot this device keeps, as written.
+    pub(crate) fn slot(&self) -> Option<RecoverySlot> {
+        recovery::load(&self.recovery_path())
+    }
+
     pub(crate) fn write(&self, id: &str, title: &str) {
         let entry = Entry {
             id: id.into(),
@@ -281,6 +297,7 @@ impl LocalVault for Device {
             self.store(),
             &*self.key.sqlcipher_key(),
             &self.sidecar(),
+            self.recovery()?.as_ref(),
             &self.scratch(),
         )?)
     }
@@ -302,6 +319,16 @@ impl LocalVault for Device {
     }
     fn adopt_name(&self, name: &str, at_ms: i64) -> Result<()> {
         identity::set_vault_name(self.store(), name, at_ms).map_err(store_err)
+    }
+    fn recovery(&self) -> Result<Option<RecoverySlot>> {
+        Ok(recovery::held(
+            &self.recovery_path(),
+            &self.sidecar(),
+            &self.key,
+        ))
+    }
+    fn take_recovery(&self, theirs: &RecoverySlot) -> Result<bool> {
+        recovery::take(&self.recovery_path(), &self.sidecar(), &self.key, theirs)
     }
 }
 
@@ -396,6 +423,7 @@ fn a_password_change_on_one_device_reaches_the_other() {
         c.store(),
         &*c.key.sqlcipher_key(),
         &c.sidecar(),
+        None,
         &c.scratch(),
     )
     .unwrap();
@@ -512,6 +540,7 @@ fn forged(revision: &[u8], password: &str) -> Vec<u8> {
         forger.store(),
         &*forger.key.sqlcipher_key(),
         &forger.sidecar(),
+        None,
         &forger.scratch(),
     )
     .unwrap()

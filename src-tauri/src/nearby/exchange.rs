@@ -1,5 +1,7 @@
 //! One lockbox between two devices, without the channel (design §3).
 
+use sha2::{Digest, Sha256};
+
 use crate::error::{Error, Result};
 use crate::sync::engine::{self, LocalVault, Reclaim};
 use crate::sync::pack::MAX_PACK_BYTES;
@@ -12,17 +14,25 @@ const MAX_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 pub struct Absorbed {
     pub merged: usize,
     pub renamed: bool,
+    pub recovered: bool,
     pub revision: String,
 }
 
 impl Absorbed {
     pub fn changed(&self) -> bool {
-        self.merged > 0 || self.renamed
+        self.merged > 0 || self.renamed || self.recovered
     }
 }
 
+// What a pack carries, as the other side compares it: the digest, the
+// recovery slot when there is one (a fingerprint of it, so a lockbox with none
+// states what it always did), and the name with its stamp.
 pub fn revision(local: &dyn LocalVault) -> Result<String> {
-    let digest = hex::encode(local.digest()?);
+    let mut digest = hex::encode(local.digest()?);
+    if let Some(slot) = local.recovery()? {
+        let slot = Sha256::digest(serde_json::to_vec(&slot)?);
+        digest = format!("{digest}-{}", hex::encode(&slot[..8]));
+    }
     Ok(match local.name()? {
         (Some(name), at_ms) => format!("{digest}.{at_ms}.{name}"),
         (None, at_ms) => format!("{digest}.{at_ms}"),
@@ -51,6 +61,7 @@ pub fn absorb(local: &dyn LocalVault, pack: &[u8]) -> Result<Absorbed> {
     Ok(Absorbed {
         merged: taken.merged,
         renamed: taken.renamed,
+        recovered: taken.recovered,
         revision: revision(local)?,
     })
 }
@@ -150,6 +161,24 @@ mod tests {
         let taken = absorb(&b, &pack_of(&a)).unwrap();
         assert!(taken.renamed);
         assert_eq!(taken.revision, rev(&a));
+    }
+
+    // A kit made on one side is a difference the revisions state, crosses in
+    // the pack's header, and leaves both sides level once taken.
+    #[test]
+    fn a_recovery_kit_moves_the_revision_and_crosses_a_meeting() {
+        let (a, b) = (device("a"), device("b"));
+        a.write("1", "on both");
+        meet(&a, &b);
+        let code = a.make_kit(NOW);
+        assert_ne!(rev(&a), rev(&b));
+
+        let taken = absorb(&b, &pack_of(&a)).unwrap();
+        assert!(taken.recovered && taken.changed() && taken.merged == 0);
+        assert_eq!(taken.revision, rev(&a));
+        assert_eq!(b.slot(), a.slot());
+        assert!(b.slot().unwrap().open_with_code(&code).is_ok());
+        assert!(!absorb(&a, &pack_of(&b)).unwrap().changed());
     }
 
     #[test]

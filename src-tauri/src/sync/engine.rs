@@ -24,6 +24,7 @@ use super::marker::MarkerKey;
 use super::pack::{self, PackError};
 use super::Provider;
 use crate::app::APP_NAME;
+use crate::crypto::recovery::RecoverySlot;
 use crate::crypto::{KdfParams, VaultKey};
 use crate::error::{Error, Result};
 use crate::retired::RetiredKey;
@@ -199,6 +200,16 @@ pub trait LocalVault {
     /// `identity::name_wins`), with the stamp it was set at elsewhere — not the
     /// time it arrived here.
     fn adopt_name(&self, name: &str, at_ms: i64) -> Result<()>;
+
+    // The vault's recovery slot, which travels in the pack's header rather than
+    // in the snapshot, and is settled like the name: see `crate::recovery`.
+    //
+    /// The slot this vault holds, when it verifies under its key: the one its
+    /// packs carry.
+    fn recovery(&self) -> Result<Option<RecoverySlot>>;
+    /// Take in the slot a pack opened under this vault's key carried, when it
+    /// wins over the one held (`crypto::recovery::merge`). Whether it did.
+    fn take_recovery(&self, theirs: &RecoverySlot) -> Result<bool>;
 }
 
 /// A pulled pack, opened: the entries, attachments and audit rows in it and
@@ -221,6 +232,10 @@ pub struct Snapshot {
     /// push even when nothing else differs, or the account stays under the old
     /// password.
     pub opened_under_retired: bool,
+    /// The recovery slot in the pack's header, unverified, when the pack
+    /// opened under the current key. A pack under a retired epoch is carried
+    /// onto the current key, never installed, and its slot is not looked at.
+    pub recovery: Option<RecoverySlot>,
 }
 
 /// What one run did, for the caller's events and logs.
@@ -247,13 +262,18 @@ pub(crate) struct MergedPack {
     pub(crate) merged: usize,
     /// Whether the pack's name beat this vault's and was adopted.
     pub(crate) renamed: bool,
+    /// Whether the pack's recovery slot beat this vault's and was taken in.
+    /// Read by nearby sync alone, which a desktop build has; a run settles the
+    /// account by the push decision instead.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub(crate) recovered: bool,
 }
 
-/// Merge an opened pack in, and take on its name if that is the newer one:
-/// what every [`sync`] does with the account's pack, and a device with a pack
-/// another one hands it directly (`nearby::exchange::absorb`). The caller
-/// opens it, since which of the two it is decides how
-/// ([`LocalVault::decode`], [`LocalVault::decode_direct`]).
+/// Merge an opened pack in, and take on its name and its recovery slot where
+/// those are the newer ones: what every [`sync`] does with the account's pack,
+/// and a device with a pack another one hands it directly
+/// (`nearby::exchange::absorb`). The caller opens it, since which of the two it
+/// is decides how ([`LocalVault::decode`], [`LocalVault::decode_direct`]).
 pub(crate) fn merge_pack<L: LocalVault + ?Sized>(
     local: &L,
     snapshot: Snapshot,
@@ -272,15 +292,21 @@ pub(crate) fn merge_pack<L: LocalVault + ?Sized>(
             renamed = true;
         }
     }
+    let recovered = match &snapshot.recovery {
+        Some(theirs) => local.take_recovery(theirs)?,
+        None => false,
+    };
     Ok(MergedPack {
         snapshot,
         merged,
         renamed,
+        recovered,
     })
 }
 
 /// Run one sync: pull, merge, and push if — and only if — the two sides differ,
-/// in their entries or in the vault name that travels beside them.
+/// in their entries or in the vault name or recovery slot that travel beside
+/// them.
 ///
 /// `settle` is the caller's chance to write down whatever this run has just
 /// proved — in practice the vault id the provider resolved (see `sync::run`).
@@ -349,6 +375,10 @@ pub fn sync<R: Remote, L: LocalVault>(
             // remote's, which is exactly when the adopt declined to take it.
             // Anything else — equal pairs, or a remote that just won — has
             // nothing to say and stops here.
+            //
+            // The recovery slot the same way: after the merge this vault
+            // holds the winner, so a header that carries anything else — an
+            // older slot, none, or one that does not verify — is behind it.
             let held = local.name()?;
             let theirs = vault_digest(
                 &snapshot.records,
@@ -360,6 +390,7 @@ pub fn sync<R: Remote, L: LocalVault>(
                     (held.0.as_deref(), held.1),
                     (snapshot.name.as_deref(), snapshot.name_ms),
                 )
+                && local.recovery()? == snapshot.recovery
             {
                 return Ok(outcome);
             }
@@ -462,11 +493,8 @@ impl SessionVault {
         // A vault with a descriptor is an Argon2id one, which is what the
         // material is read back as.
         let vault_key = VaultKey::from_material(material, true);
-        let retired = crate::retired::load(
-            &storage::workspace_dir(app)?,
-            &vault_key,
-            &crate::workspace::active_id(app),
-        );
+        let dir = storage::workspace_dir(app)?;
+        let retired = crate::retired::load(&dir, &vault_key, &crate::workspace::active_id(app));
         Ok(Self {
             app: app.clone(),
             key,
@@ -474,7 +502,8 @@ impl SessionVault {
                 vault_key,
                 retired,
                 kdf_params_json,
-                scratch: storage::sync_scratch_dir(app)?,
+                scratch: storage::sync_scratch_dir_in(&dir),
+                recovery: crate::recovery::path_in(&dir),
                 provider,
             },
             writer_id,
@@ -602,6 +631,16 @@ impl LocalVault for SessionVault {
     fn adopt_name(&self, name: &str, at_ms: i64) -> Result<()> {
         self.with_store(|store| adopt_name_in(store, name, at_ms))
     }
+
+    // Under the session guard for its key check: a slot verified or taken in
+    // under a key the vault has left would be one this vault cannot use.
+    fn recovery(&self) -> Result<Option<RecoverySlot>> {
+        self.with_session(|_| Ok(self.keys.recovery()))
+    }
+
+    fn take_recovery(&self, theirs: &RecoverySlot) -> Result<bool> {
+        self.with_session(|_| self.keys.take_recovery(theirs))
+    }
 }
 
 // --- the local side, over a lockbox that is not open -------------------------
@@ -656,6 +695,7 @@ impl WorkspaceVault {
                 retired,
                 kdf_params_json,
                 scratch: storage::sync_scratch_dir_in(dir),
+                recovery: crate::recovery::path_in(dir),
                 provider,
             },
             writer_id,
@@ -731,6 +771,14 @@ impl LocalVault for WorkspaceVault {
     fn adopt_name(&self, name: &str, at_ms: i64) -> Result<()> {
         adopt_name_in(&self.store, name, at_ms)
     }
+
+    fn recovery(&self) -> Result<Option<RecoverySlot>> {
+        Ok(self.keys.recovery())
+    }
+
+    fn take_recovery(&self, theirs: &RecoverySlot) -> Result<bool> {
+        self.keys.take_recovery(theirs)
+    }
 }
 
 // --- shared implementations -------------------------------------------------
@@ -740,8 +788,8 @@ fn no_descriptor() -> Error {
 }
 
 /// What both local vaults open and seal packs with: the key epoch the vault is
-/// on and the ones it has retired, the descriptor that goes in the header, and
-/// where a pulled pack is opened.
+/// on and the ones it has retired, the descriptor and recovery slot that go in
+/// the header, and where a pulled pack is opened.
 struct PackKeys {
     /// The vault's whole key, for carrying a pack opened under a retired epoch
     /// onto it.
@@ -750,6 +798,9 @@ struct PackKeys {
     retired: Vec<RetiredKey>,
     kdf_params_json: String,
     scratch: PathBuf,
+    /// The vault's recovery sidecar, read afresh for every pack: a pull of
+    /// this run may just have written it.
+    recovery: PathBuf,
     /// Whose account the pulled pack came from, for the error that says so.
     provider: Provider,
 }
@@ -774,8 +825,22 @@ impl PackKeys {
             source,
             &*self.vault_key.sqlcipher_key(),
             &self.kdf_params_json,
+            self.recovery().as_ref(),
             &self.scratch,
         )?)
+    }
+
+    fn recovery(&self) -> Option<RecoverySlot> {
+        crate::recovery::held(&self.recovery, &self.kdf_params_json, &self.vault_key)
+    }
+
+    fn take_recovery(&self, theirs: &RecoverySlot) -> Result<bool> {
+        crate::recovery::take(
+            &self.recovery,
+            &self.kdf_params_json,
+            &self.vault_key,
+            theirs,
+        )
     }
 
     fn pack_empty(&self) -> Result<Vec<u8>> {
@@ -862,12 +927,13 @@ fn adopt_name_in(store: &SqliteStore, name: &str, at_ms: i64) -> Result<()> {
 
 /// Read a pulled pack, by the key epoch its header names.
 ///
-/// - The current descriptor: opened with the current key.
+/// - The current descriptor: opened with the current key, with the recovery
+///   slot its header carries for the merge to verify.
 /// - A descriptor in the retired list, while `seen` (the descriptor this vault
 ///   last saw the account on, `sync_remote_kdf`) is not the current one:
 ///   opened with that epoch's key, and its rows carried onto the current key
 ///   before anything merges them, flagged so the run pushes the pack back
-///   under the current epoch.
+///   under the current epoch. Its recovery slot is left behind.
 /// - The same once `seen` is the current descriptor: refused as
 ///   [`Error::VaultUnderRetiredPassword`], nothing opened.
 /// - Anything else is refused, and the generations say why ([`epoch_error`]).
@@ -890,7 +956,10 @@ pub(crate) fn decode_pack(
     let unpacked = pack::unpack(bytes).map_err(remote_pack_error)?;
     let header = unpacked.kdf_params_json.as_str();
     if header == local_kdf_params_json {
-        return records_from_snapshot(&unpacked.snapshot, &*key.sqlcipher_key(), scratch_dir);
+        let mut snapshot =
+            records_from_snapshot(&unpacked.snapshot, &*key.sqlcipher_key(), scratch_dir)?;
+        snapshot.recovery = unpacked.recovery;
+        return Ok(snapshot);
     }
     let Some(epoch) = retired.iter().find(|r| r.kdf == header) else {
         return Err(epoch_error(header, local_kdf_params_json, provider));
@@ -1013,6 +1082,7 @@ pub(crate) fn records_from_snapshot(
         name: contents.name,
         name_ms: contents.name_ms,
         opened_under_retired: false,
+        recovery: None,
     })
 }
 
@@ -1148,6 +1218,8 @@ mod tests {
         // The audit writer this device prunes for, as the production vaults
         // hold it: `None` is a device that writes no log.
         writer: Option<String>,
+        // Its recovery sidecar.
+        recovery: PathBuf,
     }
 
     impl Device {
@@ -1166,6 +1238,7 @@ mod tests {
                 kdf,
                 retired: Vec::new(),
                 writer: None,
+                recovery: crate::recovery::path_in(&dir),
             }
         }
 
@@ -1189,9 +1262,19 @@ mod tests {
                 &self.store,
                 &*self.key.sqlcipher_key(),
                 &self.kdf,
+                self.recovery().unwrap().as_ref(),
                 &self.scratch,
             )
             .unwrap()
+        }
+
+        // A recovery kit made on this device at `at_ms`.
+        fn make_kit(&self, at_ms: i64) {
+            crate::recovery::create_kit(&self.recovery, &self.kdf, &self.key, at_ms).unwrap();
+        }
+
+        fn slot(&self) -> Option<RecoverySlot> {
+            crate::recovery::load(&self.recovery)
         }
 
         // What `workspace_rename` does to the vault it renames.
@@ -1245,6 +1328,7 @@ mod tests {
                 &self.store,
                 &*self.key.sqlcipher_key(),
                 &self.kdf,
+                self.recovery()?.as_ref(),
                 &self.scratch,
             )?)
         }
@@ -1266,6 +1350,12 @@ mod tests {
         }
         fn adopt_name(&self, name: &str, at_ms: i64) -> Result<()> {
             identity::set_vault_name(&self.store, name, at_ms).map_err(store_err)
+        }
+        fn recovery(&self) -> Result<Option<RecoverySlot>> {
+            Ok(crate::recovery::held(&self.recovery, &self.kdf, &self.key))
+        }
+        fn take_recovery(&self, theirs: &RecoverySlot) -> Result<bool> {
+            crate::recovery::take(&self.recovery, &self.kdf, &self.key, theirs)
         }
     }
 
@@ -1611,7 +1701,7 @@ mod tests {
         let before = a.store.state_digest().unwrap();
 
         // Structurally a pack, but the snapshot is not our database.
-        let remote = FakeRemote::with(pack::pack(&kdf_json(), &[0xab; 4096]));
+        let remote = FakeRemote::with(pack::pack(&kdf_json(), None, &[0xab; 4096]));
 
         match sync(&remote, &a, NOW) {
             Err(Error::Other(msg)) => assert_eq!(msg, "Remote vault file is invalid"),
@@ -1627,7 +1717,7 @@ mod tests {
         let foreign = KdfParams::argon2id(b"a-completely-different-salt-here", 256, 1, 1)
             .to_json()
             .unwrap();
-        let remote = FakeRemote::with(pack::pack(&foreign, &[0u8; 4096]));
+        let remote = FakeRemote::with(pack::pack(&foreign, None, &[0u8; 4096]));
 
         match sync(&remote, &a, NOW) {
             Err(Error::Other(msg)) => assert_eq!(msg, foreign_vault_error(Provider::GoogleDrive)),
@@ -1695,7 +1785,7 @@ mod tests {
     fn a_pack_stamped_with_an_unknown_format_says_update_the_app() {
         let a = Device::seeded(&[record("1", 200, b"one")]);
         let mut bytes = Device::seeded(&[record("2", 300, b"two")]).pack_bytes();
-        bytes[4] = 2; // the format byte
+        bytes[4] = 3; // the format byte, one past this build's
 
         match sync(&FakeRemote::with(bytes), &a, NOW) {
             Err(Error::VaultTooNew) => {}
@@ -2252,7 +2342,7 @@ mod tests {
         let foreign = KdfParams::argon2id(b"a-completely-different-salt-here", 256, 1, 1)
             .to_json()
             .unwrap();
-        let remote = FakeRemote::with(pack::pack(&foreign, &[0u8; 4096]));
+        let remote = FakeRemote::with(pack::pack(&foreign, None, &[0u8; 4096]));
 
         let settled = AtomicBool::new(false);
         let result = super::sync(&remote, &a, NOW, || {
@@ -2569,5 +2659,112 @@ mod tests {
             epoch_error("not json", &epoch(2, 1).1, Provider::GoogleDrive),
             Error::Other(_)
         ));
+    }
+
+    // --- the recovery slot ----------------------------------------------------
+    //
+    // It travels in the pack's header, beside the snapshot, and is settled as
+    // the name is: the later of the two sides wins, and the side holding it
+    // pushes until the account has it too.
+
+    fn remote_slot(remote: &FakeRemote) -> Option<RecoverySlot> {
+        pack::unpack(&remote.content().unwrap()).unwrap().recovery
+    }
+
+    #[test]
+    fn a_recovery_slot_reaches_the_other_device_and_then_there_is_nothing_to_say() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let b = Device::new();
+        let remote = FakeRemote::default();
+        a.make_kit(1_000);
+
+        assert!(sync(&remote, &a, NOW).unwrap().pushed);
+        assert_eq!(remote_slot(&remote), a.slot());
+        assert!(!sync(&remote, &b, NOW).unwrap().pushed);
+        assert_eq!(b.slot(), a.slot());
+        assert!(!sync(&remote, &a, NOW).unwrap().pushed);
+    }
+
+    // Nothing else differs: the entries match and neither side renamed. A
+    // newer slot here is enough to push, and the other device takes it.
+    #[test]
+    fn a_newer_slot_alone_is_enough_to_push() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let b = Device::new();
+        let remote = FakeRemote::default();
+        a.make_kit(1_000);
+        sync(&remote, &a, NOW).unwrap();
+        sync(&remote, &b, NOW).unwrap();
+
+        crate::recovery::save(&b.recovery, &RecoverySlot::removal(&b.key, 2_000).unwrap()).unwrap();
+        let outcome = sync(&remote, &b, NOW).unwrap();
+        assert!(outcome.pushed && outcome.merged == 0);
+        assert!(!remote_slot(&remote).unwrap().is_kit());
+
+        assert!(!sync(&remote, &a, NOW).unwrap().pushed);
+        assert_eq!(a.slot(), b.slot());
+    }
+
+    // The account's header is anyone's to write who can write the account. An
+    // older slot put back, one sealed for another lockbox, and one sealed by
+    // nobody are none of them taken; the device's own goes back up over them.
+    #[test]
+    fn a_slot_in_the_account_that_does_not_win_is_not_taken_and_is_replaced() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let remote = FakeRemote::default();
+        a.make_kit(1_000);
+        sync(&remote, &a, NOW).unwrap();
+        let older = remote.content().unwrap();
+        a.make_kit(2_000);
+        let ours = a.slot();
+
+        let foreign = RecoverySlot::kit(
+            &epoch(9, 0).0,
+            &crate::crypto::recovery::RecoveryCode::generate(),
+            NOW,
+        )
+        .unwrap();
+        let unpacked = pack::unpack(&older).unwrap();
+        let with = |slot: &RecoverySlot| {
+            pack::pack(&unpacked.kdf_params_json, Some(slot), &unpacked.snapshot)
+        };
+        for planted in [older.clone(), with(&foreign)] {
+            remote.put(planted);
+            assert!(sync(&remote, &a, NOW).unwrap().pushed);
+            assert_eq!(a.slot(), ours);
+            assert_eq!(remote_slot(&remote), ours);
+        }
+
+        // A device with no slot of its own takes nothing from a forged header.
+        let b = Device::new();
+        remote.put(with(&foreign));
+        sync(&remote, &b, NOW).unwrap();
+        assert_eq!(b.slot(), None);
+    }
+
+    // A pack under a retired epoch is carried onto the current key, never
+    // installed: whatever slot its header holds is not looked at, and the
+    // push that reseals it carries this device's.
+    #[test]
+    fn the_slot_of_a_pack_under_a_retired_epoch_is_ignored() {
+        let (old_key, old_kdf) = epoch(1, 0);
+        let (new_key, new_kdf) = epoch(2, 1);
+        let slow = Device::keyed(old_key, old_kdf.clone());
+        slow.make_kit(NOW);
+        let remote = FakeRemote::with(slow.pack_bytes());
+        assert!(remote_slot(&remote).is_some());
+
+        let mut changed = Device::keyed(new_key, new_kdf);
+        changed.retired = vec![RetiredKey {
+            kdf: old_kdf,
+            material: Zeroizing::new(vec![1; 32]),
+            retired_at: 0,
+        }];
+
+        let outcome = sync(&remote, &changed, NOW).unwrap();
+
+        assert!(outcome.pushed && outcome.rekeyed_remote);
+        assert_eq!(changed.slot(), None);
+        assert_eq!(remote_slot(&remote), None);
     }
 }
