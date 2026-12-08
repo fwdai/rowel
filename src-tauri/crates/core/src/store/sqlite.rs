@@ -23,14 +23,8 @@ use super::{
 //
 // `migrate` runs every migration in `list` past the database's `version` and
 // stamps the new one, all in one transaction: a step that fails leaves the
-// schema and its version exactly where they were. `stamp` runs in that
-// transaction too, for what has to change with the version or not at all.
-fn migrate(
-    conn: &mut Connection,
-    version: i64,
-    list: &[&str],
-    stamp: impl FnOnce(&Connection) -> rusqlite::Result<()>,
-) -> rusqlite::Result<()> {
+// schema and its version exactly where they were.
+fn migrate(conn: &mut Connection, version: i64, list: &[&str]) -> rusqlite::Result<()> {
     // A negative version is no version this build ever stamped: refuse it.
     let done = usize::try_from(version)
         .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, version))?;
@@ -42,7 +36,6 @@ fn migrate(
         tx.execute_batch(sql)?;
     }
     tx.pragma_update(None, "user_version", list.len() as i64)?;
-    stamp(&tx)?;
     tx.commit()
 }
 
@@ -55,9 +48,10 @@ fn schema_version() -> i64 {
 
 /// The `meta` key a database says its reader floor under: the lowest schema
 /// version whose build reads everything sync carries out of it exactly as it
-/// is held here. Written with `user_version`, in the same transaction, so the
-/// two never disagree; a database from before the key existed has none, and
-/// its floor is its `user_version`.
+/// is held here. Every open of a vault leaves it at what the build opening it
+/// works out ([`keep_floor`]), so a snapshot taken of one always carries its
+/// build's floor. A snapshot from a build that kept none has no key, and its
+/// floor is its `user_version`.
 const META_READER_FLOOR: &str = "reader_floor";
 
 /// The reader floor of a database at this build's schema (see
@@ -105,6 +99,18 @@ fn carried_shape(conn: &Connection) -> rusqlite::Result<Vec<(String, Option<Stri
     tables
         .filter(|table| !matches!(table, Ok((name, _)) if caches.contains(&name.as_str())))
         .collect()
+}
+
+// Leave the vault carrying this build's floor. Checked on every open rather
+// than written by the migration alone, so it is right whatever brought the
+// vault to this schema: a build from before floors, or one that worked the
+// floor out differently. A read when it already is, which is nearly always.
+fn keep_floor(conn: &Connection) -> rusqlite::Result<()> {
+    let floor = reader_floor();
+    if stamped_floor(conn, schema_version())? != Some(floor) {
+        conn.execute(META_UPSERT, params![META_READER_FLOOR, floor.to_string()])?;
+    }
+    Ok(())
 }
 
 // The floor a database carries, when it carries one that makes sense: a floor
@@ -581,14 +587,12 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     // Apply pending schema migrations on the decrypted DB (tracked via
     // `user_version`; idempotent — a no-op once the DB is at the latest, or
     // past it).
-    migrate(&mut conn, version, &migration_list(), |tx| {
-        tx.execute(
-            META_UPSERT,
-            params![META_READER_FLOOR, reader_floor().to_string()],
-        )
-        .map(drop)
-    })
-    .map_err(|e| StoreError::Other(e.to_string()))?;
+    migrate(&mut conn, version, &migration_list()).map_err(|e| StoreError::Other(e.to_string()))?;
+    // A snapshot keeps the floor of the build that packed it: it is that
+    // build's schema the floor speaks for, and the copy is thrown away.
+    if opened == Opened::Vault {
+        keep_floor(&conn)?;
+    }
     Ok(conn)
 }
 
@@ -2010,10 +2014,10 @@ mod migrate_tests {
         let first = "CREATE TABLE a (x);";
         {
             let mut conn = Connection::open(&path).unwrap();
-            migrate(&mut conn, 0, &[first], |_| Ok(())).unwrap();
+            migrate(&mut conn, 0, &[first]).unwrap();
             // The second step succeeds; the third fails on the table the first made.
             let failing = [first, "CREATE TABLE b (y);", first];
-            assert!(migrate(&mut conn, 1, &failing, |_| Ok(())).is_err());
+            assert!(migrate(&mut conn, 1, &failing).is_err());
         }
 
         let conn = Connection::open(&path).unwrap();
@@ -2079,6 +2083,32 @@ mod migrate_tests {
         let store = SqliteStore::open(&dir.join("vault.db"), &[0x11; 32]).unwrap();
         let conn = store.lock().unwrap();
         assert_eq!(stamped_floor(&conn, schema_version()).unwrap(), Some(floor));
+    }
+
+    // No migration runs on a vault already at this schema, and it still ends
+    // up with the floor: one a build from before floors left without any, or
+    // one carrying a floor this build does not work out to.
+    #[test]
+    fn opening_a_vault_already_at_this_schema_gives_it_the_floor() {
+        let dir = std::env::temp_dir().join(format!("rowel-keep-floor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vault.db");
+        let key = [0x11; 32];
+
+        for left in [None, Some(1)] {
+            SqliteStore::open(&path, &key)
+                .unwrap()
+                .set_reader_floor(left)
+                .unwrap();
+
+            let store = SqliteStore::open(&path, &key).unwrap();
+            let conn = store.lock().unwrap();
+            assert_eq!(
+                stamped_floor(&conn, schema_version()).unwrap(),
+                Some(reader_floor())
+            );
+        }
     }
 
     // A read of one event's recent rows goes by the index that leads with
