@@ -69,18 +69,24 @@ use rowel_broker::agents::host::busy_reply;
 /// Register the host with this machine's browsers (`manifest::install`) — but
 /// not from an e2e run, a debug build over a throwaway data directory, whose
 /// manifest would take the browsers' registration over from the Rowel
-/// installed on the machine running the suite.
+/// installed on the machine running the suite. Nor from a portable copy: the
+/// registration is a registry key on Windows, naming an executable that is
+/// gone with the drive it came on.
 pub fn register_host(root: &Path, compat: bool) {
-    if !e2e_run() {
+    if registers() {
         manifest::install(root, compat);
     }
 }
 
-/// Take the registration back (`manifest::remove`), with the same exception.
+/// Take the registration back (`manifest::remove`), with the same exceptions.
 pub fn unregister_host(root: &Path) {
-    if !e2e_run() {
+    if registers() {
         manifest::remove(root);
     }
+}
+
+fn registers() -> bool {
+    !e2e_run() && crate::storage::portable_root().is_none()
 }
 
 // A debug build with `ROWEL_E2E=1`: `tauri dev` is a debug build too, so the

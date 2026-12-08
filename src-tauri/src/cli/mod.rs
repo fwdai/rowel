@@ -93,10 +93,7 @@ pub fn uninstall(local_data: &Path) -> io::Result<CliStatus> {
 /// is the only path to the tool that outlives the mount; Windows's copy is
 /// refreshed only once the user has installed it.
 pub fn refresh(local_data: &Path) {
-    let Some(beside) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| bundled_beside(&exe))
-    else {
+    let Some(beside) = sidecar() else {
         return;
     };
     let Some(copy) = stand_in(&beside, local_data).or_else(|| installed_copy(local_data)) else {
@@ -108,6 +105,20 @@ pub fn refresh(local_data: &Path) {
             copy.display()
         );
     }
+}
+
+/// The sidecar beside this executable. A portable copy has none to offer even
+/// when the file is there (`storage::portable_root`): the command goes on the
+/// user's PATH and its copy in their profile, both of which belong to the
+/// machine — and to the Rowel installed on it, whose copy a refresh from here
+/// would replace.
+fn sidecar() -> Option<PathBuf> {
+    if crate::storage::portable_root().is_some() {
+        return None;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| bundled_beside(&exe))
 }
 
 /// The sidecar beside the executable `exe`, when it is there.
@@ -124,9 +135,7 @@ fn bin_dir(local_data: &Path) -> PathBuf {
 /// The binary agents are to run: the sidecar, or the copy that stands in for
 /// it once that copy is there.
 fn bundled(local_data: &Path) -> Option<PathBuf> {
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|exe| bundled_beside(&exe))?;
+    let beside = sidecar()?;
     match stand_in(&beside, local_data) {
         Some(copy) => copy.is_file().then_some(copy),
         None => Some(beside),

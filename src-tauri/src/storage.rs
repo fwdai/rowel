@@ -11,6 +11,7 @@ use crate::sync::Provider;
 // The atomic writers, and the names another process has to agree on to open
 // the same vault (the iOS AutoFill extension), are in the core.
 pub use rowel_core::atomic::{atomic_write_file, atomic_write_private};
+pub use rowel_core::layout::portable_root;
 pub use rowel_core::layout::{
     BIOMETRIC_FILE, DB_FILE, DB_REKEY_BACKUP_FILE, KDF_SIDECAR_FILE, KDF_SIDECAR_REKEY_BACKUP_FILE,
     RETIRED_KEYS_FILE, RETIRED_KEYS_REKEY_BACKUP_FILE, WRAPPED_KEY_FILE,
@@ -60,6 +61,23 @@ pub const ENROLLMENT_PQ_KEY_FILE: &str = "enrollment-pq.key.sealed";
 // (`org::connections`), sealed under the app key. One file for the install: a
 // session belongs to the member, not to any one lockbox.
 pub const SERVERS_FILE: &str = "servers.sealed";
+// What a portable copy keeps in its data folder (`portable_root`) because the
+// user's profile is where an installed one has them: the log files, and the
+// webview's own profile.
+pub const PORTABLE_LOGS_DIR: &str = "logs";
+pub const PORTABLE_WEBVIEW_DIR: &str = "webview";
+
+/// The identifier a portable copy runs under: the app's, and a digest of
+/// where its data is. "Already running" is asked by identifier, and a
+/// portable copy is neither the Rowel installed on the machine nor a copy in
+/// another folder: launched while one of those runs, it has to open its own
+/// vault rather than bring theirs to the front. The path is folded first,
+/// Windows paths being case-insensitive.
+pub fn portable_identifier(identifier: &str, root: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(root.to_string_lossy().to_lowercase().as_bytes());
+    format!("{identifier}.portable-{}", hex::encode(&digest[..8]))
+}
 // Working space for the sync engine, inside the workspace's own directory (see
 // `sync_scratch_dir`).
 const SYNC_SCRATCH_DIR: &str = "sync-scratch";
@@ -133,8 +151,12 @@ pub fn root_dir(app: &AppHandle) -> Result<PathBuf> {
     Ok(dir)
 }
 
-// Where the data dir has always been: the app's own data directory.
+// Where the data dir has always been: the app's own data directory. A
+// portable copy's is the folder it carries beside its executable instead.
 fn app_data_root(app: &AppHandle) -> Result<PathBuf> {
+    if let Some(dir) = portable_root() {
+        return Ok(dir);
+    }
     let dir = app
         .path()
         .app_data_dir()
@@ -1576,5 +1598,24 @@ mod tests {
         fs::write(&path, "sealed tokens").unwrap();
         remove_if_present(&path).unwrap();
         assert!(!path.exists());
+    }
+
+    // Two copies that are not the same app must not share a lock: the one
+    // launched second would bring the first one's vault to the front.
+    #[test]
+    fn a_portable_copy_is_named_by_where_its_data_is() {
+        use std::path::Path;
+
+        let id = "app.rowel.desktop";
+        let here = super::portable_identifier(id, Path::new(r"E:\Rowel\data"));
+        assert!(here.starts_with("app.rowel.desktop.portable-"));
+        assert_ne!(
+            here,
+            super::portable_identifier(id, Path::new(r"F:\Rowel\data"))
+        );
+        assert_eq!(
+            here,
+            super::portable_identifier(id, Path::new(r"e:\rowel\DATA"))
+        );
     }
 }

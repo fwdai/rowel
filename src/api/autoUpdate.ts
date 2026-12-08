@@ -1,6 +1,7 @@
 import { relaunch } from '@tauri-apps/plugin-process'
 import { check } from '@tauri-apps/plugin-updater'
 import { isMobile } from '@/lib/platform'
+import { isPortable } from '@/lib/portable'
 
 // A check asks the release endpoint whether a newer signed version exists.
 // What happens to one it finds is the caller's to say: installed, it is
@@ -20,8 +21,11 @@ export type UpdateCheckResult =
 // Checks once and, if a newer release exists, either downloads + stages it or
 // reports it. `install` is asked once the endpoint has answered rather than
 // before the request goes out, so a preference switched off while the check
-// was in flight is the one that decides. Never throws — offline / endpoint
-// down / bad manifest all come back as `error`.
+// was in flight is the one that decides. A portable copy is never asked: the
+// updater installs by running the installer, which would put the app on the
+// machine the copy is only visiting, so there a release is only ever reported.
+// Never throws — offline / endpoint down / bad manifest all come back as
+// `error`.
 export const checkForUpdate = async (install: () => boolean): Promise<UpdateCheckResult> => {
   // The App Store ships mobile updates; the updater plugin isn't even linked
   // there. Not `uptodate` — no version was queried, so claiming the app is
@@ -33,7 +37,7 @@ export const checkForUpdate = async (install: () => boolean): Promise<UpdateChec
     if (!update) return { kind: 'uptodate' }
 
     const found = { version: update.version, notes: update.body?.trim() || null }
-    if (!install()) {
+    if (isPortable || !install()) {
       // The handle is not kept: installing later checks again, so what is
       // installed is the newest release at that moment.
       await update.close().catch(() => {})
