@@ -53,7 +53,9 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   can read that memory where the
   [process hardening](#process-hardening) does not hold.
 - **Keyloggers and screen capture.** A typed master password and a displayed
-  secret can be recorded.
+  secret can be recorded. On macOS and Windows the window asks to be left
+  out of screen captures. Windows honours that for its capture APIs; recent
+  macOS often does not ([Screen capture](#screen-capture)).
 - **A coerced or observed unlock.** With biometric unlock on, whoever passes
   the OS biometric gate on that device opens the vault.
 - **A known or weak master password.** The password is the only root of
@@ -117,11 +119,14 @@ Each of these is described in the section named.
   its icon or redirects to, and a passport item fetches its cover emblem
   from `rowel.app` by issuing country.
   ([Outside hosts](#outside-hosts))
-- **Platform gaps.** On Windows 10 and Windows 11 before 24H2 a program
-  running as the user can still open the app's process through its window.
-  On Linux a copied secret carries no concealment marker and there is no
-  biometric unlock. On iOS a lock does not clear a copied secret.
-  ([Lock](#lock), [Process hardening](#process-hardening))
+- **Platform gaps.** On macOS 15.4 and later a screen capture can include
+  the window despite its request to be left out. On Windows 10 and Windows
+  11 before 24H2 a program running as the user can still open the app's
+  process through its window. On Linux a copied secret carries no
+  concealment marker, there is no biometric unlock, and nothing keeps the
+  window out of a screen capture. On iOS a lock does not clear a copied
+  secret. ([Lock](#lock), [Process hardening](#process-hardening),
+  [Screen capture](#screen-capture))
 
 ### Outside hosts
 
@@ -166,6 +171,7 @@ the options page and set to "never".
   - [A master-password change on a synced lockbox](#a-master-password-change-on-a-synced-lockbox)
 - [The running app](#the-running-app)
   - [Process hardening](#process-hardening)
+  - [Screen capture](#screen-capture)
 - [Starting and importing](#starting-and-importing)
 - [Cloud sync](#cloud-sync)
 - [Other network requests](#other-network-requests)
@@ -904,6 +910,34 @@ there the system already keeps one app out of another's memory.
   (`tauri dev`, a local `tauri build`) has none of this.
 
 A debug build takes the core-file limit alone, so it can still be debugged.
+
+### Screen capture
+
+On macOS and Windows a release build asks the system to leave the main
+window out of screen captures, unless "Allow screenshots" is on in Settings ›
+Security (off by default, `window::content_protected`). A change applies at
+once. A debug build never asks.
+
+- **Windows** (`SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE`).
+  Screenshots, recordings and screen sharing made through the system's
+  capture APIs leave the window out. Before Windows 10 version 2004 they
+  show it black instead. Microsoft documents this as not a security
+  feature: a program that reads the screen some other way, a photo of the
+  screen or a capture device still gets the window.
+- **macOS** (the window's sharing type set to none). Captures through the
+  older window-list APIs leave the window out. On macOS 15.4 and later a
+  capture through ScreenCaptureKit, which recording and screen-sharing apps
+  use, can still include it, and a full-screen screenshot taken with macOS's
+  own tool has been seen to show it. Apple says no public API prevents
+  screen capture. Read it as keeping the window out of some captures, not
+  all of them.
+- **Linux and iOS** have no such call, and Settings shows no switch there.
+  Android flags the window secure whatever the setting
+  ([Android](#android)).
+
+The system's own windows that Rowel opens (a file dialog, the Touch ID or
+Windows Hello prompt) and the tray menu are not covered. Nothing here stops
+a keylogger.
 
 ## Starting and importing
 
@@ -2355,7 +2389,10 @@ lockbox it does not hold the key to.
   protect secrets from the platform it runs on. Every "same-user process"
   residual in this document is this case.
 - **Keyloggers and screen capture.** The master password as typed and any
-  revealed secret as displayed can be captured.
+  revealed secret as displayed can be captured. Keeping the window out of
+  screen captures is a request to the system, which Windows honours for its
+  capture APIs and recent macOS often does not; Linux has no such request
+  ([Screen capture](#screen-capture)).
 - **A coerced or observed unlock.** If the user is compelled to unlock, the
   vault opens. Biometric unlock trades some resistance here for convenience:
   anyone who can pass the OS biometric gate on that device can unlock.

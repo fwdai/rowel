@@ -149,6 +149,10 @@ pub struct Settings {
     /// is downloaded until the user asks for it. Read by the frontend, which
     /// drives the updater (`api/autoUpdate.ts`).
     pub auto_update: bool,
+    /// macOS and Windows: let screenshots, recordings and screen sharing
+    /// capture the window. Off by default, which asks the system to leave
+    /// the window out of them (`window::content_protected`).
+    pub allow_screenshots: bool,
     pub generator: GeneratorDefaults,
     pub browser: BrowserSettings,
     /// Desktop: the keyboard shortcuts moved off their default key, by action,
@@ -172,6 +176,7 @@ impl Default for Settings {
             breach_check: false,
             hide_on_copy: false,
             auto_update: true,
+            allow_screenshots: false,
             generator: GeneratorDefaults::default(),
             browser: BrowserSettings::default(),
             shortcuts: BTreeMap::new(),
@@ -307,6 +312,11 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
     if written.locale_changed {
         crate::tray::relabel(app, written.settings.locale.as_deref());
     }
+    // The window's capture exclusion is also set on the main thread, so it
+    // waits for the locks too.
+    if written.screenshots_changed {
+        crate::window::allow_screenshots(app, written.settings.allow_screenshots);
+    }
     Ok(written.settings)
 }
 
@@ -319,6 +329,7 @@ struct Written {
     locale_changed: bool,
     #[cfg_attr(not(desktop), allow(dead_code))]
     agents_changed: bool,
+    screenshots_changed: bool,
 }
 
 /// `set`'s transaction under the settings lock: merge, write, remember.
@@ -334,12 +345,14 @@ fn write(app: &AppHandle, patch: &Value) -> Result<Written> {
     }
     let locale_changed = merged.locale != guard.locale;
     let agents_changed = merged.browser.agents.enabled != guard.browser.agents.enabled;
+    let screenshots_changed = merged.allow_screenshots != guard.allow_screenshots;
     *guard = merged.clone();
     Ok(Written {
         settings: merged,
         autolock_changed,
         locale_changed,
         agents_changed,
+        screenshots_changed,
     })
 }
 
@@ -380,6 +393,7 @@ mod tests {
         assert!(!settings.breach_check);
         assert!(!settings.hide_on_copy);
         assert!(settings.auto_update);
+        assert!(!settings.allow_screenshots);
         assert_eq!(settings.generator, GeneratorDefaults::default());
         assert_eq!(settings.generator.length, 20);
         assert!(!settings.browser.enabled);
@@ -447,6 +461,23 @@ mod tests {
         let merged = merge(&stored, &serde_json::json!({ "hideOnCopy": true })).unwrap();
         assert!(merged.hide_on_copy);
         assert!(merged.breach_check);
+    }
+
+    // A file from before the setting existed keeps the window out of
+    // captures, the default; allowing them survives a later, unrelated patch.
+    #[test]
+    fn an_older_file_reads_allow_screenshots_as_off() {
+        assert!(!Settings::default().allow_screenshots);
+        let stored: Settings = serde_json::from_str(r#"{"breachCheck":true}"#).unwrap();
+        assert!(!stored.allow_screenshots);
+
+        let allowed = merge(&stored, &serde_json::json!({ "allowScreenshots": true })).unwrap();
+        assert!(allowed.allow_screenshots);
+        let later = merge(&allowed, &serde_json::json!({ "theme": "dark" })).unwrap();
+        assert!(later.allow_screenshots);
+        let json = serde_json::to_string(&later).unwrap();
+        assert!(json.contains("\"allowScreenshots\":true"));
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), later);
     }
 
     // A file from before the setting existed keeps updating itself, which is
