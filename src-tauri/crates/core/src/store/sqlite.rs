@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Statement};
 use zeroize::Zeroizing;
@@ -23,8 +23,14 @@ use super::{
 //
 // `migrate` runs every migration in `list` past the database's `version` and
 // stamps the new one, all in one transaction: a step that fails leaves the
-// schema and its version exactly where they were.
-fn migrate(conn: &mut Connection, version: i64, list: &[&str]) -> rusqlite::Result<()> {
+// schema and its version exactly where they were. `stamp` runs in that
+// transaction too, for what has to change with the version or not at all.
+fn migrate(
+    conn: &mut Connection,
+    version: i64,
+    list: &[&str],
+    stamp: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<()> {
     // A negative version is no version this build ever stamped: refuse it.
     let done = usize::try_from(version)
         .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, version))?;
@@ -36,6 +42,7 @@ fn migrate(conn: &mut Connection, version: i64, list: &[&str]) -> rusqlite::Resu
         tx.execute_batch(sql)?;
     }
     tx.pragma_update(None, "user_version", list.len() as i64)?;
+    stamp(&tx)?;
     tx.commit()
 }
 
@@ -44,6 +51,77 @@ fn migrate(conn: &mut Connection, version: i64, list: &[&str]) -> rusqlite::Resu
 // instead of letting the failure masquerade as a wrong key (see `open`).
 fn schema_version() -> i64 {
     migration_list().len() as i64
+}
+
+/// The `meta` key a database says its reader floor under: the lowest schema
+/// version whose build reads everything sync carries out of it exactly as it
+/// is held here. Written with `user_version`, in the same transaction, so the
+/// two never disagree; a database from before the key existed has none, and
+/// its floor is its `user_version`.
+const META_READER_FLOOR: &str = "reader_floor";
+
+/// The reader floor of a database at this build's schema (see
+/// [`META_READER_FLOOR`]): the last migration that changed a table sync
+/// carries. Worked out from the migrations themselves, so adding one needs no
+/// bookkeeping: an index or a cache leaves the floor where it was, and older
+/// builds keep syncing; anything else raises it to the new version.
+fn reader_floor() -> i64 {
+    static FLOOR: OnceLock<i64> = OnceLock::new();
+    // A list that will not replay says nothing about what older builds can
+    // read, so it claims nothing: the floor is the schema version itself.
+    *FLOOR.get_or_init(|| floor_of(&migration_list()).unwrap_or_else(|_| schema_version()))
+}
+
+// Replays `list` on an empty in-memory database, watching the carried tables:
+// the floor is the last step after which they look different. What it cannot
+// see is a migration that rewrites rows and leaves every definition as it
+// was; one that older builds must not read has to change the pack's format
+// (`sync::pack`) to keep them out.
+fn floor_of(list: &[&str]) -> rusqlite::Result<i64> {
+    let conn = Connection::open_in_memory()?;
+    let mut floor = 0;
+    let mut shape = carried_shape(&conn)?;
+    for (done, sql) in list.iter().enumerate() {
+        conn.execute_batch(sql)?;
+        let next = carried_shape(&conn)?;
+        if next != shape {
+            floor = done as i64 + 1;
+            shape = next;
+        }
+    }
+    Ok(floor)
+}
+
+// Every table and its definition, the image caches aside: they are this
+// device's own and never read out of a snapshot. Any other table counts as
+// carried, so one this function has never heard of raises the floor rather
+// than slipping past older builds unread. Indexes are not tables and are not
+// in here: they change how a row is found, never what it is.
+fn carried_shape(conn: &Connection) -> rusqlite::Result<Vec<(String, Option<String>)>> {
+    let caches = ImageCache::ALL.map(|cache| cache.table().0);
+    let mut stmt =
+        conn.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name")?;
+    let tables = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
+    tables
+        .filter(|table| !matches!(table, Ok((name, _)) if caches.contains(&name.as_str())))
+        .collect()
+}
+
+// The floor a database carries, when it carries one that makes sense: a floor
+// is the number of a migration that ran, so one outside `1..=version` is no
+// floor at all.
+fn stamped_floor(conn: &Connection, version: i64) -> rusqlite::Result<Option<i64>> {
+    let stamped: Option<Option<String>> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [META_READER_FLOOR],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(stamped
+        .flatten()
+        .and_then(|floor| floor.parse().ok())
+        .filter(|floor| (1..=version).contains(floor)))
 }
 
 fn migration_list() -> Vec<&'static str> {
@@ -248,6 +326,8 @@ pub enum ImageCache {
 }
 
 impl ImageCache {
+    const ALL: [ImageCache; 2] = [ImageCache::Favicons, ImageCache::Emblems];
+
     // The table and its key column. Fixed strings, never input, which is what
     // makes splicing them into the SQL safe.
     fn table(self) -> (&'static str, &'static str) {
@@ -276,7 +356,21 @@ pub const SYNC_META_PREFIX: &str = "sync_";
 
 pub struct SqliteStore {
     path: PathBuf,
+    opened: Opened,
     inner: Mutex<Inner>,
+}
+
+/// What a database is opened as, which decides what a schema newer than this
+/// build's means for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opened {
+    /// The device's own vault, read and written in full: any newer schema is
+    /// refused.
+    Vault,
+    /// A snapshot another device packed, opened to read out what sync carries
+    /// and then thrown away: a newer schema is fine as long as its reader
+    /// floor is not past this build (see [`META_READER_FLOOR`]).
+    Snapshot,
 }
 
 /// The connection, and what stands in for it while the store is parked.
@@ -349,15 +443,28 @@ impl SqliteStore {
     /// `key` bytes. The key is used directly (no passphrase KDF); the caller
     /// derives it. Opening an existing DB with the wrong key fails here.
     pub fn open(path: &Path, key: &[u8]) -> Result<Self> {
+        Self::open_as(path, key, Opened::Vault)
+    }
+
+    /// Open a snapshot another device packed, to read out what sync carries.
+    /// As [`Self::open`], except that a schema newer than this build's is
+    /// refused only when it changed one of the tables read here: a build that
+    /// added an index or a cache since still syncs with this one.
+    pub fn open_snapshot(path: &Path, key: &[u8]) -> Result<Self> {
+        Self::open_as(path, key, Opened::Snapshot)
+    }
+
+    fn open_as(path: &Path, key: &[u8], opened: Opened) -> Result<Self> {
         if let Some(parent) = path.parent() {
             create_private_dir(parent)?;
         }
         // Before SQLite touches the path, so the file — and the `-wal`/`-shm`
         // it will create beside it — is never on disk under the umask's mode.
         restrict(path)?;
-        let conn = connect(path, key)?;
+        let conn = connect(path, key, opened)?;
         Ok(Self {
             path: path.to_path_buf(),
+            opened,
             inner: Mutex::new(Inner {
                 conn: Some(conn),
                 parked: false,
@@ -404,7 +511,7 @@ impl SqliteStore {
         let key = inner.key.as_ref().ok_or_else(|| {
             StoreError::Other("the store holds no connection and no key to open one".into())
         })?;
-        let conn = connect(&self.path, key)?;
+        let conn = connect(&self.path, key, self.opened)?;
         if inner.parked {
             return Ok(Conn {
                 inner,
@@ -420,7 +527,7 @@ impl SqliteStore {
 /// One keyed, configured, migrated connection to the database at `path`.
 /// The whole of an open past the directory and file modes, and what a parked
 /// store does for each use.
-fn connect(path: &Path, key: &[u8]) -> Result<Connection> {
+fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     let existed = path.metadata().map(|m| m.len() > 0).unwrap_or(false);
     let mut conn = Connection::open(path)?;
     // Raw-key pragma: the hex bytes are the key, not a passphrase. Must run
@@ -459,12 +566,29 @@ fn connect(path: &Path, key: &[u8]) -> Result<Connection> {
     // password" is the worst possible misdiagnosis.
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > schema_version() {
-        return Err(StoreError::SchemaNewer);
+        // A snapshot is only read out, so what it needs of this build is the
+        // tables sync carries, as this build knows them. One with no floor is
+        // from a build that kept none, and is held to its version.
+        let floor = match opened {
+            Opened::Vault => None,
+            Opened::Snapshot => stamped_floor(&conn, version)?,
+        };
+        if !floor.is_some_and(|floor| floor <= schema_version()) {
+            return Err(StoreError::SchemaNewer);
+        }
     }
 
     // Apply pending schema migrations on the decrypted DB (tracked via
-    // `user_version`; idempotent — a no-op once the DB is at the latest).
-    migrate(&mut conn, version, &migration_list()).map_err(|e| StoreError::Other(e.to_string()))?;
+    // `user_version`; idempotent — a no-op once the DB is at the latest, or
+    // past it).
+    migrate(&mut conn, version, &migration_list(), |tx| {
+        tx.execute(
+            META_UPSERT,
+            params![META_READER_FLOOR, reader_floor().to_string()],
+        )
+        .map(drop)
+    })
+    .map_err(|e| StoreError::Other(e.to_string()))?;
     Ok(conn)
 }
 
@@ -510,11 +634,25 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Test seam: stamp the DB as if a future build had migrated it further.
+    /// Test seam: stamp the DB as if a future build had migrated it further,
+    /// through a change to what sync carries: its reader floor is `version`
+    /// too, as that build's migration would have left it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_user_version(&self, version: i64) -> Result<()> {
         self.lock()?
             .execute_batch(&format!("PRAGMA user_version = {version}"))?;
+        self.set_reader_floor(Some(version))
+    }
+
+    /// Test seam: the reader floor the DB carries, or none at all, as a build
+    /// from before floors left it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_reader_floor(&self, floor: Option<i64>) -> Result<()> {
+        let conn = self.lock()?;
+        match floor {
+            Some(floor) => conn.execute(META_UPSERT, params![META_READER_FLOOR, floor.to_string()]),
+            None => conn.execute("DELETE FROM meta WHERE key = ?1", [META_READER_FLOOR]),
+        }?;
         Ok(())
     }
 
@@ -1872,10 +2010,10 @@ mod migrate_tests {
         let first = "CREATE TABLE a (x);";
         {
             let mut conn = Connection::open(&path).unwrap();
-            migrate(&mut conn, 0, &[first]).unwrap();
+            migrate(&mut conn, 0, &[first], |_| Ok(())).unwrap();
             // The second step succeeds; the third fails on the table the first made.
             let failing = [first, "CREATE TABLE b (y);", first];
-            assert!(migrate(&mut conn, 1, &failing).is_err());
+            assert!(migrate(&mut conn, 1, &failing, |_| Ok(())).is_err());
         }
 
         let conn = Connection::open(&path).unwrap();
@@ -1891,6 +2029,56 @@ mod migrate_tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(tables, ["a"]);
+    }
+
+    const CARRIED: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE entries (id TEXT PRIMARY KEY, payload BLOB);";
+
+    // What lets an older build keep syncing with a newer one: a migration
+    // that changes nothing sync carries leaves the floor where it was.
+    #[test]
+    fn an_index_or_an_image_cache_leaves_the_reader_floor_alone() {
+        let list = [
+            CARRIED,
+            "CREATE INDEX entries_payload ON entries (payload);",
+            "CREATE TABLE favicons (host TEXT PRIMARY KEY, uri TEXT);",
+            "ALTER TABLE favicons ADD COLUMN fetched_at INTEGER;",
+        ];
+        assert_eq!(floor_of(&list).unwrap(), 1);
+    }
+
+    // And what stops one that would read the vault wrong: a new column, a new
+    // table, or a table rebuilt under its old name each raise it.
+    #[test]
+    fn a_change_to_what_sync_carries_raises_the_reader_floor() {
+        let column = "ALTER TABLE entries ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;";
+        let table = "CREATE TABLE attachments (id TEXT PRIMARY KEY, blob BLOB);";
+        let rebuilt = "CREATE TABLE rebuilt (id TEXT, payload BLOB);
+             INSERT INTO rebuilt SELECT * FROM entries;
+             DROP TABLE entries;
+             ALTER TABLE rebuilt RENAME TO entries;";
+        let index = "CREATE INDEX entries_payload ON entries (payload);";
+
+        assert_eq!(floor_of(&[CARRIED, column]).unwrap(), 2);
+        assert_eq!(floor_of(&[CARRIED, index, table]).unwrap(), 3);
+        assert_eq!(floor_of(&[CARRIED, rebuilt, index]).unwrap(), 2);
+    }
+
+    // The real list replays, so the floor is worked out rather than fallen
+    // back on, and a fresh vault carries it. It never goes down: the audit
+    // log's last rebuild was migration 13.
+    #[test]
+    fn a_vault_carries_the_floor_its_migrations_work_out_to() {
+        let floor = floor_of(&migration_list()).unwrap();
+        assert!((13..=schema_version()).contains(&floor), "floor {floor}");
+        assert_eq!(reader_floor(), floor);
+
+        let dir = std::env::temp_dir().join(format!("rowel-floor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open(&dir.join("vault.db"), &[0x11; 32]).unwrap();
+        let conn = store.lock().unwrap();
+        assert_eq!(stamped_floor(&conn, schema_version()).unwrap(), Some(floor));
     }
 
     // A read of one event's recent rows goes by the index that leads with
