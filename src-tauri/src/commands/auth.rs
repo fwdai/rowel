@@ -324,6 +324,25 @@ pub async fn disable_biometric(app: AppHandle) -> Result<()> {
     Ok(())
 }
 
+/// The fewest characters a master password is set at. The webview holds a
+/// chosen one to the same length and to a strength score as well
+/// (`services/masterPassword.ts`); this is the half that does not depend on it.
+pub(crate) const MIN_PASSWORD_CHARS: usize = 12;
+
+/// Refuse a master password being *set* — a new vault, a change — shorter than
+/// [`MIN_PASSWORD_CHARS`]. Counted in UTF-16 units, as the webview counts it,
+/// so the two never disagree about one at the edge. Never asked of a password
+/// that opens or proves a vault: one made under an older, shorter rule still
+/// opens.
+pub(crate) fn require_new_password(password: &str) -> Result<()> {
+    if password.encode_utf16().count() < MIN_PASSWORD_CHARS {
+        return Err(Error::PasswordTooShort {
+            min: MIN_PASSWORD_CHARS,
+        });
+    }
+    Ok(())
+}
+
 // The app key's opaque bytes, as a scrubbed copy the blocking pool can own:
 // from the ring once the primary has been opened this session, or from the
 // session itself when the primary is what is open. A workspace opened on its
@@ -365,6 +384,9 @@ pub async fn change_master_password(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>> {
+    // Before the current password is proved, so a new one that is refused
+    // costs no attempt against the backoff.
+    require_new_password(&new)?;
     // This rewrites the KDF sidecar and the database through the workspace
     // paths, so it holds the same step a workspace switch has to take first —
     // and that every unlock takes, so no unlock can run recovery against the
@@ -815,6 +837,73 @@ mod tests {
             Error::Locked,
         ] {
             assert!(!unenroll_on(&err), "{err} must not clear the marker");
+        }
+    }
+
+    // --- the length a master password is set at ---------------------------------
+
+    #[test]
+    fn a_new_master_password_needs_twelve_characters() {
+        assert!(matches!(
+            require_new_password("eleven-char"),
+            Err(Error::PasswordTooShort { min: 12 })
+        ));
+        assert!(matches!(
+            require_new_password(""),
+            Err(Error::PasswordTooShort { .. })
+        ));
+        assert!(require_new_password("twelve-chars").is_ok());
+    }
+
+    // As the webview's `length` counts: a character outside the BMP is two,
+    // an accented letter one, however many bytes it takes.
+    #[test]
+    fn the_length_is_counted_as_the_webview_counts_it() {
+        assert!(require_new_password("🔑🔑🔑🔑🔑🔑").is_ok());
+        assert!(require_new_password("ééééééééééé").is_err());
+    }
+
+    // Held where a password is chosen, before anything else is done, and
+    // nowhere a password only opens or proves a vault: one made under an
+    // older, shorter rule still opens, restores and proves.
+    #[test]
+    fn only_the_commands_that_set_a_password_hold_it_to_the_length() {
+        use crate::session::lock_scope::body_of;
+        let (auth, setup) = (include_str!("auth.rs"), include_str!("setup.rs"));
+        for (body, first) in [
+            (
+                body_of(auth, "pub async fn change_master_password("),
+                "begin_step(",
+            ),
+            (body_of(setup, "pub async fn setup_create("), "begin_step("),
+        ] {
+            let at = body
+                .find("require_new_password(")
+                .expect("a command that sets a password checks its length");
+            assert!(at < body.find(first).unwrap(), "and checks it first");
+        }
+        for (source, signature) in [
+            (auth, "pub async fn unlock("),
+            (setup, "pub async fn setup_restore_from_account("),
+            (setup, "pub async fn setup_restore_from_file("),
+            (setup, "pub async fn setup_restore_from_legacy("),
+            (
+                include_str!("workspace.rs"),
+                "pub async fn workspace_create(",
+            ),
+            (
+                include_str!("vault_password.rs"),
+                "pub async fn workspace_adopt_vault_password(",
+            ),
+            (
+                include_str!("password_sync.rs"),
+                "pub async fn sync_adopt_password(",
+            ),
+        ] {
+            assert!(
+                !body_of(source, signature).contains("require_new_password"),
+                "{signature} opens or proves a password; it does not set one"
+            );
         }
     }
 

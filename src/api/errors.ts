@@ -1,4 +1,5 @@
 import { t } from '@/i18n'
+import { MIN_LENGTH } from '@/services/strength'
 
 /**
  * Every command rejection from Rust arrives as one of these. The `kind` is what
@@ -41,6 +42,7 @@ export type BackendErrorKind =
   | 'vaultUnderRetiredPassword'
   | 'clockSkew'
   | 'vaultPasswordRequired'
+  | 'passwordTooShort'
   | 'fileTooLarge'
   | 'fileNotText'
   | 'vaultFull'
@@ -167,6 +169,8 @@ export const describeError = (error: unknown): string => {
       )
     case 'vaultPasswordRequired':
       return t('This lockbox has a different password. Enter the vault password to move it over.')
+    case 'passwordTooShort':
+      return t('Use at least {{count}} characters', { count: MIN_LENGTH })
     case 'fileTooLarge':
       return t('This file is too large')
     case 'fileNotText':

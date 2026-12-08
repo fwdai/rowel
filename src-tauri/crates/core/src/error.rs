@@ -179,6 +179,12 @@ pub enum Error {
     #[error("this lockbox has a different password; enter the vault password to move it over")]
     VaultPasswordRequired { workspace_id: String },
 
+    /// A new master password shorter than the app allows one to be set at (the
+    /// app's `commands::auth::require_new_password`). Opening a vault made
+    /// under a shorter one is not refused.
+    #[error("a new master password needs at least {min} characters")]
+    PasswordTooShort { min: usize },
+
     #[error("the file is too large")]
     FileTooLarge,
 
@@ -260,6 +266,7 @@ impl Error {
             Error::VaultUnderRetiredPassword => "vaultUnderRetiredPassword",
             Error::ClockSkew { .. } => "clockSkew",
             Error::VaultPasswordRequired { .. } => "vaultPasswordRequired",
+            Error::PasswordTooShort { .. } => "passwordTooShort",
             Error::FileTooLarge => "fileTooLarge",
             Error::FileNotText => "fileNotText",
             Error::VaultFull => "vaultFull",

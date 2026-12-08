@@ -1018,9 +1018,33 @@ describe('Settings › sync › lockboxes beside the account', () => {
 })
 
 describe('Settings › security', () => {
+  // Passes the first run's rule (>= 12 characters, zxcvbn score >= 2), which a
+  // change keeps too.
+  const STRONG = 'my-strong-vault-passphrase-2026'
+
   it('changes the master password', async () => {
     // Nothing came back: the change reached every workspace on the device.
     mockCommand('change_master_password', () => [])
+    await open()
+    await go('security')
+    await userEvent.click(screen.getByText('Change…'))
+
+    await userEvent.type(document.querySelector('input[name="current_password"]')!, 'old')
+    await userEvent.type(document.querySelector('input[name="new_password"]')!, STRONG)
+    await userEvent.type(
+      document.querySelector('input[name="new_password_repeat"]')!,
+      STRONG
+    )
+    await userEvent.click(screen.getByTestId('change-password-submit'))
+
+    expect(await screen.findByText('Password changed')).toBeInTheDocument()
+    expect(calls('change_master_password')).toContainEqual({ current: 'old', new: STRONG })
+  })
+
+  // The same bar as the first run, said the same way — on the strength line —
+  // and before anything is sent, so a weak one costs no attempt against the
+  // current password's backoff.
+  it('refuses a new master password the first run would refuse', async () => {
     await open()
     await go('security')
     await userEvent.click(screen.getByText('Change…'))
@@ -1033,8 +1057,15 @@ describe('Settings › security', () => {
     )
     await userEvent.click(screen.getByTestId('change-password-submit'))
 
-    expect(calls('change_master_password')).toContainEqual({ current: 'old', new: 'newpass' })
-    expect(await screen.findByText('Password changed')).toBeInTheDocument()
+    expect(await screen.findByTestId('form-error')).toHaveTextContent(
+      'Use at least 12 characters'
+    )
+    expect(calls('change_master_password')).toEqual([])
+    expect(screen.getByTestId('change-password-submit')).toBeEnabled()
+
+    // Editing the new password retires the verdict.
+    await userEvent.type(document.querySelector('input[name="new_password"]')!, 'x')
+    expect(screen.queryByTestId('form-error')).not.toBeInTheDocument()
   })
 
   // A workspace on a password of its own is left on it, and so is one whose own
@@ -1047,10 +1078,10 @@ describe('Settings › security', () => {
     await userEvent.click(screen.getByText('Change…'))
 
     await userEvent.type(document.querySelector('input[name="current_password"]')!, 'old')
-    await userEvent.type(document.querySelector('input[name="new_password"]')!, 'newpass')
+    await userEvent.type(document.querySelector('input[name="new_password"]')!, STRONG)
     await userEvent.type(
       document.querySelector('input[name="new_password_repeat"]')!,
-      'newpass'
+      STRONG
     )
     await userEvent.click(screen.getByTestId('change-password-submit'))
 
@@ -1068,10 +1099,10 @@ describe('Settings › security', () => {
     await userEvent.click(screen.getByText('Change…'))
 
     await userEvent.type(document.querySelector('input[name="current_password"]')!, 'bad')
-    await userEvent.type(document.querySelector('input[name="new_password"]')!, 'newpass')
+    await userEvent.type(document.querySelector('input[name="new_password"]')!, STRONG)
     await userEvent.type(
       document.querySelector('input[name="new_password_repeat"]')!,
-      'newpass'
+      STRONG
     )
     await userEvent.click(screen.getByTestId('change-password-submit'))
 

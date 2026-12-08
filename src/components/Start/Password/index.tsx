@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next'
 import Masterpass from '@/components/elements/Masterpass'
 import PasswordStrength from '@/components/elements/PasswordStrength'
 import Button from '@/components/elements/Button'
-import { evaluate, MIN_LENGTH } from '@/services/strength'
+import { MIN_LENGTH } from '@/services/strength'
+import { masterPasswordError } from '@/services/masterPassword'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import StepHeader from '../shared/StepHeader'
 import { COLUMN } from '../shared/layout'
@@ -35,17 +36,6 @@ export default function Password({ onContinue }: Props) {
   const [busy, setBusy] = useState(false)
   const begin = useLatestRequest()
 
-  // Returns the message, so the two entry points (Enter on the first field,
-  // and Continue) agree on what makes a password acceptable. Async because the
-  // zxcvbn dictionaries are fetched on first use.
-  const strengthError = async (): Promise<string | null> => {
-    if (!password) return t('Fill in the password')
-    const { tooShort, acceptable } = await evaluate(password)
-    if (tooShort) return t('Use at least {{count}} characters', { count: MIN_LENGTH })
-    if (!acceptable) return t('Choose a stronger master password')
-    return null
-  }
-
   // A mismatch is about the pair, so a change to either half retires it: the
   // screen never says two things about the password at once.
   const changePassword = (event: ChangeEvent<HTMLInputElement>) => {
@@ -63,7 +53,7 @@ export default function Password({ onContinue }: Props) {
 
   // Enter on the first field reports what is wrong with it; it does not submit.
   const reportStrength = () => {
-    void strengthError()
+    void masterPasswordError(password, t)
       .then(setError)
       .catch(() => setError(t('Something went wrong')))
   }
@@ -77,7 +67,7 @@ export default function Password({ onContinue }: Props) {
 
     let weak: string | null
     try {
-      weak = await strengthError()
+      weak = await masterPasswordError(password, t)
     } catch {
       // The chunk never arrived. Say so rather than leaving the form locked on
       // a check that will never answer.

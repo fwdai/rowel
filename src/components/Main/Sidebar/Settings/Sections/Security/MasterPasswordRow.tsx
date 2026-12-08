@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { changeMasterPassword } from '@/api/auth'
 import { describeError } from '@/api/errors'
 import type { TKey } from '@/i18n'
+import { masterPasswordError } from '@/services/masterPassword'
 import { cx } from '@/utils/cx'
 import Button from '@/components/elements/Button'
 import Field from '@/components/elements/Field'
@@ -24,6 +25,9 @@ export default function MasterPasswordRow() {
   const [processing, setProcessing] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // What the strength rule found wrong with the new password, said on its
+  // strength line as the first run says it.
+  const [weak, setWeak] = useState<string | null>(null)
 
   const current = values.current_password ?? ''
   const next = values.new_password ?? ''
@@ -39,7 +43,10 @@ export default function MasterPasswordRow() {
       {...verbatimInput}
       className={cx(inputClass, className)}
       value={values[name] ?? ''}
-      onChange={e => setValues({ ...values, [name]: e.target.value })}
+      onChange={e => {
+        if (name === 'new_password') setWeak(null)
+        setValues({ ...values, [name]: e.target.value })
+      }}
     />
   )
 
@@ -49,11 +56,25 @@ export default function MasterPasswordRow() {
     </Field>
   )
 
-  const onSubmit = () => {
-    if (disabled) return
+  // The new password is held to the first run's rule before anything is sent,
+  // so a weak one costs no attempt against the current password's backoff.
+  const onSubmit = async () => {
+    if (disabled || processing) return
     setProcessing(true)
     setError(null)
     setSuccess(null)
+    let problem: string | null
+    try {
+      problem = await masterPasswordError(next, t)
+    } catch {
+      // The strength engine's chunk never arrived: nothing was checked.
+      setProcessing(false)
+      return setError(t('Something went wrong'))
+    }
+    if (problem) {
+      setProcessing(false)
+      return setWeak(problem)
+    }
     changeMasterPassword(current, next)
       .then(unchanged => {
         setValues({})
@@ -98,7 +119,7 @@ export default function MasterPasswordRow() {
                 </IconButton>
               </div>
             </div>
-            <PasswordStrength password={next} />
+            <PasswordStrength password={next} error={weak} />
           </>
         )}
         {field(
@@ -112,7 +133,7 @@ export default function MasterPasswordRow() {
         <div className="flex flex-wrap items-center gap-3">
           <Button
             testid="change-password-submit"
-            onClick={onSubmit}
+            onClick={() => void onSubmit()}
             disabled={disabled}
             loading={processing}
           >

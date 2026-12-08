@@ -2295,6 +2295,15 @@ deletes the sidecar or never runs Rowel, and attacks the file directly. The
 only bound is the KDF cost: one Argon2id derivation at `m=64 MiB, t=3, p=4`
 per guess. The strength of the master password is what decides the outcome.
 
+A master password is set at 12 characters or more, at the first run
+(`setup_create`) and at a change (`change_master_password`): both commands
+refuse a shorter one before doing anything else
+(`commands::auth::require_new_password`, counting UTF-16 units as the webview
+does). The webview also requires a zxcvbn score of at least 2 before it sends
+one (`services/masterPassword.ts`). That half runs only in the webview. A
+password that opens, proves or restores a vault is held to neither, so a
+vault made under an earlier, shorter rule still opens.
+
 ### Rollback through a provider's revision history
 
 Sync is a whole-state merge: a device pulls the pack, merges it and pushes
