@@ -8,6 +8,9 @@ pub mod atomic;
 pub mod cards;
 pub mod crypto;
 pub mod error;
+// No core dumps and, in a release build, no debugger or same-user memory
+// reads: what the app and the command line take at startup.
+pub mod harden;
 // Which logins belong to a site, for every filler: the browser extension host
 // and the iOS AutoFill extension.
 pub mod host;

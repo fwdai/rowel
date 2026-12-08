@@ -205,6 +205,10 @@ pub fn run() {
         .manage(autolock::AutoLock::default())
         .manage(settings::SettingsState::default())
         .setup(|app| {
+            // Before anything holds a key, and once the log plugin is up to
+            // record a measure the system refused (`rowel_core::harden`). The
+            // relay above holds only sealed frames and is left as it is.
+            rowel_core::harden::process();
             // Preferences first: the shell and the auto-lock both open on them.
             settings::boot(app.handle());
             // From here on a transfer from another app is announced as well as

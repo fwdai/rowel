@@ -47,9 +47,11 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
 
 ### What is not protected
 
-- **A compromised operating system.** Code running as the user can read
-  process memory while the vault is unlocked, alter the binary or inject into
-  the webview.
+- **A compromised operating system.** Code running as root or an
+  administrator can read process memory while the vault is unlocked. Code
+  running as the user can alter the binary or inject into the webview, and
+  can read that memory where the
+  [process hardening](#process-hardening) does not hold.
 - **Keyloggers and screen capture.** A typed master password and a displayed
   secret can be recorded.
 - **A coerced or observed unlock.** With biometric unlock on, whoever passes
@@ -114,10 +116,12 @@ Each of these is described in the section named.
   from `rowel.app` by issuing country.
   ([Outside hosts](#outside-hosts))
 - **Platform gaps.** On Windows the database file has no access-control list
-  of its own. On Linux a copied secret carries no concealment marker and
-  there is no biometric unlock. On iOS a lock does not clear a copied
-  secret. ([What sits on disk](#what-sits-on-disk),
-  [Lock](#lock))
+  of its own, and on Windows 10 and Windows 11 before 24H2 a program running
+  as the user can still open the app's process through its window. On Linux
+  a copied secret carries no concealment marker and there is no biometric
+  unlock. On iOS a lock does not clear a copied secret.
+  ([What sits on disk](#what-sits-on-disk), [Lock](#lock),
+  [Process hardening](#process-hardening))
 
 ### Outside hosts
 
@@ -160,6 +164,8 @@ the options page and set to "never".
   - [Biometric unlock](#biometric-unlock)
   - [One master password for every lockbox](#one-master-password-for-every-lockbox)
   - [A master-password change on a synced lockbox](#a-master-password-change-on-a-synced-lockbox)
+- [The running app](#the-running-app)
+  - [Process hardening](#process-hardening)
 - [Starting and importing](#starting-and-importing)
 - [Cloud sync](#cloud-sync)
 - [Other network requests](#other-network-requests)
@@ -593,6 +599,8 @@ is scrubbed when the task ends.
 The key is in the Rust session (`Session::key` in `session.rs`, a `VaultKey`
 that zeroizes on drop), beside the open encrypted store handle. A decrypted
 copy of the vault is never held. The key does not cross to the webview.
+What keeps other processes out of that memory is in
+[Process hardening](#process-hardening).
 
 ### Lock
 
@@ -821,6 +829,54 @@ one place a user can lose edits through this flow.
 
 Old revisions the provider keeps stay sealed under the password they were
 written with.
+
+## The running app
+
+### Process hardening
+
+The desktop app and the command line take these measures when they start
+(`harden.rs`): the app before any vault is opened, the command line in every
+command. Each is best effort. A measure the system refuses is written to the
+log and the process starts anyway. None of them holds against a process
+running as root or as an administrator, against the kernel, or against a
+program that can replace Rowel's binary. iOS and Android take none of them:
+there the system already keeps one app out of another's memory.
+
+- **No core dumps** (macOS and Linux, every build). The soft core-file limit
+  is zero, so a crash writes no core file. A program Rowel starts, such as
+  the one `rowel run` runs, inherits the limit and may raise it again. On
+  Linux a core handler the kernel pipes crashes to (`systemd-coredump`,
+  apport) is still handed the crash; `systemd-coredump` honours the limit
+  and keeps no core.
+- **Linux, release builds: not dumpable** (`PR_SET_DUMPABLE`). The kernel
+  hands a crash to no core handler at all. Another process running as the
+  user cannot attach with `ptrace` or read `/proc/<pid>/mem`, whatever the
+  system's ptrace policy. A program Rowel starts is dumpable again from its
+  `exec`. The webview's processes (WebKitGTK) are programs of their own and
+  are not covered.
+- **Windows, release builds: a restricted process DACL**, the approach
+  KeePassXC takes. A program running as the user may wait on the process,
+  query it and end it, so Task Manager, the installer and the updater still
+  work. It may not open it to read or write its memory, start a thread in
+  it or duplicate its handles, and an Owner Rights entry stops it granting
+  itself those rights back. This does not hold against:
+  - an administrator, whose debug privilege passes over any DACL;
+  - on Windows 10, and on Windows 11 before 24H2, a program running as the
+    user that asks for the process behind one of the app's windows
+    (`GetProcessHandleFromHwnd`), which the system opens without checking
+    the DACL;
+  - a global window hook, which loads a program's code into every app on
+    the desktop;
+  - the WebView2 processes that draw the window, which are separate
+    programs with the default DACL.
+- **macOS: nothing of Rowel's own.** The signed release build runs under the
+  hardened runtime without the `get-task-allow` entitlement, so macOS
+  refuses a debugger, or any other program, the task port it would read the
+  app's memory through. `PT_DENY_ATTACH` is not used: it refuses `ptrace`
+  attach alone, which on macOS reads no memory. A build signed otherwise
+  (`tauri dev`, a local `tauri build`) has none of this.
+
+A debug build takes the core-file limit alone, so it can still be debugged.
 
 ## Starting and importing
 
@@ -2263,12 +2319,14 @@ lockbox it does not hold the key to.
 
 ## What Rowel does not defend against
 
-- **A compromised operating system.** Code running as the user (malware, a
-  malicious app with the same privileges, an attacker with local root) can
-  read process memory while the vault is unlocked, tamper with the binary,
-  or inject into the webview. Rowel cannot protect secrets from the platform
-  it runs on. Every "same-user process" residual in this document is this
-  case.
+- **A compromised operating system.** An attacker with local root or
+  administrator rights can read process memory while the vault is unlocked.
+  Code running as the user (malware, a malicious app with the same
+  privileges) can tamper with the binary or inject into the webview, and
+  can read that memory wherever the
+  [process hardening](#process-hardening) does not hold. Rowel cannot
+  protect secrets from the platform it runs on. Every "same-user process"
+  residual in this document is this case.
 - **Keyloggers and screen capture.** The master password as typed and any
   revealed secret as displayed can be captured.
 - **A coerced or observed unlock.** If the user is compelled to unlock, the
