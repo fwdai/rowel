@@ -87,7 +87,9 @@ pub async fn unlock(
             }
             // A lockbox beside the primary opens only with the vault password.
             // One that opened with a password of its own stays closed — its
-            // store goes with this frame — until the user moves it over.
+            // store goes with this frame — until the user moves it over. The
+            // proof that it is the vault password records itself; the primary
+            // opening is that proof already, and is recorded here.
             let app_key = match vault {
                 Some(password) => {
                     let root = storage::root_dir(&app)?;
@@ -97,7 +99,10 @@ pub async fn unlock(
                     .await;
                     Some(proved?)
                 }
-                None => None,
+                None => {
+                    crate::settings::record_password_proof(&app);
+                    None
+                }
             };
             let sync_configured = storage::sync_configured(&app);
             let material = Zeroizing::new(key.biometric_material().to_vec());
@@ -234,6 +239,19 @@ pub async fn unlock_biometric(app: AppHandle, state: State<'_, AppState>) -> Res
     let Some(marker) = storage::biometric_marker(&app) else {
         return Err(Error::Other("biometric unlock is not enabled".into()));
     };
+    // Every so often the master password is asked for instead, so it is not
+    // forgotten behind the biometric (`auth::reentry_due`). Before the
+    // keychain is read, so a refused unlock puts up no biometric sheet.
+    let settings = crate::settings::current(&app);
+    if auth::reentry_due(
+        settings.password_proved_ms,
+        settings.password_reentry_days,
+        auth::now_ms(),
+    ) {
+        return Err(Error::PasswordReentryDue {
+            days: settings.password_reentry_days,
+        });
+    }
     // Read through the gate enrollment recorded, never a re-probed one: trying
     // the other mode on failure would either downgrade an OS-enforced gate to an
     // app-enforced one behind the user's back, or just miss.

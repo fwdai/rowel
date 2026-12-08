@@ -129,6 +129,30 @@ pub fn record_failed_attempt(mut state: LockoutState, now_ms: i64) -> LockoutSta
     state
 }
 
+// --- Master-password re-entry ------------------------------------------------
+//
+// With biometric unlock on, the master password can go untyped for months and
+// be forgotten. So biometric unlock gives way to it once the last time it was
+// typed on this device (`settings::Settings::password_proved_ms`) is `days`
+// old. Wall-clock time, as the auto-lock measures it (`autolock::overdue`):
+// the interval has to run across sleep and restarts.
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Whether biometric unlock must refuse and ask for the master password: a
+/// typed proof is on record and is at least `days` old at `now_ms`.
+///
+/// No proof on record is never due: the rule arms with the first proof, so an
+/// update cannot lock out someone who already relies on biometrics alone. A
+/// proof stamped after `now_ms` is due, so a clock set back since cannot
+/// stretch the interval; the next typed proof stamps the corrected time.
+pub fn reentry_due(proved_ms: Option<i64>, days: u32, now_ms: i64) -> bool {
+    match proved_ms {
+        None => false,
+        Some(proved) => proved > now_ms || now_ms - proved >= i64::from(days) * DAY_MS,
+    }
+}
+
 // --- The change-master-password saga ----------------------------------------
 
 /// What a failed password change left behind.
@@ -838,6 +862,40 @@ mod lockout_tests {
 
         assert!(locked_out(LockoutState::load_in(guessed.path()).unwrap(), NOW).is_some());
         assert!(locked_out(LockoutState::load_in(untouched.path()).unwrap(), NOW).is_none());
+    }
+}
+
+#[cfg(test)]
+mod reentry_tests {
+    use super::*;
+
+    const NOW: i64 = 1_700_000_000_000;
+
+    #[test]
+    fn nothing_on_record_never_asks() {
+        assert!(!reentry_due(None, 14, NOW));
+        assert!(!reentry_due(None, 7, i64::MAX));
+    }
+
+    #[test]
+    fn a_proof_inside_the_interval_lets_biometrics_through() {
+        assert!(!reentry_due(Some(NOW), 14, NOW));
+        assert!(!reentry_due(Some(NOW - 14 * DAY_MS + 1), 14, NOW));
+    }
+
+    #[test]
+    fn a_proof_the_interval_old_is_due() {
+        assert!(reentry_due(Some(NOW - 14 * DAY_MS), 14, NOW));
+        assert!(reentry_due(Some(NOW - 8 * DAY_MS), 7, NOW));
+        assert!(!reentry_due(Some(NOW - 8 * DAY_MS), 30, NOW));
+    }
+
+    // A clock set back after the proof would otherwise hold the interval open
+    // for as long as it stays behind.
+    #[test]
+    fn a_proof_stamped_in_the_future_is_due() {
+        assert!(reentry_due(Some(NOW + 1), 14, NOW));
+        assert!(reentry_due(Some(NOW + 365 * DAY_MS), 30, NOW));
     }
 }
 

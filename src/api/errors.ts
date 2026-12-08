@@ -42,6 +42,7 @@ export type BackendErrorKind =
   | 'vaultUnderRetiredPassword'
   | 'clockSkew'
   | 'vaultPasswordRequired'
+  | 'passwordReentryDue'
   | 'passwordTooShort'
   | 'fileTooLarge'
   | 'fileNotText'
@@ -59,6 +60,8 @@ export interface BackendError {
   retryAfterSecs?: number
   /** Only on `vaultPasswordRequired`: the lockbox to move onto the vault password. */
   workspaceId?: string
+  /** Only on `passwordReentryDue`: how often, in days, the master password is asked for. */
+  reentryDays?: number
 }
 
 export const isBackendError = (error: unknown): error is BackendError =>
@@ -169,6 +172,11 @@ export const describeError = (error: unknown): string => {
       )
     case 'vaultPasswordRequired':
       return t('This lockbox has a different password. Enter the vault password to move it over.')
+    case 'passwordReentryDue':
+      return t(
+        "Enter your master password. Rowel asks for it every {{days}} days so you don't forget it.",
+        { days: error.reentryDays ?? 14 }
+      )
     case 'passwordTooShort':
       return t('Use at least {{count}} characters', { count: MIN_LENGTH })
     case 'fileTooLarge':

@@ -56,7 +56,9 @@ export const DEFAULT_PREFS: Settings = {
     exclude: '',
     excludeSimilarCharacters: false
   },
-  shortcuts: {}
+  shortcuts: {},
+  passwordReentryDays: 14,
+  passwordProvedMs: null
 }
 
 const isTheme = (value: unknown): value is ThemePreference =>
@@ -96,7 +98,11 @@ const sanitize = (raw: Partial<Settings>): Settings => {
     generator: Number.isFinite(generator.length)
       ? generator
       : { ...generator, length: DEFAULT_PREFS.generator.length },
-    shortcuts: sanitizeShortcuts(raw.shortcuts)
+    shortcuts: sanitizeShortcuts(raw.shortcuts),
+    passwordReentryDays: isPositive(raw.passwordReentryDays)
+      ? raw.passwordReentryDays
+      : DEFAULT_PREFS.passwordReentryDays,
+    passwordProvedMs: isPositive(raw.passwordProvedMs) ? raw.passwordProvedMs : null
   }
 }
 

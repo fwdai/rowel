@@ -567,6 +567,9 @@ fn adopt(
             crate::credential_identities::publish(app);
             crate::appkey::adopt_or_log(app, &crate::workspace::active_id(app), &material);
             take_pending(state);
+            // Every way here was the master password, typed: chosen for a new
+            // vault, or the one that opened what was restored.
+            crate::settings::record_password_proof(app);
             Ok(UnlockResult {
                 entries,
                 sync_configured,

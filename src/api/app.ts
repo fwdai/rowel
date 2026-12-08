@@ -64,6 +64,14 @@ export interface Settings {
    * one keyboard can clash on another.
    */
   shortcuts: ShortcutOverrides
+  /** Days after the master password was last typed that biometric unlock asks for it; enforced by Rust. */
+  passwordReentryDays: number
+  /**
+   * When the master password was last typed on this device (epoch ms), or
+   * null before the first time. Rust's record, not a preference: a patch
+   * carrying it is ignored.
+   */
+  passwordProvedMs: number | null
 }
 
 /**

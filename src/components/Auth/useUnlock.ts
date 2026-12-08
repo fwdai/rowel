@@ -4,7 +4,12 @@ import type { TFunction } from 'i18next'
 import type { UnlockResult } from '@/api/types'
 import { unlock, unlockBiometric } from '@/api/auth'
 import { workspaceAdoptVaultPassword } from '@/api/workspace'
-import { errorKind, isTooManyAttempts, vaultPasswordRequiredFor } from '@/api/errors'
+import {
+  describeError,
+  errorKind,
+  isTooManyAttempts,
+  vaultPasswordRequiredFor
+} from '@/api/errors'
 import { enterMain, useApp, selectActiveWorkspace } from '@/store'
 import type { MascotState } from '@/components/elements/Mascot'
 import { unsealError } from '@/components/Start/shared/errors'
@@ -89,6 +94,11 @@ export interface Unlock {
    */
   retry?: () => void
   biometric: () => void
+  /**
+   * Biometric unlock was refused until the master password is typed again
+   * (`passwordReentryDue`): the screen stops offering it and shows the card.
+   */
+  reentry: boolean
   change: (event: ChangeEvent<HTMLInputElement>) => void
 }
 
@@ -105,6 +115,9 @@ export function useUnlock(): Unlock {
   const [count, setCount] = useState(0)
   const [phase, setPhase] = useState<Phase>('idle')
   const [moving, setMoving] = useState<Moving | null>(null)
+  // Rust's word for why biometrics gave way to the password, said in the
+  // status line for as long as this screen is up.
+  const [reentry, setReentry] = useState<string | null>(null)
   const holdTimer = useRef(0)
   // The unlock the hold is sitting on. The backend has already opened the vault
   // by the time this is set, so it must reach `enterMain` whatever happens to
@@ -226,8 +239,10 @@ export function useUnlock(): Unlock {
         setPhase('idle')
         // A prompt the user dismissed is their choice, not a failure to
         // report in red: the screen goes back to waiting, passphrase at hand.
+        // Nor is the master password falling due, which is the app asking.
         const kind = errorKind(err)
-        if (kind !== 'cancelled' && kind !== 'locked') setError(biometricError(t, err))
+        if (kind === 'passwordReentryDue') setReentry(describeError(err))
+        else if (kind !== 'cancelled' && kind !== 'locked') setError(biometricError(t, err))
       })
   }
 
@@ -263,7 +278,7 @@ export function useUnlock(): Unlock {
               ? t(
                   'Rowel opens every lockbox with your vault password. Enter it to move this lockbox over.'
                 )
-              : t('Vault sealed')),
+              : (reentry ?? t('Vault sealed'))),
       tone: error ? 'bad' : 'muted',
       busy: phase === 'verifying',
       // The testid names which of the three states is showing rather than
@@ -282,6 +297,7 @@ export function useUnlock(): Unlock {
     submit: handleEnter,
     retry: moving?.moved && phase === 'idle' ? () => handleEnter(moving.vaultPassword) : undefined,
     biometric: handleTouchId,
+    reentry: reentry !== null,
     change: handleChange
   }
 }

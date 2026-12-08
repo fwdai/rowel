@@ -686,6 +686,36 @@ behind a biometric gate (`secure_store.rs`).
 - **Linux.** Unsupported. The app reports biometrics unavailable and stores
   no ungated key.
 
+**The master password is asked for again.** With biometric unlock on, the
+master password can go untyped until it is forgotten. The device records when
+it was last typed and proved (`password_proved_ms` in `settings.json`): a
+password unlock, a typed proof in an unlocked app (`prove_session_password`,
+`verify_master_password`, `require_vault_password`), a first-run create or
+restore, and the adoption of a password changed on another device.
+`commands::auth::unlock_biometric` refuses with `PasswordReentryDue` once that
+record is the chosen interval old (7, 14 or 30 days, 14 by default; a
+hand-edited file is held to at most 30), before the keychain item is read.
+The lock screen then asks for the password, and the unlock that takes it
+records a new proof.
+
+- **It arms with the first proof.** With no record, biometric unlock is never
+  refused. An install updated to this rule has none, so someone who has
+  already forgotten the password is not locked out of a vault biometrics
+  still open.
+- **The record is not the webview's.** Only those proofs write it, and
+  `set_settings` keeps it out of every patch (`settings::merge`), so the
+  webview can neither move it forward nor clear it. The interval is a setting
+  and moves within its bounds. Deleting `settings.json` removes the record,
+  which disarms the rule and grants nothing else.
+- **Wall-clock time**, as the auto-lock measures it, so the interval runs
+  across sleep and restarts (`auth::reentry_due`). A record stamped later than
+  the current time, after a clock set back, counts as due, so setting the
+  clock back does not hold the interval open. Setting it forward only brings
+  the prompt sooner.
+- **A memory aid, not a gate.** Whoever passes the biometric check still
+  reaches the vault through the iOS AutoFill extension, which has no password
+  field and is exempt (see [The extension](#the-extension)).
+
 ### One master password for every lockbox
 
 The primary lockbox's key is the *app key* (`appkey.rs`). Every other lockbox
@@ -2091,6 +2121,10 @@ item.
   never opened on this device, or still waiting to be moved onto the master
   password). On a device with biometric unlock off, the extension gets
   nothing.
+- **No master-password re-entry.** The extension has no password field, so
+  the interval after which the app's biometric unlock asks for the master
+  password does not apply to it (see [Biometric unlock](#biometric-unlock)).
+  It opens with the biometric item whatever the record says.
 - **Writes.** It never creates a vault, and writes to one only to keep a
   passkey it registered. While an interrupted password change awaits its
   rollback, which the recovery snapshot beside the database indicates, it

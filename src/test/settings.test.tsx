@@ -1181,6 +1181,31 @@ describe('Settings › security', () => {
     expect(calls('set_settings')).toContainEqual({ patch: { autolockSecs: 300 } })
   })
 
+  // Rust enforces the interval; the row only picks it, through the same file.
+  it('picks how often biometric unlock asks for the master password', async () => {
+    seedApp(enrolled(true, 'protected'))
+    await open()
+    await go('security')
+
+    expect(screen.getByTestId('settings-reentry-14')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('settings-reentry-7')).toHaveTextContent('7 days')
+    await userEvent.click(screen.getByTestId('settings-reentry-30'))
+
+    expect(usePrefs.getState().passwordReentryDays).toBe(30)
+    expect(calls('set_settings')).toContainEqual({ patch: { passwordReentryDays: 30 } })
+  })
+
+  // Without biometric unlock every unlock is the password, so there is
+  // nothing to choose.
+  it('offers no interval while biometric unlock is off', async () => {
+    seedApp(enrolled(false, null))
+    await open()
+    await go('security')
+
+    expect(screen.getByTestId('settings-biometric-toggle')).toBeInTheDocument()
+    expect(screen.queryByTestId('settings-reentry-14')).not.toBeInTheDocument()
+  })
+
   it('offers no OS lock where the OS locking is not heard', async () => {
     await open()
     await go('security')

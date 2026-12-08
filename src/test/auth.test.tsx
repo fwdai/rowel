@@ -260,6 +260,34 @@ describe('Auth', () => {
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
+  // Every so often Rust refuses biometrics so the master password is not
+  // forgotten. The screen says why, calmly, and stops offering the gate it
+  // would only refuse again.
+  it('asks for the master password when Rust says it is due', async () => {
+    mockCommand('unlock_biometric', () =>
+      Promise.reject({
+        kind: 'passwordReentryDue',
+        message: 'the master password is asked for every 14 days; enter it to unlock',
+        reentryDays: 14
+      })
+    )
+    render(<Auth biometric />)
+
+    await userEvent.click(screen.getByLabelText('Touch ID'))
+
+    expect(
+      await screen.findByText(
+        "Enter your master password. Rowel asks for it every 14 days so you don't forget it."
+      )
+    ).toHaveAttribute('data-testid', 'unlock-status')
+    expect(screen.queryByLabelText('Touch ID')).not.toBeInTheDocument()
+    expect(screen.getByTestId('lock-mascot')).toHaveAttribute('data-state', 'idle')
+
+    // Nothing typed is no way back to the gate either.
+    await userEvent.type(screen.getByPlaceholderText('Master Password'), '{Enter}')
+    expect(calls('unlock_biometric')).toHaveLength(1)
+  })
+
   it('submits the passphrase on Enter once something is typed, biometrics or not', async () => {
     mockCommand('unlock', () => ({ entries: [], syncConfigured: false }))
     render(<Auth biometric />)

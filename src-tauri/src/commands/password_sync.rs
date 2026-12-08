@@ -130,6 +130,8 @@ pub async fn sync_adopt_password(
             forgiven(&app, lockout);
         }
         forget_nearby_packs(&app);
+        // The new master password, typed and proved against the account.
+        crate::settings::record_password_proof(&app);
     }
 
     // The pull now matches this device's descriptor: it merges, and pushes
