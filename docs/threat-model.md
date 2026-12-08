@@ -120,9 +120,8 @@ Each of these is described in the section named.
   from `rowel.app` by issuing country.
   ([Outside hosts](#outside-hosts))
 - **Platform gaps.** On macOS 15.4 and later a screen capture can include
-  the window despite its request to be left out. On Windows 10 and Windows
-  11 before 24H2 a program running as the user can still open the app's
-  process through its window. On Linux a copied secret carries no
+  the window despite its request to be left out. On Windows a program
+  running as the user can open the app's process and read its memory. On Linux a copied secret carries no
   concealment marker, there is no biometric unlock, and nothing keeps the
   window out of a screen capture. On iOS a lock does not clear a copied
   secret. ([Lock](#lock), [Process hardening](#process-hardening),
@@ -618,10 +617,11 @@ What keeps other processes out of that memory is in
 What can reach the disk while the vault is unlocked:
 
 - **SQLCipher and SQLite.** SQLCipher keeps its copies of the database key
-  in memory it locks against swap and wipes when freed. With
-  `cipher_memory_security` on (`store/sqlite.rs`) it does the same for
+  in memory it locks against swap and wipes when freed. On desktop, with
+  `cipher_memory_security` on (`store/sqlite.rs`), it does the same for
   every allocation SQLite makes, the page cache included, which holds
-  decrypted pages and so the plaintext metadata columns. A lock closes the
+  decrypted pages and so the plaintext metadata columns. iOS and Android
+  leave it off: they have no swap file to keep those pages out of. A lock closes the
   store, and what it freed is wiped. Locking is bounded by the system's
   limit on locked memory: about 200 KiB by default on Windows (the minimum
   working set), 8 MiB on current Linux kernels and 64 KiB on older ones.
@@ -887,21 +887,21 @@ there the system already keeps one app out of another's memory.
   system's ptrace policy. A program Rowel starts is dumpable again from its
   `exec`. The webview's processes (WebKitGTK) are programs of their own and
   are not covered.
-- **Windows, release builds: a restricted process DACL**, the approach
-  KeePassXC takes. A program running as the user may wait on the process,
-  query it and end it, so Task Manager, the installer and the updater still
-  work. It may not open it to read or write its memory, start a thread in
-  it or duplicate its handles, and an Owner Rights entry stops it granting
-  itself those rights back. This does not hold against:
-  - an administrator, whose debug privilege passes over any DACL;
-  - on Windows 10, and on Windows 11 before 24H2, a program running as the
-    user that asks for the process behind one of the app's windows
-    (`GetProcessHandleFromHwnd`), which the system opens without checking
-    the DACL;
-  - a global window hook, which loads a program's code into every app on
-    the desktop;
-  - the WebView2 processes that draw the window, which are separate
-    programs with the default DACL.
+- **Windows, release builds, the command line only: a restricted process
+  DACL**, the approach KeePassXC takes. A program running as the user may
+  wait on the process, query it and end it. It may not open it to read or
+  write its memory, start a thread in it or duplicate its handles, and an
+  Owner Rights entry stops it granting itself those rights back. This does
+  not hold against an administrator, whose debug privilege passes over any
+  DACL.
+- **Windows, the app: no restriction.** Another program running as the user
+  can open the app's process and read its memory. The app's window is drawn
+  by WebView2, a browser process of its own that works with handles into
+  the app, and whether it still can under the DACL above has not been
+  established on a Windows machine. The DACL would also not hold there
+  against a program that asks for the process behind one of the app's
+  windows (`GetProcessHandleFromHwnd`), which Windows 10, and Windows 11
+  before 24H2, opens without checking it, nor against a global window hook.
 - **macOS: nothing of Rowel's own.** The signed release build runs under the
   hardened runtime without the `get-task-allow` entitlement, so macOS
   refuses a debugger, or any other program, the task port it would read the

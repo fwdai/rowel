@@ -542,6 +542,16 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     // Raw-key pragma: the hex bytes are the key, not a passphrase. Must run
     // before any other pragma that touches the (encrypted) file.
     conn.execute_batch(&key_pragma("key", key))?;
+    // On desktop, cipher_memory_security has SQLCipher lock every allocation
+    // SQLite makes against swap, where the system's lock limit allows, and
+    // wipe it when it is freed, so the decrypted pages the cache held
+    // (plaintext metadata) do not linger in freed memory after a lock closes
+    // the store. It is process-wide and cannot be turned off again; SQLCipher
+    // keeps its own copies of the key in such memory either way. A phone has
+    // no swap for it to keep them out of, and an AutoFill extension little
+    // memory to lock.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
     // Connection hygiene: WAL for crash-safe per-row writes; NORMAL is the
     // durable/fast pairing for WAL; temp_store=MEMORY keeps sort/temp data
     // (plaintext metadata) off disk; busy_timeout absorbs the brief lock a
@@ -551,16 +561,8 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     // which is what "delete forever" has to mean to anyone who later gets
     // the database key. No foreign_keys pragma: the schema has no
     // relations. SQLCipher has no such default pragmas.
-    //
-    // cipher_memory_security has SQLCipher lock every allocation SQLite
-    // makes against swap, where the system's lock limit allows, and wipe it
-    // when it is freed, so the decrypted pages the cache held (plaintext
-    // metadata) do not linger in freed memory after a lock closes the store.
-    // It is process-wide and cannot be turned off again; SQLCipher keeps its
-    // own copies of the key in such memory either way.
     conn.execute_batch(
-        "PRAGMA cipher_memory_security = ON;
-             PRAGMA journal_mode = WAL;
+        "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA temp_store = MEMORY;
              PRAGMA busy_timeout = 5000;
@@ -2315,8 +2317,8 @@ mod park_tests {
     }
 }
 
-// SQLite's memory is locked and wiped from the first open on.
-#[cfg(test)]
+// On desktop, SQLite's memory is locked and wiped from the first open on.
+#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
 mod memory_tests {
     use super::*;
 

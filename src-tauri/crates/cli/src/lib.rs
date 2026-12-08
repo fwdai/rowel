@@ -68,7 +68,7 @@ pub fn run(program: &str, args: impl Iterator<Item = String>) -> i32 {
     // `mcp` and `status` the key this machine is let in under. `native-host`
     // relays frames sealed between the extension and the broker; it costs
     // that nothing either.
-    rowel_core::harden::process();
+    rowel_core::harden::process(rowel_core::harden::Program::CommandLine);
     match parsed {
         Ok(args::Command::Help) => {
             println!("{}", args::USAGE);

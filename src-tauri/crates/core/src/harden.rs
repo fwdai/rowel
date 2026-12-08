@@ -17,29 +17,47 @@
 //! port it would read memory through. `PT_DENY_ATTACH` would add a refusal
 //! of `ptrace` attach alone, which reads no memory there.
 
-/// Take every measure this platform and build have. Called once, as early
-/// as the process has a logger, by the app and the command line; a phone
-/// takes none.
-pub fn process() {
+/// Which program is taking the measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// The desktop app, whose window a browser process of its own draws.
+    App,
+    /// The `rowel` command line, which has no window.
+    CommandLine,
+}
+
+/// Take every measure this platform and build have for `program`. Called
+/// once, as early as the process has a logger, by the app and the command
+/// line; a phone takes none.
+pub fn process(program: Program) {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Err(error) = no_core_dumps() {
         log::warn!("core dumps stay allowed: {error}");
     }
     if !cfg!(debug_assertions) {
-        refuse_debuggers();
+        refuse_debuggers(program);
     }
 }
 
 /// The measures that also keep a debugger out.
-fn refuse_debuggers() {
+fn refuse_debuggers(program: Program) {
     #[cfg(target_os = "linux")]
     if let Err(error) = not_dumpable() {
         log::warn!("the process stays open to ptrace: {error}");
     }
+    // The command line alone. The app's window is drawn by WebView2, a
+    // browser process of its own that works with handles into this one, and
+    // a window it could not draw is not a failure the app can log and carry
+    // on from. The app also has windows, through which Windows before 11
+    // 24H2 hands out a handle to the process whatever its DACL says.
     #[cfg(windows)]
-    if let Err(error) = restrict_access(current_process()) {
-        log::warn!("the process stays open to memory reads: {error}");
+    if program == Program::CommandLine {
+        if let Err(error) = restrict_access(current_process()) {
+            log::warn!("the process stays open to memory reads: {error}");
+        }
     }
+    #[cfg(not(windows))]
+    let _ = program;
 }
 
 /// No core file for a crash: the soft limit, which is the one a crash is
@@ -133,7 +151,7 @@ mod tests {
 
     #[test]
     fn a_crash_writes_no_core_file() {
-        process();
+        process(Program::App);
         let mut limit = libc::rlimit {
             rlim_cur: 1,
             rlim_max: 0,
@@ -150,7 +168,7 @@ mod tests {
     fn a_dev_build_stays_attachable_and_a_release_build_does_not() {
         // Safety: PR_GET_DUMPABLE takes no argument and touches no memory.
         let dumpable = || unsafe { libc::prctl(libc::PR_GET_DUMPABLE) };
-        process();
+        process(Program::App);
         assert_eq!(dumpable(), if cfg!(debug_assertions) { 1 } else { 0 });
         not_dumpable().unwrap();
         assert_eq!(dumpable(), 0);
@@ -233,7 +251,7 @@ mod windows_tests {
     #[test]
     fn a_dev_build_stays_open_to_a_debugger() {
         use windows::Win32::System::Threading::PROCESS_VM_READ;
-        process();
+        process(Program::CommandLine);
         assert!(opens(std::process::id(), PROCESS_VM_READ));
     }
 }
