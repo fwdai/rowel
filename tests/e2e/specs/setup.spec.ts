@@ -3,6 +3,7 @@ import {
   reload,
   resetPristine,
   skipBiometricIfOffered,
+  skipRecoveryKit,
   waitFor,
   waitForAppReady,
 } from "../helpers";
@@ -101,7 +102,9 @@ describe("first-run setup", () => {
     await $('[data-testid="setup-skip-drive-button"]').click();
 
     // Setup lands straight in an unlocked, empty vault — no extra unlock step.
-    // The biometric question in between only appears on hardware that has one.
+    // The recovery kit is offered first and skipped here; the biometric
+    // question after it only appears on hardware that has one.
+    await skipRecoveryKit();
     await skipBiometricIfOffered();
     await waitForAppReady();
     await expect($('[data-testid="lock-vault-button"]')).toBeDisplayed();

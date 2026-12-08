@@ -20,8 +20,18 @@ export async function setupVault(password: string): Promise<void> {
   await waitFor("setup-skip-drive-button");
   await $('[data-testid="setup-skip-drive-button"]').click();
 
+  await skipRecoveryKit();
   await skipBiometricIfOffered();
   await waitForAppReady();
+}
+
+/**
+ * A vault just made is offered a recovery kit before anything else. "Skip for
+ * now" leaves it without one, which is how every spec's vault starts.
+ */
+export async function skipRecoveryKit(): Promise<void> {
+  await waitFor("recovery-kit-skip");
+  await $('[data-testid="recovery-kit-skip"]').click();
 }
 
 /**
