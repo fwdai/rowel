@@ -178,6 +178,16 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_webdriver::init());
     }
 
+    // The single-instance plugin names its lock by the app's identifier, so a
+    // portable copy runs under one of its own (`storage::portable_identifier`).
+    // Everything else Tauri derives from the identifier is a directory in the
+    // user's profile, which such a copy does not use.
+    let mut context = tauri::generate_context!();
+    if let Some(root) = storage::portable_root() {
+        let identifier = storage::portable_identifier(&context.config().identifier, &root);
+        context.config_mut().identifier = identifier;
+    }
+
     builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -455,7 +465,7 @@ pub fn run() {
             #[cfg(debug_assertions)]
             commands::e2e::e2e_reset,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|_app, _event| {
             // macOS hands a document over as an event rather than on the

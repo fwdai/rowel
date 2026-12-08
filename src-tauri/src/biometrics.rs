@@ -216,11 +216,6 @@ impl Probe {
 }
 
 pub fn probe() -> Probe {
-    // The key a biometric unlock retrieves is kept by the machine (Credential
-    // Manager on Windows), and a portable copy leaves nothing on the machine.
-    if crate::storage::portable_root().is_some() {
-        return Probe::UNAVAILABLE;
-    }
     imp::probe()
 }
 
