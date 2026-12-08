@@ -440,7 +440,8 @@ counts. An I/O error or a schema-too-new refusal does not.
   that does not parse, reads as "no lockout". A sidecar that cannot be read
   at all fails the unlock: `LockoutState::load` propagates the I/O error.
 - **Every master-password prompt shares the counter.** An export, a password
-  change and an agent grant's step-up all prove the password through
+  change, an agent grant's step-up and the in-app confirmation of the master
+  password all prove it through
   `commands::vault_password::prove_session_password`, which reads and raises
   the same counter. None is a faster way to guess than the lock screen.
 - **Proofs do not race.** Every proof of a password, an unlock included,
@@ -701,7 +702,10 @@ records a new proof.
 - **It arms with the first proof.** With no record, biometric unlock is never
   refused. An install updated to this rule has none, so someone who has
   already forgotten the password is not locked out of a vault biometrics
-  still open.
+  still open. After a biometric unlock with no record, the app invites the
+  user to type the password once (`confirm_master_password`, a
+  `prove_session_password` under the unlock's backoff). "Not now" lasts until
+  the next unlock.
 - **The record is not the webview's.** Only those proofs write it, and
   `set_settings` keeps it out of every patch (`settings::merge`), so the
   webview can neither move it forward nor clear it. The interval is a setting

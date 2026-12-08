@@ -342,6 +342,22 @@ pub async fn disable_biometric(app: AppHandle) -> Result<()> {
     Ok(())
 }
 
+// The master password typed once in an unlocked app, for nothing but the
+// record: a device that unlocks by biometrics alone has no typed proof yet,
+// and until it has one biometric unlock never asks for the password. Proved
+// like every other prompt for it, under the unlock's backoff, which is also
+// what records it (`prove_session_password`).
+#[tauri::command]
+pub async fn confirm_master_password(
+    password: Zeroizing<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let step = super::setup::begin_step(&state)?;
+    super::vault_password::prove_session_password(&app, &step, password).await?;
+    Ok(())
+}
+
 /// The fewest characters a master password is set at. The webview holds a
 /// chosen one to the same length and to a strength score as well
 /// (`services/masterPassword.ts`); this is the half that does not depend on it.
@@ -902,6 +918,7 @@ mod tests {
         }
         for (source, signature) in [
             (auth, "pub async fn unlock("),
+            (auth, "pub async fn confirm_master_password("),
             (setup, "pub async fn setup_restore_from_account("),
             (setup, "pub async fn setup_restore_from_file("),
             (setup, "pub async fn setup_restore_from_legacy("),

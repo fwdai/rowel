@@ -26,6 +26,14 @@ export const enableBiometric = (): Promise<BiometricMode> => call('enable_biomet
 export const disableBiometric = (): Promise<void> => call('disable_biometric')
 
 /**
+ * Type the master password once in an unlocked app, for the record: until a
+ * device has one, biometric unlock never gives way to the password. Under the
+ * lock screen's backoff, as every prompt for it is.
+ */
+export const confirmMasterPassword = (password: string): Promise<void> =>
+  call('confirm_master_password', { password })
+
+/**
  * Change the master password of this device. Every workspace that shares the
  * password is re-keyed with it — one master password per device is the rule —
  * so this resolves with the ids of the workspaces that kept their old one: a

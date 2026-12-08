@@ -15,6 +15,7 @@ import Share from './Share'
 import Scan from './Scan'
 import EnvDrop from './EnvDrop'
 import PasswordChanged from './PasswordChanged'
+import ConfirmPassword from './ConfirmPassword'
 import BrowserConsent from './BrowserConsent'
 import { useShortcuts } from './useShortcuts'
 
@@ -51,6 +52,7 @@ export function Main() {
       </FrameProvider>
       <CopyToast />
       <NoticeToast />
+      <ConfirmPassword />
       {/* Over everything, including the overlays above — and only here, because
           the unlocked vault is the only screen with secrets on it to keep out
           of the app switcher. Not on Android: there the window cannot be asked

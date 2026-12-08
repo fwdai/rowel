@@ -4,6 +4,7 @@ import type { SshKeyPair } from '@/api/tools'
 import type { AgentGrantAsk, AssociateAsk, BrowserConsent, PasskeyAsk } from '@/api/browser'
 import { inFilter, type HealthFilter } from '@/health/rows'
 import { loadArchive, setCurrentEntry, setNoEntry, useVault, selectCurrent } from './vault'
+import { usePrefs } from './prefs'
 
 /**
  * The surfaces open over the vault and how the list is narrowed. Everything
@@ -155,6 +156,13 @@ export interface UiState {
    * `Main`, so both open the same dialog.
    */
   passwordPrompt: boolean
+  /**
+   * The invitation to type the master password once (`ConfirmPassword`). Up
+   * after a biometric unlock on a device with no typed proof of it on record,
+   * where biometric unlock would otherwise never give way to the password.
+   * Dropped with the session, so "Not now" lasts until the next unlock.
+   */
+  passwordConfirm: boolean
 }
 
 const GENERATOR_CLOSED: Generator = { open: false, apply: null, ssh: null }
@@ -195,7 +203,8 @@ export const initialUi: UiState = {
   consentAsk: null,
   browserClientsSeq: 0,
   agentsSeq: 0,
-  passwordPrompt: false
+  passwordPrompt: false,
+  passwordConfirm: false
 }
 
 export const useUi = create<UiState>()(() => initialUi)
@@ -430,6 +439,12 @@ export const agentsChanged = () => useUi.setState(state => ({ agentsSeq: state.a
 // A new run replaces the previous run's complaint: the user is answering it.
 export const openPasswordPrompt = () => useUi.setState({ passwordPrompt: true })
 export const closePasswordPrompt = () => useUi.setState({ passwordPrompt: false })
+
+/** After a biometric unlock: invite a typed proof when Rust has none on record. */
+export const offerPasswordConfirm = () => {
+  if (usePrefs.getState().passwordProvedMs === null) useUi.setState({ passwordConfirm: true })
+}
+export const closePasswordConfirm = () => useUi.setState({ passwordConfirm: false })
 
 export const scanStarted = () => useUi.setState({ scanBusy: true, scanError: null })
 export const scanFinished = (error?: ScanError | null) =>

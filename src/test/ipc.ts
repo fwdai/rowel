@@ -154,6 +154,7 @@ const DEFAULTS: Record<string, Handler> = {
   unlock_biometric: opened,
   enable_biometric: () => 'protected',
   disable_biometric: () => undefined,
+  confirm_master_password: () => undefined,
   change_master_password: () => undefined,
 
   // A new workspace arrives active and unlocked, so it answers like an unlock.

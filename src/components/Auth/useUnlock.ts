@@ -10,7 +10,7 @@ import {
   isTooManyAttempts,
   vaultPasswordRequiredFor
 } from '@/api/errors'
-import { enterMain, useApp, selectActiveWorkspace } from '@/store'
+import { enterMain, offerPasswordConfirm, useApp, selectActiveWorkspace } from '@/store'
 import type { MascotState } from '@/components/elements/Mascot'
 import { unsealError } from '@/components/Start/shared/errors'
 import { untilFocused } from '@/utils/untilFocused'
@@ -234,7 +234,10 @@ export function useUnlock(): Unlock {
     setError(null)
     setPhase('verifying')
     unlockBiometric()
-      .then(holdThenEnter)
+      .then(result => {
+        offerPasswordConfirm()
+        holdThenEnter(result)
+      })
       .catch((err: unknown) => {
         setPhase('idle')
         // A prompt the user dismissed is their choice, not a failure to

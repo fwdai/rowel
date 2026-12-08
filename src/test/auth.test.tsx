@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Auth from '@/components/Auth'
-import { useApp, flowSetup } from '@/store'
+import { useApp, usePrefs, useUi, flowSetup } from '@/store'
 import { subscribeToEvents } from '@/store/events'
 import { EVENTS } from '@/api/events'
 import type { Workspace } from '@/api/types'
@@ -286,6 +286,29 @@ describe('Auth', () => {
     // Nothing typed is no way back to the gate either.
     await userEvent.type(screen.getByPlaceholderText('Master Password'), '{Enter}')
     expect(calls('unlock_biometric')).toHaveLength(1)
+  })
+
+  // Until a typed proof is on record biometrics never give way, so an unlock
+  // by them invites one — once, for the session it opens.
+  it('invites a typed proof after a biometric unlock with none on record', async () => {
+    mockCommand('unlock_biometric', () => ({ entries: [], syncConfigured: false }))
+    render(<Auth biometric />)
+
+    await userEvent.click(screen.getByLabelText('Touch ID'))
+
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+    expect(useUi.getState().passwordConfirm).toBe(true)
+  })
+
+  it('leaves a device with a proof on record alone', async () => {
+    usePrefs.setState({ passwordProvedMs: Date.now() })
+    mockCommand('unlock_biometric', () => ({ entries: [], syncConfigured: false }))
+    render(<Auth biometric />)
+
+    await userEvent.click(screen.getByLabelText('Touch ID'))
+
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+    expect(useUi.getState().passwordConfirm).toBe(false)
   })
 
   it('submits the passphrase on Enter once something is typed, biometrics or not', async () => {
