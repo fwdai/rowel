@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use tauri::{AppHandle, Manager, State};
-use tauri_plugin_dialog::{DialogExt, PickerMode};
+use tauri::{AppHandle, Manager, State, Wry};
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath, PickerMode};
 use zeroize::Zeroizing;
 
 use super::vault::{BACKUP_EXTENSION, LEGACY_BACKUP_EXTENSION};
@@ -20,7 +20,9 @@ use crate::{emblem, favicon, picked, scan};
 /// `"image"` (filtered to what the scanner opens), `"env"` (any file, since
 /// an env file may be named anything), `"attachment"` (any file), `"photo"`
 /// (an image to attach — the attachment pick under the image filter),
-/// `"import"` (a password manager's export), `"backup"` (a `.rowel` or a
+/// `"import"` (a password manager's export), `"importImages"` (pictures of
+/// an authenticator's transfer QR codes, read as an export is — see
+/// [`pick_files`]), `"backup"` (a `.rowel` or a
 /// legacy `.swftx` to restore on a fresh install), `"importBackup"` (the
 /// same two, for Settings › Import) or `"lockboxBackup"` (a `.rowel` alone,
 /// to restore as a lockbox beside the open one). The path picked, or `None`
@@ -52,11 +54,60 @@ pub async fn pick_file(
     label: Option<String>,
     browse: Option<bool>,
 ) -> Result<Option<String>> {
+    let (dialog, purpose) = dialog(&app, &kind, label, browse)?;
+    // A session that ends while the dialog is open takes its answer with it.
+    let generation = grants.generation();
+    // The dialog blocks its caller until the user answers, and an Android
+    // document is copied before it has a path (`picked`), so both run on the
+    // blocking pool, not a runtime worker.
+    super::blocking(move || {
+        let Some(answer) = dialog.blocking_pick_file() else {
+            return Ok(None);
+        };
+        grant(&app, generation, answer, purpose)
+    })
+    .await
+}
+
+/// [`pick_file`] for several files at once, each granted as that one is: the
+/// paths picked, empty when the dialog was dismissed or outlived its session.
+/// For `"importImages"`, where one export can be several pictures.
+#[tauri::command]
+pub async fn pick_files(
+    app: AppHandle,
+    grants: State<'_, PathGrants>,
+    kind: String,
+    label: Option<String>,
+    browse: Option<bool>,
+) -> Result<Vec<String>> {
+    let (dialog, purpose) = dialog(&app, &kind, label, browse)?;
+    let generation = grants.generation();
+    super::blocking(move || {
+        let answers = dialog.blocking_pick_files().unwrap_or_default();
+        let mut paths = Vec::with_capacity(answers.len());
+        for answer in answers {
+            match grant(&app, generation, answer, purpose)? {
+                Some(path) => paths.push(path),
+                None => return Ok(Vec::new()),
+            }
+        }
+        Ok(paths)
+    })
+    .await
+}
+
+// The dialog a pick of `kind` opens, and what a file picked from it may be
+// read as.
+fn dialog(
+    app: &AppHandle,
+    kind: &str,
+    label: Option<String>,
+    browse: Option<bool>,
+) -> Result<(FileDialogBuilder<Wry>, Purpose)> {
     let mut dialog = app.dialog().file();
     // What the pick is for, and the extensions its filter offers, with the
     // filter's name where the webview gave none.
-    let (purpose, filter): (Purpose, Option<(&str, &'static [&'static str])>) = match kind.as_str()
-    {
+    let (purpose, filter): (Purpose, Option<(&str, &'static [&'static str])>) = match kind {
         "image" => (Purpose::Image, Some(("Images", &scan::IMAGE_EXTENSIONS))),
         "env" => (Purpose::Env, None),
         "attachment" => (Purpose::Attachment, None),
@@ -68,6 +119,7 @@ pub async fn pick_file(
             Purpose::Import,
             Some(("Password exports", &super::import::EXTENSIONS)),
         ),
+        "importImages" => (Purpose::Import, Some(("Images", &scan::IMAGE_EXTENSIONS))),
         "backup" | "importBackup" => (
             Purpose::Backup,
             Some(("Rowel backup", &[BACKUP_EXTENSION, LEGACY_BACKUP_EXTENSION])),
@@ -83,29 +135,28 @@ pub async fn pick_file(
     if browse.unwrap_or(false) {
         dialog = dialog.set_picker_mode(PickerMode::Document);
     }
-    // A session that ends while the dialog is open takes its answer with it.
-    let generation = grants.generation();
-    // The dialog blocks its caller until the user answers, and an Android
-    // document is copied before it has a path (`picked`), so both run on the
-    // blocking pool, not a runtime worker.
-    super::blocking(move || {
-        let Some(answer) = dialog.blocking_pick_file() else {
-            return Ok(None);
-        };
-        // No copy for a session that ended while the dialog was open, and none
-        // kept for one that ended while the copy was made.
-        let grants = app.state::<PathGrants>();
-        if grants.generation() != generation {
-            return Ok(None);
-        }
-        let path = picked::into_path(&app, answer)?;
-        if !grants.grant_picked(generation, &path, purpose) {
-            picked::discard(&app, &path);
-            return Ok(None);
-        }
-        Ok(Some(path.to_string_lossy().into_owned()))
-    })
-    .await
+    Ok((dialog, purpose))
+}
+
+// A dialog's answer as a path granted for `purpose`. No copy for a session
+// that ended while the dialog was open, and none kept for one that ended while
+// the copy was made.
+fn grant(
+    app: &AppHandle,
+    generation: u64,
+    answer: FilePath,
+    purpose: Purpose,
+) -> Result<Option<String>> {
+    let grants = app.state::<PathGrants>();
+    if grants.generation() != generation {
+        return Ok(None);
+    }
+    let path = picked::into_path(app, answer)?;
+    if !grants.grant_picked(generation, &path, purpose) {
+        picked::discard(app, &path);
+        return Ok(None);
+    }
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 /// What the dialog is asked to filter a pick for `extensions` on: the
