@@ -3,10 +3,19 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Start from '@/components/Start'
 import type { RemotePack } from '@/api/setup'
-import { fileOpened, setupAccountProbed, setupAccountFailed, useApp, useUi } from '@/store'
+import {
+  fileOpened,
+  setupAccountProbed,
+  setupAccountFailed,
+  useApp,
+  useUi,
+  useVault
+} from '@/store'
+import { subscribeToEvents } from '@/store/events'
 import { evaluate, MIN_LENGTH, type Strength } from '@/services/strength'
 import { appStatusDefault, calls, mockCommand, mockCommandOnce } from './ipc'
-import { deferred, seedApp } from './utils'
+import { deferred, loginMeta, seedApp } from './utils'
+import { emitEvent } from './events'
 
 // The real `evaluate` awaits an 848 kB zxcvbn chunk. The specs below have to
 // hold that await open, and in one case fail it, so the scoring itself is stood
@@ -861,6 +870,36 @@ describe('restoring from a backup file', () => {
 })
 
 describe('the recovery kit step', () => {
+  // The vault is open behind the step, and a sync can merge into it while the
+  // code is being written down: what the app opens on is the list as it
+  // stands then, not the one the session began with.
+  it('opens on what a sync merged while the kit was offered', async () => {
+    const unsubscribe = subscribeToEvents()
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await screen.findByTestId('recovery-kit-offer')
+
+    const merged = [loginMeta({ id: 'from-another-device', title: 'Merged' })]
+    act(() => emitEvent('vault:merged', { entries: merged }))
+    await skipKit()
+
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+    expect(useVault.getState().items).toEqual(merged)
+    unsubscribe()
+  })
+
+  // Open behind the step, the vault would lock on the idle clock and take the
+  // code being written down with it: the step feeds the clock as Main does.
+  it('tells Rust the user is still here', async () => {
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await screen.findByTestId('recovery-kit-offer')
+
+    expect(calls('touch_activity').length).toBeGreaterThan(0)
+  })
+
   // The password was typed a moment ago: the kit is begun without it, shown,
   // and confirmed by one group typed back before the app opens.
   it('makes a kit right after the password is set, without asking for it again', async () => {

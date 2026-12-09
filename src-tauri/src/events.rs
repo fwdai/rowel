@@ -167,10 +167,12 @@ pub fn workspace_renamed(app: &AppHandle) {
     let _ = app.emit(WORKSPACES_RENAMED, ());
 }
 
-/// A lockbox's recovery slot changed without the user's doing it here: a sync
-/// or a nearby exchange took in a newer one (a kit made or replaced on another
-/// device), or the adopt of a password changed on another device ended it. No
-/// payload, as for a rename: the kit's status lives on `app_status`.
+/// A lockbox's recovery slot changed: a kit was made here, a re-key here ended
+/// one (a password change, a kit replaced or removed, a recovery), a sync or a
+/// nearby exchange took in a newer one, or the adopt of a password changed on
+/// another device ended it. Said from Rust for every one of them, so no screen
+/// has to remember to ask after the change it made. No payload, as for a
+/// rename: the kit's status lives on `app_status`.
 pub fn recovery_changed(app: &AppHandle) {
     let _ = app.emit(RECOVERY_CHANGED, ());
 }

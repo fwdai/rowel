@@ -2,7 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BiometryType, UnlockResult } from '@/api/types'
 import { setupCreate } from '@/api/setup'
 import type { Provider } from '@/api/provider'
-import { claimOpenedFile, connectAccount, enterMain, forgetAccount, useApp } from '@/store'
+import {
+  claimOpenedFile,
+  connectAccount,
+  enterMain,
+  forgetAccount,
+  setEntries,
+  useApp,
+  useVault
+} from '@/store'
 import { isRestorableFile } from '@/lib/backup'
 import AuthShell from '@/components/elements/AuthShell'
 import Mascot, { type MascotState } from '@/components/elements/Mascot'
@@ -43,6 +51,19 @@ const JOY: Record<Screen, number> = {
   biometric: 1,
   kit: 0.75
 }
+
+/**
+ * A session just opened, with questions still to ask before its screens are
+ * shown. Its list goes into the store now, where a sync that merges meanwhile
+ * replaces it, and `enter` shows what the store holds by then: a list kept in
+ * this component and replayed at the end would put the older one back.
+ */
+const hold = (unlocked: UnlockResult) => {
+  setEntries(unlocked.entries)
+  return unlocked
+}
+const enter = (unlocked: UnlockResult) =>
+  enterMain({ ...unlocked, entries: useVault.getState().items })
 
 /**
  * The first run, end to end.
@@ -149,7 +170,7 @@ export function Start() {
     // about the device that do not change during setup.
     const biometric = useApp.getState().status?.biometric
     if (!biometric?.canEnroll) {
-      await enterMain(unlocked)
+      await enter(unlocked)
       return
     }
     setResult(unlocked)
@@ -165,7 +186,7 @@ export function Start() {
    * the session may make one without the password typed again.
    */
   const offerKit = useCallback((unlocked: UnlockResult) => {
-    setKitFor(unlocked)
+    setKitFor(hold(unlocked))
     setDirection('forward')
     setStack(['kit'])
     return Promise.resolve()
@@ -225,12 +246,18 @@ export function Start() {
               setAccountLinked(false)
               go('file')
             }}
-            onRestored={finish}
+            onRestored={unlocked => finish(hold(unlocked))}
             onRecovered={offerKit}
           />
         )
       case 'file':
-        return <File onRestored={finish} onRecovered={offerKit} initialPath={restoreFrom} />
+        return (
+          <File
+            onRestored={unlocked => finish(hold(unlocked))}
+            onRecovered={offerKit}
+            initialPath={restoreFrom}
+          />
+        )
       case 'kit':
         return (
           <Kit
@@ -244,7 +271,7 @@ export function Start() {
           <Biometric
             biometry={biometry}
             onDone={() => {
-              if (result) void enterMain(result)
+              if (result) void enter(result)
             }}
           />
         )

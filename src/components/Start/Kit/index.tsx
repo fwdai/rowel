@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { useActivityPing } from '@/hooks/useActivityPing'
 import Offer from '@/components/elements/RecoveryKit/Offer'
 import StepHeader from '../shared/StepHeader'
 import { COLUMN } from '../shared/layout'
@@ -12,9 +13,14 @@ interface Props {
  * The first run's offer of a recovery kit, right after the master password is
  * set: the password was typed a moment ago, so the kit is made without asking
  * for it again. Skipping costs nothing now; Health says so later.
+ *
+ * The vault is open behind this step, so it feeds the idle clock as the
+ * vault's own screens do: a lock here would take the code being written down
+ * with it.
  */
 export default function Kit({ onDone }: Props) {
   const { t } = useTranslation()
+  useActivityPing()
   return (
     <>
       <StepHeader

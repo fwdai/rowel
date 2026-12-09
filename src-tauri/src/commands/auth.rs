@@ -532,6 +532,7 @@ pub(crate) async fn rekey_vault(
     if let Ok(epoch) = super::unlocked_epoch(state) {
         state.recovery_kit.lock().unwrap().grant(epoch);
     }
+    crate::events::recovery_changed(app);
     drop(sync_claim);
     super::sync::request_run_if_ready(app, state);
     Ok(unchanged)

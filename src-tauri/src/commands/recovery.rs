@@ -185,6 +185,7 @@ pub async fn recovery_kit_confirm(
         ));
     }
     drop(claim);
+    crate::events::recovery_changed(&app);
     sync_everywhere(&app, &state, &root, ring);
     Ok(())
 }
