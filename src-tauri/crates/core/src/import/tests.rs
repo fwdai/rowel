@@ -2934,6 +2934,10 @@ fn bitwarden_reads_every_uri_with_its_match() {
             ),
             (
                 1,
+                "a website's \"exact\" match was imported as its host only"
+            ),
+            (
+                1,
                 "a website's \"regular expression\" match was imported as its host only"
             ),
         ]

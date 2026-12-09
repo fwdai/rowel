@@ -244,13 +244,15 @@ pub const URI_HOST: u8 = 1;
 pub const URI_NEVER: u8 = 5;
 
 /// The app's rule for a Bitwarden `match`, and the name of a match the rule
-/// cannot say: a prefix or a pattern becomes the website's host alone, its URL
-/// kept as written. The base domain, the default and a code we do not know are
-/// the `site` rule.
+/// cannot say: a prefix, a whole address or a pattern becomes the website's
+/// host alone, its URL kept as written. That is wider than what was set, on
+/// the one host, so each is named in a warning. The base domain, the default
+/// and a code we do not know are the `site` rule.
 fn rule(code: Option<u8>) -> (&'static str, Option<&'static str>) {
     match code {
-        Some(URI_HOST | 3) => (MATCH_EXACT, None),
+        Some(URI_HOST) => (MATCH_EXACT, None),
         Some(2) => (MATCH_EXACT, Some("starts with")),
+        Some(3) => (MATCH_EXACT, Some("exact")),
         Some(4) => (MATCH_EXACT, Some("regular expression")),
         Some(URI_NEVER) => (MATCH_NEVER, None),
         _ => (MATCH_SITE, None),
