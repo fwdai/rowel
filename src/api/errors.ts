@@ -1,4 +1,5 @@
 import { t } from '@/i18n'
+import { MIN_LENGTH } from '@/services/strength'
 
 /**
  * Every command rejection from Rust arrives as one of these. The `kind` is what
@@ -41,6 +42,12 @@ export type BackendErrorKind =
   | 'vaultUnderRetiredPassword'
   | 'clockSkew'
   | 'vaultPasswordRequired'
+  | 'recoveryCodeMalformed'
+  | 'recoveryCodeTypo'
+  | 'recoveryCodeWrong'
+  | 'noRecoveryKit'
+  | 'recoveryGroupMismatch'
+  | 'passwordTooShort'
   | 'fileTooLarge'
   | 'fileNotText'
   | 'vaultFull'
@@ -167,6 +174,18 @@ export const describeError = (error: unknown): string => {
       )
     case 'vaultPasswordRequired':
       return t('This lockbox has a different password. Enter the vault password to move it over.')
+    case 'recoveryCodeMalformed':
+      return t('A recovery code is 30 letters and digits')
+    case 'recoveryCodeTypo':
+      return t('This code has a typo in it. Check it against your recovery kit.')
+    case 'recoveryCodeWrong':
+      return t('This recovery code does not open this vault')
+    case 'noRecoveryKit':
+      return t('This vault has no recovery kit on this device')
+    case 'recoveryGroupMismatch':
+      return t("That doesn't match the group shown. Check what you wrote down.")
+    case 'passwordTooShort':
+      return t('Use at least {{count}} characters', { count: MIN_LENGTH })
     case 'fileTooLarge':
       return t('This file is too large')
     case 'fileNotText':

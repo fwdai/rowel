@@ -252,6 +252,9 @@ pub struct SyncOutcome {
     /// Whether the push re-sealed a pack the account held under a retired key
     /// epoch under the current one.
     pub rekeyed_remote: bool,
+    /// Whether the pull carried a recovery slot newer than this vault's, and
+    /// it was taken in: the caller tells the frontend the kit changed.
+    pub recovered: bool,
 }
 
 /// A pulled pack, taken in by [`merge_pack`].
@@ -263,9 +266,6 @@ pub(crate) struct MergedPack {
     /// Whether the pack's name beat this vault's and was adopted.
     pub(crate) renamed: bool,
     /// Whether the pack's recovery slot beat this vault's and was taken in.
-    /// Read by nearby sync alone, which a desktop build has; a run settles the
-    /// account by the push decision instead.
-    #[cfg_attr(not(desktop), allow(dead_code))]
     pub(crate) recovered: bool,
 }
 
@@ -340,6 +340,7 @@ pub fn sync<R: Remote, L: LocalVault>(
                 let taken = merge_pack(local, local.decode(&file.bytes)?)?;
                 outcome.merged += taken.merged;
                 outcome.renamed |= taken.renamed;
+                outcome.recovered |= taken.recovered;
                 Some(taken.snapshot)
             }
             None => None,
@@ -1491,6 +1492,7 @@ mod tests {
                 pushed: true,
                 renamed: false,
                 rekeyed_remote: false,
+                recovered: false,
             }
         );
         assert_eq!(remote_records(&remote), a.store.export_for_sync().unwrap());
@@ -1541,6 +1543,7 @@ mod tests {
                 pushed: false,
                 renamed: false,
                 rekeyed_remote: false,
+                recovered: false,
             }
         );
         assert_eq!(remote.uploads(), 1);

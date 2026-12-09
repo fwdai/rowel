@@ -265,6 +265,10 @@ pub struct AppState {
     /// does — and handed over once through `commands::app::take_opened_file`.
     /// See `crate::opened`.
     pub pending_open: Mutex<Option<String>>,
+    /// A recovery kit being made: the code shown and not yet confirmed, and
+    /// the session let begin one without the password typed again
+    /// (`crate::recovery::KitFlow`). Memory only, ended with every session.
+    pub recovery_kit: Mutex<crate::recovery::KitFlow>,
     #[cfg(mobile)]
     pub pending_auth: Mutex<Option<PendingAuth>>,
     /// How long a resumed app waits for a redirect before writing the pending
@@ -334,6 +338,7 @@ impl Default for AppState {
             setup_busy: AtomicBool::default(),
             setup_attempt: AtomicU64::default(),
             pending_open: Mutex::default(),
+            recovery_kit: Mutex::default(),
             #[cfg(mobile)]
             pending_auth: Mutex::default(),
             #[cfg(mobile)]

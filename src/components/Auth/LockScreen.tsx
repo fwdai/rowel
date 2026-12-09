@@ -7,6 +7,8 @@ import type { BiometryType } from '@/api/types'
 import { useVisualViewport, viewportStyle } from '@/hooks/useVisualViewport'
 import BiometricTile from './BiometricTile'
 import Brand from './Brand'
+import ForgotLink from './ForgotLink'
+import Recovery from './Recovery'
 import RetryUnlock from './RetryUnlock'
 import { useUnlock } from './useUnlock'
 import WorkspacePicker from './WorkspacePicker'
@@ -59,6 +61,15 @@ export default function LockScreen({ biometric, biometry = 'touch' }: Props) {
   // So any use of the card is itself a decision to keep it, whatever the probe
   // says afterwards.
   const keep = () => setRevealed(true)
+  const [recovering, setRecovering] = useState(false)
+
+  if (recovering)
+    return (
+      <AuthShell footer onBack={() => setRecovering(false)} style={viewportStyle(viewport)}>
+        <Brand state="idle" gaze={0} size={64} className="mb-5" />
+        <Recovery onBack={() => setRecovering(false)} />
+      </AuthShell>
+    )
 
   return (
     <AuthShell footer fill style={viewportStyle(viewport)}>
@@ -106,6 +117,9 @@ export default function LockScreen({ biometric, biometry = 'touch' }: Props) {
                 onBiometric={unlock}
               />
               <RetryUnlock onRetry={retry} disabled={field.disabled} />
+              {!field.pending && !field.success && (
+                <ForgotLink onClick={() => setRecovering(true)} />
+              )}
             </div>
           ) : (
             <div className="mt-5">

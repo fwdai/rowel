@@ -15,6 +15,7 @@ import Share from './Share'
 import Scan from './Scan'
 import EnvDrop from './EnvDrop'
 import PasswordChanged from './PasswordChanged'
+import RecoveryKit from './RecoveryKit'
 import BrowserConsent from './BrowserConsent'
 import { useShortcuts } from './useShortcuts'
 
@@ -46,6 +47,7 @@ export function Main() {
         <Scan />
         <EnvDrop />
         <PasswordChanged />
+        <RecoveryKit />
         {/* Last, so an extension's ask is the dialog on top of anything. */}
         <BrowserConsent />
       </FrameProvider>

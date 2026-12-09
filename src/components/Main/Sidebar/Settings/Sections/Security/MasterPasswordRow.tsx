@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { changeMasterPassword } from '@/api/auth'
 import { describeError } from '@/api/errors'
+import { offerRecoveryKit, refreshApp, useApp } from '@/store'
 import type { TKey } from '@/i18n'
 import { cx } from '@/utils/cx'
 import Button from '@/components/elements/Button'
@@ -24,6 +25,7 @@ export default function MasterPasswordRow() {
   const [processing, setProcessing] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const kit = useApp(state => state.status?.recoveryKit.state === 'kit')
 
   const current = values.current_password ?? ''
   const next = values.new_password ?? ''
@@ -57,6 +59,10 @@ export default function MasterPasswordRow() {
     changeMasterPassword(current, next)
       .then(unchanged => {
         setValues({})
+        // The change ended the kit, and the session may make the next one
+        // without the password typed again: it is offered straight away.
+        if (kit) offerRecoveryKit('changed', unchanged ?? [])
+        void refreshApp()
         // The change reaches every workspace that shares the password, so the
         // ones it did not reach are the news: a workspace with a password of
         // its own keeps it, and so does one whose own re-key failed.
@@ -81,6 +87,13 @@ export default function MasterPasswordRow() {
       testid="settings-master-password-row"
     >
       <div className="flex max-w-sm flex-col gap-3">
+        {kit && (
+          <Note testid="change-password-kit-note">
+            {t(
+              'Your recovery kit stops working when the password changes. You can make a new one right after.'
+            )}
+          </Note>
+        )}
         {field('current_password', 'Current password', input('current_password'))}
         {field(
           'new_password',

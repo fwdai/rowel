@@ -10,16 +10,24 @@
 //! - A re-key ends it ([`end`]), inside the saga that snapshots and rolls it
 //!   back with the KDF sidecar. A slot is never moved onto another key: see
 //!   `crypto::recovery` for why.
+//! - A kit is made for the whole vault with one code ([`create_kit`] per
+//!   lockbox, `commands::recovery`), and a lockbox that joins the ring with no
+//!   slot of its own is given the primary's code ([`fill_gap`]).
 //!
 //! An org lockbox, whose key its server holds, never has a slot ([`carries`]),
 //! and a lockbox on the legacy key scheme has none that verifies.
 
 use std::path::{Path, PathBuf};
 
-use crate::crypto::recovery::{self, RecoverySlot};
+use serde::Serialize;
+use zeroize::Zeroizing;
+
+use crate::crypto::recovery::{self, RecoveryCode, RecoverySlot};
 use crate::crypto::{KdfParams, VaultKey};
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::session::Epoch;
 use crate::storage;
+use crate::store::identity;
 
 /// Where the lockbox in `dir` keeps its slot.
 pub fn path_in(dir: &Path) -> PathBuf {
@@ -92,10 +100,161 @@ pub(crate) fn end(path: &Path) -> Result<()> {
     }
 }
 
+/// A kit opened by `code` for the lockbox under `key` and `kdf_params_json`,
+/// kept at `path`, and the time it is stamped with: now, or one past the slot
+/// it replaces when that one is later, whichever clock wrote it, as a rename
+/// is (`identity::rename_stamp`). A kit made here has to win over what this
+/// device held, or the next sync would hand the old one back. Refused for a
+/// lockbox that cannot have one.
+pub fn create_kit(
+    path: &Path,
+    kdf_params_json: &str,
+    key: &VaultKey,
+    code: &RecoveryCode,
+    now_ms: i64,
+) -> Result<i64> {
+    if !carries(kdf_params_json) {
+        return Err(Error::Unsupported(
+            "an org lockbox's key is its server's, and it has no recovery kit".into(),
+        ));
+    }
+    let at_ms = match load(path).and_then(|slot| slot.verify(key)) {
+        Some(held_ms) => identity::rename_stamp(held_ms, now_ms),
+        None => now_ms,
+    };
+    save(path, &RecoverySlot::seal(key, code, at_ms)?)?;
+    Ok(at_ms)
+}
+
+/// The master material `code` opens out of the slot of the lockbox in `dir`:
+/// the recovery itself, which needs nothing but the code. The material is not
+/// proved here; the caller opens the lockbox with it. `NoRecoveryKit` for a
+/// lockbox with no slot, or one that cannot be read; `RecoveryCodeWrong` for a
+/// code that is not its slot's.
+pub fn open_with_code(dir: &Path, code: &RecoveryCode) -> Result<Zeroizing<Vec<u8>>> {
+    let Some(slot) = load(&path_in(dir)) else {
+        return Err(Error::NoRecoveryKit);
+    };
+    slot.open_with_code(code)
+        .map_err(|_| Error::RecoveryCodeWrong)
+}
+
+/// The vault's kit as a holder of the app key reads it out of the primary's
+/// slot in `root`: its code and the time it was made. `None` when the primary
+/// holds no slot that verifies under that key.
+pub fn primary_kit(root: &Path, app_key: &[u8]) -> Option<(RecoveryCode, i64)> {
+    let kdf = std::fs::read_to_string(root.join(storage::KDF_SIDECAR_FILE)).ok()?;
+    if !carries(&kdf) {
+        return None;
+    }
+    let key = VaultKey::from_material(Zeroizing::new(app_key.to_vec()), true);
+    let (at_ms, code) = load(&path_in(root))?.read(&key).ok()?;
+    Some((code, at_ms))
+}
+
+/// Give the lockbox in `dir`, under `material`, the vault's kit — `code`, made
+/// at `at_ms` — when it has no slot of its own: none, or one that does not
+/// verify under its key. One with a slot of its own is left alone even when
+/// its code is another: overwriting it could have two devices trade slots for
+/// good. Stamped with the kit's own time. Whether a kit was written.
+pub fn fill_gap(dir: &Path, material: &[u8], code: &RecoveryCode, at_ms: i64) -> Result<bool> {
+    let Ok(kdf) = std::fs::read_to_string(dir.join(storage::KDF_SIDECAR_FILE)) else {
+        return Ok(false);
+    };
+    if !carries(&kdf) {
+        return Ok(false);
+    }
+    let key = VaultKey::from_material(Zeroizing::new(material.to_vec()), true);
+    let path = path_in(dir);
+    if load(&path).is_some_and(|slot| slot.verify(&key).is_some()) {
+        return Ok(false);
+    }
+    save(&path, &RecoverySlot::seal(&key, code, at_ms)?)?;
+    Ok(true)
+}
+
+/// The vault's kit as the launch probe reports it: read from the primary's
+/// slot in `root`, verified when the app key is known and taken at its shape
+/// before that (the lock screen asks whether there is a kit to recover with).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KitStatus {
+    /// `"kit"`, `"none"` (never made, or ended by a re-key), or
+    /// `"unsupported"` for a vault whose primary cannot have one (a
+    /// legacy-keyed vault).
+    pub state: &'static str,
+    /// When the kit was made, once the app key is known to read it.
+    pub created_at: Option<i64>,
+}
+
+pub fn status(root: &Path, app_key: Option<&[u8]>) -> KitStatus {
+    let carried = std::fs::read_to_string(root.join(storage::KDF_SIDECAR_FILE))
+        .is_ok_and(|kdf| carries(&kdf));
+    let (state, created_at) = match (carried, load(&path_in(root)), app_key) {
+        (false, ..) => ("unsupported", None),
+        (true, None, _) => ("none", None),
+        (true, Some(slot), Some(app_key)) => {
+            let key = VaultKey::from_material(Zeroizing::new(app_key.to_vec()), true);
+            match slot.verify(&key) {
+                Some(at_ms) => ("kit", Some(at_ms)),
+                None => ("none", None),
+            }
+        }
+        (true, Some(_), None) => ("kit", None),
+    };
+    KitStatus { state, created_at }
+}
+
+/// A kit on its way to being made, in memory only: nothing is written until
+/// the user has typed back a group of its code, so a flow left half way leaves
+/// no kit the user never saved. Ended by every session end (a lock, a switch).
+#[derive(Default)]
+pub struct KitFlow {
+    /// The session that may begin one kit without the password being typed
+    /// again, because it was typed seconds before: the session setup just
+    /// made, and one a password change, a kit replaced or a recovery left.
+    granted: Option<Epoch>,
+    pending: Option<Pending>,
+}
+
+/// A code shown and not yet confirmed.
+pub struct Pending {
+    pub code: RecoveryCode,
+    /// The group (0-based) the user is asked to type back.
+    pub group: usize,
+    pub epoch: Epoch,
+}
+
+impl KitFlow {
+    /// Let the session `epoch` begin one kit with no password typed.
+    pub fn grant(&mut self, epoch: Epoch) {
+        self.granted = Some(epoch);
+    }
+
+    /// Spend the grant, when it is the session `epoch`'s.
+    pub fn take_grant(&mut self, epoch: Epoch) -> bool {
+        self.granted.take_if(|granted| *granted == epoch).is_some()
+    }
+
+    pub fn begin(&mut self, pending: Pending) {
+        self.pending = Some(pending);
+    }
+
+    /// The pending kit, when it belongs to the session `epoch`.
+    pub fn take_pending(&mut self, epoch: Epoch) -> Option<Pending> {
+        self.pending.take_if(|pending| pending.epoch == epoch)
+    }
+
+    /// The session ended, or the user backed out: the code goes, scrubbed.
+    pub fn clear(&mut self) {
+        self.granted = None;
+        self.pending = None;
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
-    use crate::crypto::recovery::RecoveryCode;
 
     /// A slot made at `at_ms` for the lockbox under `key`, kept at `path`, and
     /// the code that opens it.
@@ -110,8 +269,6 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::make_slot;
     use super::*;
-    use crate::crypto::recovery::RecoveryCode;
-    use zeroize::Zeroizing;
 
     fn key(byte: u8) -> VaultKey {
         VaultKey::Argon2 {
@@ -133,6 +290,13 @@ mod tests {
         RecoverySlot::seal(&key(byte), &RecoveryCode::generate(), at_ms).unwrap()
     }
 
+    // A lockbox directory with a descriptor, as a ring holds one.
+    fn lockbox(kdf: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(storage::KDF_SIDECAR_FILE), kdf).unwrap();
+        dir
+    }
+
     #[test]
     fn a_slot_is_kept_owner_only_and_held_only_under_its_key() {
         let dir = tempfile::tempdir().unwrap();
@@ -152,13 +316,46 @@ mod tests {
     }
 
     #[test]
+    fn a_kit_is_stamped_now_and_opens_with_its_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        let code = RecoveryCode::generate();
+        assert_eq!(
+            create_kit(&path, &kdf(), &key(1), &code, 1_000).unwrap(),
+            1_000
+        );
+        assert_eq!(&*open_with_code(dir.path(), &code).unwrap(), &[1u8; 32][..]);
+        assert!(matches!(
+            open_with_code(dir.path(), &RecoveryCode::generate()),
+            Err(Error::RecoveryCodeWrong)
+        ));
+    }
+
+    // A second kit made under the same key, by a clock behind the one that
+    // wrote the first, still wins over it.
+    #[test]
+    fn a_new_kit_outranks_the_one_held_whatever_the_clock_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        create_kit(&path, &kdf(), &key(1), &RecoveryCode::generate(), 5_000).unwrap();
+        create_kit(&path, &kdf(), &key(1), &RecoveryCode::generate(), 1_000).unwrap();
+        assert_eq!(load(&path).unwrap().verify(&key(1)), Some(5_001));
+    }
+
+    #[test]
     fn an_org_lockbox_has_no_slot() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
+        let code = RecoveryCode::generate();
+        assert!(create_kit(&path, &org_kdf(), &key(1), &code, 1).is_err());
         let slot = slot(1, 1);
         assert!(!take(&path, &org_kdf(), &key(1), &slot).unwrap());
         save(&path, &slot).unwrap();
         assert!(held(&path, &org_kdf(), &key(1)).is_none());
+
+        let org = lockbox(&org_kdf());
+        assert!(!fill_gap(org.path(), &[1; 32], &code, 1).unwrap());
+        assert_eq!(status(org.path(), None).state, "unsupported");
     }
 
     #[test]
@@ -201,6 +398,109 @@ mod tests {
         make_slot(&path, &key(1), 1_000);
         end(&path).unwrap();
         assert!(!path.exists());
+        assert!(matches!(
+            open_with_code(dir.path(), &RecoveryCode::generate()),
+            Err(Error::NoRecoveryKit)
+        ));
+    }
+
+    #[test]
+    fn a_gap_is_filled_and_a_slot_of_its_own_is_never_overwritten() {
+        let code = RecoveryCode::generate();
+        let at_ms = 5_000;
+
+        // No slot: given the vault's kit, at the kit's time.
+        let empty = lockbox(&kdf());
+        assert!(fill_gap(empty.path(), &[2; 32], &code, at_ms).unwrap());
+        let filled = load(&path_in(empty.path())).unwrap();
+        assert_eq!(filled.read(&key(2)).unwrap(), (at_ms, code.clone()));
+        assert!(!fill_gap(empty.path(), &[2; 32], &code, at_ms).unwrap());
+
+        // A slot of its own under another code, older or newer: left alone.
+        for own_ms in [at_ms - 1, at_ms + 1] {
+            let own = lockbox(&kdf());
+            make_slot(&path_in(own.path()), &key(3), own_ms);
+            let before = std::fs::read(path_in(own.path())).unwrap();
+            assert!(!fill_gap(own.path(), &[3; 32], &code, at_ms).unwrap());
+            assert_eq!(std::fs::read(path_in(own.path())).unwrap(), before);
+        }
+
+        // A slot that does not verify under the lockbox's key is none.
+        let stranger = lockbox(&kdf());
+        make_slot(&path_in(stranger.path()), &key(9), at_ms + 1);
+        assert!(fill_gap(stranger.path(), &[5; 32], &code, at_ms).unwrap());
+        assert_eq!(
+            load(&path_in(stranger.path())).unwrap().verify(&key(5)),
+            Some(at_ms)
+        );
+    }
+
+    #[test]
+    fn the_status_reads_the_primarys_slot() {
+        let root = lockbox(&kdf());
+        assert_eq!(
+            status(root.path(), Some(&[1; 32])),
+            KitStatus {
+                state: "none",
+                created_at: None
+            }
+        );
+        let code = RecoveryCode::generate();
+        create_kit(&path_in(root.path()), &kdf(), &key(1), &code, 7_000).unwrap();
+        assert_eq!(
+            status(root.path(), Some(&[1; 32])),
+            KitStatus {
+                state: "kit",
+                created_at: Some(7_000)
+            }
+        );
+        // Locked: a slot that reads at all, which is what the lock screen asks.
+        assert_eq!(status(root.path(), None).state, "kit");
+        assert_eq!(primary_kit(root.path(), &[1; 32]), Some((code, 7_000)));
+        // Under a key it is not sealed for, it is no kit.
+        assert_eq!(status(root.path(), Some(&[2; 32])).state, "none");
+        assert_eq!(primary_kit(root.path(), &[2; 32]), None);
+
+        end(&path_in(root.path())).unwrap();
+        assert_eq!(status(root.path(), None).state, "none");
+        assert_eq!(status(root.path(), Some(&[1; 32])).state, "none");
+        assert_eq!(primary_kit(root.path(), &[1; 32]), None);
+
+        let legacy = tempfile::tempdir().unwrap();
+        assert_eq!(status(legacy.path(), None).state, "unsupported");
+    }
+
+    #[test]
+    fn a_flow_belongs_to_one_session_and_ends_with_it() {
+        let state = crate::state::AppState::default();
+        let epoch = state.session.lock().unwrap().epoch();
+        let mut flow = KitFlow::default();
+        flow.grant(epoch);
+        assert!(flow.take_grant(epoch));
+        assert!(!flow.take_grant(epoch), "one kit per grant");
+
+        let pending = || Pending {
+            code: RecoveryCode::generate(),
+            group: 2,
+            epoch,
+        };
+        flow.begin(pending());
+        assert_eq!(flow.take_pending(epoch).map(|p| p.group), Some(2));
+        flow.begin(pending());
+        flow.grant(epoch);
+        flow.clear();
+        assert!(flow.take_pending(epoch).is_none());
+        assert!(!flow.take_grant(epoch));
+
+        // A lock moves the session on: what the session before it began is
+        // not the next one's, even when nothing cleared it.
+        flow.begin(pending());
+        flow.grant(epoch);
+        state.session.lock().unwrap().clear_for_test();
+        let next = state.session.lock().unwrap().epoch();
+        assert_ne!(next, epoch);
+        assert!(flow.take_pending(next).is_none());
+        assert!(!flow.take_grant(next));
     }
 
     #[test]

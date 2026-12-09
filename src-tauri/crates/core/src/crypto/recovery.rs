@@ -59,7 +59,11 @@ const AAD_MASTER: &[u8] = b"rowel recovery slot: master";
 const AAD_CODE: &[u8] = b"rowel recovery slot: code";
 
 /// A recovery code: 16 random bytes, scrubbed on drop.
+#[derive(Clone, PartialEq, Eq)]
 pub struct RecoveryCode(Zeroizing<[u8; CODE_LEN]>);
+
+/// How many groups of five a code is shown in.
+pub const GROUPS: usize = (DATA_CHARS + CHECK_CHARS) / GROUP;
 
 /// Why typed text is not a recovery code. Told apart so that a typo can be
 /// pointed out without the code being tried against anything.
@@ -135,6 +139,32 @@ impl RecoveryCode {
         }
         Ok(code)
     }
+
+    /// Whether `typed` is group `index` (0 to [`GROUPS`] − 1) of this code as
+    /// it is shown, read as forgivingly as [`RecoveryCode::parse`] reads the
+    /// whole: what a person types back to show the code was written down.
+    pub fn matches_group(&self, index: usize, typed: &str) -> bool {
+        let text = self.to_text();
+        let Some(group) = text.split('-').nth(index) else {
+            return false;
+        };
+        let typed: Option<Vec<u8>> = typed
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .map(digit_of)
+            .collect();
+        let shown: Option<Vec<u8>> = group.chars().map(digit_of).collect();
+        typed.is_some() && typed == shown
+    }
+}
+
+impl From<CodeError> for Error {
+    fn from(e: CodeError) -> Self {
+        match e {
+            CodeError::Malformed => Error::RecoveryCodeMalformed,
+            CodeError::Checksum => Error::RecoveryCodeTypo,
+        }
+    }
 }
 
 impl fmt::Debug for RecoveryCode {
@@ -209,8 +239,10 @@ impl RecoverySlot {
         self.read(key).ok().map(|(at_ms, _)| at_ms)
     }
 
-    // What `key` reads out of the slot: when it was made, and its code.
-    fn read(&self, key: &VaultKey) -> Result<(i64, RecoveryCode)> {
+    /// What `key` reads out of the slot when it is authentic under it (see
+    /// [`RecoverySlot::verify`]): when it was made, and its code — what a
+    /// holder of the lockbox's key can always read back out of it.
+    pub fn read(&self, key: &VaultKey) -> Result<(i64, RecoveryCode)> {
         let (master, slot_key) = keys_of(key)?;
         let stamped = Zeroizing::new(unseal_aead(&*slot_key, AAD_CODE, &self.code)?);
         if stamped.len() != CODE_LEN + STAMP_LEN {
@@ -515,5 +547,35 @@ mod tests {
                 "{not_a_slot}"
             );
         }
+    }
+
+    #[test]
+    fn a_group_typed_back_matches_only_its_own_place() {
+        let code = code_of(*b"\x00\x01recovery-code!");
+        let text = code.to_text();
+        let groups: Vec<&str> = text.split('-').collect();
+        assert_eq!(groups.len(), GROUPS);
+        for (index, group) in groups.iter().enumerate() {
+            assert!(code.matches_group(index, group));
+            assert!(code.matches_group(index, &group.to_lowercase()));
+            assert!(code.matches_group(index, &format!(" {} ", group.replace('0', "o"))));
+            let other = groups[(index + 1) % GROUPS];
+            assert_eq!(code.matches_group(index, other), other == *group);
+        }
+        assert!(!code.matches_group(0, &groups[0][..4]));
+        assert!(!code.matches_group(GROUPS, groups[0]));
+        assert!(!code.matches_group(0, "U*U*U"));
+    }
+
+    // A holder of the key reads the slot's code back out of it: what lets the
+    // vault's code be given to a lockbox that has no slot, and why a key once
+    // held is enough to learn the code.
+    #[test]
+    fn a_slot_gives_its_code_and_time_to_its_key_and_to_no_other() {
+        let code = RecoveryCode::generate();
+        let slot = RecoverySlot::seal(&key(1), &code, 1_000).unwrap();
+        let (at_ms, read) = slot.read(&key(1)).unwrap();
+        assert_eq!((at_ms, read), (1_000, code));
+        assert!(slot.read(&key(2)).is_err());
     }
 }

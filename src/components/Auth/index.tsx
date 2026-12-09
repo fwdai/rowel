@@ -1,8 +1,11 @@
+import { useState } from 'react'
 import Masterpass from '@/components/elements/Masterpass'
 import AuthShell from '@/components/elements/AuthShell'
 import Eyebrow from '@/components/elements/Eyebrow'
 import type { BiometryType } from '@/api/types'
 import Brand from './Brand'
+import ForgotLink from './ForgotLink'
+import Recovery from './Recovery'
 import RetryUnlock from './RetryUnlock'
 import { useUnlock } from './useUnlock'
 import WorkspacePicker from './WorkspacePicker'
@@ -21,6 +24,15 @@ interface Props {
 // way round (see LockScreen); both run the same `useUnlock`.
 export function Auth({ biometric, biometry = 'touch' }: Props) {
   const { mascot, eyebrow, field, submit, retry, biometric: unlock, change } = useUnlock()
+  const [recovering, setRecovering] = useState(false)
+
+  if (recovering)
+    return (
+      <AuthShell footer onBack={() => setRecovering(false)}>
+        <Brand state="idle" gaze={0} />
+        <Recovery onBack={() => setRecovering(false)} />
+      </AuthShell>
+    )
 
   return (
     <AuthShell footer>
@@ -49,6 +61,7 @@ export function Auth({ biometric, biometry = 'touch' }: Props) {
           onBiometric={unlock}
         />
         <RetryUnlock onRetry={retry} disabled={field.disabled} />
+        {!field.pending && !field.success && <ForgotLink onClick={() => setRecovering(true)} />}
       </div>
     </AuthShell>
   )

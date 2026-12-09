@@ -49,6 +49,10 @@ pub struct AppStatus {
     workspaces: Vec<workspace::WorkspaceStatus>,
     /// Which of them the fields above describe.
     active_workspace: String,
+    /// The vault's recovery kit, read off the primary: whether there is one —
+    /// what the lock screen asks before offering a recovery — and, once the
+    /// app key is known, when it was made.
+    recovery_kit: crate::recovery::KitStatus,
 }
 
 #[derive(Serialize)]
@@ -110,7 +114,9 @@ pub fn snapshot(app: &AppHandle) -> Result<AppStatus> {
     let openable = primary || crate::appkey::is_wrapped(&root, &active_workspace);
     // Enrolling stores the app key, so it has to be in hand: it is whenever the
     // primary is open or has been opened this session.
-    let app_key_known = primary || state.keyring.lock().unwrap().app_key().is_some();
+    let app_key = state.keyring.lock().unwrap().app_key();
+    let app_key_known = primary || app_key.is_some();
+    let recovery_kit = crate::recovery::status(&root, app_key.as_deref().map(|key| &key[..]));
 
     Ok(AppStatus {
         initialized: storage::db_exists(app),
@@ -129,6 +135,7 @@ pub fn snapshot(app: &AppHandle) -> Result<AppStatus> {
         },
         workspaces: crate::workspace::statuses(&registry, &root),
         active_workspace,
+        recovery_kit,
     })
 }
 

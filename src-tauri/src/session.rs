@@ -483,6 +483,8 @@ fn announce_opened(app: &AppHandle) {
 
 fn announce_ended(app: &AppHandle) -> Ended {
     app.state::<crate::grants::PathGrants>().session_ended();
+    // A recovery code shown and not yet confirmed goes with the session.
+    app.state::<AppState>().recovery_kit.lock().unwrap().clear();
     crate::exchange::session_ended();
     crate::picked::wipe(app);
     crate::autolock::disarm(app);
@@ -937,12 +939,22 @@ mod lock_scope {
             !change.contains("session.lock()"),
             "the change itself takes no session lock"
         );
-        for derive in ["prove_session_password", "derive_new"] {
-            assert!(
-                at(&change, derive) < at(&change, "rekey_open_workspace"),
-                "both Argon2id derives belong before the lock is taken"
-            );
-        }
+        assert!(
+            at(&change, "prove_session_password") < at(&change, "rekey_vault("),
+            "the proof's Argon2id derive belongs before the lock is taken"
+        );
+        let vault = body_of(
+            include_str!("commands/auth.rs"),
+            "pub(crate) async fn rekey_vault(",
+        );
+        assert!(
+            !vault.contains("session.lock()"),
+            "the re-key of every lockbox takes no session lock of its own"
+        );
+        assert!(
+            at(&vault, "derive_new") < at(&vault, "rekey_open_workspace"),
+            "the new key's Argon2id derive belongs before the lock is taken"
+        );
         let body = body_of(
             include_str!("commands/auth.rs"),
             "pub(crate) async fn rekey_open_workspace(",

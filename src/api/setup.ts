@@ -68,6 +68,24 @@ export const setupRestoreFromFile = (
 ): Promise<UnlockResult> => call('setup_restore_from_file', { path, password })
 
 /**
+ * The account restore for a lost master password: `code` opens the recovery
+ * kit the pack carries, and the vault is put on `newPassword` in the same step.
+ */
+export const setupRestoreFromAccountWithCode = (
+  code: string,
+  newPassword: string,
+  fileId: string
+): Promise<UnlockResult> =>
+  call('setup_restore_from_account_with_code', { code, newPassword, fileId })
+
+/** The backup-file restore by recovery code, as the account's is. */
+export const setupRestoreFromFileWithCode = (
+  path: string,
+  code: string,
+  newPassword: string
+): Promise<UnlockResult> => call('setup_restore_from_file_with_code', { path, code, newPassword })
+
+/**
  * First run only: make a legacy `.swftx` vault this device's, under the
  * password it was sealed with. A wrong one rejects `invalidPassword` with
  * nothing written.

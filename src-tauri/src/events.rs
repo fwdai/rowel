@@ -22,6 +22,7 @@ pub const SETUP_ACCOUNT_ERROR: &str = "setup:account:error";
 pub const WORKSPACES_REMOTE: &str = "workspaces:remote";
 pub const WORKSPACES_ADDED: &str = "workspaces:added";
 pub const WORKSPACES_RENAMED: &str = "workspaces:renamed";
+pub const RECOVERY_CHANGED: &str = "recovery:changed";
 // Desktop only, like the file associations that produce it (`crate::opened`).
 #[cfg(desktop)]
 pub const FILE_OPENED: &str = "file:opened";
@@ -164,6 +165,13 @@ pub fn workspace_added(app: &AppHandle, name: &str) {
 /// Workspaces list redraw from the one answer rather than from two.
 pub fn workspace_renamed(app: &AppHandle) {
     let _ = app.emit(WORKSPACES_RENAMED, ());
+}
+
+/// A sync or a nearby exchange took in a recovery slot newer than the one a
+/// lockbox held: a kit made, replaced or removed on another device. No
+/// payload, as for a rename: the kit's status lives on `app_status`.
+pub fn recovery_changed(app: &AppHandle) {
+    let _ = app.emit(RECOVERY_CHANGED, ());
 }
 
 /// The OS asked the app to open a backup (see `crate::opened`). Also parked for

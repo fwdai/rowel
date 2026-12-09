@@ -68,6 +68,11 @@ const choosePassword = async (password = STRONG, confirmation = password) => {
   await userEvent.click(screen.getByTestId('setup-continue-button'))
 }
 
+// The recovery kit offered once the password is set, declined.
+const skipKit = async () => {
+  await userEvent.click(await screen.findByTestId('recovery-kit-skip'))
+}
+
 // Welcome -> the cloud picker, where the providers are.
 const openCloud = async () => {
   await userEvent.click(screen.getByTestId('start-cloud-button'))
@@ -332,6 +337,7 @@ describe('the backup step', () => {
     await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
 
     expect(calls('setup_create')).toContainEqual({ password: STRONG })
+    await skipKit()
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
@@ -346,6 +352,7 @@ describe('the backup step', () => {
     await act(async () => setupAccountProbed([]))
 
     expect(calls('setup_create')).toContainEqual({ password: STRONG })
+    await skipKit()
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
@@ -378,6 +385,7 @@ describe('the backup step', () => {
     expect(calls('setup_connect')).toHaveLength(0)
 
     await act(async () => finish({ entries: [], syncConfigured: false }))
+    await skipKit()
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
@@ -562,6 +570,7 @@ describe('restoring from Google Drive', () => {
     await userEvent.click(screen.getByTestId('setup-continue-button'))
 
     expect(calls('setup_create')).toContainEqual({ password: STRONG })
+    await skipKit()
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
@@ -828,12 +837,49 @@ describe('restoring from a backup file', () => {
   })
 })
 
+describe('the recovery kit step', () => {
+  // The password was typed a moment ago: the kit is begun without it, shown,
+  // and confirmed by one group typed back before the app opens.
+  it('makes a kit right after the password is set, without asking for it again', async () => {
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await userEvent.click(await screen.findByTestId('recovery-kit-make'))
+
+    expect(calls('recovery_kit_begin')).toEqual([{ password: null }])
+    await userEvent.click(await screen.findByTestId('recovery-kit-written'))
+    await userEvent.type(screen.getByTestId('recovery-kit-confirm-input'), 'MNPQR')
+    await userEvent.click(screen.getByTestId('recovery-kit-confirm'))
+
+    expect(calls('recovery_kit_confirm')).toEqual([{ group: 'MNPQR' }])
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+  })
+
+  it('restores a backup with its recovery code onto a new password, then offers a kit', async () => {
+    fileOpened('/tmp/vault.rowel')
+    render(<Start />)
+    await userEvent.click(await screen.findByTestId('restore-by-code'))
+    await userEvent.type(screen.getByTestId('restore-recovery-code'), 'ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567')
+    await userEvent.type(screen.getByTestId('restore-recovery-password'), STRONG)
+    await userEvent.type(screen.getByTestId('restore-recovery-confirm'), STRONG)
+    await userEvent.click(screen.getByTestId('restore-recovery-submit'))
+
+    await waitFor(() =>
+      expect(calls('setup_restore_from_file_with_code')).toEqual([
+        { path: '/tmp/vault.rowel', code: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567', newPassword: STRONG }
+      ])
+    )
+    expect(await screen.findByTestId('recovery-kit-offer')).toBeInTheDocument()
+  })
+})
+
 describe('the biometric step', () => {
   const reachBiometric = async () => {
     biometricStatus(true)
     render(<Start />)
     await choosePassword()
     await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await skipKit()
     await screen.findByTestId('setup-enable-biometric-button')
   }
 
@@ -842,6 +888,7 @@ describe('the biometric step', () => {
     render(<Start />)
     await choosePassword()
     await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await skipKit()
 
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
     expect(screen.queryByTestId('setup-enable-biometric-button')).not.toBeInTheDocument()

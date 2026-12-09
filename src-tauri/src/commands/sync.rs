@@ -889,8 +889,11 @@ fn report(app: &AppHandle, result: Result<sync::engine::SyncOutcome>) {
             if outcome.merged > 0 {
                 announce_merged(app);
             }
+            if outcome.recovered {
+                events::recovery_changed(app);
+            }
             #[cfg(desktop)]
-            if outcome.merged > 0 || outcome.renamed {
+            if outcome.merged > 0 || outcome.renamed || outcome.recovered {
                 crate::nearby::request_run(app);
             }
             finished(app, None);

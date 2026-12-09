@@ -870,6 +870,57 @@ fn plant(account: &FakeStore, slot: &RecoverySlot) {
     account.put(&name, &planted);
 }
 
+// A kit replaced on A is a re-key under the same password, which ends the
+// kit, then a new kit under a new code. What A pushes opens under neither the
+// old code nor the old master: an old copy of the slot opens with the old
+// code only to a master the account no longer uses. B is asked for the
+// password once; its adopt ends the old kit there, and the run after it takes
+// the new one.
+#[test]
+fn a_replaced_kit_locks_the_old_code_out_and_the_other_device_follows() {
+    let account = FakeStore::default();
+    let gen0 = params(51, 0);
+    let mut a = Device::create("a", "v1", OLD, &gen0);
+    a.write("1", "first");
+    let old_code = a.make_kit(NOW);
+    a.sync(&account).unwrap();
+    let mut b = Device::restore("b", "v1", &account, OLD).unwrap();
+    let old_copy = b.slot().unwrap();
+
+    let gen1 = params(52, 1);
+    a.rekey(derive(OLD, &gen1), &gen1);
+    let new_code = a.make_kit(NOW + 10);
+    assert!(a.sync(&account).unwrap().rekeyed_remote);
+    let pushed = account_slot(&account).unwrap();
+    assert!(pushed.open_with_code(&old_code).is_err());
+    assert_eq!(
+        &**pushed.open_with_code(&new_code).unwrap(),
+        a.key.biometric_material()
+    );
+    let old_master = old_copy.open_with_code(&old_code).unwrap();
+    assert_ne!(&**old_master, a.key.biometric_material());
+    let pack = pack::unpack(&account.bytes(&layout::vault_file_name("v1")).unwrap()).unwrap();
+    assert!(engine::records_from_snapshot(
+        &pack.snapshot,
+        &*VaultKey::from_material(old_master, true).sqlcipher_key(),
+        &a.scratch(),
+    )
+    .is_err());
+
+    assert!(matches!(
+        b.sync(&account),
+        Err(Error::PasswordChangedRemotely)
+    ));
+    let (adopted, key) = b.key_for_account(&account, OLD).unwrap().unwrap();
+    b.rekey(key, &adopted);
+    assert_eq!(b.slot(), None, "the old kit went with the old key");
+    b.sync(&account).unwrap();
+    assert_eq!(b.slot(), a.slot());
+    assert!(b.slot().unwrap().open_with_code(&old_code).is_err());
+    assert!(b.slot().unwrap().open_with_code(&new_code).is_ok());
+    assert!(!b.sync(&account).unwrap().pushed);
+}
+
 fn account_slot(account: &FakeStore) -> Option<RecoverySlot> {
     pack::unpack(&account.bytes(&layout::vault_file_name("v1")).unwrap())
         .unwrap()

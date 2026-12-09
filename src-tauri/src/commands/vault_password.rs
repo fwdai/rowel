@@ -360,8 +360,13 @@ pub async fn workspace_adopt_vault_password(
         Adoption::Rekey(old_key) => {
             let held = Zeroizing::new(old_key.biometric_material().to_vec());
             let (dir, id) = (dir.clone(), workspace_id.clone());
-            blocking(move || super::auth::rekey_one(&dir, &id, Some(held), "", &vault_password))
-                .await?
+            // The move is a re-key, which ends the lockbox's own kit; it is
+            // given the vault's as it joins the ring (`appkey::seal_under`).
+            let held_proof = super::auth::Beside::Password(Zeroizing::default());
+            blocking(move || {
+                super::auth::rekey_one(&dir, &id, Some(held), &held_proof, &vault_password)
+            })
+            .await?
         }
         Adoption::AlreadyMoved(key) => {
             log::info!("lockbox {workspace_id} already opens with the vault password");

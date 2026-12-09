@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { EntryMeta, EntryType } from '@/api/types'
 import type { SshKeyPair } from '@/api/tools'
 import type { AgentGrantAsk, AssociateAsk, BrowserConsent, PasskeyAsk } from '@/api/browser'
+import type { KitDraft } from '@/api/recovery'
 import { inFilter, type HealthFilter } from '@/health/rows'
 import { loadArchive, setCurrentEntry, setNoEntry, useVault, selectCurrent } from './vault'
 
@@ -155,7 +156,19 @@ export interface UiState {
    * `Main`, so both open the same dialog.
    */
   passwordPrompt: boolean
+  /**
+   * The recovery kit dialog, mounted once in `Main` (`RecoveryKit`): an offer
+   * to make one now, after a password change or a recovery left the session
+   * one it may make without the password typed again; or a code already
+   * begun (Settings › Security) to show and confirm. `unchanged` names the
+   * lockboxes the re-key before it did not reach.
+   */
+  recoveryKit: RecoveryKitDialog | null
 }
+
+export type RecoveryKitDialog =
+  | { step: 'offer'; reason: 'changed' | 'recovered'; unchanged: string[] }
+  | { step: 'draft'; draft: KitDraft; unchanged: string[] }
 
 const GENERATOR_CLOSED: Generator = { open: false, apply: null, ssh: null }
 
@@ -195,7 +208,8 @@ export const initialUi: UiState = {
   consentAsk: null,
   browserClientsSeq: 0,
   agentsSeq: 0,
-  passwordPrompt: false
+  passwordPrompt: false,
+  recoveryKit: null
 }
 
 export const useUi = create<UiState>()(() => initialUi)
@@ -430,6 +444,12 @@ export const agentsChanged = () => useUi.setState(state => ({ agentsSeq: state.a
 // A new run replaces the previous run's complaint: the user is answering it.
 export const openPasswordPrompt = () => useUi.setState({ passwordPrompt: true })
 export const closePasswordPrompt = () => useUi.setState({ passwordPrompt: false })
+
+export const offerRecoveryKit = (reason: 'changed' | 'recovered', unchanged: string[] = []) =>
+  useUi.setState({ recoveryKit: { step: 'offer', reason, unchanged } })
+export const showRecoveryKit = (draft: KitDraft, unchanged: string[] = []) =>
+  useUi.setState({ recoveryKit: { step: 'draft', draft, unchanged } })
+export const closeRecoveryKit = () => useUi.setState({ recoveryKit: null })
 
 export const scanStarted = () => useUi.setState({ scanBusy: true, scanError: null })
 export const scanFinished = (error?: ScanError | null) =>

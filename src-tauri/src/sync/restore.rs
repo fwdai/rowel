@@ -23,22 +23,31 @@ use std::path::Path;
 use tauri::AppHandle;
 
 use super::pack;
+use crate::crypto::recovery::RecoveryCode;
 use crate::crypto::{self, KdfParams, VaultKey};
 use crate::error::{Error, Result};
 use crate::storage;
 use crate::store::{SqliteStore, StoreError, SYNC_META_PREFIX};
 
+/// What opens a pack being restored: the password its key derives from, or
+/// the code of the recovery kit its header carries.
+#[derive(Clone, Copy)]
+pub enum Secret<'a> {
+    Password(&'a str),
+    Code(&'a RecoveryCode),
+}
+
 /// Restore the vault carried by `bytes` into this install's data dir.
 pub fn restore_from_pack(
     app: &AppHandle,
     bytes: &[u8],
-    password: &str,
+    secret: Secret<'_>,
 ) -> Result<(VaultKey, SqliteStore)> {
-    restore_at(
+    restore_with(
         &storage::db_path(app)?,
         &storage::kdf_sidecar_path(app)?,
         bytes,
-        password,
+        secret,
     )
 }
 
@@ -56,6 +65,18 @@ pub fn restore_at(
     bytes: &[u8],
     password: &str,
 ) -> Result<(VaultKey, SqliteStore)> {
+    restore_with(db_path, sidecar_path, bytes, Secret::Password(password))
+}
+
+/// [`restore_at`] opened by either [`Secret`]. A code is tried against the kit
+/// in the header and proved by the same open a password is; a header with no
+/// kit, or a code that is not its kit's, writes nothing.
+pub fn restore_with(
+    db_path: &Path,
+    sidecar_path: &Path,
+    bytes: &[u8],
+    secret: Secret<'_>,
+) -> Result<(VaultKey, SqliteStore)> {
     // Hard guard, before anything is read or written. Not `db_exists` (which
     // ignores a zero-length file): if anything at all sits at the vault path,
     // this install is not the fresh install this path is for.
@@ -68,8 +89,13 @@ pub fn restore_at(
     // Validated before the first write, so a bad file never touches the disk.
     let unpacked = pack::unpack(bytes)?;
     let recovery_path = sidecar_path.with_file_name(storage::RECOVERY_SIDECAR_FILE);
+    if let Secret::Code(_) = secret {
+        if unpacked.recovery.is_none() {
+            return Err(Error::NoRecoveryKit);
+        }
+    }
 
-    match install(db_path, sidecar_path, &recovery_path, &unpacked, password) {
+    match install(db_path, sidecar_path, &recovery_path, &unpacked, secret) {
         Ok(restored) => Ok(restored),
         Err(e) => {
             // Everything this function wrote goes away. A half-restored install
@@ -91,7 +117,7 @@ fn install(
     sidecar_path: &Path,
     recovery_path: &Path,
     unpacked: &pack::Unpacked,
-    password: &str,
+    secret: Secret<'_>,
 ) -> Result<(VaultKey, SqliteStore)> {
     let params = KdfParams::from_json(&unpacked.kdf_params_json)?;
 
@@ -100,17 +126,28 @@ fn install(
     // header so the restored install derives byte-identically to the source.
     storage::atomic_write_file(sidecar_path, &unpacked.kdf_params_json)?;
 
-    let key = VaultKey::Argon2 {
-        master: crypto::derive(password.as_bytes(), &params)?,
+    let (master, wrong) = match secret {
+        Secret::Password(password) => (
+            crypto::derive(password.as_bytes(), &params)?,
+            Error::InvalidPassword,
+        ),
+        Secret::Code(code) => {
+            let kit = unpacked.recovery.as_ref().ok_or(Error::NoRecoveryKit)?;
+            let master = kit
+                .open_with_code(code)
+                .map_err(|_| Error::RecoveryCodeWrong)?;
+            (master, Error::RecoveryCodeWrong)
+        }
     };
+    let key = VaultKey::Argon2 { master };
 
     write_private(db_path, &unpacked.snapshot)?;
 
     // Same split `session::open_with_key` draws: only the key verification is
-    // a wrong password. A snapshot this build cannot write or read for any
-    // other reason is a restore failure, and says so.
+    // a wrong password (or code). A snapshot this build cannot write or read
+    // for any other reason is a restore failure, and says so.
     let store = SqliteStore::open(db_path, &*key.sqlcipher_key()).map_err(|e| match e {
-        StoreError::WrongKey => Error::InvalidPassword,
+        StoreError::WrongKey => wrong,
         StoreError::SchemaNewer => Error::VaultTooNew,
         e => Error::Other(format!("could not open the restored vault: {e}")),
     })?;
@@ -377,6 +414,44 @@ mod tests {
         let (db, sidecar) = fresh_target();
         restore_at(&db, &sidecar, &bytes, PASSWORD).unwrap();
         assert!(!crate::recovery::path_in(db.parent().unwrap()).exists());
+    }
+
+    // A restore by a lost password's recovery code: the kit in the header
+    // opens the master, the open proves it, and the kit is kept. A code that
+    // is not the kit's, or a pack with no kit, writes nothing.
+    #[test]
+    fn a_restore_opens_with_the_code_of_the_kit_the_pack_carries() {
+        let code = RecoveryCode::generate();
+        let kit = RecoverySlot::seal(&key_for(PASSWORD), &code, 1_000).unwrap();
+        let (source, bytes) = packed_source_with(Some(&kit));
+        let (db, sidecar) = fresh_target();
+
+        let (key, store) = restore_with(&db, &sidecar, &bytes, Secret::Code(&code)).unwrap();
+
+        assert_eq!(
+            key.biometric_material(),
+            key_for(PASSWORD).biometric_material()
+        );
+        assert_eq!(
+            store.state_digest().unwrap(),
+            source.state_digest().unwrap()
+        );
+        assert!(crate::recovery::path_in(db.parent().unwrap()).exists());
+
+        let (db, sidecar) = fresh_target();
+        let wrong = RecoveryCode::generate();
+        assert!(matches!(
+            restore_with(&db, &sidecar, &bytes, Secret::Code(&wrong)).map(|_| ()),
+            Err(Error::RecoveryCodeWrong)
+        ));
+        assert!(is_empty(db.parent().unwrap()));
+
+        let (_, without) = packed_source();
+        assert!(matches!(
+            restore_with(&db, &sidecar, &without, Secret::Code(&code)).map(|_| ()),
+            Err(Error::NoRecoveryKit)
+        ));
+        assert!(is_empty(db.parent().unwrap()));
     }
 
     #[test]

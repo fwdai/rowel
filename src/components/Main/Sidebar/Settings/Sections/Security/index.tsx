@@ -4,6 +4,7 @@ import MasterPasswordRow from './MasterPasswordRow'
 import BiometricRow from './BiometricRow'
 import SessionGroup from './SessionGroup'
 import GeneratorGroup from './GeneratorGroup'
+import RecoveryKit from './RecoveryKit'
 
 export default function Security() {
   const { t } = useTranslation()
@@ -14,6 +15,7 @@ export default function Security() {
         <MasterPasswordRow />
         <BiometricRow />
       </SettingsGroup>
+      <RecoveryKit />
       <SessionGroup />
       <GeneratorGroup />
     </>

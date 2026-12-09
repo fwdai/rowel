@@ -392,28 +392,72 @@ pub async fn change_master_password(
     // store is out for the saga.
     let sync_claim = super::sync::sync_before_rekey(&app).await;
 
-    // The passwords themselves are needed again once the open workspace is
-    // done: every other workspace derives `current` against its own descriptor
-    // and `new` under a salt of its own, so neither key derived here is any use
-    // to it.
-    let (current_beside, new_beside) = (current.clone(), new.clone());
+    // The password itself is needed again once the open workspace is done:
+    // every other workspace derives it against its own descriptor, so the key
+    // derived here is no use to it.
+    let current_beside = Beside::Password(current.clone());
 
     // The current password is proved first, under the backoff an unlock
-    // keeps. Deriving the new key needs only the app handle and the password,
-    // so it happens off the session entirely — and off the main thread, since
-    // Argon2id is the single most expensive thing this app does.
+    // keeps.
     let current_key = super::vault_password::prove_session_password(&app, &step, current).await?;
-    let (new_key, params) = derive_new(&app, new).await?;
-    let active = rekey_open_workspace(&app, &state, current_key, new_key, params.to_json()?)
+    rekey_vault(
+        &app,
+        &state,
+        &root,
+        current_key,
+        current_beside,
+        new,
+        sync_claim,
+    )
+    .await
+}
+
+/// What proves the key of a lockbox beside the open one when the ring does
+/// not hold it: the password being replaced, derived against the lockbox's
+/// own descriptor, or — in a recovery — the code, opening the lockbox's own
+/// kit.
+pub(crate) enum Beside {
+    Password(Zeroizing<String>),
+    Code(crate::crypto::recovery::RecoveryCode),
+}
+
+/// Every lockbox on this device put on the password `new`, from the open one
+/// whose session is under `current_key`: what a password change, a kit
+/// replaced or removed and a recovery all are. Each is a re-key, so each ends
+/// the vault's recovery kit (`recovery::end`) — a kit is only ever made again
+/// by its own flow, which the session is let start without the password typed
+/// a second time. The ids of the lockboxes left on another password come back.
+///
+/// The caller holds the setup step, and `sync_claim` from the run it made
+/// before the change; the account's pack is still under the epoch just
+/// retired when this ends, so the run asked for here opens it with the retired
+/// key, merges, and pushes it under the new one.
+///
+/// Deriving the new key needs only the app handle and the password, so it
+/// happens off the session entirely — and off the main thread, since Argon2id
+/// is the single most expensive thing this app does.
+pub(crate) async fn rekey_vault(
+    app: &AppHandle,
+    state: &AppState,
+    root: &Path,
+    current_key: VaultKey,
+    beside: Beside,
+    new: Zeroizing<String>,
+    sync_claim: Option<super::sync::RunClaim>,
+) -> Result<Vec<String>> {
+    let new_beside = new.clone();
+    let (new_key, params) = derive_new(app, new).await?;
+    let active = rekey_open_workspace(app, state, current_key, new_key, params.to_json()?)
         .await?
         .workspace_id;
 
-    let unchanged = rekey_beside(&app, &state, &root, &active, current_beside, new_beside).await;
+    let unchanged = rekey_beside(app, state, root, &active, beside, new_beside).await;
 
-    // The account's pack is still under the epoch just retired. This run opens
-    // it with the retired key, merges, and pushes it under the new one.
+    if let Ok(epoch) = super::unlocked_epoch(state) {
+        state.recovery_kit.lock().unwrap().grant(epoch);
+    }
     drop(sync_claim);
-    super::sync::request_run_if_ready(&app, &state);
+    super::sync::request_run_if_ready(app, state);
     Ok(unchanged)
 }
 
@@ -639,9 +683,10 @@ async fn rekey_beside(
     state: &AppState,
     root: &Path,
     active: &str,
-    current: Zeroizing<String>,
+    current: Beside,
     new: Zeroizing<String>,
 ) -> Vec<String> {
+    let current = std::sync::Arc::new(current);
     let mut ids: Vec<String> = crate::workspace::Registry::load(root)
         .workspaces
         .into_iter()
@@ -682,7 +727,7 @@ async fn rekey_beside(
                 }
                 super::sync::sync_rekeyed(app, &dir, &id, &material).await;
             }
-            Err(Error::InvalidPassword) => {
+            Err(Error::InvalidPassword | Error::RecoveryCodeWrong | Error::NoRecoveryKit) => {
                 log::error!(
                     "workspace {id} does not open with the vault password; it keeps its own"
                 );
@@ -718,11 +763,15 @@ async fn rekey_beside(
 // so it only ever runs on the blocking pool. Also how a lockbox is moved onto
 // the vault password (`commands::vault_password`), with `held` the key its own
 // password just proved.
+//
+// In a recovery `current` is the code, and a workspace the ring does not hold
+// is opened with its own kit: one the code does not open is refused here, as
+// one the password does not open is, and left as it was.
 pub(super) fn rekey_one(
     dir: &Path,
     workspace_id: &str,
     held: Option<Zeroizing<Vec<u8>>>,
-    current: &str,
+    current: &Beside,
     new: &str,
 ) -> Result<Zeroizing<Vec<u8>>> {
     // Before the descriptor is read or the database opened, exactly as an
@@ -730,11 +779,14 @@ pub(super) fn rekey_one(
     // disagreeing, and the rollback has to land before either is consulted.
     auth::recover_interrupted_rekey_in(dir)?;
 
-    let old_key = match held {
-        Some(material) => {
+    let old_key = match (held, current) {
+        (Some(material), _) => {
             VaultKey::from_material(material, dir.join(storage::KDF_SIDECAR_FILE).exists())
         }
-        None => super::workspace::verify_password_in(dir, current)?,
+        (None, Beside::Password(current)) => super::workspace::verify_password_in(dir, current)?,
+        (None, Beside::Code(code)) => {
+            VaultKey::from_material(crate::recovery::open_with_code(dir, code)?, true)
+        }
     };
     // Its own params, so every workspace keeps its own salt: the one thing a
     // shared password must not turn into a shared derivation. And its own
@@ -847,7 +899,14 @@ mod tests {
         crate::sync::persist_tokens_in(dir.path(), &old.cryptor(), &tokens).unwrap();
 
         let held = Zeroizing::new(old.biometric_material().to_vec());
-        let material = rekey_one(dir.path(), "ws", Some(held), "old-pw", "new-pw").unwrap();
+        let material = rekey_one(
+            dir.path(),
+            "ws",
+            Some(held),
+            &Beside::Password(Zeroizing::new("old-pw".into())),
+            "new-pw",
+        )
+        .unwrap();
 
         let new = VaultKey::from_material(material, true);
         assert!(opens_under(dir.path(), &new));
@@ -869,7 +928,14 @@ mod tests {
             .unwrap();
 
         let held = Zeroizing::new(old.biometric_material().to_vec());
-        assert!(rekey_one(dir.path(), "ws", Some(held), "old-pw", "new-pw").is_err());
+        assert!(rekey_one(
+            dir.path(),
+            "ws",
+            Some(held),
+            &Beside::Password(Zeroizing::new("old-pw".into())),
+            "new-pw",
+        )
+        .is_err());
 
         assert!(opens_under(dir.path(), &old), "nothing was changed");
         assert!(!dir.path().join(storage::KDF_SIDECAR_FILE).exists());

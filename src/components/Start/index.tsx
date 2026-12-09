@@ -15,6 +15,7 @@ import Conflict from './Conflict'
 import Account from './Account'
 import File from './File'
 import Biometric from './Biometric'
+import Kit from './Kit'
 
 type Screen =
   | 'welcome'
@@ -25,6 +26,7 @@ type Screen =
   | 'account'
   | 'file'
   | 'biometric'
+  | 'kit'
 
 // How far along each screen is, as the mascot's smile tells it: neutral on
 // the welcome, brightening through the middle, all the way once the vault is
@@ -38,7 +40,8 @@ const JOY: Record<Screen, number> = {
   conflict: 0.5,
   account: 0.5,
   file: 0.5,
-  biometric: 1
+  biometric: 1,
+  kit: 0.75
 }
 
 /**
@@ -93,6 +96,7 @@ export function Start() {
   // flow adopts those tokens instead of asking for an account a second time.
   const [accountLinked, setAccountLinked] = useState(false)
   const [result, setResult] = useState<UnlockResult | null>(null)
+  const [kitFor, setKitFor] = useState<UnlockResult | null>(null)
   const [biometry, setBiometry] = useState<BiometryType>('touch')
 
   // The account probe's state colours the mascot on the screens that are
@@ -155,9 +159,21 @@ export function Start() {
     setStack(['biometric'])
   }, [])
 
+  /**
+   * A vault whose master password was just set here — made, or restored with
+   * a recovery code onto a new one — is offered a recovery kit before the rest:
+   * the session may make one without the password typed again.
+   */
+  const offerKit = useCallback((unlocked: UnlockResult) => {
+    setKitFor(unlocked)
+    setDirection('forward')
+    setStack(['kit'])
+    return Promise.resolve()
+  }, [])
+
   const create = useCallback(
-    (value: string) => setupCreate(value).then(finish),
-    [finish]
+    (value: string) => setupCreate(value).then(offerKit),
+    [offerKit]
   )
 
   const createWithPassword = useCallback(() => create(password), [create, password])
@@ -210,10 +226,19 @@ export function Start() {
               go('file')
             }}
             onRestored={finish}
+            onRecovered={offerKit}
           />
         )
       case 'file':
-        return <File onRestored={finish} initialPath={restoreFrom} />
+        return <File onRestored={finish} onRecovered={offerKit} initialPath={restoreFrom} />
+      case 'kit':
+        return (
+          <Kit
+            onDone={() => {
+              if (kitFor) void finish(kitFor)
+            }}
+          />
+        )
       case 'biometric':
         return (
           <Biometric
