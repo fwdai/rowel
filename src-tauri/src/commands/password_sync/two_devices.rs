@@ -284,9 +284,7 @@ impl LocalVault for Device {
         )
     }
     fn merge(&self, incoming: &Snapshot) -> Result<usize> {
-        self.store()
-            .merge(&incoming.records, &incoming.attachments, &incoming.audit)
-            .map_err(store_err)
+        engine::merge_snapshot(self.store(), &self.key, incoming)
     }
     fn digest(&self) -> Result<[u8; 32]> {
         self.store().state_digest().map_err(store_err)
@@ -925,6 +923,161 @@ fn account_slot(account: &FakeStore) -> Option<RecoverySlot> {
     pack::unpack(&account.bytes(&layout::vault_file_name("v1")).unwrap())
         .unwrap()
         .recovery
+}
+
+// --- item history -------------------------------------------------------------
+//
+// An item's past versions are the device's own: kept where an edit or a merge
+// replaced what it held, re-sealed with the vault, and in no pack.
+
+impl Device {
+    // Item `id` titled `title`, as stamped at `at_ms`: which of two edits is
+    // the later is the test's to say.
+    fn write_at(&self, id: &str, title: &str, at_ms: i64) {
+        let entry = Entry {
+            id: id.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        let payload = self.key.payload_cipher().seal(&entry).unwrap();
+        let record = Record {
+            updated_at: at_ms,
+            ..migrate::build_record(&entry, payload).unwrap()
+        };
+        self.store().import(&[record]).unwrap();
+    }
+
+    // The titles item `id`'s past versions here hold, newest first.
+    fn past_titles(&self, id: &str) -> Vec<String> {
+        let cipher = self.key.payload_cipher();
+        self.store()
+            .versions(id)
+            .unwrap()
+            .iter()
+            .map(|meta| {
+                let version = self.store().version(id, meta.id).unwrap().unwrap();
+                cipher.unseal(id, &version.payload).unwrap().title
+            })
+            .collect()
+    }
+}
+
+// What the account holds for "v1", opened as the database it is.
+fn account_versions(account: &FakeStore, key: &VaultKey) -> usize {
+    let pushed = pack::unpack(&account.bytes(&layout::vault_file_name("v1")).unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pushed.db");
+    fs::write(&path, &pushed.snapshot).unwrap();
+    SqliteStore::open_snapshot(&path, &*key.sqlcipher_key())
+        .unwrap()
+        .all_versions()
+        .unwrap()
+        .len()
+}
+
+// Last writer wins, and the loser is kept: B's edit, replaced by A's later
+// one, is a past version on B. It is B's alone — never in the account, never
+// on A, never on a device that restores from the account.
+#[test]
+fn a_merge_keeps_the_edit_it_replaces_on_the_device_that_made_it() {
+    let account = FakeStore::default();
+    let gen0 = params(61, 0);
+    let a = Device::create("a", "v1", OLD, &gen0);
+    a.write_at("1", "first", NOW);
+    assert!(a.sync(&account).unwrap().pushed);
+    let b = Device::restore("b", "v1", &account, OLD).unwrap();
+
+    b.write_at("1", "B's edit", NOW + 10);
+    a.write_at("1", "A's edit", NOW + 20);
+    assert!(a.sync(&account).unwrap().pushed);
+    b.sync(&account).unwrap();
+
+    assert_eq!(b.title("1").as_deref(), Some("A's edit"));
+    assert_eq!(b.past_titles("1"), ["B's edit", "first"]);
+    assert!(b.store().list().unwrap()[0].has_history);
+
+    b.write_at("1", "B again", NOW + 30);
+    assert!(b.sync(&account).unwrap().pushed);
+    a.sync(&account).unwrap();
+    assert_eq!(a.title("1").as_deref(), Some("B again"));
+    assert_eq!(a.past_titles("1"), ["A's edit", "first"]);
+    assert_eq!(account_versions(&account, &a.key), 0);
+
+    let c = Device::restore("c", "v1", &account, OLD).unwrap();
+    assert!(c.store().all_versions().unwrap().is_empty());
+    assert_eq!(c.title("1").as_deref(), Some("B again"));
+}
+
+// A row that only arrives re-sealed — the same edit under the same stamp, as
+// a password change leaves every row on the other device — is not a version.
+#[test]
+fn a_password_change_on_the_other_device_keeps_no_version_here() {
+    let account = FakeStore::default();
+    let gen0 = params(65, 0);
+    let mut a = Device::create("a", "v1", OLD, &gen0);
+    a.write_at("1", "first", NOW);
+    a.write_at("2", "second", NOW);
+    assert!(a.sync(&account).unwrap().pushed);
+    let mut b = Device::restore("b", "v1", &account, OLD).unwrap();
+
+    let gen1 = params(66, 1);
+    a.rekey(derive(NEW, &gen1), &gen1);
+    assert!(a.sync(&account).unwrap().rekeyed_remote);
+    let (adopted, key) = b.key_for_account(&account, NEW).unwrap().unwrap();
+    b.rekey(key, &adopted);
+    b.sync(&account).unwrap();
+    a.sync(&account).unwrap();
+
+    for device in [&a, &b] {
+        assert!(device.store().all_versions().unwrap().is_empty());
+    }
+}
+
+// A password change and a recovery each re-seal the past versions with the
+// vault, so they open and restore under the key it is on afterwards.
+#[test]
+fn past_versions_open_and_restore_after_a_password_change_and_a_recovery() {
+    let gen0 = params(62, 0);
+    let mut a = Device::create("a", "v1", OLD, &gen0);
+    a.write_at("1", "first", NOW);
+    a.write_at("1", "second", NOW + 10);
+    assert_eq!(a.past_titles("1"), ["first"]);
+
+    let gen1 = params(63, 1);
+    a.rekey(derive(NEW, &gen1), &gen1);
+    assert_eq!(a.past_titles("1"), ["first"]);
+    let first = a.store().versions("1").unwrap()[0].id;
+    let cipher = a.key.payload_cipher();
+    crate::commands::history::restore_version_in(
+        a.store(),
+        &cipher,
+        "1",
+        first,
+        "2026-01-02T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(a.title("1").as_deref(), Some("first"));
+    assert_eq!(a.past_titles("1"), ["second", "first"]);
+
+    // A recovery: the kit opens to the master the vault is on, and the same
+    // saga moves the vault onto the password chosen then.
+    let code = a.make_kit(NOW);
+    let master = a.slot().unwrap().open_with_code(&code).unwrap();
+    a.key = VaultKey::Argon2 { master };
+    let gen2 = params(64, 2);
+    a.rekey(derive("chosen at recovery", &gen2), &gen2);
+    assert_eq!(a.past_titles("1"), ["second", "first"]);
+    let second = a.store().versions("1").unwrap()[0].id;
+    let cipher = a.key.payload_cipher();
+    crate::commands::history::restore_version_in(
+        a.store(),
+        &cipher,
+        "1",
+        second,
+        "2026-01-03T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(a.title("1").as_deref(), Some("second"));
 }
 
 // --- the audit log ------------------------------------------------------------

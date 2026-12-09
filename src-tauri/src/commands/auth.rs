@@ -1033,6 +1033,7 @@ mod tests {
             ("e2e", include_str!("e2e.rs")),
             ("env", include_str!("env.rs")),
             ("generator", include_str!("generator.rs")),
+            ("history", include_str!("history.rs")),
             ("import", include_str!("import.rs")),
             ("local_agents", include_str!("local_agents.rs")),
             ("org", include_str!("org.rs")),

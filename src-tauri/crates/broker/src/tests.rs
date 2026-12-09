@@ -2470,6 +2470,53 @@ fn a_save_without_an_id_creates_a_login_for_the_site() {
     assert_eq!(entry.password_updated_at.as_deref(), Some(NOW));
 }
 
+// An update from the extension keeps the login it replaced as a past version;
+// one that sends back what the login already holds keeps nothing.
+#[test]
+fn an_update_from_the_extension_keeps_what_it_replaced() {
+    let (_dir, store, cipher) = vault();
+    seed(
+        &store,
+        &cipher,
+        &Entry {
+            id: "gh".into(),
+            kind: "login".into(),
+            title: "GitHub".into(),
+            website: Some("https://github.com".into()),
+            username: Some("octocat".into()),
+            password: Some("old".into()),
+            ..Entry::default()
+        },
+    );
+    let update = |password: &str, at: &str| {
+        save_login_in(
+            &store,
+            &cipher,
+            Some("gh"),
+            "https://github.com/login",
+            "github.com",
+            "octocat",
+            password,
+            at,
+        )
+        .unwrap()
+    };
+
+    update("old", NOW);
+    assert!(store.versions("gh").unwrap().is_empty());
+
+    update("new", NOW);
+    let versions = store.versions("gh").unwrap();
+    assert_eq!(versions.len(), 1);
+    let kept = store.version("gh", versions[0].id).unwrap().unwrap();
+    let kept = cipher.unseal("gh", &kept.payload).unwrap();
+    assert_eq!(kept.password.as_deref(), Some("old"));
+    assert_eq!(
+        stored(&store, &cipher, "gh").password.as_deref(),
+        Some("new")
+    );
+}
+
 // A login kept by its email is served to the extension under that email
 // (`logins_for`), so what comes back goes to the same field: the row must not
 // grow a username beside the email it already had.

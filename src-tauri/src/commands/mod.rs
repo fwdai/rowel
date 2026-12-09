@@ -26,6 +26,8 @@ pub mod local_agents;
 pub mod e2e;
 pub mod env;
 pub mod generator;
+// An item's past versions on this device: listing, opening and restoring one.
+pub mod history;
 pub mod import;
 // A company's Rowel Server: the sign-in, this device's standing there, and
 // the org lockboxes it hands the member.

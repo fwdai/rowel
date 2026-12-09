@@ -32,7 +32,8 @@ use crate::session::{store_err, Session};
 use crate::state::AppState;
 use crate::storage;
 use crate::store::{
-    identity, vault_digest, Attachment, AuditRecord, Record, SqliteStore, StoreError, VaultStore,
+    identity, migrate, vault_digest, Attachment, AuditRecord, Record, SqliteStore, StoreError,
+    VaultStore,
 };
 use rowel_core::sync::snapshot::{self, SnapshotError};
 // The broker — and the audit writer with it — is linked on desktop only (see
@@ -580,7 +581,7 @@ impl LocalVault for SessionVault {
     }
 
     fn merge(&self, incoming: &Snapshot) -> Result<usize> {
-        self.with_store(|store| merge_snapshot(store, incoming))
+        self.with_store(|store| merge_snapshot(store, &self.keys.vault_key, incoming))
     }
 
     fn digest(&self) -> Result<[u8; 32]> {
@@ -735,7 +736,7 @@ impl LocalVault for WorkspaceVault {
     }
 
     fn merge(&self, incoming: &Snapshot) -> Result<usize> {
-        merge_snapshot(&self.store, incoming)
+        merge_snapshot(&self.store, &self.keys.vault_key, incoming)
     }
 
     fn digest(&self) -> Result<[u8; 32]> {
@@ -1088,11 +1089,24 @@ pub(crate) fn records_from_snapshot(
 }
 
 // One transaction for all three tables, so a file never lands without the
-// entry state it is checked against (see `SqliteStore::merge`).
-fn merge_snapshot(store: &SqliteStore, incoming: &Snapshot) -> Result<usize> {
-    store
-        .merge(&incoming.records, &incoming.attachments, &incoming.audit)
-        .map_err(store_err)
+// entry state it is checked against (see `SqliteStore::merge`). `key` is the
+// vault's, which the incoming rows are sealed under by now: it tells a row
+// that holds what this device does from one that replaces it, whose loser is
+// kept as a past version.
+pub(crate) fn merge_snapshot(
+    store: &SqliteStore,
+    key: &VaultKey,
+    incoming: &Snapshot,
+) -> Result<usize> {
+    let cipher = key.payload_cipher();
+    let same = migrate::same_item(&cipher);
+    let merged = store.merge_judged(
+        &incoming.records,
+        &incoming.attachments,
+        &incoming.audit,
+        &same,
+    );
+    merged.map_err(store_err)
 }
 
 // A pack this build cannot parse is corruption, except for a format stamped by
@@ -1316,7 +1330,7 @@ mod tests {
             )
         }
         fn merge(&self, incoming: &Snapshot) -> Result<usize> {
-            merge_snapshot(&self.store, incoming)
+            merge_snapshot(&self.store, &self.key, incoming)
         }
         fn digest(&self) -> Result<[u8; 32]> {
             self.store.state_digest().map_err(store_err)

@@ -44,7 +44,7 @@ pub fn reveal_entry(id: String, state: State<'_, AppState>) -> Result<Entry> {
 // (metadata + payload), stamping updated_at. No whole-vault rewrite.
 #[tauri::command]
 pub fn save_entry(
-    mut entry: Entry,
+    entry: Entry,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<EntryMetaDto> {
@@ -52,18 +52,33 @@ pub fn save_entry(
     let cipher = session.payload_cipher()?;
     let store = session.store()?;
 
-    merge_stored(&mut entry, store, &cipher, &now())?;
-    let payload = cipher.seal(&entry)?;
-    let record = migrate::build_record(&entry, payload)?;
-    store.upsert(&record).map_err(store_err)?;
+    let id = save_in(store, &cipher, entry, &now())?;
     // Off this thread, so it reads the vault once this lock is let go.
     credential_identities::publish(&app);
 
-    meta_dto_of(store, &record.id)
+    meta_dto_of(store, &id)
+}
+
+/// The write `save_entry` makes: `entry` completed from the row it replaces,
+/// sealed and saved at `now`. What it replaces is kept as a past version
+/// unless it holds the same item. Hands back the id it was saved under.
+pub(crate) fn save_in(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    mut entry: Entry,
+    now: &str,
+) -> Result<String> {
+    merge_stored(&mut entry, store, cipher, now)?;
+    let payload = cipher.seal(&entry)?;
+    let record = migrate::build_record(&entry, payload)?;
+    store
+        .save(&record, &migrate::same_item(cipher))
+        .map_err(store_err)?;
+    Ok(record.id)
 }
 
 // This moment, as the stamps on an entry are written.
-fn now() -> String {
+pub(crate) fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
@@ -122,7 +137,9 @@ fn merge_stored(
 
 // Forget a login's previous passwords. The stored row is unsealed, cleared and
 // resealed here rather than sent round the webview, so nothing else on it can
-// move. `updatedAt` moves, so the change wins the sync race like any edit.
+// move. `updatedAt` moves, so the change wins the sync race like any edit. The
+// item's past versions go with them, on this device: each still holds the
+// passwords it had.
 #[tauri::command]
 pub fn clear_password_history(id: String, state: State<'_, AppState>) -> Result<EntryMetaDto> {
     let session = state.session.lock().unwrap();
@@ -143,7 +160,7 @@ fn clear_history_in(
     entry.updated_at = Some(now.to_string());
     let payload = cipher.seal(&entry)?;
     store
-        .upsert(&migrate::build_record(&entry, payload)?)
+        .save_forgetting_versions(&migrate::build_record(&entry, payload)?)
         .map_err(store_err)
 }
 
@@ -262,17 +279,28 @@ pub async fn import_swftx(
         return Err(grants::not_chosen());
     }
 
-    // Merge into the open store (upsert by id).
     let session = state.session.lock().unwrap();
     let store = session.store_at(epoch)?;
-    for record in &records {
-        store.upsert(record).map_err(store_err)?;
-    }
+    merge_into(store, &session.payload_cipher()?, &records)?;
     credential_identities::publish(&app);
     Ok(SwftxReport {
         count: records.len(),
         entries: list_metas(store)?,
     })
+}
+
+/// Merge re-sealed `.swftx` rows into the open store, by id. An item the file
+/// changes keeps what it held as a past version; one it holds as it is here
+/// keeps none.
+pub(crate) fn merge_into(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    records: &[Record],
+) -> Result<()> {
+    let same = migrate::same_item(cipher);
+    records
+        .iter()
+        .try_for_each(|record| store.save(record, &same).map_err(store_err))
 }
 
 /// Open the `.swftx` at `path` under `password`: the legacy cryptor it was

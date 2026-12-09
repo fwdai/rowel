@@ -106,7 +106,9 @@ pub fn save_login_in(
     entry.record_password_change(previous.as_mut(), now);
     let payload = cipher.seal(&entry).map_err(save_failed)?;
     let record = migrate::build_record(&entry, payload).map_err(save_failed)?;
-    store.upsert(&record).map_err(|e| save_failed(store_err(e)))
+    store
+        .save(&record, &migrate::same_item(cipher))
+        .map_err(|e| save_failed(store_err(e)))
 }
 
 /// Every login in `store` for the page at `page_url` (whose host is `host`),
