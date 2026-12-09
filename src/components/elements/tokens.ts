@@ -97,11 +97,18 @@ export const PANE_BLEED = 'md:-mt-[26px] md:-mx-[34px] md:-mb-[60px]'
 export const HOVER_ONLY =
   'opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 any-pointer-coarse:opacity-100'
 
-// App-level transient feedback (the update prompt, the scan status): a floating
-// panel on the detail surface. Each toast places itself — two of them in the
-// same corner would sit on top of each other.
-export const TOAST =
-  'animate-pop fixed z-[1000] mx-safe max-w-[340px] rounded-xl border border-line bg-detail text-text shadow-float'
+// A floating panel on the detail surface: how the app says something that
+// belongs to no one screen. The look alone. Where it sits against the dialogs
+// (`z-50`) is for whatever uses it to say, since that follows from where on
+// the screen it is put.
+export const FLOAT_PANEL =
+  'animate-pop fixed mx-safe max-w-[340px] rounded-xl border border-line bg-detail text-text shadow-float'
+
+// App-level transient feedback (the update prompt, the scan status): a panel
+// in a corner, above everything, dialogs included, which a corner is clear
+// of. Each toast places itself — two of them in the same corner would sit on
+// top of each other.
+export const TOAST = `${FLOAT_PANEL} z-[1000]`
 
 // The micro-label face, without an ink: 11px, uppercase, tracked, regular
 // weight — a label is the secondary line, and the value it captions carries the

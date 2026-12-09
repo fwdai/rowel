@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { closePasswordConfirm, usePrefs, useUi } from '@/store'
-import { TOAST } from '@/components/elements/tokens'
+import { FLOAT_PANEL } from '@/components/elements/tokens'
 import { KeyGlyph } from '../icons'
 import Form from './Form'
 
@@ -19,6 +19,12 @@ import Form from './Form'
  * up never covers it, on a phone or a tablet. A labelled region rather than a
  * dialog: it takes no focus and blocks nothing, and Escape inside it is "Not
  * now".
+ *
+ * Not on the toasts' layer, though. They are above the dialogs because a
+ * corner is clear of them; the middle of the top is where the command palette
+ * and every modal put their own content. So the card is part of the page: above
+ * its chrome, under any dialog that opens (`z-50`), and there again when the
+ * dialog closes.
  */
 export default function ConfirmPassword() {
   const open = useUi(state => state.passwordConfirm)
@@ -40,7 +46,7 @@ function Card() {
         event.stopPropagation()
         closePasswordConfirm()
       }}
-      className={`${TOAST} left-1/2 top-[calc(var(--safe-top)+4rem)] flex w-[calc(100%-2.5rem)] -translate-x-1/2 gap-3 p-4`}
+      className={`${FLOAT_PANEL} z-40 left-1/2 top-[calc(var(--safe-top)+4rem)] flex w-[calc(100%-2.5rem)] -translate-x-1/2 gap-3 p-4`}
     >
       <KeyGlyph size={18} className="mt-0.5 flex-none text-accent" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
