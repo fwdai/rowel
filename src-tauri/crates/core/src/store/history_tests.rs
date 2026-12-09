@@ -159,8 +159,9 @@ fn a_purge_deletes_the_versions_and_an_archive_keeps_them() {
 }
 
 // The sync merge's loser is kept: what this device held, replaced by a later
-// edit from another. A row under the same stamp is that edit re-sealed, and
-// keeps none; a judge that unseals says when a later row holds the same item.
+// edit from another. A judge that unseals says when a row holds the same item,
+// under the same stamp (that edit re-sealed) or a later one, and those keep
+// none.
 #[test]
 fn a_merge_keeps_the_local_row_it_replaces() {
     let (_dir, store) = store();
@@ -176,7 +177,12 @@ fn a_merge_keeps_the_local_row_it_replaces() {
         ..sealed(&cipher, &login("mine", "2026-01-01T00:00:00Z"))
     };
     store
-        .merge_judged(std::slice::from_ref(&resealed), &[], &[], &|_, _, _| false)
+        .merge_judged(
+            std::slice::from_ref(&resealed),
+            &[],
+            &[],
+            &migrate::same_item(&cipher),
+        )
         .unwrap();
     assert!(
         store.versions("1").unwrap().is_empty(),
@@ -226,6 +232,49 @@ fn a_merge_keeps_the_local_row_it_replaces() {
         ..row(b"", 300)
     };
     store.merge_records(&[shell]).unwrap();
+    assert!(store.versions("1").unwrap().is_empty());
+}
+
+// Two devices that saved different edits in the same millisecond: the merge
+// orders them by their hashes, and whichever way it falls, the edit it puts
+// another over is kept. A merger that cannot unseal takes an equal stamp for a
+// re-seal, as a re-key's is.
+#[test]
+fn a_merge_keeps_the_loser_of_two_edits_under_one_stamp() {
+    let cipher = cipher();
+    let at = |password: &str| Record {
+        updated_at: 100,
+        ..sealed(&cipher, &login(password, "2026-01-01T00:00:00Z"))
+    };
+    let (a, b) = (at("mine"), at("theirs"));
+
+    let mut replaced = 0;
+    for (held, incoming) in [(&a, &b), (&b, &a)] {
+        let (_dir, store) = store();
+        store.import(std::slice::from_ref(held)).unwrap();
+        store
+            .merge_judged(
+                std::slice::from_ref(incoming),
+                &[],
+                &[],
+                &migrate::same_item(&cipher),
+            )
+            .unwrap();
+        if store.get("1").unwrap().unwrap().payload == incoming.payload {
+            assert_eq!(payloads(&store, "1"), std::slice::from_ref(&held.payload));
+            replaced += 1;
+        } else {
+            assert!(store.versions("1").unwrap().is_empty());
+        }
+    }
+    assert_eq!(
+        replaced, 1,
+        "one order of the two puts a row over the other"
+    );
+
+    let (_dir, store) = store();
+    store.import(std::slice::from_ref(&a)).unwrap();
+    store.merge_records(std::slice::from_ref(&b)).unwrap();
     assert!(store.versions("1").unwrap().is_empty());
 }
 

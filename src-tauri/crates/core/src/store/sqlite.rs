@@ -907,7 +907,7 @@ impl SqliteStore {
         atts: &[Attachment],
         audit: &[AuditRecord],
     ) -> Result<usize> {
-        self.merge_judged(recs, atts, audit, &by_bytes)
+        self.merge_with(recs, atts, audit, &by_bytes, false)
     }
 
     /// [`Self::merge`] by a merger that can unseal: `same` tells an entry row
@@ -920,9 +920,22 @@ impl SqliteStore {
         audit: &[AuditRecord],
         same: SameItem<'_>,
     ) -> Result<usize> {
+        self.merge_with(recs, atts, audit, same, true)
+    }
+
+    // `judged`: `same` unseals, so it and not the stamp says whether a row is
+    // another edit (see `keep_replaced`).
+    fn merge_with(
+        &self,
+        recs: &[Record],
+        atts: &[Attachment],
+        audit: &[AuditRecord],
+        same: SameItem<'_>,
+        judged: bool,
+    ) -> Result<usize> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
-        let changed = merge_entry_rows(&tx, recs, same)?
+        let changed = merge_entry_rows(&tx, recs, same, judged)?
             + merge_attachment_rows(&tx, atts)?
             + reconcile_attachments(&tx)?;
         merge_audit_rows(&tx, audit)?;
@@ -1409,19 +1422,23 @@ fn checkpoint_truncate(conn: &Connection) -> Result<()> {
 }
 
 // What a write of `next` over `held`, the row as it stood, does to the item's
-// past versions — the one place they are kept, whichever write it is: a save
-// (`stamped`), a merge or an import. A write that replaces the item's content
-// with other content keeps what it replaced, and the oldest past
-// `VERSIONS_KEPT` goes; a purge shell takes every one. A save is an edit of its
-// own, being stamped now; a row written as it came is another edit only under
-// another `updated_at`, since a re-seal (a re-key, a pack carried off a retired
-// key) and a backfill keep the stamp they had. `same` tells a re-seal from a
-// change where the bytes cannot, and is asked last: it unseals both.
+// past versions — the one place they are kept, whichever write it is: a save, a
+// merge or an import. A write that replaces the item's content with other
+// content keeps what it replaced, and the oldest past `VERSIONS_KEPT` goes; a
+// purge shell takes every one.
+//
+// `edit` says the write may be another edit whatever its stamp: a save, which
+// is stamped now, and a merge whose `same` unseals, since two devices can save
+// different edits in one millisecond and the merge then puts one over the
+// other. Without it a row written as it came is another edit only under another
+// `updated_at`: a re-seal the writer cannot tell from a change (a re-key) and a
+// backfill keep the stamp they had. `same` tells a re-seal from a change where
+// the bytes cannot, and is asked last: it unseals both.
 fn keep_replaced(
     conn: &Connection,
     held: Option<&Record>,
     next: &Record,
-    stamped: bool,
+    edit: bool,
     same: SameItem<'_>,
 ) -> rusqlite::Result<()> {
     if is_purged(next) {
@@ -1437,7 +1454,7 @@ fn keep_replaced(
     let replaced = !held.payload.is_empty()
         && !next.payload.is_empty()
         && held.payload != next.payload
-        && (stamped || held.updated_at != next.updated_at)
+        && (edit || held.updated_at != next.updated_at)
         && !same(&next.id, &held.payload, &next.payload);
     if replaced {
         conn.execute(
@@ -1904,6 +1921,7 @@ fn merge_entry_rows(
     tx: &Connection,
     recs: &[Record],
     same: SameItem<'_>,
+    judged: bool,
 ) -> rusqlite::Result<usize> {
     // Tombstones must be visible here, so this reads the raw row rather than
     // going through `get` (which hides them).
@@ -1920,7 +1938,7 @@ fn merge_entry_rows(
             Some(local) => rank(incoming) > rank(local),
         };
         if wins {
-            keep_replaced(tx, local.as_ref(), incoming, false, same)?;
+            keep_replaced(tx, local.as_ref(), incoming, judged, same)?;
             exec_record(&mut write, incoming)?;
             changed += 1;
         }
