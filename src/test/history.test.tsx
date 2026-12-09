@@ -3,7 +3,7 @@ import { screen, render, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Main from '@/components/Main'
 import type { EntryMeta } from '@/api/types'
-import { useUi, useVault } from '@/store'
+import { restoreVersion, useUi, useVault } from '@/store'
 import { loginEntry, loginMeta, withEntries } from './utils'
 import { calls, mockCommand } from './ipc'
 import { setLayout } from './layout'
@@ -116,6 +116,24 @@ describe("an item's history", () => {
     await waitFor(() => expect(screen.queryByTestId('entry-history')).not.toBeInTheDocument())
     expect(useUi.getState().historyFor).toBeNull()
     expect(useVault.getState().items).toEqual([restored])
+  })
+
+  it('lets a restore go whose answer comes back to another list', async () => {
+    const restored = loginMeta({ hasHistory: true, updatedAt: '2026-12-09T12:00:00.000Z' })
+    let answer: (meta: EntryMeta) => void = () => {}
+    mockCommand(
+      'restore_entry_version',
+      () => new Promise<EntryMeta>(resolve => (answer = resolve))
+    )
+    await open(withHistory)
+    const pending = restoreVersion('l1', 7)
+
+    // A lock, or a switch to another lockbox, in between.
+    useVault.setState({ items: [] })
+    answer(restored)
+    await pending
+
+    expect(useVault.getState().items).toEqual([])
   })
 
   it('says so when a restore does not take, and stays open', async () => {

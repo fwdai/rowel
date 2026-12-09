@@ -549,8 +549,13 @@ export const clearPasswordHistory = async (id: string) => {
 // A past version saved as the item. The row's `updatedAt` moves, so the open
 // item reveals itself again with what was restored, and it has a history now
 // if it had none: what it held before is the newest past version.
+//
+// The answer is for the list the item is still in, as `saveTags`'s is: one
+// that comes back after a lock or a lockbox switch finds a list without the
+// row, and is let go rather than put into a session that is not its own.
 export const restoreVersion = async (id: string, version: number) => {
   const meta = await restoreEntryVersion(id, version)
+  if (!useVault.getState().items.some(row => row.id === id)) return
   setEntries(upsert(useVault.getState().items, meta))
   scheduleSync()
 }
