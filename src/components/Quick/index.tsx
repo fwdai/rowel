@@ -13,7 +13,9 @@ const NONE: EntryMeta[] = []
  * by the global shortcut or the tray (`src-tauri/src/quick.rs`). The same
  * bundle as the main window, routed here by its label (`main.tsx`). Locked, it
  * is the lock screen at its size; unlocked, one field over the items. Each
- * time it is put up it starts over.
+ * time it is put up it starts over, and until this showing's read says which
+ * of the two it is, it is the field with no items: no rows held is not a
+ * locked vault, and nobody is asked to unlock one that is open.
  */
 export default function Quick() {
   const { t } = useTranslation()
@@ -28,10 +30,10 @@ export default function Quick() {
       data-testid="quick-window"
       className="flex h-full flex-col overflow-hidden bg-detail text-text"
     >
-      {entries ? (
-        <Search key={shown} entries={fresh ? entries : NONE} loading={!fresh} />
-      ) : (
+      {fresh && !entries ? (
         <Unlock key={shown} />
+      ) : (
+        <Search key={shown} entries={(fresh && entries) || NONE} loading={!fresh} />
       )}
     </main>
   )

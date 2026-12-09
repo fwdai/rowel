@@ -101,7 +101,7 @@ export const quickShown = () => {
 export const quickLocked = (epoch: number) => {
   lockHeard(epoch)
   clearSession()
-  useQuick.setState({ entries: null, invited: false })
+  useQuick.setState({ entries: null, invited: false, fresh: true })
 }
 
 /** A sync brought in rows; only an open window's list takes them. */

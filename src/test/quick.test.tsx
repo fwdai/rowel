@@ -113,6 +113,20 @@ describe('the quick window over a locked vault', () => {
     expect(await screen.findByTestId('quick-search-input')).toBeInTheDocument()
   })
 
+  // No rows yet is not a locked vault: until the read says so, nobody is
+  // shown a master password field over a vault that may be open.
+  it('shows no lock screen before the vault is known to be locked', async () => {
+    let answer: (reason: unknown) => void = () => {}
+    mockCommand('list_entries', () => new Promise((_, reject) => (answer = reject)))
+    render(<Quick />)
+
+    expect(screen.queryByTestId('quick-unlock')).not.toBeInTheDocument()
+    expect(field()).toBeInTheDocument()
+
+    await act(async () => answer({ kind: 'locked', message: 'the vault is locked' }))
+    expect(await screen.findByTestId('quick-unlock')).toBeInTheDocument()
+  })
+
   // A vault that locks under an open window was sealed on purpose: the lock
   // screen comes up with its card, and asks for nothing by itself until the
   // window is asked for again.
