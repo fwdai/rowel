@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { changeMasterPassword } from '@/api/auth'
 import { describeError } from '@/api/errors'
 import type { TKey } from '@/i18n'
-import { masterPasswordError } from '@/services/masterPassword'
+import { useMasterPasswordRule } from '@/hooks/useMasterPasswordRule'
 import { cx } from '@/utils/cx'
 import Button from '@/components/elements/Button'
 import Field from '@/components/elements/Field'
@@ -25,12 +25,12 @@ export default function MasterPasswordRow() {
   const [processing, setProcessing] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // What the strength rule found wrong with the new password, said on its
-  // strength line as the first run says it.
-  const [weak, setWeak] = useState<string | null>(null)
 
   const current = values.current_password ?? ''
   const next = values.new_password ?? ''
+  // What the rule found wrong with the new password, said on its strength
+  // line as the first run says it.
+  const rule = useMasterPasswordRule(next)
   const repeat = values.new_password_repeat ?? ''
   const mismatch = !!repeat && next !== repeat
   const disabled = !current || !next || !repeat || mismatch
@@ -47,10 +47,7 @@ export default function MasterPasswordRow() {
       className={cx(inputClass, 'disabled:opacity-60', className)}
       value={values[name] ?? ''}
       disabled={processing}
-      onChange={e => {
-        if (name === 'new_password') setWeak(null)
-        setValues({ ...values, [name]: e.target.value })
-      }}
+      onChange={e => setValues({ ...values, [name]: e.target.value })}
     />
   )
 
@@ -67,18 +64,7 @@ export default function MasterPasswordRow() {
     setProcessing(true)
     setError(null)
     setSuccess(null)
-    let problem: string | null
-    try {
-      problem = await masterPasswordError(next, t)
-    } catch {
-      // The strength engine's chunk never arrived: nothing was checked.
-      setProcessing(false)
-      return setError(t('Something went wrong'))
-    }
-    if (problem) {
-      setProcessing(false)
-      return setWeak(problem)
-    }
+    if (await rule.check()) return setProcessing(false)
     changeMasterPassword(current, next)
       .then(unchanged => {
         setValues({})
@@ -123,7 +109,7 @@ export default function MasterPasswordRow() {
                 </IconButton>
               </div>
             </div>
-            <PasswordStrength password={next} error={weak} />
+            <PasswordStrength password={next} error={rule.problem} />
           </>
         )}
         {field(
