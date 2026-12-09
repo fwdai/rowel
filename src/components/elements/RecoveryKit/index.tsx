@@ -12,6 +12,11 @@ interface Props {
   draft: KitDraft
   /** The kit is written into every lockbox. */
   onDone: () => void
+  /**
+   * The typed group is with Rust, which may be writing the kit: from here the
+   * host can no longer back out of it.
+   */
+  onConfirming?: (confirming: boolean) => void
 }
 
 /**
@@ -22,7 +27,7 @@ interface Props {
  * back, which is what writes the kit. Backing out of the whole thing is the
  * host's (its Close, its Skip), and writes nothing.
  */
-export default function RecoveryKit({ draft, onDone }: Props) {
+export default function RecoveryKit({ draft, onDone, onConfirming }: Props) {
   const { t } = useTranslation()
   const [step, setStep] = useState<'show' | 'confirm'>('show')
 
@@ -34,6 +39,7 @@ export default function RecoveryKit({ draft, onDone }: Props) {
           group={draft.group}
           onConfirmed={onDone}
           onBack={() => setStep('show')}
+          onBusy={onConfirming}
         />
       </div>
     )

@@ -15,6 +15,8 @@ interface Props {
   onConfirmed: () => void
   /** Back to the code, which is still waiting in Rust. */
   onBack: () => void
+  /** A confirmation is on its way to Rust, or has come back refused. */
+  onBusy?: (busy: boolean) => void
 }
 
 /**
@@ -22,7 +24,7 @@ interface Props {
  * wherever the user wrote it down. Only a match writes anything; a mismatch
  * keeps the code waiting and says so, and Back shows it again.
  */
-export default function ConfirmGroup({ group, onConfirmed, onBack }: Props) {
+export default function ConfirmGroup({ group, onConfirmed, onBack, onBusy }: Props) {
   const { t } = useTranslation()
   const id = useId()
   const [value, setValue] = useState('')
@@ -32,11 +34,13 @@ export default function ConfirmGroup({ group, onConfirmed, onBack }: Props) {
   const confirm = () => {
     if (busy || !value.trim()) return
     setBusy(true)
+    onBusy?.(true)
     setError(null)
     recoveryKitConfirm(value)
       .then(onConfirmed)
       .catch((err: unknown) => {
         setBusy(false)
+        onBusy?.(false)
         setError(describeError(err))
       })
   }

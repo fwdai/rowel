@@ -888,6 +888,32 @@ describe('the recovery kit step', () => {
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
+  // Once the group is with Rust the kit may be being written, and a skip
+  // could no longer mean "nothing written": it waits for the answer.
+  it('cannot be skipped while the typed group is being confirmed', async () => {
+    const confirming = deferred<null>()
+    mockCommand('recovery_kit_confirm', () => confirming.promise)
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await userEvent.click(await screen.findByTestId('recovery-kit-make'))
+    await userEvent.click(await screen.findByTestId('recovery-kit-written'))
+    await userEvent.type(screen.getByTestId('recovery-kit-confirm-input'), 'MNPQR')
+    expect(screen.getByTestId('recovery-kit-skip')).toBeEnabled()
+
+    await userEvent.click(screen.getByTestId('recovery-kit-confirm'))
+
+    expect(screen.getByTestId('recovery-kit-skip')).toBeDisabled()
+    await userEvent.click(screen.getByTestId('recovery-kit-skip'))
+    expect(calls('recovery_kit_cancel')).toHaveLength(0)
+
+    await act(async () => {
+      confirming.resolve(null)
+      await confirming.promise
+    })
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+  })
+
   // The vault was restored and the re-key onto the new password then failed:
   // it is on disk, locked, and a second restore would be refused. The first
   // run hands over to the lock screen, where the same code finishes it.

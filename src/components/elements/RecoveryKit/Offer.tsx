@@ -29,6 +29,7 @@ export default function Offer({ intro, onDone, onSkip, block }: Props) {
   const [draft, setDraft] = useState<KitDraft | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
 
   const make = () => {
     setBusy(true)
@@ -45,13 +46,20 @@ export default function Offer({ intro, onDone, onSkip, block }: Props) {
   }
 
   // The code is on screen and not yet confirmed: skipping drops it unwritten,
-  // which the first run has no other way to do.
+  // which the first run has no other way to do. Not while a confirmation is
+  // with Rust, which may be writing the kit already and cannot be called back.
   if (draft)
     return (
       <div className="flex flex-col gap-5">
-        <RecoveryKit draft={draft} onDone={onDone} />
+        <RecoveryKit draft={draft} onDone={onDone} onConfirming={setConfirming} />
         <div>
-          <Button block={block} variant="pale" testid="recovery-kit-skip" onClick={skip}>
+          <Button
+            block={block}
+            variant="pale"
+            testid="recovery-kit-skip"
+            disabled={confirming}
+            onClick={skip}
+          >
             {t('Skip for now')}
           </Button>
         </div>
