@@ -1225,6 +1225,7 @@ mod tests {
             refresh_token: Some("refresh".into()),
             expires_at: None,
             account: None,
+            ..Default::default()
         };
         crate::sync::persist_tokens_in(dir.path(), &old.cryptor(), &tokens).unwrap();
 

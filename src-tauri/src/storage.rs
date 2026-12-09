@@ -67,6 +67,9 @@ pub const ROWEL_SERVER_FILE: &str = "auth/rowel-server.swftx";
 // Holds no token either: the path of the folder on this computer the
 // workspace syncs to, sealed like a token because it is the account.
 pub const FOLDER_FILE: &str = "auth/folder.swftx";
+// A WebDAV folder's URL, and the user name and password the server is signed
+// in to with.
+pub const WEBDAV_FILE: &str = "auth/webdav.swftx";
 // This install's device enrollment key (`org::enrollment`), its X25519 half,
 // sealed under the app key. In the root like the biometric marker: a device
 // enrolls once, whichever lockbox is active, and every server wraps masters to
@@ -116,7 +119,7 @@ const SYNC_SCRATCH_DIR: &str = "sync-scratch";
 // whatever `-wal`/`-shm` siblings it has (see `db_files`), a sidecar is the one
 // file.
 const VAULT_DB_FILES: [&str; 2] = [DB_FILE, DB_REKEY_BACKUP_FILE];
-const VAULT_SIDECAR_FILES: [&str; 14] = [
+const VAULT_SIDECAR_FILES: [&str; 15] = [
     KDF_SIDECAR_FILE,
     KDF_SIDECAR_REKEY_BACKUP_FILE,
     RETIRED_KEYS_FILE,
@@ -130,6 +133,7 @@ const VAULT_SIDECAR_FILES: [&str; 14] = [
     ICLOUD_FILE,
     ROWEL_SERVER_FILE,
     FOLDER_FILE,
+    WEBDAV_FILE,
     WRAPPED_KEY_FILE,
 ];
 
@@ -911,7 +915,7 @@ mod tests {
         KDF_SIDECAR_FILE, KDF_SIDECAR_REKEY_BACKUP_FILE, LAST_BACKUP_FILE, LOCKOUT_SIDECAR_FILE,
         RECOVERY_SIDECAR_FILE, RECOVERY_SIDECAR_REKEY_BACKUP_FILE, RETIRED_KEYS_FILE,
         RETIRED_KEYS_REKEY_BACKUP_FILE, ROWEL_SERVER_FILE, STALE_SUFFIX, SYNC_SCRATCH_DIR,
-        WRAPPED_KEY_FILE,
+        WEBDAV_FILE, WRAPPED_KEY_FILE,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -984,7 +988,7 @@ mod tests {
     }
 
     // Every file of the set, laid out as a workspace holds them.
-    fn seed_vault(dir: &Path) -> [&'static str; 16] {
+    fn seed_vault(dir: &Path) -> [&'static str; 17] {
         let files = [
             DB_FILE,
             DB_REKEY_BACKUP_FILE,
@@ -1001,6 +1005,7 @@ mod tests {
             ICLOUD_FILE,
             ROWEL_SERVER_FILE,
             FOLDER_FILE,
+            WEBDAV_FILE,
             WRAPPED_KEY_FILE,
         ];
         fs::create_dir_all(dir.join("auth")).unwrap();

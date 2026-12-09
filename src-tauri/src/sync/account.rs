@@ -54,6 +54,7 @@ use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
+use zeroize::Zeroizing;
 
 use super::provider::Provider;
 #[cfg(desktop)]
@@ -157,19 +158,45 @@ pub struct Tokens {
     /// useless anywhere else. An opaque id (CloudKit's user record name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The user name a WebDAV server is signed in to with, at the folder
+    /// `account` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// That user's password, sent to the server as HTTP Basic on every
+    /// request and nowhere else: never to the webview, never into a log line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<Zeroizing<String>>,
+}
+
+impl Tokens {
+    /// The account as Settings names it (`SyncStatus::account`), for a
+    /// provider whose account the user named: a folder's path, or a WebDAV
+    /// folder's URL with the user name before it. Never the password.
+    pub fn account_label(&self) -> Option<String> {
+        let account = self.account.as_deref()?;
+        Some(match (self.provider, self.user.as_deref()) {
+            (Provider::WebDav, Some(user)) => format!("{user} · {account}"),
+            _ => account.to_string(),
+        })
+    }
 }
 
 impl std::fmt::Debug for Tokens {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Presence, never the value: that is all a log line needs to tell a
         // connected account from a bare one.
-        let redacted = |token: &Option<String>| token.as_ref().map(|_| "<redacted>");
+        let redacted = |token: Option<&str>| token.map(|_| "<redacted>");
         f.debug_struct("Tokens")
             .field("provider", &self.provider)
-            .field("access_token", &redacted(&self.access_token))
-            .field("refresh_token", &redacted(&self.refresh_token))
+            .field("access_token", &redacted(self.access_token.as_deref()))
+            .field("refresh_token", &redacted(self.refresh_token.as_deref()))
             .field("expires_at", &self.expires_at)
-            .field("account", &redacted(&self.account))
+            .field("account", &redacted(self.account.as_deref()))
+            .field("user", &redacted(self.user.as_deref()))
+            .field(
+                "password",
+                &redacted(self.password.as_deref().map(|p| p.as_str())),
+            )
             .finish()
     }
 }
@@ -747,6 +774,11 @@ pub fn device_account_tokens(provider: Provider) -> Result<Tokens> {
                 "a folder is connected by choosing it on this computer".into(),
             ));
         }
+        Provider::WebDav => {
+            return Err(Error::Other(
+                "a WebDAV server is connected with its address, a user name and a password".into(),
+            ));
+        }
         // Its token file is written by the org lockbox flow, which knows the
         // server; the device has no account of its own to name here.
         Provider::RowelServer => {
@@ -901,9 +933,16 @@ impl Auth {
     /// records one ([`Tokens::account`]); `None` for one whose grant is the
     /// binding, or for a file that predates the field.
     pub fn bound_account(&self) -> Option<String> {
+        self.tokens().and_then(|t| t.account)
+    }
+
+    /// The tokens as they stand: the sealed file's, read now, or the pending
+    /// copy. For an adapter whose credential is the whole record rather than
+    /// an access token (a WebDAV server's user name and password).
+    pub fn tokens(&self) -> Option<Tokens> {
         match self {
-            Auth::Sealed { app, cryptor } => read_tokens(app, cryptor).and_then(|t| t.account),
-            Auth::Pending { tokens, .. } => tokens.lock().unwrap().account.clone(),
+            Auth::Sealed { app, cryptor } => read_tokens(app, cryptor),
+            Auth::Pending { tokens, .. } => Some(tokens.lock().unwrap().clone()),
         }
     }
 
@@ -1067,6 +1106,7 @@ async fn post_token(
             .map(|s| chrono::Utc::now().timestamp() + s),
         // Named by the grant itself: a token is no use in any other account.
         account: None,
+        ..Default::default()
     })
 }
 
@@ -1328,6 +1368,47 @@ mod tests {
         assert_eq!(old.account, None);
         // Never in a log line.
         assert!(!format!("{tokens:?}").contains("_1a2b3c"));
+    }
+
+    // A WebDAV server's sign-in is the record itself: the folder's URL, the
+    // user name and the password, sealed together. The label Settings shows
+    // has the first two and never the third, and no other provider's file
+    // gains the fields.
+    #[test]
+    fn a_webdav_sign_in_round_trips_and_its_password_is_shown_nowhere() {
+        let tokens = Tokens {
+            provider: Provider::WebDav,
+            account: Some("https://cloud.example.com/dav/".into()),
+            user: Some("alex".into()),
+            password: Some(Zeroizing::new("hunter2".into())),
+            ..Tokens::default()
+        };
+        let json = serde_json::to_string(&tokens).unwrap();
+        assert_eq!(
+            json,
+            r#"{"provider":"webDav","account":"https://cloud.example.com/dav/","user":"alex","password":"hunter2"}"#
+        );
+        let back: Tokens = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            back.password.as_deref().map(|p| p.as_str()),
+            Some("hunter2")
+        );
+        assert!(holds_an_account(&back));
+
+        assert_eq!(
+            tokens.account_label().as_deref(),
+            Some("alex · https://cloud.example.com/dav/")
+        );
+        assert!(!format!("{tokens:?}").contains("hunter2"));
+        assert!(!format!("{tokens:?}").contains("alex"));
+
+        let folder = Tokens {
+            provider: Provider::Folder,
+            account: Some("/Volumes/Share".into()),
+            ..Tokens::default()
+        };
+        assert_eq!(folder.account_label().as_deref(), Some("/Volumes/Share"));
+        assert!(!serde_json::to_string(&folder).unwrap().contains("password"));
     }
 
     // Only a provider without a sign-in can be connected from the device; an
@@ -1788,6 +1869,7 @@ mod tests {
             refresh_token: Some("refresh-1".into()),
             expires_at: Some(4_102_444_800),
             account: None,
+            ..Default::default()
         }
     }
 

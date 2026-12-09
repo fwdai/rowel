@@ -432,10 +432,15 @@ fn disconnected_mid_restore_error(provider: sync::Provider) -> String {
 ///
 /// The frontend always sends `provider`; it is an `Option` only because a Tauri
 /// argument can be omitted only when it is one, and `None` means Google Drive.
+/// `login` is the WebDAV form's answer, and only a WebDAV connect sends one.
 #[cfg(desktop)]
 #[tauri::command]
-pub fn workspace_connect(app: AppHandle, provider: Option<sync::Provider>) -> Result<()> {
-    setup::connect_pending(&app, provider.unwrap_or_default())
+pub fn workspace_connect(
+    app: AppHandle,
+    provider: Option<sync::Provider>,
+    login: Option<sync::providers::webdav::Login>,
+) -> Result<()> {
+    setup::connect_pending(&app, provider.unwrap_or_default(), login)
 }
 
 /// The mobile twin of [`workspace_connect`].
@@ -445,8 +450,9 @@ pub fn workspace_connect(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: Option<sync::Provider>,
+    login: Option<sync::providers::webdav::Login>,
 ) -> Result<()> {
-    setup::connect_pending(&app, &state, provider.unwrap_or_default())
+    setup::connect_pending(&app, &state, provider.unwrap_or_default(), login)
 }
 
 /// Add a workspace by restoring one of the connected account's vaults into it.
@@ -2368,6 +2374,7 @@ mod tests {
                 refresh_token: Some("refresh".into()),
                 expires_at: Some(4_102_444_800),
                 account: None,
+                ..Default::default()
             },
             account: Account::Pending,
         };

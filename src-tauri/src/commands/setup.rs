@@ -35,6 +35,7 @@ use crate::session::{create_vault, list_metas, store_err};
 use crate::state::{AppState, PendingAccount};
 use crate::storage;
 use crate::store::{SqliteStore, VaultStore};
+use crate::sync::providers::webdav::{self, Login};
 use crate::sync::{self, restore, setup::PackInfo, Provider};
 
 // --- connect ---------------------------------------------------------------
@@ -43,11 +44,16 @@ use crate::sync::{self, restore, setup::PackInfo, Provider};
 ///
 /// The frontend always sends `provider`; it is an `Option` only because a Tauri
 /// argument can be omitted only when it is one, and `None` means Google Drive.
+/// `login` is the WebDAV form's answer, and only a WebDAV connect sends one.
 #[cfg(desktop)]
 #[tauri::command]
-pub fn setup_connect(app: AppHandle, provider: Option<Provider>) -> Result<()> {
+pub fn setup_connect(
+    app: AppHandle,
+    provider: Option<Provider>,
+    login: Option<Login>,
+) -> Result<()> {
     guard_no_vault(&app)?;
-    connect_pending(&app, provider.unwrap_or_default())
+    connect_pending(&app, provider.unwrap_or_default(), login)
 }
 
 /// The mobile twin of [`setup_connect`].
@@ -57,9 +63,10 @@ pub fn setup_connect(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: Option<Provider>,
+    login: Option<Login>,
 ) -> Result<()> {
     guard_no_vault(&app)?;
-    connect_pending(&app, &state, provider.unwrap_or_default())
+    connect_pending(&app, &state, provider.unwrap_or_default(), login)
 }
 
 /// Consent, probe, report — the whole of connecting an account whose tokens
@@ -78,16 +85,22 @@ pub fn setup_connect(
 /// network round trip, so both go to the blocking pool — the command returns as
 /// soon as its guards have passed, and the frontend listens for the events.
 #[cfg(desktop)]
-pub(crate) fn connect_pending(app: &AppHandle, provider: Provider) -> Result<()> {
+pub(crate) fn connect_pending(
+    app: &AppHandle,
+    provider: Provider,
+    login: Option<Login>,
+) -> Result<()> {
     ensure_offered(provider)?;
+    ensure_login(provider, &login)?;
     ensure_idle(&app.state::<AppState>())?;
     let attempt = begin_attempt(&app.state::<AppState>());
     events::setup_account_pending(app);
     // The attempt begun above, not whatever is current once the thread runs:
     // a cancel in between must reach the flow before it opens the browser or
     // holds a port.
-    connect_detached(app, attempt, move |app| {
-        sync::obtain_tokens(app, provider, attempt)
+    connect_detached(app, attempt, move |app| match login {
+        Some(login) => webdav::connect(login),
+        None => sync::obtain_tokens(app, provider, attempt),
     });
     Ok(())
 }
@@ -100,17 +113,27 @@ pub(crate) fn connect_pending(app: &AppHandle, provider: Provider) -> Result<()>
 /// code, probe, and leave the tokens pending. Which flow asked is the
 /// frontend's to remember, not the deep-link handler's.
 ///
-/// A provider with no consent page (iCloud) has nothing for the browser to do:
-/// the device's own account is checked and probed on the blocking pool, as
-/// desktop does for every provider, and the same events report it.
+/// A provider with no consent page has nothing for the browser to do: the
+/// device's own account (iCloud), or the WebDAV sign-in the user typed, is
+/// checked and probed on the blocking pool, as desktop does for every
+/// provider, and the same events report it.
 #[cfg(mobile)]
-pub(crate) fn connect_pending(app: &AppHandle, state: &AppState, provider: Provider) -> Result<()> {
+pub(crate) fn connect_pending(
+    app: &AppHandle,
+    state: &AppState,
+    provider: Provider,
+    login: Option<Login>,
+) -> Result<()> {
     ensure_offered(provider)?;
+    ensure_login(provider, &login)?;
     ensure_idle(state)?;
     let attempt = begin_attempt(state);
     if !provider.signs_in_with_oauth() {
         events::setup_account_pending(app);
-        connect_detached(app, attempt, move |_| sync::device_account_tokens(provider));
+        connect_detached(app, attempt, move |_| match login {
+            Some(login) => webdav::connect(login),
+            None => sync::device_account_tokens(provider),
+        });
         return Ok(());
     }
     crate::commands::sync::start_consent(app, state, crate::state::AuthPurpose::Setup, provider)
@@ -127,6 +150,22 @@ fn ensure_offered(provider: Provider) -> Result<()> {
             "{} sync is not available on this device",
             provider.display_name()
         )))
+    }
+}
+
+/// A WebDAV connect carries what the user typed, and no other connect does:
+/// the form's answer is never sent on to a provider it was not typed for.
+fn ensure_login(provider: Provider, login: &Option<Login>) -> Result<()> {
+    match (provider, login) {
+        (Provider::WebDav, Some(_)) => Ok(()),
+        (Provider::WebDav, None) => Err(Error::Other(
+            "enter the WebDAV folder's address, a user name and a password".into(),
+        )),
+        (_, Some(_)) => Err(Error::Other(format!(
+            "{} is not connected with a user name and password",
+            provider.display_name()
+        ))),
+        (_, None) => Ok(()),
     }
 }
 
@@ -862,6 +901,7 @@ mod tests {
             refresh_token: Some("refresh".into()),
             expires_at: Some(4_102_444_800),
             account: None,
+            ..Default::default()
         }
     }
 
@@ -872,6 +912,22 @@ mod tests {
             tokens: tokens(access),
         });
         attempt
+    }
+
+    // What the WebDAV form typed goes with a WebDAV connect and nowhere else.
+    #[test]
+    fn a_typed_sign_in_belongs_to_a_webdav_connect_alone() {
+        let login = || {
+            Some(Login {
+                url: "https://cloud.example.com/dav/".into(),
+                user: "alex".into(),
+                password: Zeroizing::new("pw".into()),
+            })
+        };
+        assert!(ensure_login(Provider::WebDav, &login()).is_ok());
+        assert!(ensure_login(Provider::WebDav, &None).is_err());
+        assert!(ensure_login(Provider::GoogleDrive, &login()).is_err());
+        assert!(ensure_login(Provider::Dropbox, &None).is_ok());
     }
 
     // A fresh install has connected nothing, so restore has nothing to ask for

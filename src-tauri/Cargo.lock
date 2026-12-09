@@ -4993,6 +4993,7 @@ dependencies = [
  "objc2-ui-kit",
  "objc2-vision",
  "percent-encoding",
+ "quick-xml 0.42.0",
  "rand 0.8.8",
  "rcgen",
  "regex",
