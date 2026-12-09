@@ -4,13 +4,15 @@ import { importSwftx } from '@/api/vault'
 import {
   importEntries,
   importExchange,
+  importQrImages,
   type ImportFormat,
   type ImportReport
 } from '@/api/imports'
 import { syncNow } from '@/api/sync'
-import { pickImportFile, pickImportBackup } from '@/services/pickers'
+import { pickImportFile, pickImportBackup, pickImportImages } from '@/services/pickers'
 import { describeError, errorKind } from '@/api/errors'
 import { isBackupFile, isRestorableFile } from '@/lib/backup'
+import { isImagePath } from '@/lib/fileTypes'
 import { t } from '@/i18n'
 import { useSubpage } from '../../sectionNav'
 import { useProgress } from './useProgress'
@@ -21,12 +23,16 @@ import { useProgress } from './useProgress'
 // install rather than merging into this one, so it is only ever named here to
 // say so.
 //
+// Or pictures of an authenticator's QR codes (`images`), read off in the
+// backend, several at once.
+//
 // Or no file at all: another app's data, handed over through the system and
 // held by the backend under its arrival number (`exchange`), and the Apple
 // Passwords tile on a device where that is how its data arrives, which has
 // nothing to pick and can only say how (`exchangeGuide`).
 export type Picked =
   | { kind: 'format'; format: ImportFormat; path: string }
+  | { kind: 'images'; paths: string[] }
   | { kind: 'swftx'; path: string }
   | { kind: 'rowel'; path: string }
   | { kind: 'exchange'; arrival: number }
@@ -45,9 +51,19 @@ const pickedBackup = (path: string): Picked => ({
 const reader = (picked: Picked): ((dryRun: boolean) => Promise<ImportReport>) | null =>
   picked.kind === 'format'
     ? dryRun => importEntries(picked.path, picked.format, dryRun)
-    : picked.kind === 'exchange'
-      ? dryRun => importExchange(picked.arrival, dryRun)
-      : null
+    : picked.kind === 'images'
+      ? dryRun => importQrImages(picked.paths, dryRun)
+      : picked.kind === 'exchange'
+        ? dryRun => importExchange(picked.arrival, dryRun)
+        : null
+
+// A failed preview or import, as the card says it. Pictures with no code the
+// import reads are not "nothing recognized" in general: they lack the one
+// thing they were picked for.
+const failure = (picked: Picked, error: unknown): string =>
+  picked.kind === 'images' && errorKind(error) === 'unrecognized'
+    ? t('No QR code with one-time codes in these pictures')
+    : describeError(error)
 
 // One import flow for every tile: pick or drop a file, preview it (dry run),
 // then commit. Preview and result both surface per-row errors.
@@ -97,7 +113,7 @@ export function useImport() {
         run(
           read(true)
             .then(setPreview)
-            .catch((e: unknown) => setError(describeError(e)))
+            .catch((e: unknown) => setError(failure(next, e)))
         )
       return true
     },
@@ -130,11 +146,17 @@ export function useImport() {
     exchangeShown(exchange.arrival)
   }, [exchange, covered, running, start])
 
+  // Google Authenticator's export is QR codes on its screen: its tile picks
+  // the pictures of them rather than a file.
   const chooseFile = useCallback(
     (format: ImportFormat) =>
-      pickImportFile().then(path => {
-        if (path) start({ kind: 'format', format, path })
-      }),
+      format === 'google'
+        ? pickImportImages().then(paths => {
+            if (paths.length > 0) start({ kind: 'images', paths })
+          })
+        : pickImportFile().then(path => {
+            if (path) start({ kind: 'format', format, path })
+          }),
     [start]
   )
 
@@ -146,12 +168,21 @@ export function useImport() {
     [start]
   )
 
-  // A dropped file has no tile behind it: one of our backups is taken as the
-  // backup card would take it, anything else has its format sniffed by the
-  // backend.
+  // A drop has no tile behind it: pictures are read for an authenticator's QR
+  // codes, all of them together; otherwise the first file is taken — one of
+  // our backups as the backup card would take it, anything else with its
+  // format sniffed by the backend.
   const dropped = useCallback(
-    (path: string) => {
-      start(isRestorableFile(path) ? pickedBackup(path) : { kind: 'format', format: 'auto', path })
+    (paths: string[]) => {
+      const [path] = paths
+      if (!path) return
+      start(
+        paths.every(isImagePath)
+          ? { kind: 'images', paths }
+          : isRestorableFile(path)
+            ? pickedBackup(path)
+            : { kind: 'format', format: 'auto', path }
+      )
     },
     [start]
   )
@@ -173,9 +204,9 @@ export function useImport() {
           setResult(report)
           setPreview(null)
           // Publish the imported entries; a no-op when sync is not configured.
-          if (report.imported > 0) syncNow().catch(() => {})
+          if (report.imported > 0 || report.attached > 0) syncNow().catch(() => {})
         })
-        .catch((e: unknown) => setError(describeError(e)))
+        .catch((e: unknown) => setError(failure(picked, e)))
     )
   }
 

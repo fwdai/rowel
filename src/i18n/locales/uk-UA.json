@@ -1172,5 +1172,21 @@
   "No QR code in that picture": "На цьому зображенні немає QR-коду",
   "That QR code is not a one-time code link": "Цей QR-код не є посиланням одноразового коду",
   "Drop to read the QR code": "Відпустіть, щоб прочитати QR-код",
-  "This export is encrypted. Export again without encryption, then import that file.": "Цей експорт зашифровано. Експортуйте ще раз без шифрування, а потім імпортуйте цей файл."
+  "This export is encrypted. Export again without encryption, then import that file.": "Цей експорт зашифровано. Експортуйте ще раз без шифрування, а потім імпортуйте цей файл.",
+  "Or from an authenticator app": "Або із застосунку-автентифікатора",
+  "Google Authenticator": "Google Authenticator",
+  "Aegis": "Aegis",
+  "2FAS": "2FAS",
+  "Screenshots of its transfer QR codes": "Знімки екрана з QR-кодами перенесення",
+  ".json export, unencrypted": "експорт .json, без шифрування",
+  ".2fas backup, no password": "резервна копія .2fas, без пароля",
+  "No QR code with one-time codes in these pictures": "На цих зображеннях немає QR-коду з одноразовими кодами",
+  "{{count}} codes to add to existing logins_one": "{{count}} код буде додано до наявного логіна",
+  "{{count}} codes to add to existing logins_few": "{{count}} коди буде додано до наявних логінів",
+  "{{count}} codes to add to existing logins_many": "{{count}} кодів буде додано до наявних логінів",
+  "{{count}} codes to add to existing logins_other": "{{count}} коду буде додано до наявних логінів",
+  "{{count}} codes added to existing logins_one": "{{count}} код додано до наявного логіна",
+  "{{count}} codes added to existing logins_few": "{{count}} коди додано до наявних логінів",
+  "{{count}} codes added to existing logins_many": "{{count}} кодів додано до наявних логінів",
+  "{{count}} codes added to existing logins_other": "{{count}} коду додано до наявних логінів"
 }

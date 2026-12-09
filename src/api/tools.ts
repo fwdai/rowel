@@ -69,7 +69,9 @@ export const getAudit = (checkBreaches: boolean): Promise<Audit> =>
  * named anything — and so does `'attachment'`. `'photo'` is an attachment
  * pick under the image filter: on a phone that opens the photo library rather
  * than the file browser, and what it picks is readable only as an attachment.
- * `'import'` is a password manager's export, `'backup'` a `.rowel` to restore,
+ * `'import'` is a password manager's export, `'importImages'` pictures of an
+ * authenticator's QR codes to import (several at once, see `pickFiles`),
+ * `'backup'` a `.rowel` to restore,
  * `'importBackup'` either backup Settings › Import takes and `'lockboxBackup'`
  * a `.rowel` alone, restored as a lockbox (see `@/services/pickers`).
  * `browse` asks a phone for the file browser even under an image filter (a
@@ -84,6 +86,7 @@ export type PickKind =
   | 'attachment'
   | 'photo'
   | 'import'
+  | 'importImages'
   | 'backup'
   | 'importBackup'
   | 'lockboxBackup'
@@ -94,6 +97,10 @@ export const pickFile = (
   browse = false
 ): Promise<string | null> =>
   call('pick_file', { kind, label: label ?? null, ...(browse && { browse }) })
+
+/** `pickFile` for several files at once: empty when the dialog was dismissed. */
+export const pickFiles = (kind: PickKind, label?: string): Promise<string[]> =>
+  call('pick_files', { kind, label: label ?? null })
 
 export interface ScanResult {
   kind: 'card' | 'identity'
