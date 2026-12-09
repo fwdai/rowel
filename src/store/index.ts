@@ -8,6 +8,8 @@
  * - `ui`    — surfaces open over the vault and the list's filters; wiped on lock.
  * - `org`   — the Rowel Servers this device is connected to; read on demand,
  *             kept across a lock.
+ * - `across` — the other lockboxes' rows, for search; read on demand, wiped
+ *             on lock.
  *
  * Each is a plain zustand store whose actions are exported module functions, so
  * they are called the same way from a component, a keyboard shortcut, a Tauri
@@ -21,3 +23,4 @@ export * from './ui'
 export * from './workspace'
 export * from './account'
 export * from './org'
+export * from './across'

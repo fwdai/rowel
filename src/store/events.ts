@@ -20,6 +20,7 @@ import {
 import { osLockStatus } from '@/api/app'
 import { nearbyStatus } from '@/api/nearby'
 import { setEntries, loadArchive } from './vault'
+import { dropOtherLockboxes } from './across'
 import {
   useUi,
   showNotice,
@@ -67,6 +68,8 @@ export const subscribeToEvents = (): (() => void) => {
     on(EVENTS.vaultMerged, payload => {
       setEntries(payload.entries)
       refreshOpenArchive()
+      // A sync landed: search reads the other lockboxes afresh as well.
+      dropOtherLockboxes()
     }),
     // The first run's own consent flow: the same pending/result/error trio as
     // sync, against an account there is no vault behind yet.
