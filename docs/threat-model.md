@@ -1427,15 +1427,19 @@ a calendar day while it changes (`backup.rs`). Off by default.
   portable copy uses its data folder, on the drive it travels with. The folder
   is chosen with the OS dialog opened from Rust and kept in `settings.json`
   in plaintext; the webview cannot set it.
-- **What is kept.** The ten newest automatic backups of each lockbox. Older
-  ones are deleted by exact name (the manual backup's name with " automatic"
-  before the extension, for that lockbox); no other file in the folder is
-  touched. A lockbox renamed since leaves its older backups where they are.
+- **What is kept.** The ten newest automatic backups of each lockbox. A
+  file's name is the manual backup's, then a tag of eight random hex
+  characters that is that lockbox's alone, then " automatic" before the
+  extension. Older ones are deleted by that tag and mark; no other file in
+  the folder is touched. Two lockboxes of one name are two sets of files, and
+  a lockbox renamed since still rotates the backups made under its old name.
 - **Bookkeeping beside the vault.** `vault.auto-backup.json` holds when the
-  last one was written, a SHA-256 digest over the lockbox's rows as it held
-  them (what tells a changed lockbox from one that has not), and why the last
-  try failed. Plaintext, like the last-backup date: a time, a hash over
-  sealed rows, and a reason. A missing or unwritable folder is reported on
+  last one was written, the folder it went into (another folder is given a
+  backup at the next check), the lockbox's tag, a SHA-256 digest over the
+  lockbox's rows as it held them with a short one of its recovery slot (what
+  tells a changed lockbox, or one given a recovery kit, from one that has
+  not), and why the last try failed. Plaintext, like the last-backup date: a
+  time, a path, a random tag, hashes over sealed data, and a reason. A missing or unwritable folder is reported on
   the Settings row only.
 - **Under the session.** A backup is packed only while the vault is
   unlocked, from a connection keyed as the session is, and is not written if

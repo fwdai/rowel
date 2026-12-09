@@ -46,9 +46,17 @@ const MARK: &str = "automatic";
 pub struct Outcome {
     /// When the last one was written (RFC 3339).
     pub at: Option<String>,
-    /// The vault's digest (`SqliteStore::state_digest`, hex) as that one held
-    /// it: a vault that still digests to it has not changed since.
+    /// What that one held ([`held`]): a lockbox that still digests to it has
+    /// not changed since.
     pub digest: Option<String>,
+    /// The folder that one went into. Another folder has none of this
+    /// lockbox's, whatever the lockbox has done since.
+    pub folder: Option<String>,
+    /// What this lockbox's backups carry in their names, made at its first
+    /// one and kept for good ([`file_name`]). The note moves with the
+    /// lockbox's files, so the tag is the lockbox's through a rename and a
+    /// move between registry slots, and no other lockbox's.
+    pub tag: Option<String>,
     /// Why the last try failed, until one works.
     pub failed: Option<Failure>,
 }
@@ -160,23 +168,26 @@ fn run(app: &AppHandle) -> Result<()> {
     // everywhere: what is packed is the session's, under the descriptor and
     // name of the lockbox that is open. One a backup cannot be made of (an org
     // lockbox, one predating descriptors) is not due.
-    let (target, digest, pack, key) = {
+    let (folder, make) = folder_of(app, &config)?;
+    let into = folder.to_string_lossy().into_owned();
+    let (target, digest, tag, pack, key) = {
         let _paths = state.workspace_lock.lock().unwrap();
         let active = workspace::active_id(app);
         let target = backup_target(&root, &Registry::load(&root), &active, None, |_| true)?;
         let session = state.session.lock().unwrap();
-        let digest = hex::encode(
-            session
-                .store()?
-                .state_digest()
-                .map_err(crate::session::store_err)?,
-        );
-        if !due(&read_outcome(&target.dir), &digest, today) {
+        let state_digest = session
+            .store()?
+            .state_digest()
+            .map_err(crate::session::store_err)?;
+        let digest = held(&state_digest, &target.dir);
+        let noted = read_outcome(&target.dir);
+        if !due(&noted, &digest, &into, today) {
             return Ok(());
         }
+        let tag = noted.tag.unwrap_or_else(new_tag);
         let key = Zeroizing::new(session.key()?.sqlcipher_key().to_vec());
         let pack = pack_open(app, &session, &target)?;
-        (target, digest, pack, key)
+        (target, digest, tag, pack, key)
     };
 
     // Packed without the guard, as a sync's pack is, and then held to the key
@@ -191,10 +202,7 @@ fn run(app: &AppHandle) -> Result<()> {
     }
 
     let written = match packed {
-        Ok(bytes) => {
-            let (folder, make) = folder_of(app, &config)?;
-            save_into(&folder, make, target.name.as_deref(), today, bytes)
-        }
+        Ok(bytes) => save_into(&folder, make, target.name.as_deref(), &tag, today, bytes),
         Err(e) => {
             log::warn!("an automatic backup could not be packed: {e}");
             Err(Failure::Failed)
@@ -211,9 +219,14 @@ fn run(app: &AppHandle) -> Result<()> {
                 Ok(_) => Outcome {
                     at: Some(at.clone()),
                     digest: Some(digest),
+                    folder: Some(into),
+                    tag: Some(tag),
                     failed: None,
                 },
+                // The tag is kept through a failure: the next try's file is
+                // this lockbox's under the same name.
                 Err(failure) => Outcome {
+                    tag: Some(tag),
                     failed: Some(failure),
                     ..read_outcome(&dir)
                 },
@@ -229,10 +242,14 @@ fn run(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
-/// Whether a lockbox whose vault digests to `digest` is due an automatic
-/// backup on `today`: none was written that day, and it holds something the
-/// last one did not.
-pub(crate) fn due(outcome: &Outcome, digest: &str, today: NaiveDate) -> bool {
+/// Whether a lockbox that digests to `digest` ([`held`]) is due an automatic
+/// backup into `folder` on `today`: the folder has none of its backups yet (it
+/// was only just chosen), or none was written that day and the lockbox holds
+/// something the last one did not.
+pub(crate) fn due(outcome: &Outcome, digest: &str, folder: &str, today: NaiveDate) -> bool {
+    if outcome.folder.as_deref() != Some(folder) {
+        return true;
+    }
     let done_today = outcome
         .at
         .as_deref()
@@ -241,33 +258,63 @@ pub(crate) fn due(outcome: &Outcome, digest: &str, today: NaiveDate) -> bool {
     !done_today && outcome.digest.as_deref() != Some(digest)
 }
 
-/// The name of `lockbox`'s automatic backup of `date`: a manual backup's
-/// (`backup_file_name`), marked.
-pub(crate) fn file_name(lockbox: Option<&str>, date: NaiveDate) -> String {
+/// What a backup of the lockbox in `dir` would hold, as one string to compare:
+/// the vault's digest (`SqliteStore::state_digest`), and its recovery slot's.
+/// The slot is a sidecar the vault's digest does not cover, and a pack carries
+/// it: a kit made since the last backup is a reason for another, or that kit's
+/// code opens no backup there is.
+fn held(state_digest: &[u8], dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = hex::encode(state_digest);
+    if let Ok(slot) = fs::read(dir.join(storage::RECOVERY_SIDECAR_FILE)) {
+        digest.push('+');
+        digest.push_str(&hex::encode(&Sha256::digest(&slot)[..8]));
+    }
+    digest
+}
+
+// A lockbox's tag: eight hex characters, drawn once.
+fn new_tag() -> String {
+    let mut tag = crate::crypto::random_hex_id();
+    tag.truncate(8);
+    tag
+}
+
+/// The name of the automatic backup of `date` of the lockbox tagged `tag`: a
+/// manual backup's (`backup_file_name`), with the tag and the mark. The
+/// lockbox's name is in it to be read; the tag is what makes the name this
+/// lockbox's alone, since two lockboxes can share a name, or come to the same
+/// one once it is made safe for a file.
+pub(crate) fn file_name(lockbox: Option<&str>, tag: &str, date: NaiveDate) -> String {
     let manual = backup_file_name(lockbox, &date.format("%Y-%m-%d").to_string());
     let extension = format!(".{BACKUP_EXTENSION}");
     let stem = manual.strip_suffix(&extension).unwrap_or(&manual);
-    format!("{stem} {MARK}{extension}")
+    format!("{stem} {tag} {MARK}{extension}")
 }
 
-/// The day of `lockbox`'s automatic backup called `name`, when that is exactly
-/// the name one of them has: what rotation goes by, so nothing else in the
-/// folder — a manual backup, another lockbox's, a file of the user's — is ever
-/// taken for one.
-pub(crate) fn written_on(name: &str, lockbox: Option<&str>) -> Option<NaiveDate> {
-    let stem = name.strip_suffix(&format!(" {MARK}.{BACKUP_EXTENSION}"))?;
+/// The day of the automatic backup called `name`, when it is one of the
+/// lockbox tagged `tag`: the app's backup prefix, a day, that tag and the
+/// mark, whatever name the lockbox had when it was written. What rotation goes
+/// by, so a renamed lockbox's older backups are still its own, and nothing
+/// else in the folder — a manual backup, another lockbox's, a file of the
+/// user's — is ever taken for one.
+pub(crate) fn written_on(name: &str, tag: &str) -> Option<NaiveDate> {
+    let stem = name
+        .strip_prefix(&format!("{APP_NAME} backup "))?
+        .strip_suffix(&format!(" {tag} {MARK}.{BACKUP_EXTENSION}"))?;
     let date = stem.get(stem.len().checked_sub(10)?..)?;
-    let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
-    (file_name(lockbox, date) == name).then_some(date)
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
 }
 
-/// Write `bytes` into `folder` as `lockbox`'s automatic backup of `today`,
-/// then keep its [`KEPT`] newest. The default folder is made when it is
-/// missing (`make`); one the user chose has to be there.
+/// Write `bytes` into `folder` as the automatic backup of `today` of the
+/// lockbox named `lockbox` and tagged `tag`, then keep its [`KEPT`] newest.
+/// The default folder is made when it is missing (`make`); one the user chose
+/// has to be there.
 pub(crate) fn save_into(
     folder: &Path,
     make: bool,
     lockbox: Option<&str>,
+    tag: &str,
     today: NaiveDate,
     bytes: Vec<u8>,
 ) -> std::result::Result<PathBuf, Failure> {
@@ -277,26 +324,27 @@ pub(crate) fn save_into(
     if !folder.is_dir() {
         return Err(Failure::FolderMissing);
     }
-    let dest = folder.join(file_name(lockbox, today));
+    let dest = folder.join(file_name(lockbox, tag, today));
     crate::save::write_and_scrub(&dest, bytes).map_err(|e| {
         log::warn!("an automatic backup could not be written: {e}");
         Failure::FolderUnwritable
     })?;
-    rotate(folder, lockbox).map_err(|e| {
+    rotate(folder, tag).map_err(|e| {
         log::warn!("older automatic backups could not be removed: {e}");
         Failure::FolderUnwritable
     })?;
     Ok(dest)
 }
 
-// Delete all but the newest `KEPT` of `lockbox`'s automatic backups in
-// `folder`, newest by the day in the name. Files only, never through a link.
-fn rotate(folder: &Path, lockbox: Option<&str>) -> std::io::Result<()> {
+// Delete all but the newest `KEPT` automatic backups of the lockbox tagged
+// `tag` in `folder`, newest by the day in the name. Files only, never through
+// a link.
+fn rotate(folder: &Path, tag: &str) -> std::io::Result<()> {
     let mut ours: Vec<(NaiveDate, PathBuf)> = fs::read_dir(folder)?
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| {
-            let day = written_on(entry.file_name().to_str()?, lockbox)?;
+            let day = written_on(entry.file_name().to_str()?, tag)?;
             Some((day, entry.path()))
         })
         .collect();
@@ -341,10 +389,16 @@ mod tests {
             .to_rfc3339()
     }
 
+    const FOLDER: &str = "/backups";
+    const TAG: &str = "a1b2c3d4";
+    const OTHER_TAG: &str = "ffff0000";
+
     fn done(on: &str, digest: &str) -> Outcome {
         Outcome {
             at: Some(noon(on)),
             digest: Some(digest.into()),
+            folder: Some(FOLDER.into()),
+            tag: Some(TAG.into()),
             failed: None,
         }
     }
@@ -352,42 +406,102 @@ mod tests {
     // Once a day, and only for a lockbox that changed since the last one.
     #[test]
     fn a_lockbox_is_due_once_a_day_and_only_when_it_changed() {
-        assert!(due(&Outcome::default(), "a", day("2026-12-09")));
-        assert!(!due(&done("2026-12-09", "a"), "b", day("2026-12-09")));
-        assert!(!due(&done("2026-12-08", "a"), "a", day("2026-12-09")));
-        assert!(due(&done("2026-12-08", "a"), "b", day("2026-12-09")));
+        let today = day("2026-12-09");
+        assert!(due(&Outcome::default(), "a", FOLDER, today));
+        assert!(!due(&done("2026-12-09", "a"), "b", FOLDER, today));
+        assert!(!due(&done("2026-12-08", "a"), "a", FOLDER, today));
+        assert!(due(&done("2026-12-08", "a"), "b", FOLDER, today));
         // A failure since does not make a day's backup a second one.
         let failed = Outcome {
             failed: Some(Failure::FolderMissing),
             ..done("2026-12-09", "a")
         };
-        assert!(!due(&failed, "b", day("2026-12-09")));
+        assert!(!due(&failed, "b", FOLDER, today));
     }
 
-    // The manual backup's name, marked, and read back only from exactly that.
+    // A folder just chosen has none of the lockbox's backups: it is given
+    // one, whether or not the lockbox changed or was backed up that day.
     #[test]
-    fn an_automatic_backup_is_known_by_its_whole_name() {
-        let name = file_name(Some("Work"), day("2026-12-09"));
-        assert_eq!(name, "Rowel backup Work 2026-12-09 automatic.rowel");
-        assert_eq!(written_on(&name, Some("Work")), Some(day("2026-12-09")));
+    fn a_newly_chosen_folder_is_due_a_backup() {
+        let today = day("2026-12-09");
+        assert!(due(&done("2026-12-08", "a"), "a", "/elsewhere", today));
+        assert!(due(&done("2026-12-09", "a"), "a", "/elsewhere", today));
+    }
+
+    // A recovery kit made since is something the last backup does not hold,
+    // though the vault digests as it did.
+    #[test]
+    fn a_recovery_slot_is_part_of_what_a_backup_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = held(&[7; 32], dir.path());
+        assert_eq!(bare, hex::encode([7u8; 32]));
+
+        let slot = dir.path().join(storage::RECOVERY_SIDECAR_FILE);
+        fs::write(&slot, b"one kit").unwrap();
+        let with_kit = held(&[7; 32], dir.path());
+        assert_ne!(with_kit, bare);
+        assert_eq!(held(&[7; 32], dir.path()), with_kit);
+
+        fs::write(&slot, b"another kit").unwrap();
+        assert_ne!(held(&[7; 32], dir.path()), with_kit);
+    }
+
+    // The manual backup's name with the lockbox's tag and the mark, read back
+    // by the tag, whatever the lockbox was called when it was written.
+    #[test]
+    fn an_automatic_backup_is_known_by_its_tag() {
+        let name = file_name(Some("Work"), TAG, day("2026-12-09"));
         assert_eq!(
-            file_name(None, day("2026-12-09")),
-            "Rowel backup 2026-12-09 automatic.rowel"
+            name,
+            "Rowel backup Work 2026-12-09 a1b2c3d4 automatic.rowel"
         );
+        assert_eq!(written_on(&name, TAG), Some(day("2026-12-09")));
+        let unnamed = file_name(None, TAG, day("2026-12-09"));
+        assert_eq!(unnamed, "Rowel backup 2026-12-09 a1b2c3d4 automatic.rowel");
+        // Renamed since, or never named: the same lockbox's.
+        assert_eq!(written_on(&unnamed, TAG), Some(day("2026-12-09")));
 
         for other in [
             "Rowel backup Work 2026-12-09.rowel",
-            "Rowel backup Work 2026-12-09 automatic.rowel.part",
-            "Rowel backup Home 2026-12-09 automatic.rowel",
-            "Rowel backup Work 2026-13-09 automatic.rowel",
-            "Rowel backup Work 2026-12-09 automatic.ROWEL",
-            "My Rowel backup Work 2026-12-09 automatic.rowel",
-            "Rowel backup 2026-12-09 automatic.rowel",
+            "Rowel backup Work 2026-12-09 automatic.rowel",
+            "Rowel backup Work 2026-12-09 a1b2c3d4 automatic.rowel.part",
+            "Rowel backup Work 2026-12-09 ffff0000 automatic.rowel",
+            "Rowel backup Work 2026-13-09 a1b2c3d4 automatic.rowel",
+            "Rowel backup Work 2026-12-09 a1b2c3d4 automatic.ROWEL",
+            "My Rowel backup Work 2026-12-09 a1b2c3d4 automatic.rowel",
         ] {
-            assert_eq!(written_on(other, Some("Work")), None, "{other}");
+            assert_eq!(written_on(other, TAG), None, "{other}");
         }
-        // The unnamed primary's are not a named lockbox's, and the other way.
-        assert_eq!(written_on(&name, None), None);
+        assert_eq!(new_tag().len(), 8);
+        assert_ne!(new_tag(), new_tag());
+    }
+
+    // Two lockboxes whose names come to the same file-safe one, backed up the
+    // same day into one folder, are two files.
+    #[test]
+    fn two_lockboxes_of_one_name_do_not_share_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let today = day("2026-12-09");
+        let one = save_into(
+            folder.path(),
+            false,
+            Some("Work"),
+            TAG,
+            today,
+            b"one".to_vec(),
+        );
+        let two = save_into(
+            folder.path(),
+            false,
+            Some("Work"),
+            OTHER_TAG,
+            today,
+            b"two".to_vec(),
+        );
+        let (one, two) = (one.unwrap(), two.unwrap());
+        assert_ne!(one, two);
+        assert_eq!(fs::read(&one).unwrap(), b"one");
+        assert_eq!(fs::read(&two).unwrap(), b"two");
     }
 
     // Ten of a lockbox's own are kept, the oldest by day going first; a
@@ -397,25 +511,31 @@ mod tests {
     fn rotation_deletes_only_the_lockboxs_own_oldest() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path();
-        let mine = |n: u32| file_name(Some("Work"), day(&format!("2026-11-{n:02}")));
+        // Written under two names: the lockbox was renamed part way.
+        let mine = |n: u32| {
+            let name = if n < 6 { "Job" } else { "Work" };
+            file_name(Some(name), TAG, day(&format!("2026-11-{n:02}")))
+        };
         for n in 1..=11 {
             fs::write(path.join(mine(n)), b"old").unwrap();
         }
         let others = [
             "Rowel backup Work 2026-11-01.rowel".to_string(),
-            file_name(Some("Home"), day("2026-10-01")),
-            file_name(None, day("2026-10-01")),
+            file_name(Some("Home"), OTHER_TAG, day("2026-10-01")),
+            file_name(Some("Work"), OTHER_TAG, day("2026-10-01")),
+            file_name(None, OTHER_TAG, day("2026-10-01")),
             "notes.txt".to_string(),
         ];
         for other in &others {
             fs::write(path.join(other), b"keep").unwrap();
         }
-        fs::create_dir(path.join(file_name(Some("Work"), day("2026-01-01")))).unwrap();
+        fs::create_dir(path.join(file_name(Some("Work"), TAG, day("2026-01-01")))).unwrap();
 
         let dest = save_into(
             path,
             false,
             Some("Work"),
+            TAG,
             day("2026-12-09"),
             b"new".to_vec(),
         )
@@ -432,7 +552,7 @@ mod tests {
             assert!(path.join(other).exists(), "{other}");
         }
         assert!(path
-            .join(file_name(Some("Work"), day("2026-01-01")))
+            .join(file_name(Some("Work"), TAG, day("2026-01-01")))
             .is_dir());
     }
 
@@ -443,13 +563,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let chosen = root.path().join("unplugged");
         assert_eq!(
-            save_into(&chosen, false, None, day("2026-12-09"), b"x".to_vec()),
+            save_into(&chosen, false, None, TAG, day("2026-12-09"), b"x".to_vec()),
             Err(Failure::FolderMissing)
         );
         assert!(!chosen.exists());
 
         let default = root.path().join("Rowel Backups");
-        let dest = save_into(&default, true, None, day("2026-12-09"), b"x".to_vec()).unwrap();
+        let dest = save_into(&default, true, None, TAG, day("2026-12-09"), b"x".to_vec()).unwrap();
         assert!(dest.starts_with(&default));
     }
 
@@ -463,14 +583,14 @@ mod tests {
         let folder = root.path().join("read-only");
         fs::create_dir(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
-        let result = save_into(&folder, false, None, day("2026-12-09"), b"x".to_vec());
+        let result = save_into(&folder, false, None, TAG, day("2026-12-09"), b"x".to_vec());
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(result, Err(Failure::FolderUnwritable));
 
         let blocked = root.path().join("a-file");
         fs::write(&blocked, b"mine").unwrap();
         assert_eq!(
-            save_into(&blocked, true, None, day("2026-12-09"), b"x".to_vec()),
+            save_into(&blocked, true, None, TAG, day("2026-12-09"), b"x".to_vec()),
             Err(Failure::FolderUnwritable)
         );
         assert_eq!(fs::read(&blocked).unwrap(), b"mine");
