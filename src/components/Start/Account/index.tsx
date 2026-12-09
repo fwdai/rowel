@@ -21,6 +21,7 @@ import SpinnerCard from '../shared/SpinnerCard'
 import TextLink from '../shared/TextLink'
 import { COLUMN, ACTIONS, FOOTNOTE } from '../shared/layout'
 import { unsealError } from '../shared/errors'
+import { recovered } from '../shared/recovered'
 
 interface Props {
   /** Nothing in this account: go and make some, with sync already wired up. */
@@ -164,7 +165,13 @@ export default function Account({ onStartFresh, onUseFile, onRestored, onRecover
           <div className="mt-6">
             <RecoveryForm
               onRecover={(code, newPassword) =>
-                setupRestoreFromAccountWithCode(code, newPassword, file.id).then(onRecovered)
+                recovered(
+                  setupRestoreFromAccountWithCode(code, newPassword, file.id),
+                  onRecovered,
+                  t(
+                    'Your vault is restored, but its new master password was not set. Choose “Forgot password?” and enter the same code to finish.'
+                  )
+                )
               }
               submitLabel={t('Unlock & sync')}
               testid="drive-recovery"

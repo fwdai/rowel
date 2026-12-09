@@ -349,6 +349,12 @@ pub async fn setup_restore_from_file(
 /// and the vault is put on `new_password` in the same step, as a recovery on
 /// the lock screen is (`commands::recovery`). The account's other vaults are
 /// under the lost password, so none of them is joined here.
+///
+/// The vault is restored before it is re-keyed. A re-key that fails leaves it
+/// on disk as the pack had it, on the lost password with its kit, and locked;
+/// this errors, and the first run hands over to the lock screen
+/// (`Start/shared/recovered.ts`), where the same code recovers it. A second
+/// restore here would be refused: there is a vault now.
 #[tauri::command]
 pub async fn setup_restore_from_account_with_code(
     code: Zeroizing<String>,

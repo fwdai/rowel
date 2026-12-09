@@ -21,15 +21,14 @@ interface Props {
  * A kit offered where the master password was typed moments before — the
  * first run, a password change, a recovery — so it is begun with nothing typed
  * again: the session holds one kit it may make that way. Skipping is always
- * there and writes nothing.
+ * there, before the code is shown and until it is confirmed, and writes
+ * nothing.
  */
 export default function Offer({ intro, onDone, onSkip, block }: Props) {
   const { t } = useTranslation()
   const [draft, setDraft] = useState<KitDraft | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  if (draft) return <RecoveryKit draft={draft} onDone={onDone} />
 
   const make = () => {
     setBusy(true)
@@ -44,6 +43,20 @@ export default function Offer({ intro, onDone, onSkip, block }: Props) {
     void recoveryKitCancel().catch(() => {})
     onSkip()
   }
+
+  // The code is on screen and not yet confirmed: skipping drops it unwritten,
+  // which the first run has no other way to do.
+  if (draft)
+    return (
+      <div className="flex flex-col gap-5">
+        <RecoveryKit draft={draft} onDone={onDone} />
+        <div>
+          <Button block={block} variant="pale" testid="recovery-kit-skip" onClick={skip}>
+            {t('Skip for now')}
+          </Button>
+        </div>
+      </div>
+    )
 
   return (
     <div data-testid="recovery-kit-offer" className="flex flex-col gap-4">

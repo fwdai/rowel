@@ -1024,6 +1024,7 @@
   "That doesn't match the group shown. Check what you wrote down.": "与显示的那一组不符。请检查你记下的内容。",
   "Forgot password?": "忘记密码？",
   "Forgot password": "忘记密码",
+  "Your vault is restored, but its new master password was not set. Choose “Forgot password?” and enter the same code to finish.": "保险库已恢复，但新的主密码尚未设置。请选择“忘记密码？”并输入同一个代码来完成。",
   "Use your recovery kit": "使用你的恢复套件",
   "No recovery kit here": "这里没有恢复套件",
   "Enter the code from your kit and choose a new master password. The code stops working once it is used.": "输入套件中的代码并设置新的主密码。代码使用后即失效。",

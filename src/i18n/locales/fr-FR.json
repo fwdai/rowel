@@ -1082,6 +1082,7 @@
   "That doesn't match the group shown. Check what you wrote down.": "Cela ne correspond pas au groupe affiché. Vérifiez ce que vous avez noté.",
   "Forgot password?": "Mot de passe oublié ?",
   "Forgot password": "Mot de passe oublié",
+  "Your vault is restored, but its new master password was not set. Choose “Forgot password?” and enter the same code to finish.": "Votre coffre est restauré, mais son nouveau mot de passe principal n’a pas été défini. Choisissez « Mot de passe oublié ? » et saisissez le même code pour terminer.",
   "Use your recovery kit": "Utilisez votre kit de récupération",
   "No recovery kit here": "Aucun kit de récupération ici",
   "Enter the code from your kit and choose a new master password. The code stops working once it is used.": "Saisissez le code de votre kit et choisissez un nouveau mot de passe principal. Le code cesse de fonctionner une fois utilisé.",

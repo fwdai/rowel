@@ -3,7 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Start from '@/components/Start'
 import type { RemotePack } from '@/api/setup'
-import { fileOpened, setupAccountProbed, setupAccountFailed, useApp } from '@/store'
+import { fileOpened, setupAccountProbed, setupAccountFailed, useApp, useUi } from '@/store'
 import { evaluate, MIN_LENGTH, type Strength } from '@/services/strength'
 import { appStatusDefault, calls, mockCommand, mockCommandOnce } from './ipc'
 import { deferred, seedApp } from './utils'
@@ -870,6 +870,78 @@ describe('the recovery kit step', () => {
       ])
     )
     expect(await screen.findByTestId('recovery-kit-offer')).toBeInTheDocument()
+  })
+
+  // The code is on screen and nothing is written yet: the first run has no
+  // Close, so "Skip for now" stays until the group is typed back.
+  it('can still be skipped once the code is shown, which drops it unwritten', async () => {
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await userEvent.click(await screen.findByTestId('recovery-kit-make'))
+    await screen.findByTestId('recovery-kit-sheet')
+
+    await userEvent.click(screen.getByTestId('recovery-kit-skip'))
+
+    expect(calls('recovery_kit_cancel')).toHaveLength(1)
+    expect(calls('recovery_kit_confirm')).toHaveLength(0)
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+  })
+
+  // The vault was restored and the re-key onto the new password then failed:
+  // it is on disk, locked, and a second restore would be refused. The first
+  // run hands over to the lock screen, where the same code finishes it.
+  it('hands over to the lock screen when a restore by code leaves a vault behind', async () => {
+    fileOpened('/tmp/vault.rowel')
+    render(<Start />)
+    await userEvent.click(await screen.findByTestId('restore-by-code'))
+    await userEvent.type(screen.getByTestId('restore-recovery-code'), 'ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567')
+    await userEvent.type(screen.getByTestId('restore-recovery-password'), STRONG)
+    await userEvent.type(screen.getByTestId('restore-recovery-confirm'), STRONG)
+    mockCommandOnce('setup_restore_from_file_with_code', () => {
+      throw { kind: 'io', message: 'no space left on device' }
+    })
+    mockCommand('app_status', () => ({ ...appStatusDefault(), initialized: true }))
+    await userEvent.click(screen.getByTestId('restore-recovery-submit'))
+
+    await waitFor(() => expect(useApp.getState().flow).toBe('auth'))
+    expect(useUi.getState().notice).toMatch(/Forgot password/)
+  })
+
+  // Nothing was restored: the failure is the form's to show, and the first
+  // run stays where it is.
+  it('keeps a failed restore by code on its form when no vault was made', async () => {
+    useApp.setState({ flow: 'setup' })
+    fileOpened('/tmp/vault.rowel')
+    render(<Start />)
+    await userEvent.click(await screen.findByTestId('restore-by-code'))
+    await userEvent.type(screen.getByTestId('restore-recovery-code'), 'ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567')
+    await userEvent.type(screen.getByTestId('restore-recovery-password'), STRONG)
+    await userEvent.type(screen.getByTestId('restore-recovery-confirm'), STRONG)
+    mockCommandOnce('setup_restore_from_file_with_code', () => {
+      throw { kind: 'recoveryCodeWrong', message: 'This recovery code does not open this vault' }
+    })
+    mockCommand('app_status', () => ({ ...appStatusDefault(), initialized: false }))
+    await userEvent.click(screen.getByTestId('restore-recovery-submit'))
+
+    await waitFor(() => expect(calls('setup_restore_from_file_with_code')).toHaveLength(1))
+    expect(await screen.findByTestId('restore-recovery')).toBeInTheDocument()
+    expect(useApp.getState().flow).toBe('setup')
+    expect(useUi.getState().notice).toBeNull()
+  })
+
+  // A legacy vault is not a pack and carries no kit: picking one after the
+  // code form was opened puts the password form back.
+  it('asks a legacy backup for its password even after the code form was chosen', async () => {
+    fileOpened('/tmp/vault.rowel')
+    render(<Start />)
+    await userEvent.click(await screen.findByTestId('restore-by-code'))
+    expect(screen.getByTestId('restore-recovery-code')).toBeInTheDocument()
+
+    act(() => fileOpened('/tmp/old-vault.swftx'))
+
+    expect(await screen.findByTestId('restore-password-input')).toBeInTheDocument()
+    expect(screen.queryByTestId('restore-recovery-code')).not.toBeInTheDocument()
   })
 })
 

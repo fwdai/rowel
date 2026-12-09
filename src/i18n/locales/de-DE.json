@@ -1053,6 +1053,7 @@
   "That doesn't match the group shown. Check what you wrote down.": "Das stimmt nicht mit der angezeigten Gruppe überein. Prüfen Sie, was Sie notiert haben.",
   "Forgot password?": "Passwort vergessen?",
   "Forgot password": "Passwort vergessen",
+  "Your vault is restored, but its new master password was not set. Choose “Forgot password?” and enter the same code to finish.": "Dein Tresor ist wiederhergestellt, aber das neue Hauptpasswort wurde nicht gesetzt. Wähle „Passwort vergessen?“ und gib denselben Code ein, um abzuschließen.",
   "Use your recovery kit": "Wiederherstellungskit verwenden",
   "No recovery kit here": "Kein Wiederherstellungskit vorhanden",
   "Enter the code from your kit and choose a new master password. The code stops working once it is used.": "Geben Sie den Code aus Ihrem Kit ein und wählen Sie ein neues Hauptpasswort. Nach der Verwendung funktioniert der Code nicht mehr.",

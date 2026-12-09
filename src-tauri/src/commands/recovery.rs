@@ -116,7 +116,8 @@ fn begin(state: &AppState, epoch: crate::session::Epoch) -> KitDraft {
 /// The user typed `group` back: when it is the group asked for, the kit is
 /// sealed into every lockbox the ring holds that can have one, and each is
 /// synced so the user's other devices get it. A wrong group keeps the code
-/// waiting for another try.
+/// waiting for another try, and so does a kit the main lockbox could not be
+/// given: nothing was written then, and the same code can be confirmed again.
 #[tauri::command]
 pub async fn recovery_kit_confirm(
     group: String,
@@ -137,12 +138,23 @@ pub async fn recovery_kit_confirm(
     }
     let root = storage::root_dir(&app)?;
     let ring = state.keyring.lock().unwrap().all();
-    let (code, now_ms) = (pending.code, auth::now_ms());
-    let written = {
+    let now_ms = auth::now_ms();
+    // The draft goes to the blocking pool with the code and comes back with
+    // it, so it is still there to put back.
+    let (pending, written) = {
         let (root, ring) = (root.clone(), ring.clone());
-        blocking(move || Ok(seal_everywhere(&root, &ring, &code, now_ms))).await?
+        blocking(move || {
+            let written = seal_everywhere(&root, &ring, &pending.code, now_ms);
+            Ok((pending, written))
+        })
+        .await?
     };
-    if !written.contains(&PRIMARY_ID.to_string()) {
+    if written.is_empty() {
+        // Unless the session ended meanwhile, which drops the draft as any
+        // other session end does.
+        if super::unlocked_epoch(&state).is_ok_and(|now| now == epoch) {
+            state.recovery_kit.lock().unwrap().begin(pending);
+        }
         return Err(Error::Other(
             "the recovery kit could not be written for the main lockbox".into(),
         ));
@@ -152,29 +164,56 @@ pub async fn recovery_kit_confirm(
 }
 
 // The kit sealed into each lockbox of `ring` that can have one; the ids it
-// was written for. One that cannot be written is logged and left out.
+// was written for. The main lockbox first: a recovery opens the vault through
+// its kit, so when it cannot be given one, none is written anywhere and
+// nothing comes back. Another lockbox that cannot be written is logged and
+// left out; it is given the kit when the ring next opens
+// (`appkey::fill_kit_gaps`).
 fn seal_everywhere(
     root: &std::path::Path,
     ring: &[(String, Zeroizing<Vec<u8>>)],
     code: &RecoveryCode,
     now_ms: i64,
 ) -> Vec<String> {
-    let mut written = Vec::new();
-    for (id, material) in ring {
-        let dir = workspace::dir_of(root, id);
-        let Ok(kdf) = std::fs::read_to_string(dir.join(storage::KDF_SIDECAR_FILE)) else {
-            continue;
-        };
-        if !recovery::carries(&kdf) {
-            continue;
-        }
-        let key = VaultKey::from_material(material.clone(), true);
-        match recovery::create_kit(&recovery::path_in(&dir), &kdf, &key, code, now_ms) {
-            Ok(_) => written.push(id.clone()),
-            Err(e) => log::warn!("lockbox {id} could not be given the recovery kit: {e}"),
+    let Some((_, primary)) = ring.iter().find(|(id, _)| id == PRIMARY_ID) else {
+        return Vec::new();
+    };
+    if !seal_one(root, PRIMARY_ID, primary, code, now_ms) {
+        return Vec::new();
+    }
+    let mut written = vec![PRIMARY_ID.to_string()];
+    for (id, material) in ring.iter().filter(|(id, _)| id != PRIMARY_ID) {
+        if seal_one(root, id, material, code, now_ms) {
+            written.push(id.clone());
         }
     }
     written
+}
+
+// The kit sealed into lockbox `id` under `material`, when it can have one and
+// the write went through.
+fn seal_one(
+    root: &std::path::Path,
+    id: &str,
+    material: &Zeroizing<Vec<u8>>,
+    code: &RecoveryCode,
+    now_ms: i64,
+) -> bool {
+    let dir = workspace::dir_of(root, id);
+    let Ok(kdf) = std::fs::read_to_string(dir.join(storage::KDF_SIDECAR_FILE)) else {
+        return false;
+    };
+    if !recovery::carries(&kdf) {
+        return false;
+    }
+    let key = VaultKey::from_material(material.clone(), true);
+    match recovery::create_kit(&recovery::path_in(&dir), &kdf, &key, code, now_ms) {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!("lockbox {id} could not be given the recovery kit: {e}");
+            false
+        }
+    }
 }
 
 // The open lockbox's run, asked for as after any local change, and a run of
@@ -235,12 +274,10 @@ pub async fn recovery_kit_replace(
     supported(&root)?;
     let unchanged = rekey_in_place(&app, &state, &step, &root, password).await?;
     let epoch = super::unlocked_epoch(&state)?;
-    let kit = state
-        .recovery_kit
-        .lock()
-        .unwrap()
-        .take_grant(epoch)
-        .then(|| begin(&state, epoch));
+    // Its own statement: `begin` takes the same lock, and a guard held to the
+    // end of one that also called it would never be let go.
+    let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
+    let kit = granted.then(|| begin(&state, epoch));
     Ok(KitRekeyed { unchanged, kit })
 }
 
@@ -501,6 +538,44 @@ mod tests {
         );
     }
 
+    // The main lockbox is given the kit first, and when it cannot be, no
+    // lockbox is: a kit that does not open the vault is not left half made.
+    #[test]
+    fn a_kit_the_main_lockbox_cannot_take_is_written_nowhere() {
+        let root = tempfile::tempdir().unwrap();
+        let primary = lockbox(root.path(), PRIMARY_ID, "pw", 1);
+        let beside = lockbox(root.path(), "b1", "pw", 2);
+        let ring = vec![
+            ("b1".to_string(), beside.clone()),
+            (PRIMARY_ID.to_string(), primary),
+        ];
+        let code = RecoveryCode::generate();
+        // A directory where the main lockbox's slot would go: its write fails.
+        let slot = recovery::path_in(&workspace::dir_of(root.path(), PRIMARY_ID));
+        std::fs::create_dir(&slot).unwrap();
+
+        assert!(seal_everywhere(root.path(), &ring, &code, 1_000).is_empty());
+        let beside_dir = workspace::dir_of(root.path(), "b1");
+        assert!(!recovery::path_in(&beside_dir).exists());
+
+        // The same code, once the write can go through.
+        std::fs::remove_dir(&slot).unwrap();
+        assert_eq!(
+            seal_everywhere(root.path(), &ring, &code, 1_000),
+            [PRIMARY_ID, "b1"]
+        );
+        assert_eq!(
+            recovery::open_with_code(&beside_dir, &code).unwrap(),
+            beside
+        );
+
+        // A ring that does not hold the main lockbox writes nothing either.
+        let other = lockbox(root.path(), "b2", "pw", 3);
+        assert!(
+            seal_everywhere(root.path(), &[("b2".to_string(), other)], &code, 1_000).is_empty()
+        );
+    }
+
     // The recovery on a vault of three: the code opens the primary's kit to
     // the app key and the kit of a lockbox the ring does not hold; a lockbox
     // whose kit is under another code is left as it was and reported. Each
@@ -518,12 +593,13 @@ mod tests {
             ("b1".to_string(), beside),
         ];
         seal_everywhere(root.path(), &ring, &code, 1_000);
-        seal_everywhere(
+        assert!(seal_one(
             root.path(),
-            &[("b2".to_string(), stranger)],
+            "b2",
+            &stranger,
             &RecoveryCode::generate(),
-            1_000,
-        );
+            1_000
+        ));
 
         let app_key = recovery::open_with_code(root.path(), &code).unwrap();
         assert_eq!(app_key, primary);

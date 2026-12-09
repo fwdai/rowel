@@ -1053,6 +1053,7 @@
   "That doesn't match the group shown. Check what you wrote down.": "Det stämmer inte med gruppen som visades. Kontrollera det du skrev ner.",
   "Forgot password?": "Glömt lösenordet?",
   "Forgot password": "Glömt lösenord",
+  "Your vault is restored, but its new master password was not set. Choose “Forgot password?” and enter the same code to finish.": "Valvet är återställt, men det nya huvudlösenordet har inte angetts. Välj ”Glömt lösenordet?” och ange samma kod för att slutföra.",
   "Use your recovery kit": "Använd ditt återställningskit",
   "No recovery kit here": "Inget återställningskit här",
   "Enter the code from your kit and choose a new master password. The code stops working once it is used.": "Ange koden från ditt kit och välj ett nytt huvudlösenord. Koden slutar fungera när den har använts.",

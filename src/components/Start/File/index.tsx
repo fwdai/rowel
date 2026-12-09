@@ -16,6 +16,7 @@ import DropZone from '../shared/DropZone'
 import TextLink from '../shared/TextLink'
 import { COLUMN, FOOTNOTE } from '../shared/layout'
 import { unsealError } from '../shared/errors'
+import { recovered } from '../shared/recovered'
 import { fileNameOf } from '../shared/describe'
 
 interface Props {
@@ -100,11 +101,17 @@ export default function File({ onRestored, onRecovered, initialPath = null }: Pr
           encrypted
         />
 
-        {byCode ? (
+        {byCode && !legacy ? (
           <div className="mt-6">
             <RecoveryForm
               onRecover={(code, newPassword) =>
-                setupRestoreFromFileWithCode(path, code, newPassword).then(onRecovered)
+                recovered(
+                  setupRestoreFromFileWithCode(path, code, newPassword),
+                  onRecovered,
+                  t(
+                    'Your vault is restored, but its new master password was not set. Choose “Forgot password?” and enter the same code to finish.'
+                  )
+                )
               }
               submitLabel={t('Restore')}
               testid="restore-recovery"

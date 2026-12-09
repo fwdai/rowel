@@ -1111,6 +1111,7 @@
   "That doesn't match the group shown. Check what you wrote down.": "Не совпадает с показанной группой. Проверьте, что вы записали.",
   "Forgot password?": "Забыли пароль?",
   "Forgot password": "Пароль забыт",
+  "Your vault is restored, but its new master password was not set. Choose “Forgot password?” and enter the same code to finish.": "Хранилище восстановлено, но новый мастер-пароль не установлен. Выберите «Забыли пароль?» и введите тот же код, чтобы завершить.",
   "Use your recovery kit": "Воспользуйтесь набором восстановления",
   "No recovery kit here": "Набора восстановления здесь нет",
   "Enter the code from your kit and choose a new master password. The code stops working once it is used.": "Введите код из набора и придумайте новый мастер-пароль. После использования код перестаёт действовать.",
