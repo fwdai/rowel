@@ -35,14 +35,18 @@ export default function MasterPasswordRow() {
   const mismatch = !!repeat && next !== repeat
   const disabled = !current || !next || !repeat || mismatch
 
+  // Inert while a change is pending: what is checked and sent is what was in
+  // the fields at the click, and it has to still be what they show when the
+  // change lands and they are cleared.
   const input = (name: Name, type = 'password', className?: string) => (
     <input
       id={`${id}-${name}`}
       type={type}
       name={name}
       {...verbatimInput}
-      className={cx(inputClass, className)}
+      className={cx(inputClass, 'disabled:opacity-60', className)}
       value={values[name] ?? ''}
+      disabled={processing}
       onChange={e => {
         if (name === 'new_password') setWeak(null)
         setValues({ ...values, [name]: e.target.value })

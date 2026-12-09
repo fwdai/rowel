@@ -1092,6 +1092,34 @@ describe('Settings › security', () => {
     ).toBeInTheDocument()
   })
 
+  // The values sent are the ones in the fields at the click. A field that
+  // could still be edited while the change is in flight would end up showing
+  // a password other than the one the vault was moved to.
+  it('holds the fields still while a change is pending', async () => {
+    const change = deferred<string[]>()
+    mockCommand('change_master_password', () => change.promise)
+    await open()
+    await go('security')
+    await userEvent.click(screen.getByText('Change…'))
+    const fields = ['current_password', 'new_password', 'new_password_repeat'].map(
+      name => document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!
+    )
+
+    await userEvent.type(fields[0], 'old')
+    await userEvent.type(fields[1], STRONG)
+    await userEvent.type(fields[2], STRONG)
+    await userEvent.click(screen.getByTestId('change-password-submit'))
+
+    await waitFor(() => expect(calls('change_master_password')).toHaveLength(1))
+    fields.forEach(field => expect(field).toBeDisabled())
+    await userEvent.type(fields[1], 'x')
+    expect(fields[1]).toHaveValue(STRONG)
+
+    await act(async () => change.resolve([]))
+    expect(await screen.findByText('Password changed')).toBeInTheDocument()
+    fields.forEach(field => expect(field).toBeEnabled())
+  })
+
   it('reports a rejected master password change', async () => {
     mockCommand('change_master_password', () => Promise.reject({ kind: 'invalidPassword', message: 'invalid master password' }))
     await open()
