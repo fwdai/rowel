@@ -601,16 +601,17 @@ pub(crate) async fn rekey_open_workspace(
         );
     }
 
-    // The ring held the old key: it takes the new one, and — for the primary,
-    // whose key is what every other workspace is sealed under — every sidecar
-    // is resealed under it. The primary's is the one replacement of an app key
-    // made on purpose; every other route into the ring refuses to overwrite
-    // one, so a slower proof of the old password cannot undo this. A lock that
-    // won while the saga ran has cleared the ring, and neither writes to it —
-    // but another workspace's sealed copy is still written, under the app key
-    // read before the saga, since the database is on the new key regardless.
+    // The ring held the old key: it takes the new one, and for the primary
+    // everything that hangs off its key follows (`primary_rekeyed`). Done
+    // here rather than after the workspaces beside it, which can take an
+    // Argon2id run apiece: the biometric item is stale from the moment the
+    // primary's database is re-keyed, and the shorter that window the better.
+    // A lock that won while the saga ran has cleared the ring, and neither
+    // writes to it — but another workspace's sealed copy is still written,
+    // under the app key read before the saga, since the database is on the new
+    // key regardless.
     let sealed = if primary {
-        appkey::replace_app_key(app, &new_material);
+        primary_rekeyed(app, new_material).await;
         Ok(appkey::Adoption::Sealed)
     } else {
         appkey::rekeyed(app, &workspace_id, app_key, &new_material)
@@ -625,14 +626,6 @@ pub(crate) async fn rekey_open_workspace(
         log::warn!("could not re-seal the Drive token under the new key: {e}");
     }
 
-    // The enrollment holds the app key, so only a change of the primary's key
-    // makes it stale; a change elsewhere leaves the stored bytes exactly as good
-    // as they were. Done here rather than after the workspaces beside it, which
-    // can take an Argon2id run apiece: the item is stale from the moment the
-    // primary's database is re-keyed, and the shorter that window the better.
-    if primary {
-        restore_enrollment(app, new_material).await;
-    }
     let adoption = sealed.map_err(|e| {
         Error::Other(format!(
             "the new key is in use, but could not be kept for the next unlock: {e}"
@@ -651,13 +644,33 @@ pub(crate) struct Rekeyed {
     pub adoption: appkey::Adoption,
 }
 
+/// The primary has just been re-keyed onto `material`, the key a password
+/// derives: everything that hangs off the primary's key, in the one place
+/// every such re-key ends, whichever lockbox was open when it was asked for.
+///
+/// - The ring takes the new app key and every sidecar is resealed under it.
+///   This is the one replacement of an app key made on purpose; every other
+///   route into the ring refuses to overwrite one, so a slower proof of the
+///   old password cannot undo it.
+/// - The master password is the primary's, and a key derived from a password
+///   takes the password in hand, which the app keeps nowhere: whoever re-keys
+///   the primary was given it just now. That is the master password typed,
+///   and is recorded as such (`auth::record_password_proof`).
+/// - The biometric item holds the app key and is stale from here on, so it is
+///   stored again (`restore_enrollment`).
+pub(super) async fn primary_rekeyed(app: &AppHandle, material: Zeroizing<Vec<u8>>) {
+    appkey::replace_app_key(app, &material);
+    crate::auth::record_password_proof(app);
+    restore_enrollment(app, material).await;
+}
+
 // The biometric-stored key is the app key, and a change of the primary's key
 // has just retired it: re-store the new material, or clear the enrollment if it
 // cannot be written. Re-storing is a fresh enrollment, so the gate is decided
 // again and the marker refreshed — a build that has since gained (or lost) its
 // entitlement moves the key to the matching mode instead of leaving a
 // mislabelled item. A device that never enrolled has nothing to re-store.
-pub(super) async fn restore_enrollment(app: &AppHandle, material: Zeroizing<Vec<u8>>) {
+async fn restore_enrollment(app: &AppHandle, material: Zeroizing<Vec<u8>>) {
     if !storage::biometric_enrolled(app) {
         return;
     }
@@ -748,8 +761,7 @@ async fn rekey_beside(
         match blocking(move || rekey_one(&rekeyed, &workspace_id, held, &current, &new)).await {
             Ok(material) => {
                 if id == PRIMARY_ID {
-                    appkey::replace_app_key(app, &material);
-                    restore_enrollment(app, material.clone()).await;
+                    primary_rekeyed(app, material.clone()).await;
                 } else if let Err(e) = appkey::rekeyed(app, &id, app_key, &material) {
                     // On the new password regardless: its own unlock opens it.
                     log::warn!(
@@ -1060,6 +1072,67 @@ mod tests {
         let gate = body.find("auth::password_due(").expect("the gate is asked");
         let keychain = body.find(".retrieve(").expect("the keychain is read");
         assert!(gate < keychain, "the gate is asked before the keychain");
+    }
+
+    // Every production source of the app crate under `dir`, by path.
+    fn sources_under(dir: &Path, found: &mut Vec<(std::path::PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources_under(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                let production = crate::session::lock_scope::production(&source).to_owned();
+                found.push((path, production));
+            }
+        }
+    }
+
+    // The primary takes a new password from more than one command, and from
+    // whichever lockbox is open at the time. What follows from it (the ring,
+    // the record of the master password typed, the biometric item) is done in
+    // `primary_rekeyed` and nowhere else, so a re-key that reaches the primary
+    // by a new road cannot leave one of them behind: the app key is replaced
+    // by that function alone.
+    #[test]
+    fn the_primary_takes_a_new_key_in_one_place_which_records_the_password_typed() {
+        use crate::session::lock_scope::body_of;
+        let body = body_of(
+            include_str!("auth.rs"),
+            "pub(super) async fn primary_rekeyed(",
+        );
+        for step in [
+            "appkey::replace_app_key(",
+            "record_password_proof(",
+            "restore_enrollment(",
+        ] {
+            assert!(
+                body.contains(step),
+                "primary_rekeyed no longer does `{step}`"
+            );
+        }
+
+        let mut sources = Vec::new();
+        sources_under(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut sources,
+        );
+        let callers: Vec<_> = sources
+            .iter()
+            .filter(|(path, _)| !path.ends_with("appkey.rs"))
+            .flat_map(|(path, source)| {
+                source
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .filter(|line| line.contains("replace_app_key("))
+                    .map(move |_| path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap())
+            })
+            .collect();
+        assert_eq!(
+            callers,
+            [Path::new("src/commands/auth.rs")],
+            "the app key is replaced by `primary_rekeyed` alone"
+        );
     }
 
     // --- the change a workspace beside the open one gets ------------------------

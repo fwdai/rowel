@@ -710,8 +710,10 @@ proved is the primary's password, which is the master password by definition:
 a password unlock of the primary, a proof against the primary in an unlocked
 app (`verify_master_password`, `require_vault_password`, and
 `prove_session_password` while the primary is the open lockbox), a first-run
-create or restore, and the adoption of a password changed on another device
-when the primary takes it. A proof of another lockbox's own password is not
+create or restore, and any re-key of the primary onto a password: a change
+made here or the adoption of one made on another device, whichever lockbox
+was open when it was asked for (`commands::auth::primary_rekeyed`, the one
+place the primary takes a new key). A proof of another lockbox's own password is not
 recorded: an org lockbox has a server's key, and a lockbox a change did not
 reach is still on the old password. `commands::auth::unlock_biometric` refuses
 with `PasswordReentryDue` once that record is the chosen interval old (7, 14
