@@ -30,6 +30,7 @@ import {
   Cloud,
   Copy,
   CreditCard,
+  Database,
   Download,
   HardDrive,
   ExternalLink,
@@ -49,10 +50,12 @@ import {
   KeyRound,
   KeySquare,
   Keyboard,
+  Landmark,
   Laptop,
   LayoutGrid,
   Link,
   Lock,
+  MapPin,
   Minimize2,
   Monitor,
   Moon,
@@ -63,12 +66,15 @@ import {
   Phone,
   Plus,
   Puzzle,
+  QrCode,
   RefreshCw,
   ScanLine,
+  ScrollText,
   Search,
   Server,
   Settings,
   Settings2,
+  Shapes,
   Share2,
   ShieldCheck,
   Smartphone,
@@ -78,11 +84,13 @@ import {
   Tags,
   Terminal,
   TextAlignStart,
+  Ticket,
   Trash2,
   TriangleAlert,
   Type,
   Upload,
   User,
+  Wallet,
   Wifi,
   X,
   createLucideIcon,
@@ -194,6 +202,7 @@ export const KeyGlyph = glyph(KeyRound, 14)
 // link is how it travels, not what the action is, and `ExternalGlyph` already
 // owns the chain-and-arrow look for "opens elsewhere".
 export const ShareGlyph = glyph(Share2, 14)
+export const QrCodeGlyph = glyph(QrCode, 14)
 // What a custom field holds, on its type menu. A secret wears the eye and an
 // e-mail address the @, as their rows already do.
 export const TextGlyph = glyph(Type, 14)
@@ -227,6 +236,16 @@ export const EnvGlyph = glyph(Braces, 16)
 // An API key. A key on a tag rather than the round key the passkey mark wears:
 // a token is a key someone issued, with the issuer's name on it.
 export const ApiKeyGlyph = glyph(KeySquare, 16)
+// A custom item: shapes, for whatever the user's own items are. Each template
+// it can be made from wears a mark of its own.
+export const CustomGlyph = glyph(Shapes, 16)
+export const BankGlyph = glyph(Landmark, 16)
+export const WifiGlyph = glyph(Wifi, 16)
+export const LicenseKeyGlyph = glyph(ScrollText, 16)
+export const WalletGlyph = glyph(Wallet, 16)
+export const MembershipGlyph = glyph(Ticket, 16)
+export const DatabaseGlyph = glyph(Database, 16)
+export const AddressGlyph = glyph(MapPin, 16)
 export const ScanGlyph = glyph(ScanLine, 16)
 // The camera, on the phone's scan source sheet (its other row is ImageGlyph).
 export const CameraGlyph = glyph(Camera, 16)

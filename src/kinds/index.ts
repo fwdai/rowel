@@ -8,6 +8,7 @@ import identity from './identity'
 import ssh from './ssh'
 import apikey from './apikey'
 import env from './env'
+import custom from './custom'
 import unknown from './unknown'
 import { isKnownKind } from './known'
 
@@ -19,9 +20,18 @@ export { isKnownKind }
  * chips, the rail). This list plus one `Kind` object is the whole contract:
  * nothing else in the app enumerates the types.
  */
-export const KINDS: Kind[] = [login, card, note, identity, ssh, apikey, env]
+export const KINDS: Kind[] = [login, card, note, identity, ssh, apikey, env, custom]
 
-const BY_TYPE: Record<EntryType, Kind> = { login, card, note, identity, ssh, apikey, env }
+const BY_TYPE: Record<EntryType, Kind> = {
+  login,
+  card,
+  note,
+  identity,
+  ssh,
+  apikey,
+  env,
+  custom
+}
 
 /**
  * A kind, by its type. A row's type may be one this build does not know, so

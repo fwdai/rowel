@@ -13,18 +13,21 @@ export interface Look {
   cardBrand?: string
   docType?: string
   docCountry?: string
+  template?: string
 }
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
 
 // The look of a draft, derived live: the host of the address being typed, the
-// brand of the number so far, the document and country a passport is of.
+// brand of the number so far, the document and country a passport is of, the
+// template a custom item was made from.
 export const lookOf = (draft: EntryDraft): Look => ({
   type: draft.type,
   urlHost: hostOf(text(draft.website) || text(draft.baseUrl)) || undefined,
   cardBrand: draft.type === 'card' ? cardBrandOf(text(draft.number)) : undefined,
   docType: text(draft.doc_type) || undefined,
-  docCountry: text(draft.country) || undefined
+  docCountry: text(draft.country) || undefined,
+  template: text(draft.template) || undefined
 })
 
 /**

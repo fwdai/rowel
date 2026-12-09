@@ -9,18 +9,11 @@ import { loginEntry, loginMeta, withEntries } from './utils'
 import { calls, mockCommand } from './ipc'
 import { setLayout } from './layout'
 
-// A custom item, which this build's core stores and its webview has no view
-// for, and a kind some later build might write: to the webview both are a kind
-// it does not know.
-const custom = loginMeta({
-  id: 'c1',
-  type: 'custom',
-  title: 'Home Wi-Fi',
-  urlHost: '',
-  template: 'wifi'
-})
+// Two kinds some later build might write: to the webview both are kinds it
+// does not know, listed together.
+const vehicle = loginMeta({ id: 'c1', type: 'vehicle', title: 'Family car', urlHost: '' })
 const future = loginMeta({ id: 'f1', type: 'future_kind', title: 'Something newer', urlHost: '' })
-const ROWS: EntryMeta[] = [loginMeta(), custom, future]
+const ROWS: EntryMeta[] = [loginMeta(), vehicle, future]
 
 const rows = () => screen.queryAllByTestId('entry-item')
 const titles = () => rows().map(row => within(row).getByTestId('entry-item-title').textContent)
@@ -57,11 +50,11 @@ describe('an item of a kind this build does not know', () => {
     withEntries(ROWS)
     render(<Main />)
 
-    expect(titles()).toEqual(['Google', 'Home Wi-Fi', 'Something newer'])
+    expect(titles()).toEqual(['Google', 'Family car', 'Something newer'])
     expect(screen.getByText('Other items')).toBeInTheDocument()
     // A known kind's caption opens its filter; there is none for these.
     expect(screen.getByTestId('group-login').tagName).toBe('BUTTON')
-    expect(screen.getByTestId('group-custom').tagName).toBe('DIV')
+    expect(screen.getByTestId('group-vehicle').tagName).toBe('DIV')
   })
 
   it('counts in All Items, is found by its title, and falls under no kind', () => {
@@ -75,22 +68,22 @@ describe('an item of a kind this build does not know', () => {
     expect(titles()).toEqual(['Google'])
 
     act(() => setFilterType(null))
-    act(() => setFilterQuery('Wi-Fi'))
-    expect(titles()).toEqual(['Home Wi-Fi'])
+    act(() => setFilterQuery('car'))
+    expect(titles()).toEqual(['Family car'])
   })
 
   it('opens to a pane that asks for an update, and is never revealed', async () => {
     withEntries(ROWS)
     render(<Main />)
-    await open('Home Wi-Fi')
+    await open('Family car')
 
-    expect(screen.getByRole('heading', { name: 'Home Wi-Fi' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Family car' })).toBeInTheDocument()
     await expectReadOnly()
 
     // ⌘E and the copy chords find nothing to act on either.
     act(() => editEntry())
     expect(useVault.getState().editing).toBe(false)
-    await copyValue(custom, 'secret')
+    await copyValue(vehicle, 'secret')
     expect(calls('reveal_entry')).toEqual([])
   })
 
@@ -121,8 +114,8 @@ describe('an item of a kind this build does not know', () => {
     setView('health')
     render(<Main />)
 
-    expect(titles()).toEqual(['Home Wi-Fi'])
-    await open('Home Wi-Fi')
+    expect(titles()).toEqual(['Family car'])
+    await open('Family car')
     // The issue is said; its fixes take the editor, which the item has none of.
     expect(await screen.findByTestId('entry-issues')).toBeInTheDocument()
     expect(screen.queryByTestId('entry-issue-generate')).not.toBeInTheDocument()
@@ -133,7 +126,7 @@ describe('an item of a kind this build does not know', () => {
     setLayout('compact')
     withEntries(ROWS)
     render(<Main />)
-    await open('Home Wi-Fi')
+    await open('Family car')
 
     expect(await screen.findByTestId('entry-screen')).toBeInTheDocument()
     await expectReadOnly()

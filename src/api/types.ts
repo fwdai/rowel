@@ -8,8 +8,16 @@
 import type { Provider } from './provider'
 
 // The kinds this build knows. A row may name another — one a newer build wrote
-// (`custom`, …) — which is why `EntryMeta.type` is a string (see `isKnownKind`).
-export type EntryType = 'login' | 'note' | 'card' | 'identity' | 'ssh' | 'env' | 'apikey'
+// — which is why `EntryMeta.type` is a string (see `isKnownKind`).
+export type EntryType =
+  | 'login'
+  | 'note'
+  | 'card'
+  | 'identity'
+  | 'ssh'
+  | 'env'
+  | 'apikey'
+  | 'custom'
 
 // One free-form field on an entry: a label the user wrote and its value.
 export interface ExtraField {
@@ -184,6 +192,16 @@ export interface ApiKeyEntry extends BaseEntry {
   note: string
 }
 
+// An item the user shapes: a title, the custom fields (`extra`) and a note,
+// laid out at first by the template it was made from (`bank_account`,
+// `wifi`). `template` is free text: an id this build's templates know, or
+// one a newer build's do; absent on an item made from none.
+export interface CustomEntry extends BaseEntry {
+  type: 'custom'
+  template?: string
+  note: string
+}
+
 export type Entry =
   | LoginEntry
   | NoteEntry
@@ -192,6 +210,7 @@ export type Entry =
   | SshEntry
   | EnvEntry
   | ApiKeyEntry
+  | CustomEntry
 
 // Non-secret entry metadata for the list. Secrets live in the encrypted store
 // and arrive only via revealEntry, one entry at a time.
