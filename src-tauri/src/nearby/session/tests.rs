@@ -13,6 +13,7 @@ use super::book::{NearbyDevice, NearbyDeviceState};
 use super::*;
 use crate::commands::password_sync::key_for_pack;
 use crate::commands::password_sync::two_devices::{derive, params, Device, NEW, OLD};
+use crate::crypto::recovery::RecoverySlot;
 use crate::error::{Error as AppError, Result as AppResult};
 use crate::nearby::channel::{self, Channel, Control};
 use crate::nearby::discovery::memory::Network;
@@ -175,6 +176,12 @@ impl LocalVault for Local<'_> {
     }
     fn adopt_name(&self, name: &str, at_ms: i64) -> AppResult<()> {
         self.device.adopt_name(name, at_ms)
+    }
+    fn recovery(&self) -> AppResult<Option<RecoverySlot>> {
+        self.device.recovery()
+    }
+    fn take_recovery(&self, theirs: &RecoverySlot) -> AppResult<bool> {
+        self.device.take_recovery(theirs)
     }
 }
 

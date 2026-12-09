@@ -65,6 +65,7 @@ mod org;
 // Android: a picked document copied into the app's cache, to be read as a
 // path, and the removal of that copy and of the camera's photos.
 mod picked;
+mod recovery;
 mod retired;
 mod save;
 // Local image scanning (card / identity document). `pub` so `examples/scan.rs`

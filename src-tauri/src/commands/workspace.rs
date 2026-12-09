@@ -1972,6 +1972,7 @@ mod tests {
             &source,
             &*key.sqlcipher_key(),
             &descriptor,
+            None,
             &elsewhere.join("scratch"),
         )
         .unwrap();
