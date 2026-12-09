@@ -148,6 +148,7 @@
   "Update Available": "有可用更新",
   "Version {{v}} is available.": "版本 {{v}} 现已可用。",
   "Downloading…": "正在下载…",
+  "Download": "下载",
   "Updates": "更新",
   "Install updates automatically": "自动安装更新",
   "New versions download in the background and apply on restart. When off, you are told about a new version and choose when to install it.": "新版本会在后台下载，并在重启后生效。关闭后，只会提示有新版本，由你决定何时安装。",

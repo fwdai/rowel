@@ -80,4 +80,26 @@ describe('checkForUpdate', () => {
       vi.resetModules()
     }
   })
+
+  // Installing runs the installer, which would put the app on the machine a
+  // portable copy is only visiting — so it is refused here, under whatever
+  // the caller asked for, rather than left to each caller to remember.
+  it('only reports a found update on a portable copy, even when asked to install', async () => {
+    vi.resetModules()
+    vi.doMock('@/lib/portable', () => ({ isPortable: true }))
+    try {
+      const update = mockUpdate('1.2.0', 'Bug fixes')
+      const updater = await import('@tauri-apps/plugin-updater')
+      vi.mocked(updater.check).mockResolvedValue(update as never)
+
+      const portable = await import('./autoUpdate')
+      const result = await portable.checkForUpdate(() => true)
+
+      expect(update.downloadAndInstall).not.toHaveBeenCalled()
+      expect(result).toEqual({ kind: 'available', version: '1.2.0', notes: 'Bug fixes' })
+    } finally {
+      vi.doUnmock('@/lib/portable')
+      vi.resetModules()
+    }
+  })
 })

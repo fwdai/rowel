@@ -25,6 +25,7 @@ What the draft holds:
 | `*.app.tar.gz`, `*.sig`, `latest.json` | the updater |
 | `rowel-<version>-universal-apple-darwin.zip` | the command line tool on its own: the sidecar out of the signed app, notarized |
 | `rowel-<version>-x86_64-pc-windows-msvc.zip` | the same, the exe the installer carries |
+| `Rowel_x64-portable.zip` | the Windows app as a portable copy: the exe the installer carries beside a `data` folder, which is what makes it keep everything there (`rowel_core::layout::portable_root`). No sidecar, and under a version-free name only |
 | `rowel-<version>-x86_64-unknown-linux-gnu.tar.gz`, `rowel-<version>-aarch64-unknown-linux-gnu.tar.gz` | the same, built on Ubuntu 22.04 for a glibc 2.35 floor |
 | `rowel_<extension version>_chromium.zip`, `rowel_<extension version>_firefox.zip` | the browser extension, for the Chrome Web Store, Edge Add-ons and addons.mozilla.org (Safari's is inside the macOS app) |
 | `SHA256SUMS` | the checksums of the command line archives and the extension zips |

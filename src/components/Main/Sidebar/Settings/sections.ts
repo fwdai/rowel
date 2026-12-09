@@ -2,6 +2,7 @@ import { t } from '@/i18n'
 import type { TKey } from '@/i18n'
 import type { Section } from '@/store'
 import { isMobile } from '@/lib/platform'
+import { isPortable } from '@/lib/portable'
 import {
   GeneralGlyph,
   ShieldGlyph,
@@ -34,6 +35,8 @@ const ALL: {
   Glyph: Glyph
   /** Left off a phone, where the platform has nothing for it to set up. */
   desktop?: boolean
+  /** Left off a portable copy, which registers nothing with the machine. */
+  installed?: boolean
 }[] = [
   {
     key: 'language',
@@ -58,7 +61,8 @@ const ALL: {
     label: 'Browser & agents',
     description: 'Fill logins in your browser from this vault, and let agents use them with your say-so.',
     Glyph: ExtensionGlyph,
-    desktop: true
+    desktop: true,
+    installed: true
   },
   {
     key: 'security',
@@ -97,7 +101,9 @@ const ALL: {
   }
 ]
 
-export const SECTIONS = ALL.filter(section => !(isMobile && section.desktop))
+export const SECTIONS = ALL.filter(
+  section => !(isMobile && section.desktop) && !(isPortable && section.installed)
+)
 
 const find = (section: Section) => SECTIONS.find(item => item.key === section)
 

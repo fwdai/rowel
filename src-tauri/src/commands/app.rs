@@ -144,9 +144,10 @@ pub fn snapshot(app: &AppHandle) -> Result<AppStatus> {
 /// What the webview is handed before its own scripts run, as
 /// `window.__ROWEL_BOOT__`.
 ///
-/// Only the two answers the *first painted frame* needs: the theme (inside the
-/// settings) and the language the catalogue is loaded for. Everything else stays
-/// in `app_status`, which the frontend probes for anyway — an injected script is
+/// Only the two answers the *first painted frame* needs — the theme (inside the
+/// settings) and the language the catalogue is loaded for — and the one fact
+/// that is settled for the life of the process. Everything else stays in
+/// `app_status`, which the frontend probes for anyway — an injected script is
 /// frozen at window creation, so anything that can change while the app runs
 /// would be stale after a webview reload.
 #[derive(Serialize)]
@@ -155,6 +156,11 @@ pub struct Boot {
     /// The stored choice narrowed to a shipped catalogue, or the OS's.
     locale: String,
     settings: Settings,
+    /// Whether this is a portable copy (`storage::portable_root`), which
+    /// offers nothing that would leave something on the machine. Here rather
+    /// than in the probe because it cannot change while the app runs, and the
+    /// frontend lays out Settings from it before the probe has answered.
+    portable: bool,
 }
 
 /// The `window.__ROWEL_BOOT__` assignment to inject into the main window.
@@ -163,6 +169,7 @@ pub fn boot_script(app: &AppHandle) -> String {
     script(&Boot {
         locale: locale::resolve_preferred(settings.locale.as_deref()),
         settings,
+        portable: storage::portable_root().is_some(),
     })
 }
 
@@ -230,6 +237,7 @@ mod tests {
         let boot = Boot {
             locale: "uk-UA".into(),
             settings,
+            portable: false,
         };
 
         let generated = script(&boot);
