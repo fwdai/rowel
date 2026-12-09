@@ -352,6 +352,7 @@ mod tests {
             card_brand: None,
             favorite: false,
             has_passkey,
+            has_history: false,
             file_name: None,
             var_count: None,
             username: username.map(Into::into),

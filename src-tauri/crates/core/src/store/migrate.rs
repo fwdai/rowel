@@ -6,6 +6,7 @@ use super::Record;
 use crate::crypto::{Cryptor, PayloadCipher};
 use crate::error::Result;
 use crate::models::Entry;
+use zeroize::Zeroizing;
 
 /// A random 16-byte hex id for an entry the app itself creates (an import row, a
 /// login opened for a new passkey). One generator so every such id has the same
@@ -44,6 +45,27 @@ pub fn build_record(entry: &Entry, payload: Vec<u8>) -> Result<Record> {
         url_hosts: derived_url_hosts(entry),
         template: derived_template(entry),
     })
+}
+
+/// The [`SameItem`](super::SameItem) of a writer holding `cipher`: whether two
+/// payloads of the item `id` hold the same item once unsealed, its save stamp
+/// (`updatedAt`) and the star (a column's, carried by a `.swftx`) aside. A
+/// payload `cipher` does not open is the same as nothing, so a write over one
+/// keeps it.
+pub fn same_item(cipher: &PayloadCipher) -> impl Fn(&str, &[u8], &[u8]) -> bool + '_ {
+    move |id, held, next| match (content(cipher, id, held), content(cipher, id, next)) {
+        (Some(held), Some(next)) => held == next,
+        _ => false,
+    }
+}
+
+// What a payload holds as an item, serialized: every field but the stamp and
+// the star. Scrubbed when dropped.
+fn content(cipher: &PayloadCipher, id: &str, payload: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let mut entry = cipher.unseal(id, payload).ok()?;
+    entry.updated_at = None;
+    entry.favorite = false;
+    serde_json::to_vec(&entry).ok().map(Zeroizing::new)
 }
 
 /// The inverse of [`build_record`], for a `.swftx` export: unseal the row's
