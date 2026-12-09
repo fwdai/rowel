@@ -542,14 +542,14 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     // Raw-key pragma: the hex bytes are the key, not a passphrase. Must run
     // before any other pragma that touches the (encrypted) file.
     conn.execute_batch(&key_pragma("key", key))?;
-    // On desktop, cipher_memory_security has SQLCipher lock every allocation
-    // SQLite makes against swap, where the system's lock limit allows, and
-    // wipe it when it is freed, so the decrypted pages the cache held
-    // (plaintext metadata) do not linger in freed memory after a lock closes
-    // the store. It is process-wide and cannot be turned off again; SQLCipher
-    // keeps its own copies of the key in such memory either way. A phone has
-    // no swap for it to keep them out of, and an AutoFill extension little
-    // memory to lock.
+    // On desktop, cipher_memory_security has SQLCipher overwrite every
+    // allocation SQLite makes when it is freed, so the decrypted pages the
+    // cache held (plaintext metadata) do not linger in freed memory after a
+    // lock closes the store. It also asks the system to lock that memory
+    // against swap, which is not to be relied on: a lock is held on whole
+    // pages and is not counted, so a free unlocks whatever shares its page.
+    // The setting is process-wide and cannot be turned off again. A phone
+    // leaves it off: its cost has not been measured there.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
     // Connection hygiene: WAL for crash-safe per-row writes; NORMAL is the
@@ -1971,10 +1971,17 @@ fn key_pragma(pragma: &str, key: &[u8]) -> Zeroizing<String> {
 // permissions. On Windows it creates them under the folder's, and
 // `restrict_siblings` narrows them once the open has made them.
 //
+// A portable copy on Windows is left under its folder's permissions
+// (`carried`), and SQLite creates the file itself.
+//
 // This replaces a `chmod` that used to run after the open and the migrations,
 // by which point the file (and, in WAL mode, its log) had already spent the
 // whole open under the umask's mode.
 fn restrict(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    if carried() {
+        return Ok(());
+    }
     match crate::owner_only::create_new(path) {
         Ok(_created) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1998,11 +2005,23 @@ fn tighten(path: &Path) {
     }
 }
 
+// Whether this is a portable copy, whose drive is carried from one machine
+// to the next. The DACL names the account that made the file, which another
+// machine does not have: a database under it would open nowhere else. What
+// protects a portable vault is its encryption.
+#[cfg(windows)]
+fn carried() -> bool {
+    crate::layout::portable_root().is_some()
+}
+
 // The `-wal` and `-shm` beside the database at `path`, as SQLite left them
 // after an open: there while a connection is, and gone after the last one
 // closes, so each open narrows its own.
 #[cfg(windows)]
 fn restrict_siblings(path: &Path) {
+    if carried() {
+        return;
+    }
     for suffix in ["-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);
