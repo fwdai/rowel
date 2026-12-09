@@ -433,6 +433,7 @@ pub fn run() {
             commands::browser::browser_respond,
             #[cfg(desktop)]
             commands::browser::browser_passkey_respond,
+            #[cfg(desktop)]
             commands::browser::browser_fill_respond,
             #[cfg(desktop)]
             commands::browser::browser_unlock_finished,
