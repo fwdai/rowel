@@ -2,7 +2,10 @@
 //! it: the active workspace's database, found in the App Group container the
 //! app keeps it in, opened with the key the app enrolled for Face ID, and read
 //! for the logins that belong to the site being filled — or used as the
-//! passkey authenticator for it (iOS 17 and later).
+//! passkey authenticator for it (iOS 17 and later). Every other lockbox that
+//! fills beside the active one (`Workspace::fills_beside_open`) and that the
+//! same key opens, through its own key sealed under it, is read the same way
+//! after it; a new passkey is kept in the active one.
 //!
 //! Swift does the platform half — the container path, the Face ID prompt, the
 //! keychain read — and hands Rust plain strings and bytes. Everything that
@@ -70,8 +73,8 @@ pub enum AutofillError {
     /// may be on different keys, and nothing here writes but a passkey.
     #[error("Rowel is finishing a password change")]
     Recovering,
-    /// Nothing to fill under that record for that site: the login is gone,
-    /// another workspace's, moved to another site, or has no password. For a
+    /// Nothing to fill under that record for that site: the login is gone, in
+    /// a lockbox not read here, moved to another site, or has no password. For a
     /// passkey sign-in, no passkey for the site that the request admits (and
     /// the record names, when it names one): iOS's `credentialIdentityNotFound`.
     #[error("no such login")]
@@ -135,6 +138,9 @@ pub struct Credential {
     pub title: String,
     pub user: String,
     pub host: String,
+    /// The name of the lockbox the login is in, when that is not the active
+    /// one: what the sheet shows beside it.
+    pub lockbox: Option<String>,
 }
 
 /// What a chosen login fills.
@@ -158,6 +164,9 @@ pub struct PasskeyAccount {
     /// RFC 3339, when the vault has it: what tells two same-named passkeys
     /// apart.
     pub created_at: Option<String>,
+    /// The name of the lockbox the passkey is in, when that is not the
+    /// active one.
+    pub lockbox: Option<String>,
 }
 
 /// A registration, as iOS hands it over (`ASPasskeyCredentialRequest`).
@@ -248,35 +257,33 @@ pub fn vault_location(container: String) -> Result<VaultLocation, AutofillError>
     })
 }
 
-/// Open the vault at `location` with `key`, the bytes of its keychain item.
+/// Open the vault at `location` with `key`, the bytes of its keychain item:
+/// the active lockbox, and after it every other the registry has fill beside
+/// it that the key opens. One of those that does not open is left out, and
+/// only the active one's failure is the vault's.
 #[uniffi::export]
 pub fn open_vault(location: VaultLocation, key: Vec<u8>) -> Result<Arc<Vault>, AutofillError> {
-    let dir = dir_of(&PathBuf::from(&location.root), &location.workspace);
-    ready(&dir)?;
+    let root = PathBuf::from(&location.root);
     let app_key = Zeroizing::new(key);
-    let material = if location.workspace == PRIMARY_ID {
-        app_key
-    } else {
-        let sealed =
-            fs::read_to_string(dir.join(WRAPPED_KEY_FILE)).map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => AutofillError::Locked,
-                _ => AutofillError::Io {
-                    message: e.to_string(),
-                },
-            })?;
-        crypto::open_workspace_key(&app_key, &location.workspace, &sealed)
-            .map_err(|_| AutofillError::WrongKey)?
-    };
-    // As the app reads the same bytes: an Argon2id master where there is a
-    // KDF sidecar, the legacy secret where there is none.
-    let key = VaultKey::from_material(material, dir.join(KDF_SIDECAR_FILE).exists());
-    let store = SqliteStore::open(&dir.join(DB_FILE), key.sqlcipher_key().as_slice())?;
-    Ok(Arc::new(Vault {
-        workspace: location.workspace,
-        store,
-        cipher: key.payload_cipher(),
-    }))
+    let mut lockboxes = vec![Lockbox::open(&root, &location.workspace, &app_key, None)?];
+    for workspace in Registry::load(&root).workspaces {
+        if workspace.id == location.workspace
+            || !workspace.fills_beside_open(&dir_of(&root, &workspace.id))
+        {
+            continue;
+        }
+        let name = workspace.name.unwrap_or_else(|| UNNAMED.to_string());
+        if let Ok(lockbox) = Lockbox::open(&root, &workspace.id, &app_key, Some(name)) {
+            lockboxes.push(lockbox);
+        }
+    }
+    Ok(Arc::new(Vault { lockboxes }))
 }
+
+/// What the main lockbox is called beside the active one while the user has
+/// not named it: the app's English word for it, as the sheet's other words
+/// are English.
+const UNNAMED: &str = "Personal";
 
 // Whether the vault at `dir` is one to open: there, and not in the middle of
 // a password change. Checked before the key is asked for and again before the
@@ -337,10 +344,18 @@ impl Sites {
     }
 }
 
-/// An open vault. Lives as long as the extension's sheet.
+/// An open vault: the active lockbox first, then each other that fills beside
+/// it. Lives as long as the extension's sheet.
 #[derive(uniffi::Object)]
 pub struct Vault {
+    lockboxes: Vec<Lockbox>,
+}
+
+/// One lockbox of an open vault.
+struct Lockbox {
     workspace: String,
+    /// Its name, for a lockbox that is not the active one.
+    name: Option<String>,
     store: SqliteStore,
     cipher: PayloadCipher,
 }
@@ -349,49 +364,28 @@ pub struct Vault {
 impl Vault {
     /// The logins for the sites iOS names — each identifier a domain or a
     /// URL, admitted by [`Sites`] — that have a password to fill
-    /// ([`fills_password`]). The listing is read for all of them, and picks
-    /// the rows a named site may be for by their hosts; each of those is
-    /// unsealed, since only its sealed websites say which rule each is under.
-    /// With no site named, a row is unsealed only when the listing cannot
-    /// vouch for it. Unsealed, a row is read for the same things the fill
-    /// needs — its websites, the name it signs in with (`Entry::login_name`,
-    /// the name the app publishes to QuickType for the same row) and whether
-    /// there is a password at all. The list carries the name, and nothing
-    /// else of the payload.
+    /// ([`fills_password`]), the active lockbox's first. The listing is read
+    /// for all of them, and picks the rows a named site may be for by their
+    /// hosts; each of those is unsealed, since only its sealed websites say
+    /// which rule each is under. With no site named, a row is unsealed only
+    /// when the listing cannot vouch for it. Unsealed, a row is read for the
+    /// same things the fill needs — its websites, the name it signs in with
+    /// (`Entry::login_name`, the name the app publishes to QuickType for the
+    /// same row) and whether there is a password at all. The list carries the
+    /// name, and nothing else of the payload. Another lockbox whose listing
+    /// will not read is left out.
     pub fn credentials_for(
         &self,
         service_identifiers: Vec<String>,
     ) -> Result<Vec<Credential>, AutofillError> {
         let sites = Sites::named(&service_identifiers);
         let mut credentials = Vec::new();
-        for meta in self.store.list()? {
-            if meta.kind != "login" || !sites.may_admit(meta.url_hosts.as_deref(), &meta.url_host) {
-                continue;
+        for (at, lockbox) in self.lockboxes.iter().enumerate() {
+            match lockbox.credentials_for(&sites) {
+                Ok(found) => credentials.extend(found),
+                Err(e) if at == 0 => return Err(e),
+                Err(_) => {}
             }
-            let username = meta.username.as_deref().filter(|u| !u.is_empty());
-            let user = match username {
-                Some(user) if !sites.is_named() && listing_vouches(meta.has_passkey, username) => {
-                    user.to_string()
-                }
-                // A row that will not unseal is left off rather than failing
-                // the list: the key opened the database, so it is that row's
-                // alone — and it could not be filled either.
-                _ => match self.entry(&meta.id) {
-                    Ok(Some(entry))
-                        if sites.admit(&entry)
-                            && fills_password(meta.has_passkey, username, &entry) =>
-                    {
-                        listed_name(&entry)
-                    }
-                    _ => continue,
-                },
-            };
-            credentials.push(Credential {
-                record: format!("{}/{}", self.workspace, meta.id),
-                user,
-                title: meta.title,
-                host: meta.url_host,
-            });
         }
         Ok(credentials)
     }
@@ -408,14 +402,14 @@ impl Vault {
         record: String,
         service_identifiers: Vec<String>,
     ) -> Result<Password, AutofillError> {
-        let id = self.entry_of(&record)?;
+        let (lockbox, id) = self.locate(&record)?;
         let sites = Sites::named(&service_identifiers);
         // `get` answers nothing for a row in the trash.
-        let row = self.store.get(id)?.ok_or(AutofillError::NotFound)?;
+        let row = lockbox.store.get(id)?.ok_or(AutofillError::NotFound)?;
         if row.kind != "login" || !sites.may_admit(row.url_hosts.as_deref(), &row.url_host) {
             return Err(AutofillError::NotFound);
         }
-        let entry = self.cipher.unseal(&row.id, &row.payload)?;
+        let entry = lockbox.cipher.unseal(&row.id, &row.payload)?;
         if !sites.admit(&entry) || !fills_password(row.has_passkey, row.username.as_deref(), &entry)
         {
             return Err(AutofillError::NotFound);
@@ -429,31 +423,40 @@ impl Vault {
     }
 
     /// The passkeys for `rp_id` that `allowed_credential_ids` admits (none is
-    /// all of them), newest first: the list the authenticator itself picks
-    /// from, so what the sheet offers is what can sign.
+    /// all of them), the active lockbox's first and each lockbox's newest
+    /// first: the lists the authenticator itself picks from, so what the
+    /// sheet offers is what can sign. Another lockbox whose passkeys will not
+    /// read is left out.
     pub fn passkeys_for(
         &self,
         rp_id: String,
         allowed_credential_ids: Vec<Vec<u8>>,
     ) -> Result<Vec<PasskeyAccount>, AutofillError> {
-        Ok(self
-            .passkeys(&rp_id, &descriptors(&allowed_credential_ids))?
-            .into_iter()
-            .filter_map(|stored| {
+        let allow = descriptors(&allowed_credential_ids);
+        let mut accounts = Vec::new();
+        for (at, lockbox) in self.lockboxes.iter().enumerate() {
+            let found = match lockbox.passkeys(&rp_id, &allow) {
+                Ok(found) => found,
+                Err(e) if at == 0 => return Err(e),
+                Err(_) => continue,
+            };
+            accounts.extend(found.into_iter().filter_map(|stored| {
                 Some(PasskeyAccount {
                     credential_id: key::decode_credential_id(&stored.passkey.credential_id).ok()?,
-                    record: format!("{}/{}", self.workspace, stored.entry_id),
+                    record: lockbox.record(&stored.entry_id),
                     user_name: stored.passkey.user_name,
                     user_display_name: stored.passkey.user_display_name,
                     created_at: stored.passkey.created_at,
+                    lockbox: lockbox.name.clone(),
                 })
-            })
-            .collect())
+            }));
+        }
+        Ok(accounts)
     }
 
-    /// Make a passkey for the site and keep it: on the site's one login when
-    /// it has exactly one, on a new login otherwise, as on the desktop. The
-    /// user said yes on the sheet before this is called.
+    /// Make a passkey for the site and keep it in the active lockbox: on the
+    /// site's one login when it has exactly one, on a new login otherwise, as
+    /// on the desktop. The user said yes on the sheet before this is called.
     ///
     /// iOS only learns of the passkey for QuickType when the app next runs and
     /// publishes its identities; until then the sheet's list offers it.
@@ -493,7 +496,9 @@ impl Vault {
             pin_auth: None,
             pin_protocol: None,
         };
-        let created = run(self.authenticator(Answered::Yes).make_credential(request))?;
+        let created = run(self.lockboxes[0]
+            .authenticator(Answered::Yes)
+            .make_credential(request))?;
         let credential_id = created
             .auth_data
             .attested_credential_data
@@ -506,26 +511,47 @@ impl Vault {
         })
     }
 
-    /// Sign iOS's client data hash with the passkey picked. The account is
-    /// resolved here, from the same list [`Self::passkeys_for`] gives, and
-    /// the core is told the pick through its consent — so the core's own
-    /// narrowing to that record is what signs.
+    /// Sign iOS's client data hash with the passkey picked, in the lockbox it
+    /// is in. The account is resolved here, from the same lists
+    /// [`Self::passkeys_for`] gives, and the core is told the pick through
+    /// its consent — so the core's own narrowing to that record is what
+    /// signs. With no record, the site must leave exactly one account across
+    /// the lockboxes.
     pub fn assert_passkey(
         &self,
         request: PasskeyAssertion,
     ) -> Result<AssertedPasskey, AutofillError> {
         let allow = descriptors(&request.allowed_credential_ids);
-        let found = self.passkeys(&request.rp_id, &allow)?;
-        let index = match &request.record {
+        let (lockbox, found, index) = match &request.record {
             Some(record) => {
-                let entry = self.entry_of(record)?;
-                found.iter().position(|stored| stored.entry_id == entry)
+                let (lockbox, entry) = self.locate(record)?;
+                let found = lockbox.passkeys(&request.rp_id, &allow)?;
+                let index = found
+                    .iter()
+                    .position(|stored| stored.entry_id == entry)
+                    .ok_or(AutofillError::NotFound)?;
+                (lockbox, found, index)
             }
-            None if found.len() == 1 => Some(0),
-            None if found.is_empty() => None,
-            None => return Err(AutofillError::Denied),
-        }
-        .ok_or(AutofillError::NotFound)?;
+            None => {
+                let mut with = Vec::new();
+                for (at, lockbox) in self.lockboxes.iter().enumerate() {
+                    match lockbox.passkeys(&request.rp_id, &allow) {
+                        Ok(found) if !found.is_empty() => with.push((lockbox, found)),
+                        Ok(_) => {}
+                        Err(e) if at == 0 => return Err(e),
+                        Err(_) => {}
+                    }
+                }
+                match with.len() {
+                    0 => return Err(AutofillError::NotFound),
+                    1 if with[0].1.len() == 1 => {
+                        let (lockbox, found) = with.remove(0);
+                        (lockbox, found, 0)
+                    }
+                    _ => return Err(AutofillError::Denied),
+                }
+            }
+        };
         let picked = Answered::Account {
             index,
             credential_id: found[index].passkey.credential_id.clone(),
@@ -539,7 +565,7 @@ impl Vault {
             pin_auth: None,
             pin_protocol: None,
         };
-        let signed = run(self.authenticator(picked).get_assertion(request))?;
+        let signed = run(lockbox.authenticator(picked).get_assertion(request))?;
         Ok(AssertedPasskey {
             credential_id: signed
                 .credential
@@ -553,13 +579,95 @@ impl Vault {
 }
 
 impl Vault {
-    // The record's entry id, when the record is this workspace's.
-    fn entry_of<'a>(&self, record: &'a str) -> Result<&'a str, AutofillError> {
-        record
-            .split_once('/')
-            .filter(|(workspace, _)| *workspace == self.workspace)
-            .map(|(_, id)| id)
-            .ok_or(AutofillError::NotFound)
+    // The lockbox a record names, and its entry id there, when the lockbox is
+    // one of these.
+    fn locate<'a>(&self, record: &'a str) -> Result<(&Lockbox, &'a str), AutofillError> {
+        let (workspace, id) = record.split_once('/').ok_or(AutofillError::NotFound)?;
+        let lockbox = self
+            .lockboxes
+            .iter()
+            .find(|lockbox| lockbox.workspace == workspace)
+            .ok_or(AutofillError::NotFound)?;
+        Ok((lockbox, id))
+    }
+}
+
+impl Lockbox {
+    /// The lockbox `workspace` in `root`, opened with `app_key`: the primary
+    /// with it as its own key, any other through its key sealed under it. One
+    /// with nothing sealed under the app key is `Locked`.
+    fn open(
+        root: &Path,
+        workspace: &str,
+        app_key: &Zeroizing<Vec<u8>>,
+        name: Option<String>,
+    ) -> Result<Self, AutofillError> {
+        let dir = dir_of(root, workspace);
+        ready(&dir)?;
+        let material = if workspace == PRIMARY_ID {
+            app_key.clone()
+        } else {
+            let sealed =
+                fs::read_to_string(dir.join(WRAPPED_KEY_FILE)).map_err(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => AutofillError::Locked,
+                    _ => AutofillError::Io {
+                        message: e.to_string(),
+                    },
+                })?;
+            crypto::open_workspace_key(app_key, workspace, &sealed)
+                .map_err(|_| AutofillError::WrongKey)?
+        };
+        // As the app reads the same bytes: an Argon2id master where there is
+        // a KDF sidecar, the legacy secret where there is none.
+        let key = VaultKey::from_material(material, dir.join(KDF_SIDECAR_FILE).exists());
+        let store = SqliteStore::open(&dir.join(DB_FILE), key.sqlcipher_key().as_slice())?;
+        Ok(Self {
+            workspace: workspace.to_string(),
+            name,
+            store,
+            cipher: key.payload_cipher(),
+        })
+    }
+
+    // The credential identity's record for this lockbox's entry `id`.
+    fn record(&self, id: &str) -> String {
+        format!("{}/{id}", self.workspace)
+    }
+
+    // This lockbox's part of `Vault::credentials_for`.
+    fn credentials_for(&self, sites: &Sites) -> Result<Vec<Credential>, AutofillError> {
+        let mut credentials = Vec::new();
+        for meta in self.store.list()? {
+            if meta.kind != "login" || !sites.may_admit(meta.url_hosts.as_deref(), &meta.url_host) {
+                continue;
+            }
+            let username = meta.username.as_deref().filter(|u| !u.is_empty());
+            let user = match username {
+                Some(user) if !sites.is_named() && listing_vouches(meta.has_passkey, username) => {
+                    user.to_string()
+                }
+                // A row that will not unseal is left off rather than failing
+                // the list: the key opened the database, so it is that row's
+                // alone — and it could not be filled either.
+                _ => match self.entry(&meta.id) {
+                    Ok(Some(entry))
+                        if sites.admit(&entry)
+                            && fills_password(meta.has_passkey, username, &entry) =>
+                    {
+                        listed_name(&entry)
+                    }
+                    _ => continue,
+                },
+            };
+            credentials.push(Credential {
+                record: self.record(&meta.id),
+                user,
+                title: meta.title,
+                host: meta.url_host,
+                lockbox: self.name.clone(),
+            });
+        }
+        Ok(credentials)
     }
 
     fn authenticator(&self, consent: Answered) -> Authenticator<SessionVault<'_>> {

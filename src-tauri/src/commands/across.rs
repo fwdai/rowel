@@ -171,6 +171,8 @@ async fn transfer(
     };
     drop(step);
     sync_after(&app, target, key, claim);
+    // iOS's suggestions name the lockbox each item is in.
+    crate::credential_identities::publish(&app);
     Ok(report)
 }
 
