@@ -360,7 +360,7 @@ mod tests {
     #[test]
     fn a_restore_keeps_the_recovery_slot_that_verifies_and_no_other() {
         let code = RecoveryCode::generate();
-        let kit = RecoverySlot::kit(&key_for(PASSWORD), &code, 1_000).unwrap();
+        let kit = RecoverySlot::seal(&key_for(PASSWORD), &code, 1_000).unwrap();
         let (_, bytes) = packed_source_with(Some(&kit));
         let (db, sidecar) = fresh_target();
 
@@ -372,7 +372,7 @@ mod tests {
         let opened = kept.open_with_code(&code).unwrap();
         assert_eq!(&**opened, key.biometric_material());
 
-        let foreign = RecoverySlot::kit(&key_for("another"), &code, 2_000).unwrap();
+        let foreign = RecoverySlot::seal(&key_for("another"), &code, 2_000).unwrap();
         let (_, bytes) = packed_source_with(Some(&foreign));
         let (db, sidecar) = fresh_target();
         restore_at(&db, &sidecar, &bytes, PASSWORD).unwrap();
@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_failed_restore_leaves_no_recovery_slot_behind() {
-        let kit = RecoverySlot::kit(&key_for(PASSWORD), &RecoveryCode::generate(), 1_000).unwrap();
+        let kit = RecoverySlot::seal(&key_for(PASSWORD), &RecoveryCode::generate(), 1_000).unwrap();
         let (_, bytes) = packed_source_with(Some(&kit));
         let (db, sidecar) = fresh_target();
 

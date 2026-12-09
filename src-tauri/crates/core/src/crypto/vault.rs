@@ -42,9 +42,8 @@ const INFO_NEARBY_PROOF: &[u8] = b"nearby-proof-key";
 // recognise it.
 const INFO_NEARBY_DISCOVERY: &[u8] = b"nearby-discovery-key";
 // Seals what only a holder of this vault's key may write into its recovery
-// slot (`super::recovery`): a kit's code and when it was made, or when it was
-// removed.
-const INFO_RECOVERY: &[u8] = b"recovery-code-key";
+// slot (`super::recovery`): the slot's code and when it was made.
+const INFO_RECOVERY: &[u8] = b"recovery-slot-key";
 
 /// The active vault key. Held by the session; scrubbed on drop.
 pub enum VaultKey {
@@ -143,7 +142,7 @@ impl VaultKey {
     /// The AES-256-GCM key of this vault's recovery slot (`super::recovery`):
     /// a slot that opens under it was written by a holder of this vault's key.
     /// `None` for a legacy-keyed vault, which has no slot: its key is not a
-    /// master a kit could carry.
+    /// master a slot could carry.
     pub fn recovery_key(&self) -> Option<Zeroizing<[u8; KEY_LEN]>> {
         match self {
             Self::Argon2 { master } => Some(Zeroizing::new(hkdf_subkey(master, INFO_RECOVERY))),

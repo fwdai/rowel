@@ -1,5 +1,5 @@
 //! A lockbox's recovery slot: what lets a recovery code open the lockbox when
-//! its master password is lost, or the record that the user removed their kit.
+//! its master password is lost.
 //!
 //! A [`RecoveryCode`] is 16 random bytes, shown to a person as 30 Crockford
 //! base32 characters in six groups of five: 26 carry the bytes and 4 are a
@@ -7,25 +7,27 @@
 //!
 //! A [`RecoverySlot`] sits beside the KDF descriptor, never inside it (the
 //! app's `vault.recovery.json`, and the extensions block of a `.rowel` pack).
-//! It is one of two things:
+//! It holds two blobs:
 //!
-//! - **A kit.** The lockbox's master, sealed with AES-256-GCM under a key the
-//!   code derives: HKDF-SHA256 of the code under the slot's own random salt.
-//!   No Argon2id: the code is 128 random bits, so there is no guessing for a
-//!   slow hash to slow down. Beside it, the code and the time the kit was made,
-//!   sealed under a subkey of the master ([`VaultKey::recovery_key`]). The
-//!   first blob is the recovery. The second is what lets a holder of the
-//!   master re-seal the kit when the master changes, without the code, and what
-//!   makes the slot and its time authentic.
-//! - **A removal marker**: the time the kit was removed, sealed under the same
-//!   subkey. It exists so that a removal travels between devices as a kit does.
-//!   A missing slot never means a removal.
+//! - The lockbox's master, sealed with AES-256-GCM under a key the code
+//!   derives: HKDF-SHA256 of the code under the slot's own random salt. No
+//!   Argon2id: the code is 128 random bits, so there is no guessing for a slow
+//!   hash to slow down. This is the recovery.
+//! - The code and the time the slot was made, sealed under a subkey of the
+//!   master ([`VaultKey::recovery_key`]). This is what makes the slot and its
+//!   time authentic.
 //!
 //! Only a holder of the master can write a slot that [`RecoverySlot::verify`]
 //! accepts. A pack's header is writable by anyone with access to the account
 //! it sits in, so nothing unverified is ever kept: [`merge`] keeps the later of
-//! the slots that verify and ignores the rest. Only an Argon2id-keyed lockbox
-//! has a slot.
+//! the slots that verify and ignores the rest.
+//!
+//! A slot belongs to one master and is never moved to another. Whoever holds a
+//! master can read the code out of its slot, and whoever holds a code and any
+//! copy of its slot has that master, so the one thing that ends a code is a new
+//! master: a re-key leaves the lockbox with no slot. There is therefore no
+//! record of a removal either, since a removal is a re-key. Only an
+//! Argon2id-keyed lockbox has a slot.
 
 use std::fmt;
 
@@ -50,12 +52,11 @@ const DATA_CHARS: usize = 26;
 const CHECK_CHARS: usize = 4;
 const GROUP: usize = 5;
 
-// The key a code derives to open its kit.
-const INFO_CODE_KEY: &[u8] = b"recovery-slot-key";
-// One label per blob, so no blob opens in another's place.
+// The key a code derives to open its slot.
+const INFO_CODE_KEY: &[u8] = b"recovery-code-key";
+// One label per blob, so neither opens in the other's place.
 const AAD_MASTER: &[u8] = b"rowel recovery slot: master";
 const AAD_CODE: &[u8] = b"rowel recovery slot: code";
-const AAD_REMOVED: &[u8] = b"rowel recovery slot: removed";
 
 /// A recovery code: 16 random bytes, scrubbed on drop.
 pub struct RecoveryCode(Zeroizing<[u8; CODE_LEN]>);
@@ -68,7 +69,8 @@ pub enum CodeError {
     /// dropped.
     #[error("a recovery code is 30 letters and digits")]
     Malformed,
-    /// Well formed, but the last four characters do not match the rest.
+    /// Thirty characters of the alphabet that are not a code: the last four do
+    /// not match the rest, or the first is past what a code starts with.
     #[error("this recovery code has a typo in it")]
     Checksum,
 }
@@ -106,12 +108,22 @@ impl RecoveryCode {
     /// Read a code as a person typed it: case, spaces and dashes do not
     /// matter, and O, I and L read as 0, 1 and 1.
     pub fn parse(text: &str) -> std::result::Result<Self, CodeError> {
-        let mut digits = Zeroizing::new(Vec::with_capacity(DATA_CHARS + CHECK_CHARS));
+        const CHARS: usize = DATA_CHARS + CHECK_CHARS;
+        // Never grown: text longer than a code is refused at its 31st
+        // character, so what was typed is not copied about by a reallocation.
+        let mut digits = Zeroizing::new(Vec::with_capacity(CHARS));
         for c in text.chars().filter(|c| !c.is_whitespace() && *c != '-') {
+            if digits.len() == CHARS {
+                return Err(CodeError::Malformed);
+            }
             digits.push(digit_of(c).ok_or(CodeError::Malformed)?);
         }
-        if digits.len() != DATA_CHARS + CHECK_CHARS || digits[0] >= 8 {
+        if digits.len() != CHARS {
             return Err(CodeError::Malformed);
+        }
+        // The first character carries 3 bits, not 5.
+        if digits[0] >= 8 {
+            return Err(CodeError::Checksum);
         }
         let (data, check) = digits.split_at(DATA_CHARS);
         let mut n = data.iter().fold(0u128, |n, &d| (n << 5) | u128::from(d));
@@ -149,125 +161,81 @@ fn checksum(code: &[u8; CODE_LEN]) -> u32 {
     u32::from_be_bytes([0, digest[0], digest[1], digest[2]]) >> 4
 }
 
-/// A lockbox's recovery slot: a kit or a removal marker (see the module).
-/// Serialized as `{"v":1,"salt","key","code"}` for a kit and
-/// `{"v":1,"removed"}` for a removal, each blob base64.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A lockbox's recovery slot (see the module). Serialized as
+/// `{"v":1,"salt","key","code"}`, each blob base64.
+///
+/// Ordered only so that [`merge`] breaks a tie on the stamp the same way on
+/// every device.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "Wire", into = "Wire")]
-pub struct RecoverySlot(Body);
-
-// Ordered only so that [`merge`] breaks a tie on the stamp the same way on
-// every device.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Body {
-    Kit {
-        salt: [u8; SALT_LEN],
-        /// The master, sealed under the key the code derives.
-        key: Vec<u8>,
-        /// The code and the time the kit was made, sealed under the master's
-        /// recovery key.
-        code: Vec<u8>,
-    },
-    Removed {
-        /// The time of the removal, sealed under the master's recovery key.
-        removed: Vec<u8>,
-    },
+pub struct RecoverySlot {
+    salt: [u8; SALT_LEN],
+    /// The master, sealed under the key the code derives.
+    key: Vec<u8>,
+    /// The code and the time the slot was made, sealed under the master's
+    /// recovery key.
+    code: Vec<u8>,
 }
 
 impl RecoverySlot {
-    /// A kit for the lockbox under `key`, opened by `code`, made at `at_ms`.
-    pub fn kit(key: &VaultKey, code: &RecoveryCode, at_ms: i64) -> Result<Self> {
+    /// A slot for the lockbox under `key`, opened by `code`, made at `at_ms`.
+    pub fn seal(key: &VaultKey, code: &RecoveryCode, at_ms: i64) -> Result<Self> {
         let (master, slot_key) = keys_of(key)?;
         let mut salt = [0u8; SALT_LEN];
         rand::thread_rng().fill_bytes(&mut salt);
         let mut stamped = Zeroizing::new(Vec::with_capacity(CODE_LEN + STAMP_LEN));
         stamped.extend_from_slice(&*code.0);
         stamped.extend_from_slice(&at_ms.to_le_bytes());
-        Ok(Self(Body::Kit {
+        Ok(Self {
             key: seal_aead(&*code_key(code, &salt), AAD_MASTER, master)?,
             code: seal_aead(&*slot_key, AAD_CODE, &stamped)?,
             salt,
-        }))
-    }
-
-    /// The record that the lockbox under `key` had its kit removed at `at_ms`.
-    pub fn removal(key: &VaultKey, at_ms: i64) -> Result<Self> {
-        let (_, slot_key) = keys_of(key)?;
-        Ok(Self(Body::Removed {
-            removed: seal_aead(&*slot_key, AAD_REMOVED, &at_ms.to_le_bytes())?,
-        }))
-    }
-
-    pub fn is_kit(&self) -> bool {
-        matches!(self.0, Body::Kit { .. })
+        })
     }
 
     /// The master material `code` opens: the recovery itself, which needs no
-    /// key, only the code. Refused for a removal marker and for a code that is
-    /// not this kit's. What comes back is whatever the kit was sealed with; the
-    /// caller proves it by opening the lockbox with it.
+    /// key, only the code. Refused for a code that is not this slot's. What
+    /// comes back is whatever the slot was sealed with; the caller proves it by
+    /// opening the lockbox with it.
     pub fn open_with_code(&self, code: &RecoveryCode) -> Result<Zeroizing<Vec<u8>>> {
-        let Body::Kit { salt, key, .. } = &self.0 else {
-            return Err(Error::Crypto(
-                "this lockbox's recovery kit was removed".into(),
-            ));
-        };
-        unseal_aead(&*code_key(code, salt), AAD_MASTER, key).map(Zeroizing::new)
+        unseal_aead(&*code_key(code, &self.salt), AAD_MASTER, &self.key).map(Zeroizing::new)
     }
 
-    /// When the slot was written (a kit made, or one removed) if it is
-    /// authentic under `key`: sealed by a holder of it and, for a kit, opening
-    /// under its own code to `key`'s master exactly. `None` for anything else:
-    /// forged, another lockbox's, or sealed under a master this lockbox has
-    /// left.
+    /// When the slot was made, if it is authentic under `key`: sealed by a
+    /// holder of it, and opening under its own code to `key`'s master exactly.
+    /// `None` for anything else: forged, another lockbox's, or sealed under a
+    /// master this lockbox has left.
     pub fn verify(&self, key: &VaultKey) -> Option<i64> {
-        self.open(key).ok().map(|(at_ms, _)| at_ms)
+        self.read(key).ok().map(|(at_ms, _)| at_ms)
     }
 
-    /// The same slot under `new`, for a re-key from `old`: a kit with the same
-    /// code, a removal marker, each keeping the time it was written. A re-key
-    /// changes the master, not what the user last decided, so the slot it
-    /// carries over is no newer than it was.
-    pub fn reseal(&self, old: &VaultKey, new: &VaultKey) -> Result<Self> {
-        match self.open(old)? {
-            (at_ms, Some(code)) => Self::kit(new, &code, at_ms),
-            (at_ms, None) => Self::removal(new, at_ms),
-        }
-    }
-
-    // What `key` reads out of the slot: when it was written, and a kit's code.
-    fn open(&self, key: &VaultKey) -> Result<(i64, Option<RecoveryCode>)> {
+    // What `key` reads out of the slot: when it was made, and its code.
+    fn read(&self, key: &VaultKey) -> Result<(i64, RecoveryCode)> {
         let (master, slot_key) = keys_of(key)?;
-        match &self.0 {
-            Body::Kit { salt, key, code } => {
-                let stamped = Zeroizing::new(unseal_aead(&*slot_key, AAD_CODE, code)?);
-                let (bytes, at_ms) = stamped.split_at(CODE_LEN.min(stamped.len()));
-                let bytes: [u8; CODE_LEN] = bytes.try_into().map_err(|_| malformed())?;
-                let code = RecoveryCode(Zeroizing::new(bytes));
-                let sealed = Zeroizing::new(unseal_aead(&*code_key(&code, salt), AAD_MASTER, key)?);
-                // Compared openly: both sides are authentic by now, the code
-                // blob having opened under this master's own key.
-                if sealed[..] != *master {
-                    return Err(Error::Crypto(
-                        "this recovery kit opens another lockbox".into(),
-                    ));
-                }
-                Ok((stamp(at_ms)?, Some(code)))
-            }
-            Body::Removed { removed } => {
-                let at_ms = unseal_aead(&*slot_key, AAD_REMOVED, removed)?;
-                Ok((stamp(&at_ms)?, None))
-            }
+        let stamped = Zeroizing::new(unseal_aead(&*slot_key, AAD_CODE, &self.code)?);
+        if stamped.len() != CODE_LEN + STAMP_LEN {
+            return Err(Error::Crypto("a recovery slot is malformed".into()));
         }
+        let (bytes, at_ms) = stamped.split_at(CODE_LEN);
+        let mut code = RecoveryCode(Zeroizing::new([0u8; CODE_LEN]));
+        code.0.copy_from_slice(bytes);
+        let at_ms = i64::from_le_bytes(at_ms.try_into().expect("eight bytes"));
+        // Compared openly: both sides are authentic by now, the code blob
+        // having opened under this master's own key.
+        if self.open_with_code(&code)?[..] != *master {
+            return Err(Error::Crypto(
+                "this recovery slot opens another lockbox".into(),
+            ));
+        }
+        Ok((at_ms, code))
     }
 }
 
 /// Of the slots there are for one lockbox, the one to keep: the later of
 /// those authentic under its current `key`, or `None` when neither is. A slot
-/// that does not verify counts for nothing, and a missing one removes nothing:
-/// a removal is a marker of its own. Two slots written in the same millisecond
-/// are settled the same way on every device, so two devices never trade them
-/// back and forth.
+/// that does not verify counts for nothing, and a missing one removes nothing.
+/// Two slots made in the same millisecond are settled the same way on every
+/// device, so two devices never trade them back and forth.
 pub fn merge<'a>(
     key: &VaultKey,
     ours: Option<&'a RecoverySlot>,
@@ -277,14 +245,14 @@ pub fn merge<'a>(
         .into_iter()
         .flatten()
         .filter_map(|slot| Some((slot.verify(key)?, slot)))
-        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1 .0.cmp(&b.1 .0)))
+        .max()
         .map(|(_, slot)| slot)
 }
 
-// A slot's master and the subkey of it that seals the code and the stamps.
+// A slot's master and the subkey of it that seals the code and the stamp.
 fn keys_of(key: &VaultKey) -> Result<(&[u8], Zeroizing<[u8; KEY_LEN]>)> {
     let slot_key = key.recovery_key().ok_or_else(|| {
-        Error::Unsupported("a lockbox on the legacy key scheme has no recovery kit".into())
+        Error::Unsupported("a lockbox on the legacy key scheme has no recovery slot".into())
     })?;
     Ok((key.biometric_material(), slot_key))
 }
@@ -293,28 +261,15 @@ fn code_key(code: &RecoveryCode, salt: &[u8]) -> Zeroizing<[u8; KEY_LEN]> {
     Zeroizing::new(hkdf(salt, &*code.0, INFO_CODE_KEY))
 }
 
-fn stamp(bytes: &[u8]) -> Result<i64> {
-    let bytes: [u8; STAMP_LEN] = bytes.try_into().map_err(|_| malformed())?;
-    Ok(i64::from_le_bytes(bytes))
-}
-
-fn malformed() -> Error {
-    Error::Crypto("a recovery slot is malformed".into())
-}
-
-// The slot as JSON. Strict on the way in: a version this build does not know,
-// or fields of neither shape, is not a slot, and its reader ignores it.
+// The slot as JSON. Strict on the way in: a version or a field this build
+// does not know is not a slot it can read.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Wire {
     v: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    salt: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    code: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    removed: Option<String>,
+    salt: String,
+    key: String,
+    code: String,
 }
 
 impl TryFrom<Wire> for RecoverySlot {
@@ -328,41 +283,24 @@ impl TryFrom<Wire> for RecoverySlot {
             ));
         }
         let bytes = |b64: String| STANDARD.decode(b64).map_err(|e| e.to_string());
-        let body = match (wire.salt, wire.key, wire.code, wire.removed) {
-            (Some(salt), Some(key), Some(code), None) => Body::Kit {
-                salt: bytes(salt)?
-                    .try_into()
-                    .map_err(|_| "a recovery slot's salt is 16 bytes".to_string())?,
-                key: bytes(key)?,
-                code: bytes(code)?,
-            },
-            (None, None, None, Some(removed)) => Body::Removed {
-                removed: bytes(removed)?,
-            },
-            _ => return Err("a recovery slot is a kit or a removal".into()),
-        };
-        Ok(Self(body))
+        Ok(Self {
+            salt: bytes(wire.salt)?
+                .try_into()
+                .map_err(|_| "a recovery slot's salt is 16 bytes".to_string())?,
+            key: bytes(wire.key)?,
+            code: bytes(wire.code)?,
+        })
     }
 }
 
 impl From<RecoverySlot> for Wire {
     fn from(slot: RecoverySlot) -> Self {
-        let mut wire = Wire {
+        Self {
             v: SLOT_VERSION,
-            salt: None,
-            key: None,
-            code: None,
-            removed: None,
-        };
-        match slot.0 {
-            Body::Kit { salt, key, code } => {
-                wire.salt = Some(STANDARD.encode(salt));
-                wire.key = Some(STANDARD.encode(key));
-                wire.code = Some(STANDARD.encode(code));
-            }
-            Body::Removed { removed } => wire.removed = Some(STANDARD.encode(removed)),
+            salt: STANDARD.encode(slot.salt),
+            key: STANDARD.encode(slot.key),
+            code: STANDARD.encode(slot.code),
         }
-        wire
     }
 }
 
@@ -437,20 +375,26 @@ mod tests {
                 "{typo}"
             );
         }
+        // A first character past the 128 bits a code has is a typo too.
+        assert_eq!(
+            RecoveryCode::parse(&format!("8{}", &text[1..])).unwrap_err(),
+            CodeError::Checksum
+        );
         let not_codes: [&str; 6] = [
             "",
             &text[..text.len() - 1],
             &format!("{}0", *text),
             &text.replacen(|c: char| c.is_ascii_alphanumeric(), "U", 1),
             &text.replacen(|c: char| c.is_ascii_alphanumeric(), "*", 1),
-            // Past the 128 bits a code has.
-            &format!("8{}", &text[1..]),
+            // However long: refused where it passes a code's length.
+            &"0".repeat(4096),
         ];
         for not_a_code in not_codes {
             assert_eq!(
                 RecoveryCode::parse(not_a_code).unwrap_err(),
                 CodeError::Malformed,
-                "{not_a_code}"
+                "{}",
+                &not_a_code[..not_a_code.len().min(40)]
             );
         }
     }
@@ -466,93 +410,62 @@ mod tests {
     // --- the slot ----------------------------------------------------------
 
     #[test]
-    fn a_kit_opens_with_its_code_to_the_master_and_verifies_under_it() {
+    fn a_slot_opens_with_its_code_to_the_master_and_verifies_under_it() {
         let code = RecoveryCode::generate();
-        let kit = RecoverySlot::kit(&key(1), &code, 1_000).unwrap();
+        let slot = RecoverySlot::seal(&key(1), &code, 1_000).unwrap();
 
-        assert!(kit.is_kit());
-        assert_eq!(&**kit.open_with_code(&code).unwrap(), &[1u8; KEY_LEN][..]);
-        assert!(kit.open_with_code(&RecoveryCode::generate()).is_err());
-        assert_eq!(kit.verify(&key(1)), Some(1_000));
-        assert_eq!(kit.verify(&key(2)), None);
-        assert_eq!(kit.verify(&VaultKey::legacy_from_password("pw")), None);
-    }
-
-    #[test]
-    fn a_removal_verifies_with_its_time_and_opens_nothing() {
-        let removal = RecoverySlot::removal(&key(1), 2_000).unwrap();
-        assert!(!removal.is_kit());
-        assert_eq!(removal.verify(&key(1)), Some(2_000));
-        assert_eq!(removal.verify(&key(2)), None);
-        assert!(removal.open_with_code(&RecoveryCode::generate()).is_err());
+        assert_eq!(&**slot.open_with_code(&code).unwrap(), &[1u8; KEY_LEN][..]);
+        assert!(slot.open_with_code(&RecoveryCode::generate()).is_err());
+        assert_eq!(slot.verify(&key(1)), Some(1_000));
+        assert_eq!(slot.verify(&key(2)), None);
+        assert_eq!(slot.verify(&VaultKey::legacy_from_password("pw")), None);
+        let (at_ms, read) = slot.read(&key(1)).unwrap();
+        assert_eq!((at_ms, *read.0), (1_000, *code.0));
     }
 
     #[test]
     fn a_legacy_keyed_lockbox_has_no_slot() {
         let legacy = VaultKey::legacy_from_password("pw");
-        assert!(RecoverySlot::kit(&legacy, &RecoveryCode::generate(), 1).is_err());
-        assert!(RecoverySlot::removal(&legacy, 1).is_err());
+        assert!(RecoverySlot::seal(&legacy, &RecoveryCode::generate(), 1).is_err());
     }
 
-    // The two blobs of a kit are checked against each other: a code blob from
-    // one kit beside the master blob of another does not verify, though each
+    // The two blobs of a slot are checked against each other: a code blob from
+    // one slot beside the master blob of another does not verify, though each
     // opens on its own.
     #[test]
-    fn halves_of_two_kits_do_not_make_one() {
+    fn halves_of_two_slots_do_not_make_one() {
         let (one, two) = (RecoveryCode::generate(), RecoveryCode::generate());
-        let first = RecoverySlot::kit(&key(1), &one, 1).unwrap();
-        let second = RecoverySlot::kit(&key(1), &two, 2).unwrap();
-        let (Body::Kit { salt, key: k, .. }, Body::Kit { code, .. }) = (&first.0, &second.0) else {
-            unreachable!()
+        let first = RecoverySlot::seal(&key(1), &one, 1).unwrap();
+        let second = RecoverySlot::seal(&key(1), &two, 2).unwrap();
+        let mixed = RecoverySlot {
+            code: second.code.clone(),
+            ..first.clone()
         };
-        let mixed = RecoverySlot(Body::Kit {
-            salt: *salt,
-            key: k.clone(),
-            code: code.clone(),
-        });
         assert_eq!(mixed.verify(&key(1)), None);
 
-        // A kit whose code opens it to some other master: sealed with this
+        // A slot whose code opens it to some other master: sealed with this
         // lockbox's recovery key, but carrying another lockbox's master.
-        let foreign = RecoverySlot::kit(&key(9), &one, 3).unwrap();
-        let Body::Kit { salt, key: k, .. } = foreign.0 else {
-            unreachable!()
+        let foreign = RecoverySlot::seal(&key(9), &one, 3).unwrap();
+        let planted = RecoverySlot {
+            code: first.code,
+            ..foreign
         };
-        let Body::Kit { code, .. } = first.0 else {
-            unreachable!()
-        };
-        let planted = RecoverySlot(Body::Kit { salt, key: k, code });
         assert_eq!(planted.verify(&key(1)), None);
-    }
-
-    #[test]
-    fn a_reseal_keeps_the_code_and_the_time_under_the_new_master() {
-        let code = RecoveryCode::generate();
-        let kit = RecoverySlot::kit(&key(1), &code, 1_000).unwrap();
-        let moved = kit.reseal(&key(1), &key(2)).unwrap();
-        assert_eq!(moved.verify(&key(2)), Some(1_000));
-        assert_eq!(moved.verify(&key(1)), None);
-        assert_eq!(&**moved.open_with_code(&code).unwrap(), &[2u8; KEY_LEN][..]);
-
-        let removal = RecoverySlot::removal(&key(1), 2_000).unwrap();
-        let moved = removal.reseal(&key(1), &key(2)).unwrap();
-        assert!(!moved.is_kit());
-        assert_eq!(moved.verify(&key(2)), Some(2_000));
-
-        assert!(kit.reseal(&key(3), &key(2)).is_err(), "not under that key");
     }
 
     #[test]
     fn the_later_authentic_slot_wins_and_nothing_else_counts() {
         let k = key(1);
-        let older = RecoverySlot::kit(&k, &RecoveryCode::generate(), 1_000).unwrap();
-        let newer = RecoverySlot::removal(&k, 2_000).unwrap();
+        let older = RecoverySlot::seal(&k, &RecoveryCode::generate(), 1_000).unwrap();
+        let newer = RecoverySlot::seal(&k, &RecoveryCode::generate(), 2_000).unwrap();
         // Authentic, but under another lockbox's master; and later than both.
-        let foreign = RecoverySlot::kit(&key(2), &RecoveryCode::generate(), 9_000).unwrap();
+        let foreign = RecoverySlot::seal(&key(2), &RecoveryCode::generate(), 9_000).unwrap();
         // Well formed, sealed by nobody.
-        let forged = RecoverySlot(Body::Removed {
-            removed: vec![7; 40],
-        });
+        let forged = RecoverySlot {
+            salt: [7; SALT_LEN],
+            key: vec![7; 60],
+            code: vec![7; 52],
+        };
 
         assert_eq!(merge(&k, Some(&older), Some(&newer)), Some(&newer));
         // The older one replayed changes nothing, whichever side it is on.
@@ -571,38 +484,32 @@ mod tests {
     #[test]
     fn two_slots_of_one_millisecond_settle_the_same_way_either_side() {
         let k = key(1);
-        let code = RecoveryCode::generate();
-        let a = RecoverySlot::kit(&k, &code, 5).unwrap();
-        let b = RecoverySlot::kit(&k, &code, 5).unwrap();
-        let c = RecoverySlot::removal(&k, 5).unwrap();
-        for (x, y) in [(&a, &b), (&a, &c), (&b, &c)] {
-            assert_eq!(merge(&k, Some(x), Some(y)), merge(&k, Some(y), Some(x)));
-        }
+        let a = RecoverySlot::seal(&k, &RecoveryCode::generate(), 5).unwrap();
+        let b = RecoverySlot::seal(&k, &RecoveryCode::generate(), 5).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(merge(&k, Some(&a), Some(&b)), merge(&k, Some(&b), Some(&a)));
     }
 
     #[test]
     fn a_slot_round_trips_as_json_and_refuses_what_it_is_not() {
-        let kit = RecoverySlot::kit(&key(1), &RecoveryCode::generate(), 1).unwrap();
-        let removal = RecoverySlot::removal(&key(1), 2).unwrap();
-        for slot in [&kit, &removal] {
-            let json = serde_json::to_string(slot).unwrap();
-            assert!(json.starts_with(r#"{"v":1,"#), "{json}");
-            assert_eq!(&serde_json::from_str::<RecoverySlot>(&json).unwrap(), slot);
-        }
-        let kit_json = serde_json::to_value(&kit).unwrap();
-        let mut fields: Vec<&String> = kit_json.as_object().unwrap().keys().collect();
+        let slot = RecoverySlot::seal(&key(1), &RecoveryCode::generate(), 1).unwrap();
+        let json = serde_json::to_string(&slot).unwrap();
+        assert!(json.starts_with(r#"{"v":1,"#), "{json}");
+        assert_eq!(serde_json::from_str::<RecoverySlot>(&json).unwrap(), slot);
+        let value = serde_json::to_value(&slot).unwrap();
+        let mut fields: Vec<&String> = value.as_object().unwrap().keys().collect();
         fields.sort();
         assert_eq!(fields, ["code", "key", "salt", "v"]);
 
-        let mut newer = kit_json.clone();
+        let mut newer = value.clone();
         newer["v"] = 2.into();
-        let mut both = kit_json.clone();
-        both["removed"] = "AAAA".into();
-        let mut short_salt = kit_json.clone();
+        let mut extra = value.clone();
+        extra["removed"] = "AAAA".into();
+        let mut short_salt = value.clone();
         short_salt["salt"] = STANDARD.encode([0u8; 8]).into();
-        let mut half = kit_json;
+        let mut half = value;
         half.as_object_mut().unwrap().remove("code");
-        for not_a_slot in [newer, both, short_salt, half, serde_json::json!({"v": 1})] {
+        for not_a_slot in [newer, extra, short_salt, half, serde_json::json!({"v": 1})] {
             assert!(
                 serde_json::from_value::<RecoverySlot>(not_a_slot.clone()).is_err(),
                 "{not_a_slot}"

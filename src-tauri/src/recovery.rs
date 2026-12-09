@@ -7,20 +7,19 @@
 //! - A pack opened under the lockbox's current key, a restore's included, has
 //!   the slot in its header taken in when that one wins ([`take`]). It is
 //!   verified first: a header is writable by whoever can write the account.
-//! - A re-key reseals it under the new key, inside the saga that snapshots and
-//!   rolls it back with the KDF sidecar ([`reseal`]).
+//! - A re-key ends it ([`end`]), inside the saga that snapshots and rolls it
+//!   back with the KDF sidecar. A slot is never moved onto another key: see
+//!   `crypto::recovery` for why.
 //!
 //! An org lockbox, whose key its server holds, never has a slot ([`carries`]),
-//! and a lockbox on the legacy key scheme has none that verifies. Nothing but
-//! the tests makes a kit ([`create_kit`]).
+//! and a lockbox on the legacy key scheme has none that verifies.
 
 use std::path::{Path, PathBuf};
 
-use crate::crypto::recovery::{self, RecoveryCode, RecoverySlot};
+use crate::crypto::recovery::{self, RecoverySlot};
 use crate::crypto::{KdfParams, VaultKey};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::storage;
-use crate::store::identity;
 
 /// Where the lockbox in `dir` keeps its slot.
 pub fn path_in(dir: &Path) -> PathBuf {
@@ -83,52 +82,35 @@ pub fn take(
     Ok(true)
 }
 
-/// The re-key's step: the slot kept at `path`, sealed under `old`, resealed
-/// under `new` with its code and time. One that does not verify under `old`
-/// is left as it is: nothing could carry it over, and it opens nothing before
-/// the re-key or after.
-pub(crate) fn reseal(path: &Path, old: &VaultKey, new: &VaultKey) -> Result<()> {
-    let Some(slot) = load(path) else {
-        return Ok(());
-    };
-    match slot.reseal(old, new) {
-        Ok(resealed) => save(path, &resealed),
-        Err(e) => {
-            log::warn!("the recovery slot does not verify under the key being left: {e}");
-            Ok(())
-        }
+/// The re-key's step: the lockbox is about to be on another key, and the slot
+/// kept at `path` goes. One for the new key, if there is to be one, is made
+/// under it afterwards, or arrives in the header of a pack sealed under it.
+pub(crate) fn end(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
     }
 }
 
-/// A new kit for the lockbox under `key` and `kdf_params_json`, kept at
-/// `path`, and the code that opens it, for the user to write down. Stamped
-/// past the slot already kept, whichever clock wrote that one, as a rename is
-/// (`identity::rename_stamp`): a kit made here has to win over what this
-/// device held, or the next sync would hand the old one back.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn create_kit(
-    path: &Path,
-    kdf_params_json: &str,
-    key: &VaultKey,
-    now_ms: i64,
-) -> Result<RecoveryCode> {
-    if !carries(kdf_params_json) {
-        return Err(Error::Unsupported(
-            "an org lockbox's key is its server's, and it has no recovery kit".into(),
-        ));
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use crate::crypto::recovery::RecoveryCode;
+
+    /// A slot made at `at_ms` for the lockbox under `key`, kept at `path`, and
+    /// the code that opens it.
+    pub(crate) fn make_slot(path: &Path, key: &VaultKey, at_ms: i64) -> RecoveryCode {
+        let code = RecoveryCode::generate();
+        save(path, &RecoverySlot::seal(key, &code, at_ms).unwrap()).unwrap();
+        code
     }
-    let at_ms = match load(path).and_then(|slot| slot.verify(key)) {
-        Some(held_ms) => identity::rename_stamp(held_ms, now_ms),
-        None => now_ms,
-    };
-    let code = RecoveryCode::generate();
-    save(path, &RecoverySlot::kit(key, &code, at_ms)?)?;
-    Ok(code)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::testing::make_slot;
     use super::*;
+    use crate::crypto::recovery::RecoveryCode;
     use zeroize::Zeroizing;
 
     fn key(byte: u8) -> VaultKey {
@@ -147,11 +129,15 @@ mod tests {
         KdfParams::external("kid", 1).to_json().unwrap()
     }
 
+    fn slot(byte: u8, at_ms: i64) -> RecoverySlot {
+        RecoverySlot::seal(&key(byte), &RecoveryCode::generate(), at_ms).unwrap()
+    }
+
     #[test]
-    fn a_kit_is_kept_owner_only_and_opens_with_its_code() {
+    fn a_slot_is_kept_owner_only_and_held_only_under_its_key() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
-        let code = create_kit(&path, &kdf(), &key(1), 1_000).unwrap();
+        let code = make_slot(&path, &key(1), 1_000);
 
         let kept = held(&path, &kdf(), &key(1)).unwrap();
         assert_eq!(kept.verify(&key(1)), Some(1_000));
@@ -165,23 +151,11 @@ mod tests {
         }
     }
 
-    // A clock behind the one that wrote the kit held here still makes a kit
-    // that wins.
-    #[test]
-    fn a_new_kit_outranks_the_one_held_whatever_the_clock_says() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = path_in(dir.path());
-        create_kit(&path, &kdf(), &key(1), 5_000).unwrap();
-        create_kit(&path, &kdf(), &key(1), 1_000).unwrap();
-        assert_eq!(load(&path).unwrap().verify(&key(1)), Some(5_001));
-    }
-
     #[test]
     fn an_org_lockbox_has_no_slot() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
-        assert!(create_kit(&path, &org_kdf(), &key(1), 1).is_err());
-        let slot = RecoverySlot::kit(&key(1), &RecoveryCode::generate(), 1).unwrap();
+        let slot = slot(1, 1);
         assert!(!take(&path, &org_kdf(), &key(1), &slot).unwrap());
         save(&path, &slot).unwrap();
         assert!(held(&path, &org_kdf(), &key(1)).is_none());
@@ -191,9 +165,7 @@ mod tests {
     fn a_slot_is_taken_only_when_it_verifies_and_wins() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
-        let older = RecoverySlot::kit(&key(1), &RecoveryCode::generate(), 1_000).unwrap();
-        let newer = RecoverySlot::removal(&key(1), 2_000).unwrap();
-        let foreign = RecoverySlot::kit(&key(2), &RecoveryCode::generate(), 3_000).unwrap();
+        let (older, newer, foreign) = (slot(1, 1_000), slot(1, 2_000), slot(2, 3_000));
 
         assert!(!take(&path, &kdf(), &key(1), &foreign).unwrap());
         assert!(load(&path).is_none());
@@ -207,22 +179,28 @@ mod tests {
         assert_eq!(load(&path), Some(newer));
     }
 
+    // A slot left by a vault that was here before is under a key this lockbox
+    // never had: it is not held, and the first slot that verifies replaces it.
     #[test]
-    fn a_reseal_carries_the_slot_to_the_new_key_and_leaves_a_stranger_alone() {
+    fn a_stranger_in_the_sidecar_is_not_held_and_gives_way() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
-        reseal(&path, &key(1), &key(2)).unwrap();
-        assert!(!path.exists(), "no slot, nothing written");
+        save(&path, &slot(9, 9_000)).unwrap();
+        assert!(held(&path, &kdf(), &key(1)).is_none());
 
-        let code = create_kit(&path, &kdf(), &key(1), 1_000).unwrap();
-        reseal(&path, &key(1), &key(2)).unwrap();
-        let moved = held(&path, &kdf(), &key(2)).unwrap();
-        assert_eq!(moved.verify(&key(2)), Some(1_000));
-        assert_eq!(&**moved.open_with_code(&code).unwrap(), &[2u8; 32][..]);
+        let ours = slot(1, 1_000);
+        assert!(take(&path, &kdf(), &key(1), &ours).unwrap());
+        assert_eq!(load(&path), Some(ours));
+    }
 
-        let before = std::fs::read(&path).unwrap();
-        reseal(&path, &key(7), &key(8)).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+    #[test]
+    fn ending_a_slot_removes_it_and_asks_nothing_of_a_lockbox_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        end(&path).unwrap();
+        make_slot(&path, &key(1), 1_000);
+        end(&path).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

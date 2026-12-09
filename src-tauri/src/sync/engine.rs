@@ -503,7 +503,7 @@ impl SessionVault {
                 retired,
                 kdf_params_json,
                 scratch: storage::sync_scratch_dir_in(&dir),
-                recovery: crate::recovery::path_in(&dir),
+                recovery_path: crate::recovery::path_in(&dir),
                 provider,
             },
             writer_id,
@@ -695,7 +695,7 @@ impl WorkspaceVault {
                 retired,
                 kdf_params_json,
                 scratch: storage::sync_scratch_dir_in(dir),
-                recovery: crate::recovery::path_in(dir),
+                recovery_path: crate::recovery::path_in(dir),
                 provider,
             },
             writer_id,
@@ -800,7 +800,7 @@ struct PackKeys {
     scratch: PathBuf,
     /// The vault's recovery sidecar, read afresh for every pack: a pull of
     /// this run may just have written it.
-    recovery: PathBuf,
+    recovery_path: PathBuf,
     /// Whose account the pulled pack came from, for the error that says so.
     provider: Provider,
 }
@@ -831,12 +831,12 @@ impl PackKeys {
     }
 
     fn recovery(&self) -> Option<RecoverySlot> {
-        crate::recovery::held(&self.recovery, &self.kdf_params_json, &self.vault_key)
+        crate::recovery::held(&self.recovery_path, &self.kdf_params_json, &self.vault_key)
     }
 
     fn take_recovery(&self, theirs: &RecoverySlot) -> Result<bool> {
         crate::recovery::take(
-            &self.recovery,
+            &self.recovery_path,
             &self.kdf_params_json,
             &self.vault_key,
             theirs,
@@ -1268,9 +1268,9 @@ mod tests {
             .unwrap()
         }
 
-        // A recovery kit made on this device at `at_ms`.
+        // A recovery slot made on this device at `at_ms`.
         fn make_kit(&self, at_ms: i64) {
-            crate::recovery::create_kit(&self.recovery, &self.kdf, &self.key, at_ms).unwrap();
+            crate::recovery::testing::make_slot(&self.recovery, &self.key, at_ms);
         }
 
         fn slot(&self) -> Option<RecoverySlot> {
@@ -2696,10 +2696,10 @@ mod tests {
         sync(&remote, &a, NOW).unwrap();
         sync(&remote, &b, NOW).unwrap();
 
-        crate::recovery::save(&b.recovery, &RecoverySlot::removal(&b.key, 2_000).unwrap()).unwrap();
+        b.make_kit(2_000);
         let outcome = sync(&remote, &b, NOW).unwrap();
         assert!(outcome.pushed && outcome.merged == 0);
-        assert!(!remote_slot(&remote).unwrap().is_kit());
+        assert_eq!(remote_slot(&remote), b.slot());
 
         assert!(!sync(&remote, &a, NOW).unwrap().pushed);
         assert_eq!(a.slot(), b.slot());
@@ -2718,17 +2718,24 @@ mod tests {
         a.make_kit(2_000);
         let ours = a.slot();
 
-        let foreign = RecoverySlot::kit(
+        let foreign = RecoverySlot::seal(
             &epoch(9, 0).0,
             &crate::crypto::recovery::RecoveryCode::generate(),
             NOW,
         )
         .unwrap();
+        let forged: RecoverySlot = serde_json::from_value(serde_json::json!({
+            "v": 1,
+            "salt": "AAAAAAAAAAAAAAAAAAAAAA==",
+            "key": "c2VhbGVkIGJ5IG5vYm9keQ==",
+            "code": "c2VhbGVkIGJ5IG5vYm9keQ==",
+        }))
+        .unwrap();
         let unpacked = pack::unpack(&older).unwrap();
         let with = |slot: &RecoverySlot| {
             pack::pack(&unpacked.kdf_params_json, Some(slot), &unpacked.snapshot)
         };
-        for planted in [older.clone(), with(&foreign)] {
+        for planted in [older.clone(), with(&foreign), with(&forged)] {
             remote.put(planted);
             assert!(sync(&remote, &a, NOW).unwrap().pushed);
             assert_eq!(a.slot(), ours);
@@ -2743,8 +2750,8 @@ mod tests {
     }
 
     // A pack under a retired epoch is carried onto the current key, never
-    // installed: whatever slot its header holds is not looked at, and the
-    // push that reseals it carries this device's.
+    // installed. Its slot is the retired key's and ended with it: it is not
+    // looked at, and the push that reseals the pack carries this device's.
     #[test]
     fn the_slot_of_a_pack_under_a_retired_epoch_is_ignored() {
         let (old_key, old_kdf) = epoch(1, 0);

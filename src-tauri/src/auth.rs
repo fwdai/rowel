@@ -165,7 +165,7 @@ pub struct RekeyPaths {
     pub retired: PathBuf,
     pub retired_backup: PathBuf,
     /// The recovery slot (`crate::recovery`), sealed under the key the sidecar
-    /// names, and so snapshotted and rolled back with it.
+    /// names: ended by the re-key, and so snapshotted and put back with it.
     pub recovery_slot: PathBuf,
     pub recovery_slot_backup: PathBuf,
 }
@@ -211,8 +211,8 @@ impl RekeyPaths {
 /// payload under `new_key`, re-key the database, rewrite the KDF sidecar with
 /// `params_json` (written verbatim: an adopted pack header has to match the
 /// account's byte for byte), keep the epoch being left in the retired-keys
-/// list of `workspace_id`, and carry the recovery slot onto `new_key`. Correct
-/// even if slow: touches every row once.
+/// list of `workspace_id`, and end the recovery slot, which is the old key's
+/// (`crate::recovery`). Correct even if slow: touches every row once.
 ///
 /// Crash-consistency: the destructive on-disk steps (import -> rekey -> sidecar)
 /// are guarded by snapshots of *both* files that decide whether the vault opens —
@@ -536,9 +536,10 @@ fn restore_rekey_backup(paths: &RekeyPaths) -> Result<bool> {
 }
 
 // The destructive on-disk sequence, isolated so a single `?` failure triggers the
-// snapshot rollback in the caller. The retired-keys list, the recovery slot and
-// the sidecar (all atomic) are written last, after the rekey: the list and the
-// slot first, while the sidecar still names the epoch they are moved off.
+// snapshot rollback in the caller. The retired-keys list and the sidecar (both
+// atomic) are written last, after the rekey: the list first, while the sidecar
+// still names the epoch it is about to retire. The recovery slot goes between
+// them, ended with the epoch it was sealed under.
 fn rekey_vault(
     store: &SqliteStore,
     old_key: &VaultKey,
@@ -571,7 +572,7 @@ fn rekey_vault(
         new_key,
         params_json,
     )?;
-    crate::recovery::reseal(&paths.recovery_slot, old_key, new_key)?;
+    crate::recovery::end(&paths.recovery_slot)?;
     storage::atomic_write_file(&paths.sidecar, params_json)?;
     Ok(())
 }
@@ -873,6 +874,7 @@ mod lockout_tests {
 mod recovery_tests {
     use super::*;
     use crate::models::Entry;
+    use crate::recovery::testing::make_slot;
     use crate::store::migrate;
     use tempfile::TempDir;
 
@@ -1309,32 +1311,27 @@ mod recovery_tests {
     // --- the recovery slot rides with the sidecar too ---------------------------
 
     #[test]
-    fn a_rekey_carries_the_recovery_slot_onto_the_new_key() {
+    fn a_rekey_ends_the_recovery_slot() {
         let (dir, p) = paths();
         let old = argon(1);
         fs::write(&p.sidecar, "old-params").unwrap();
         drop(store_with_one_entry(&p.db, &old));
-        let code = crate::recovery::create_kit(&p.recovery_slot, &cheap_params_json(), &old, 1_000)
-            .unwrap();
+        make_slot(&p.recovery_slot, &old, 1_000);
 
         rekey_workspace(dir.path(), "ws", old, argon(2), &cheap_params_json()).unwrap();
 
-        let slot = crate::recovery::load(&p.recovery_slot).unwrap();
-        assert_eq!(slot.verify(&argon(2)), Some(1_000), "the kit's own time");
-        assert_eq!(slot.verify(&argon(1)), None);
-        assert_eq!(&**slot.open_with_code(&code).unwrap(), &[2u8; 32][..]);
+        assert!(!p.recovery_slot.exists(), "the old key's slot went with it");
         assert!(!p.recovery_slot_backup.exists());
     }
 
-    // A crash after the slot was resealed, before the snapshot was retired:
+    // A crash after the slot was ended, before the snapshot was retired:
     // recovery puts the old key back, and the slot sealed under it.
     #[test]
     fn a_rolled_back_change_restores_the_recovery_slot_with_the_sidecar() {
         let (_dir, p) = paths();
         let old = argon(1);
         fs::write(&p.sidecar, "old-params").unwrap();
-        let code = crate::recovery::create_kit(&p.recovery_slot, &cheap_params_json(), &old, 1_000)
-            .unwrap();
+        let code = make_slot(&p.recovery_slot, &old, 1_000);
         let before = fs::read(&p.recovery_slot).unwrap();
         let store = store_with_one_entry(&p.db, &old);
 
@@ -1342,7 +1339,7 @@ mod recovery_tests {
         assert_eq!(fs::read(&p.recovery_slot_backup).unwrap(), before);
         rekey_vault(&store, &old, &argon(2), &cheap_params_json(), &p, "ws").unwrap();
         drop(store);
-        assert_ne!(fs::read(&p.recovery_slot).unwrap(), before);
+        assert!(!p.recovery_slot.exists());
 
         assert!(restore_rekey_backup(&p).unwrap());
 

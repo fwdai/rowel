@@ -168,10 +168,10 @@ impl Device {
         recovery::path_in(self.path())
     }
 
-    /// A recovery kit made on this device at `at_ms`, and the code that
+    /// A recovery slot made on this device at `at_ms`, and the code that
     /// opens it.
     pub(crate) fn make_kit(&self, at_ms: i64) -> RecoveryCode {
-        recovery::create_kit(&self.recovery_path(), &self.sidecar(), &self.key, at_ms).unwrap()
+        recovery::testing::make_slot(&self.recovery_path(), &self.key, at_ms)
     }
 
     /// The slot this device keeps, as written.
@@ -801,59 +801,73 @@ fn lockboxes_beside_follow_only_on_the_same_password() {
 
 // --- the recovery slot ----------------------------------------------------------
 
-// The slot is the lockbox's on every device. It reaches a device that restores
-// from the account, follows a password change on the device that made it and
-// the adopt on the other, and each time still opens with the code the user
-// wrote down, to the lockbox's key of the moment. A kit sealed under the
-// replaced password and planted in the account's header is not taken, however
-// late its time.
+// A slot is the lockbox's on every device while the lockbox is on the key it
+// was sealed under, and ends with that key. It reaches a device that restores
+// from the account. A password change ends it on the device that changes and
+// on the one that adopts, and the code opens nothing either holds afterwards:
+// whoever knew the old password could have read the code, or planted a slot
+// of their own, and neither is carried onto the new key. A slot made under
+// the new key then reaches the adopter like any other.
 #[test]
-fn a_recovery_kit_follows_the_lockbox_through_a_password_change() {
+fn a_recovery_slot_ends_with_the_key_it_was_sealed_under() {
     let account = FakeStore::default();
     let gen0 = params(41, 0);
     let mut a = Device::create("a", "v1", OLD, &gen0);
     a.write("1", "first");
-    let code = a.make_kit(NOW);
+    a.make_kit(NOW);
     assert!(a.sync(&account).unwrap().pushed);
 
     let mut b = Device::restore("b", "v1", &account, OLD).unwrap();
     assert_eq!(b.slot(), a.slot());
     assert!(!b.sync(&account).unwrap().pushed);
 
-    let opens = |device: &Device| {
-        let master = device.slot().unwrap().open_with_code(&code).unwrap();
-        assert_eq!(&**master, device.key.biometric_material());
-        assert_eq!(device.slot().unwrap().verify(&device.key), Some(NOW));
-    };
-    let gen1 = params(42, 1);
-    a.rekey(derive(NEW, &gen1), &gen1);
-    opens(&a);
-    assert!(a.sync(&account).unwrap().rekeyed_remote);
-    assert_eq!(account_slot(&account), a.slot());
-
-    let (adopted, key) = b.key_for_account(&account, NEW).unwrap().unwrap();
-    b.rekey(key, &adopted);
-    opens(&b);
-    b.sync(&account).unwrap();
-    a.sync(&account).unwrap();
-    assert_eq!(a.slot(), b.slot());
-    opens(&b);
-    assert!(!b.sync(&account).unwrap().pushed);
-
-    let held = a.slot();
-    let old_kit = RecoverySlot::kit(&derive(OLD, &gen0), &RecoveryCode::generate(), NOW * 2);
-    let current = pack::unpack(&account.bytes(&layout::vault_file_name("v1")).unwrap()).unwrap();
-    let planted = pack::pack(
-        &current.kdf_params_json,
-        Some(&old_kit.unwrap()),
-        &current.snapshot,
-    );
-    account.put(&layout::vault_file_name("v1"), &planted);
+    // Someone who knows the old password seals a slot of their own under the
+    // old key, stamped far ahead, and writes it into the account. Both devices
+    // take it: under the old key it is as authentic as the user's.
+    let planted_code = RecoveryCode::generate();
+    let planted = RecoverySlot::seal(&derive(OLD, &gen0), &planted_code, NOW * 2).unwrap();
+    plant(&account, &planted);
     for device in [&a, &b] {
         device.sync(&account).unwrap();
-        assert_eq!(device.slot(), held);
+        assert_eq!(device.slot().as_ref(), Some(&planted));
     }
-    assert_eq!(account_slot(&account), held);
+
+    let gen1 = params(42, 1);
+    a.rekey(derive(NEW, &gen1), &gen1);
+    assert_eq!(a.slot(), None, "ended with the old key");
+    assert!(a.sync(&account).unwrap().rekeyed_remote);
+    assert_eq!(account_slot(&account), None);
+
+    // The adopt ends it on the other device too, whatever the account's
+    // header says by then.
+    plant(&account, &planted);
+    let (adopted, key) = b.key_for_account(&account, NEW).unwrap().unwrap();
+    b.rekey(key, &adopted);
+    assert_eq!(b.slot(), None);
+    b.sync(&account).unwrap();
+    a.sync(&account).unwrap();
+    for device in [&a, &b] {
+        assert_eq!(device.slot(), None);
+    }
+    assert_eq!(account_slot(&account), None);
+    assert!(planted.verify(&a.key).is_none());
+
+    // A slot made under the new key is the lockbox's again, on both.
+    let code = a.make_kit(NOW);
+    assert!(a.sync(&account).unwrap().pushed);
+    assert!(!b.sync(&account).unwrap().pushed);
+    assert_eq!(b.slot(), a.slot());
+    let master = b.slot().unwrap().open_with_code(&code).unwrap();
+    assert_eq!(&**master, b.key.biometric_material());
+}
+
+// The account's pack as it is, with `slot` in its header: what anyone who can
+// write the account can do.
+fn plant(account: &FakeStore, slot: &RecoverySlot) {
+    let name = layout::vault_file_name("v1");
+    let current = pack::unpack(&account.bytes(&name).unwrap()).unwrap();
+    let planted = pack::pack(&current.kdf_params_json, Some(slot), &current.snapshot);
+    account.put(&name, &planted);
 }
 
 fn account_slot(account: &FakeStore) -> Option<RecoverySlot> {

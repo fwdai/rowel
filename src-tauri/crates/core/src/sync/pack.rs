@@ -14,10 +14,13 @@
 //!                                          u32 (LE)   ext_len bytes
 //! ```
 //!
-//! The extensions are a JSON object. The one key this build reads is
-//! `recovery`, the lockbox's recovery slot (`crypto::recovery`); any other is
-//! ignored, so a later build can add its own beside it. A pack with no slot is
-//! written as format 1, byte for byte what a build without extensions writes.
+//! The extensions are a JSON object with one key, `recovery`: the lockbox's
+//! recovery slot (`crypto::recovery`). A pack with no slot is written as format
+//! 1, byte for byte what a build without extensions writes. Extensions this
+//! build cannot read in full, another key or a slot of a later version, are
+//! refused like a later format: a device re-packs what it pulled from what it
+//! holds, so reading around what it does not know would write the account
+//! back without it.
 //!
 //! The header is plaintext **by design**. KDF parameters are not secret (the
 //! `.kdbx` header carries the same thing in the clear), and they are precisely
@@ -60,8 +63,8 @@ pub const MAX_EMPTY_PACK_BYTES: usize = 1024 * 1024;
 const MAGIC: &[u8; 4] = b"SWSY";
 const FORMAT_V1: u8 = 1;
 const FORMAT_V2: u8 = 2;
-const HEADER_LEN: usize = MAGIC.len() + 1 + 4;
 const LEN_FIELD: usize = 4;
+const HEADER_LEN: usize = MAGIC.len() + 1 + LEN_FIELD;
 
 // A KDF descriptor is a ~150-byte JSON object, the extensions a few hundred
 // bytes. The cap turns a corrupt or hostile length field into an error instead
@@ -128,25 +131,16 @@ impl From<PackError> for crate::error::Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unpacked {
     pub kdf_params_json: String,
-    /// As the header has it, unverified: `None` for a pack with no slot, and
-    /// for one whose slot this build cannot read.
+    /// As the header has it, unverified: `None` for a pack with no slot.
     pub recovery: Option<RecoverySlot>,
     pub snapshot: Vec<u8>,
 }
 
-// The extensions block as this build writes it.
-#[derive(Serialize)]
-struct Extensions<'a> {
-    recovery: &'a RecoverySlot,
-}
-
-// ...and as it reads one: an object, of which only `recovery` is looked at,
-// and that only if it parses as a slot. One it cannot read (a slot version
-// from a later build) is no slot here, never a broken pack.
-#[derive(Deserialize)]
-struct ReadExtensions {
-    #[serde(default)]
-    recovery: Option<serde_json::Value>,
+// The extensions block, as it is written and as it is read.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Extensions<S> {
+    recovery: S,
 }
 
 /// Wrap a SQLCipher snapshot in the pack header: magic, the format byte, the
@@ -215,12 +209,13 @@ pub fn unpack(bytes: &[u8]) -> Result<Unpacked> {
         let ext_start = kdf_end + LEN_FIELD;
         let ext_end = ext_start + ext_len;
         let ext = bytes.get(ext_start..ext_end).ok_or(PackError::Truncated)?;
-        let ext: ReadExtensions =
+        // Not JSON at all is a damaged file; JSON this build cannot read in
+        // full is a later build's.
+        let ext: serde_json::Value =
             serde_json::from_slice(ext).map_err(|_| PackError::BadExtensions)?;
-        let recovery = ext
-            .recovery
-            .and_then(|slot| serde_json::from_value(slot).ok());
-        (recovery, ext_end)
+        let ext: Extensions<RecoverySlot> =
+            serde_json::from_value(ext).map_err(|_| PackError::UnknownVersion(format))?;
+        (Some(ext.recovery), ext_end)
     } else {
         (None, kdf_end)
     };
@@ -368,7 +363,7 @@ mod tests {
             master: zeroize::Zeroizing::new(vec![0x5a; 32]),
         };
         let code = crate::crypto::recovery::RecoveryCode::generate();
-        RecoverySlot::kit(&key, &code, 1_700_000_000_000).unwrap()
+        RecoverySlot::seal(&key, &code, 1_700_000_000_000).unwrap()
     }
 
     #[test]
@@ -383,7 +378,7 @@ mod tests {
     }
 
     // A pack with no slot is the format every build before the extensions
-    // wrote, byte for byte, so nothing changes for a lockbox without a kit.
+    // wrote, byte for byte, so nothing changes for a lockbox without a slot.
     #[test]
     fn a_pack_with_no_slot_is_format_1_byte_for_byte() {
         let json = kdf_json();
@@ -424,28 +419,39 @@ mod tests {
         bytes
     }
 
-    // A key this build does not know is room for a later one, and a slot it
-    // cannot read is no slot: neither makes the pack unreadable.
+    // Extensions this build cannot read in full are a later build's, as a
+    // later format is: read around, they would be gone from the next pack this
+    // device writes.
     #[test]
-    fn extensions_this_build_does_not_read_are_ignored() {
+    fn extensions_this_build_cannot_read_in_full_say_update_the_app() {
         let slot = serde_json::to_string(&slot()).unwrap();
         let later_slot = slot.replace(r#""v":1"#, r#""v":2"#);
-        for (ext, recovery) in [
-            (format!(r#"{{"recovery":{slot},"later":[1,2]}}"#), true),
-            (r#"{"later":{"x":1}}"#.to_string(), false),
-            ("{}".to_string(), false),
-            (format!(r#"{{"recovery":{later_slot}}}"#), false),
-            (r#"{"recovery":"not a slot"}"#.to_string(), false),
+        for ext in [
+            format!(r#"{{"recovery":{slot},"later":[1,2]}}"#),
+            r#"{"later":{"x":1}}"#.to_string(),
+            "{}".to_string(),
+            format!(r#"{{"recovery":{later_slot}}}"#),
+            r#"{"recovery":"not a slot"}"#.to_string(),
+            "[1,2]".to_string(),
+            "null".to_string(),
         ] {
-            let got = unpack(&with_extensions(ext.as_bytes())).unwrap();
-            assert_eq!(got.recovery.is_some(), recovery, "{ext}");
-            assert_eq!(got.snapshot, body());
+            assert!(
+                matches!(
+                    unpack(&with_extensions(ext.as_bytes())),
+                    Err(PackError::UnknownVersion(FORMAT_V2))
+                ),
+                "{ext}"
+            );
         }
+        let got = unpack(&with_extensions(
+            format!(r#"{{"recovery":{slot}}}"#).as_bytes(),
+        ));
+        assert!(got.unwrap().recovery.is_some());
     }
 
     #[test]
-    fn extensions_that_are_not_an_object_are_refused() {
-        for ext in [&b"not json"[..], b"[1,2]", b"null", b""] {
+    fn extensions_that_are_not_json_are_a_damaged_file() {
+        for ext in [&b"not json"[..], b"{\"recovery\":", b""] {
             assert!(matches!(
                 unpack(&with_extensions(ext)),
                 Err(PackError::BadExtensions)

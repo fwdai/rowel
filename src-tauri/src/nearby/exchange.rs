@@ -163,10 +163,10 @@ mod tests {
         assert_eq!(taken.revision, rev(&a));
     }
 
-    // A kit made on one side is a difference the revisions state, crosses in
+    // A slot made on one side is a difference the revisions state, crosses in
     // the pack's header, and leaves both sides level once taken.
     #[test]
-    fn a_recovery_kit_moves_the_revision_and_crosses_a_meeting() {
+    fn a_recovery_slot_moves_the_revision_and_crosses_a_meeting() {
         let (a, b) = (device("a"), device("b"));
         a.write("1", "on both");
         meet(&a, &b);

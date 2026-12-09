@@ -29,11 +29,11 @@ pub const LOCKOUT_SIDECAR_FILE: &str = "vault.lock.json";
 // lockbox it is about. Plaintext and readable while locked, like the backoff:
 // a date, nothing about what the vault holds.
 pub const LAST_BACKUP_FILE: &str = "vault.last-backup";
-// The lockbox's recovery slot (`crate::recovery`): a recovery kit, or the
-// record that one was removed. Ciphertext that only verifies under the
-// lockbox's key, written owner-only all the same. It travels in the header of
-// every pack, so it is sealed under the key the KDF sidecar names and a re-key
-// snapshots and rolls it back with the sidecar.
+// The lockbox's recovery slot (`crate::recovery`): what lets a recovery code
+// open the lockbox. Ciphertext that only verifies under the lockbox's key,
+// written owner-only all the same. It is sealed under the key the KDF sidecar
+// names, so a re-key ends it, and snapshots and rolls it back with the
+// sidecar.
 pub const RECOVERY_SIDECAR_FILE: &str = "vault.recovery.json";
 pub const RECOVERY_SIDECAR_REKEY_BACKUP_FILE: &str = "vault.recovery.json.rekey-backup";
 // User preferences (theme, locale, auto-lock, …). Plaintext and readable while
