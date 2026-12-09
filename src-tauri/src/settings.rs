@@ -405,6 +405,8 @@ fn merge(base: &Settings, patch: &Value) -> Result<Settings> {
 
 /// Change the automatic backup settings, the one way they are written: under
 /// the settings lock, as `set`'s writes are, and persisted before the swap.
+/// Desktop only, as the backups and their commands are.
+#[cfg(desktop)]
 pub fn set_auto_backup(
     app: &AppHandle,
     change: impl FnOnce(&mut AutoBackupSettings),
