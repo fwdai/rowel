@@ -20,12 +20,16 @@ inputs:
 runs:
   using: composite
   steps:
+    # NEEDRESTART_SUSPEND keeps apt from running needrestart after the
+    # install. On a hosted runner it restarts services the job depends on
+    # (systemd-networkd among them), and a job can stall there until its
+    # timeout cancels it.
     - name: Install Linux system dependencies
       if: runner.os == 'Linux' && inputs.linux-system-deps == 'true'
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+        sudo NEEDRESTART_SUSPEND=1 apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
 
     - name: Install pinned Rust toolchain (from rust-toolchain.toml)
       shell: bash
