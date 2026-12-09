@@ -162,6 +162,31 @@ describe('welcome', () => {
     expect(screen.queryByText('Waiting for iCloud…')).not.toBeInTheDocument()
   })
 
+  // A desktop build offers a folder on this computer too. Its connect is the
+  // system's folder dialog, so the wait is on the user's choice, and what the
+  // probe finds is said of the folder rather than of an account.
+  it('offers a folder on a build that reports it, and speaks of the folder', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'folder'] })
+    render(<Start />)
+    await openCloud()
+    const folder = screen.getByTestId('start-folder-button')
+    expect(folder).toHaveTextContent('Continue with a folder')
+
+    await userEvent.click(folder)
+    expect(calls('setup_connect')).toEqual([{ provider: 'folder' }])
+    expect(screen.getByTestId('drive-spinner')).toHaveTextContent(
+      'Waiting for you to choose a folder…'
+    )
+
+    await act(async () => setupAccountProbed([]))
+    expect(
+      screen.getByText('This folder has no Rowel data. Start fresh and it will sync here.')
+    ).toBeInTheDocument()
+
+    await act(async () => setupAccountFailed('the sync folder is not available'))
+    expect(screen.getByText('The folder could not be used')).toBeInTheDocument()
+  })
+
   // The mascot belongs to the flow, not the screen: the same element stays
   // mounted from step to step and brightens as the steps go by.
   it('keeps one mascot through the steps and brightens it', async () => {

@@ -94,6 +94,7 @@ export const appStatusDefault = (): AppStatus => ({
   sync: {
     configured: false,
     provider: null,
+    account: null,
     pending: false,
     inProgress: false,
     error: null,

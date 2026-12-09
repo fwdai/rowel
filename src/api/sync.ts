@@ -13,6 +13,11 @@ export interface SyncStatus {
   configured: boolean
   /** Which one; null exactly when `configured` is false. */
   provider: Provider | null
+  /**
+   * The account by the name the user gave it — a folder's path — while the
+   * vault is unlocked; null for every account that is a sign-in.
+   */
+  account: string | null
   /** A consent flow is out with the browser. */
   pending: boolean
   inProgress: boolean

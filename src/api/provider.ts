@@ -1,31 +1,37 @@
+import { t } from '@/i18n'
+
 /**
  * Where a workspace syncs through. Serialized as Rust's `Provider` enum is
  * (camelCase), and named on every connect command, on `sync:status`, on each
  * workspace in `app_status` and on every pack a probe lists. The clouds are
- * accounts the user owns; `rowelServer` is a company's server, which an org
- * lockbox syncs through and which is joined from Settings › Lockboxes rather
- * than picked from a connect button.
+ * accounts the user owns; `folder` is a folder on this computer the user picks,
+ * which whatever they choose carries further; `rowelServer` is a company's
+ * server, which an org lockbox syncs through and which is joined from
+ * Settings › Lockboxes rather than picked from a connect button.
  */
-export type Provider = 'googleDrive' | 'dropbox' | 'iCloud' | 'rowelServer'
+export type Provider = 'googleDrive' | 'dropbox' | 'iCloud' | 'folder' | 'rowelServer'
 
 /**
- * Every cloud the pickers may offer, in their order. Which of them *this* build
+ * Everything the pickers may offer, in their order. Which of them *this* build
  * can connect is the backend's answer (`AppStatus.providers`, read through
- * `useProviders`): iCloud exists only on an Apple build signed for it, and the
- * frontend does not second-guess that with a platform check. A Rowel Server is
- * never in that answer: there is no account to pick, only a URL to sign in at.
+ * `useProviders`): iCloud exists only on an Apple build signed for it and a
+ * folder only on desktop, and the frontend does not second-guess that with a
+ * platform check. A Rowel Server is never in that answer: there is no account
+ * to pick, only a URL to sign in at.
  */
-export const PROVIDERS: readonly Provider[] = ['googleDrive', 'dropbox', 'iCloud']
+export const PROVIDERS: readonly Provider[] = ['googleDrive', 'dropbox', 'iCloud', 'folder']
 
 /** Product names, so never translated: copy interpolates them as `{{provider}}`. */
-const NAMES: Record<Provider, string> = {
+const NAMES: Record<Exclude<Provider, 'folder'>, string> = {
   googleDrive: 'Google Drive',
   dropbox: 'Dropbox',
   iCloud: 'iCloud',
   rowelServer: 'Rowel Server'
 }
 
-export const providerName = (provider: Provider): string => NAMES[provider]
+/** A folder is no product, so its name is the one word that is translated. */
+export const providerName = (provider: Provider): string =>
+  provider === 'folder' ? t('Folder') : NAMES[provider]
 
 /**
  * The short form test ids are built from. Google's stays `drive`, which is
@@ -38,10 +44,12 @@ export const providerSlug = (provider: Provider): string =>
 /**
  * Whether a connect sends the user out to a browser for consent. iCloud is the
  * signed-in Apple account the OS already holds, so its connect is a check that
- * answers on its own — the waiting copy should not tell the user to look for a
- * browser that never opens.
+ * answers on its own, and a folder is picked in the system's own dialog — the
+ * waiting copy should not tell the user to look for a browser that never
+ * opens.
  */
-export const providerOpensBrowser = (provider: Provider): boolean => provider !== 'iCloud'
+export const providerOpensBrowser = (provider: Provider): boolean =>
+  provider === 'googleDrive' || provider === 'dropbox' || provider === 'rowelServer'
 
 /**
  * Shares are Drive files read through a public link, and the link format has

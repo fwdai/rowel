@@ -54,7 +54,12 @@ export const workspaceAdded = (name: string) => {
   // The open workspace's account is the one autojoin read it from.
   const provider = syncProvider(useApp.getState().sync) ?? 'googleDrive'
   showNotice(
-    t('Added “{{name}}” from your {{provider}} account', { name, provider: providerName(provider) })
+    provider === 'folder'
+      ? t('Added “{{name}}” from your sync folder', { name })
+      : t('Added “{{name}}” from your {{provider}} account', {
+          name,
+          provider: providerName(provider)
+        })
   )
 }
 

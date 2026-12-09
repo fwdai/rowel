@@ -15,7 +15,7 @@ import AccountRestoreForm from '@/components/elements/AccountRestoreForm'
 import Note from '@/components/elements/Note'
 import ProviderList from '@/components/elements/ProviderList'
 import ProviderMark from '@/components/elements/ProviderMark'
-import { waitingFor } from '@/components/elements/providerCopy'
+import { nothingToRestore, waitingFor } from '@/components/elements/providerCopy'
 import { CARD } from '@/components/elements/tokens'
 import { CloudGlyph } from '@/components/Main/icons'
 
@@ -86,8 +86,8 @@ export default function RestoreFromAccount() {
         )}
         {account.status === 'empty' && (
           <Note testid="workspace-restore-empty">
-            {name
-              ? t('This {{provider}} account has nothing to restore', name)
+            {account.provider
+              ? nothingToRestore(t, account.provider)
               : t('This account has nothing to restore')}
           </Note>
         )}
