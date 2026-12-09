@@ -1150,5 +1150,13 @@
   "Restore this version": "Restaurar esta versão",
   "Could not restore this version. Please try again.": "Não foi possível restaurar esta versão. Tente novamente.",
   "Could not open the history. Please try again.": "Não foi possível abrir o histórico. Tente novamente.",
-  "No past versions on this device.": "Nenhuma versão anterior neste dispositivo."
+  "No past versions on this device.": "Nenhuma versão anterior neste dispositivo.",
+  "Back up automatically": "Fazer backup automaticamente",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Uma vez por dia enquanto o compartimento mudar, em uma pasta deste computador. Os dez mais recentes de cada compartimento são mantidos.",
+  "Backup folder": "Pasta de backup",
+  "The last automatic backup failed: the folder is missing.": "O último backup automático falhou: a pasta não existe.",
+  "The last automatic backup failed: the folder cannot be written to.": "O último backup automático falhou: não é possível gravar na pasta.",
+  "The last automatic backup failed.": "O último backup automático falhou.",
+  "Last automatic backup {{when}}": "Último backup automático: {{when}}",
+  "No automatic backup yet": "Nenhum backup automático ainda"
 }

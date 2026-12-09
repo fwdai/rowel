@@ -1180,5 +1180,13 @@
   "Restore this version": "Відновити цю версію",
   "Could not restore this version. Please try again.": "Не вдалося відновити цю версію. Спробуйте ще раз.",
   "Could not open the history. Please try again.": "Не вдалося відкрити історію. Спробуйте ще раз.",
-  "No past versions on this device.": "На цьому пристрої немає попередніх версій."
+  "No past versions on this device.": "На цьому пристрої немає попередніх версій.",
+  "Back up automatically": "Створювати копії автоматично",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Раз на день, поки комірка змінюється, у папку на цьому комп’ютері. Зберігаються десять найновіших копій кожної комірки.",
+  "Backup folder": "Папка для копій",
+  "The last automatic backup failed: the folder is missing.": "Остання автоматична копія не вдалася: папки немає.",
+  "The last automatic backup failed: the folder cannot be written to.": "Остання автоматична копія не вдалася: до папки не можна записати.",
+  "The last automatic backup failed.": "Остання автоматична копія не вдалася.",
+  "Last automatic backup {{when}}": "Остання автоматична копія: {{when}}",
+  "No automatic backup yet": "Автоматичних копій ще немає"
 }

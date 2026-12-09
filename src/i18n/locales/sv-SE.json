@@ -1120,5 +1120,13 @@
   "Restore this version": "Återställ den här versionen",
   "Could not restore this version. Please try again.": "Kunde inte återställa den här versionen. Försök igen.",
   "Could not open the history. Please try again.": "Kunde inte öppna historiken. Försök igen.",
-  "No past versions on this device.": "Inga tidigare versioner på den här enheten."
+  "No past versions on this device.": "Inga tidigare versioner på den här enheten.",
+  "Back up automatically": "Säkerhetskopiera automatiskt",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "En gång om dagen medan bankfacket ändras, till en mapp på den här datorn. De tio senaste för varje bankfack sparas.",
+  "Backup folder": "Mapp för säkerhetskopior",
+  "The last automatic backup failed: the folder is missing.": "Den senaste automatiska säkerhetskopian misslyckades: mappen saknas.",
+  "The last automatic backup failed: the folder cannot be written to.": "Den senaste automatiska säkerhetskopian misslyckades: det går inte att skriva till mappen.",
+  "The last automatic backup failed.": "Den senaste automatiska säkerhetskopian misslyckades.",
+  "Last automatic backup {{when}}": "Senaste automatiska säkerhetskopia {{when}}",
+  "No automatic backup yet": "Ingen automatisk säkerhetskopia än"
 }

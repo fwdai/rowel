@@ -29,6 +29,13 @@ const meta = (id: string, type = 'login', title = '', favorite = false) => ({
 
 const session = { entries: [], syncConfigured: false }
 
+const autoBackup = (enabled: boolean) => ({
+  enabled,
+  folder: '/Users/me/Documents/Rowel Backups',
+  lastAt: null,
+  failed: null
+})
+
 // Rust's session epoch: every open and every lock moves it on.
 let epoch = 0
 const opened = () => ({ ...session, session: ++epoch })
@@ -253,6 +260,11 @@ const DEFAULTS: Record<string, Handler> = {
 
   import_swftx: () => ({ count: 0, entries: [] }),
   export_vault: () => null,
+  // Automatic backups as a fresh install has them: off, into the default
+  // folder, none made.
+  auto_backup_status: () => autoBackup(false),
+  auto_backup_set_enabled: ({ enabled }) => autoBackup(enabled as boolean),
+  auto_backup_choose_folder: () => autoBackup(false),
   save_env_file: () => null,
 
   // Attachments: none until a spec adds one, and a save dialog dismissed.

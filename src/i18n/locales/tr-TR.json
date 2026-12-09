@@ -1120,5 +1120,13 @@
   "Restore this version": "Bu sürümü geri yükle",
   "Could not restore this version. Please try again.": "Bu sürüm geri yüklenemedi. Lütfen tekrar deneyin.",
   "Could not open the history. Please try again.": "Geçmiş açılamadı. Lütfen tekrar deneyin.",
-  "No past versions on this device.": "Bu cihazda önceki sürüm yok."
+  "No past versions on this device.": "Bu cihazda önceki sürüm yok.",
+  "Back up automatically": "Otomatik yedekle",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Kilitli kutu değiştikçe günde bir kez, bu bilgisayardaki bir klasöre. Her kilitli kutunun en yeni on yedeği saklanır.",
+  "Backup folder": "Yedek klasörü",
+  "The last automatic backup failed: the folder is missing.": "Son otomatik yedekleme başarısız oldu: klasör bulunamadı.",
+  "The last automatic backup failed: the folder cannot be written to.": "Son otomatik yedekleme başarısız oldu: klasöre yazılamıyor.",
+  "The last automatic backup failed.": "Son otomatik yedekleme başarısız oldu.",
+  "Last automatic backup {{when}}": "Son otomatik yedek: {{when}}",
+  "No automatic backup yet": "Henüz otomatik yedek yok"
 }

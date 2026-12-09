@@ -1090,5 +1090,13 @@
   "Restore this version": "恢复此版本",
   "Could not restore this version. Please try again.": "无法恢复此版本，请重试。",
   "Could not open the history. Please try again.": "无法打开历史记录，请重试。",
-  "No past versions on this device.": "此设备上没有旧版本。"
+  "No past versions on this device.": "此设备上没有旧版本。",
+  "Back up automatically": "自动备份",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "保管箱有变化时每天一次，备份到这台电脑上的文件夹。每个保管箱保留最新的十份。",
+  "Backup folder": "备份文件夹",
+  "The last automatic backup failed: the folder is missing.": "上次自动备份失败：文件夹不存在。",
+  "The last automatic backup failed: the folder cannot be written to.": "上次自动备份失败：无法写入文件夹。",
+  "The last automatic backup failed.": "上次自动备份失败。",
+  "Last automatic backup {{when}}": "上次自动备份：{{when}}",
+  "No automatic backup yet": "还没有自动备份"
 }

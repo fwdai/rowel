@@ -1180,5 +1180,13 @@
   "Restore this version": "Przywróć tę wersję",
   "Could not restore this version. Please try again.": "Nie udało się przywrócić tej wersji. Spróbuj ponownie.",
   "Could not open the history. Please try again.": "Nie udało się otworzyć historii. Spróbuj ponownie.",
-  "No past versions on this device.": "Brak poprzednich wersji na tym urządzeniu."
+  "No past versions on this device.": "Brak poprzednich wersji na tym urządzeniu.",
+  "Back up automatically": "Twórz kopie automatycznie",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Raz dziennie, gdy skrytka się zmienia, do folderu na tym komputerze. Zachowywanych jest dziesięć najnowszych kopii każdej skrytki.",
+  "Backup folder": "Folder kopii zapasowych",
+  "The last automatic backup failed: the folder is missing.": "Ostatnia automatyczna kopia nie powiodła się: brak folderu.",
+  "The last automatic backup failed: the folder cannot be written to.": "Ostatnia automatyczna kopia nie powiodła się: nie można zapisywać w folderze.",
+  "The last automatic backup failed.": "Ostatnia automatyczna kopia nie powiodła się.",
+  "Last automatic backup {{when}}": "Ostatnia automatyczna kopia: {{when}}",
+  "No automatic backup yet": "Brak automatycznej kopii"
 }

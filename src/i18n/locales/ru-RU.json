@@ -1180,5 +1180,13 @@
   "Restore this version": "Восстановить эту версию",
   "Could not restore this version. Please try again.": "Не удалось восстановить эту версию. Попробуйте ещё раз.",
   "Could not open the history. Please try again.": "Не удалось открыть историю. Попробуйте ещё раз.",
-  "No past versions on this device.": "На этом устройстве нет прежних версий."
+  "No past versions on this device.": "На этом устройстве нет прежних версий.",
+  "Back up automatically": "Создавать копии автоматически",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Раз в день, пока ячейка меняется, в папку на этом компьютере. Хранятся десять последних копий каждой ячейки.",
+  "Backup folder": "Папка для копий",
+  "The last automatic backup failed: the folder is missing.": "Последняя автоматическая копия не создана: папка не найдена.",
+  "The last automatic backup failed: the folder cannot be written to.": "Последняя автоматическая копия не создана: в папку нельзя записать.",
+  "The last automatic backup failed.": "Последняя автоматическая копия не создана.",
+  "Last automatic backup {{when}}": "Последняя автоматическая копия: {{when}}",
+  "No automatic backup yet": "Автоматических копий пока нет"
 }

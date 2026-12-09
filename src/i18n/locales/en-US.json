@@ -1120,5 +1120,13 @@
   "Restore this version": "Restore this version",
   "Could not restore this version. Please try again.": "Could not restore this version. Please try again.",
   "Could not open the history. Please try again.": "Could not open the history. Please try again.",
-  "No past versions on this device.": "No past versions on this device."
+  "No past versions on this device.": "No past versions on this device.",
+  "Back up automatically": "Back up automatically",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.",
+  "Backup folder": "Backup folder",
+  "The last automatic backup failed: the folder is missing.": "The last automatic backup failed: the folder is missing.",
+  "The last automatic backup failed: the folder cannot be written to.": "The last automatic backup failed: the folder cannot be written to.",
+  "The last automatic backup failed.": "The last automatic backup failed.",
+  "Last automatic backup {{when}}": "Last automatic backup {{when}}",
+  "No automatic backup yet": "No automatic backup yet"
 }

@@ -1150,5 +1150,13 @@
   "Restore this version": "Restaurer cette version",
   "Could not restore this version. Please try again.": "Impossible de restaurer cette version. Veuillez réessayer.",
   "Could not open the history. Please try again.": "Impossible d’ouvrir l’historique. Veuillez réessayer.",
-  "No past versions on this device.": "Aucune version précédente sur cet appareil."
+  "No past versions on this device.": "Aucune version précédente sur cet appareil.",
+  "Back up automatically": "Sauvegarder automatiquement",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Une fois par jour tant que le coffret change, dans un dossier de cet ordinateur. Les dix plus récentes de chaque coffret sont conservées.",
+  "Backup folder": "Dossier de sauvegarde",
+  "The last automatic backup failed: the folder is missing.": "La dernière sauvegarde automatique a échoué : le dossier est introuvable.",
+  "The last automatic backup failed: the folder cannot be written to.": "La dernière sauvegarde automatique a échoué : impossible d’écrire dans le dossier.",
+  "The last automatic backup failed.": "La dernière sauvegarde automatique a échoué.",
+  "Last automatic backup {{when}}": "Dernière sauvegarde automatique {{when}}",
+  "No automatic backup yet": "Aucune sauvegarde automatique pour l’instant"
 }

@@ -1120,5 +1120,13 @@
   "Restore this version": "Diese Version wiederherstellen",
   "Could not restore this version. Please try again.": "Diese Version konnte nicht wiederhergestellt werden. Bitte erneut versuchen.",
   "Could not open the history. Please try again.": "Der Verlauf konnte nicht geöffnet werden. Bitte erneut versuchen.",
-  "No past versions on this device.": "Keine früheren Versionen auf diesem Gerät."
+  "No past versions on this device.": "Keine früheren Versionen auf diesem Gerät.",
+  "Back up automatically": "Automatisch sichern",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Einmal am Tag, solange sich das Schließfach ändert, in einen Ordner auf diesem Computer. Die zehn neuesten jedes Schließfachs werden aufbewahrt.",
+  "Backup folder": "Sicherungsordner",
+  "The last automatic backup failed: the folder is missing.": "Die letzte automatische Sicherung ist fehlgeschlagen: Der Ordner fehlt.",
+  "The last automatic backup failed: the folder cannot be written to.": "Die letzte automatische Sicherung ist fehlgeschlagen: In den Ordner kann nicht geschrieben werden.",
+  "The last automatic backup failed.": "Die letzte automatische Sicherung ist fehlgeschlagen.",
+  "Last automatic backup {{when}}": "Letzte automatische Sicherung {{when}}",
+  "No automatic backup yet": "Noch keine automatische Sicherung"
 }
