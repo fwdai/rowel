@@ -610,6 +610,7 @@
   "Could not enable {{name}}": "Не вдалося увімкнути {{name}}",
   "Not now": "Не зараз",
   "Enter your master password. Rowel asks for it every {{days}} days so you don't forget it.": "Введіть головний пароль. {{appName}} просить його кожні {{days}} дн., щоб ви його не забули.",
+  "Switch to your main lockbox and enter your master password there. Rowel asks for it every {{days}} days so you don't forget it.": "Перейдіть до основної комірки й введіть головний пароль там. {{appName}} просить його кожні {{days}} дн., щоб ви його не забули.",
   "Type it once now, and Rowel will ask for it every {{days}} days so you don't forget it.": "Введіть його зараз один раз, і {{appName}} проситиме його кожні {{days}} дн., щоб ви його не забули.",
   "Master password confirmed": "Головний пароль підтверджено",
   "Confirm": "Підтвердити",

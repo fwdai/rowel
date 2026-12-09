@@ -30,10 +30,10 @@ pub const MAX_AUTOLOCK_SECS: u64 = 24 * 60 * 60;
 /// enters the app.
 pub const MAX_CLIPBOARD_MS: u64 = 60 * 60 * 1000;
 /// How often biometric unlock gives way to the master password, in days
-/// (`auth::reentry_due`). The row offers 7, 14 and 30; a longer interval from
-/// a hand-edited file is 30, so the file cannot be talked into "never".
+/// (`auth::password_due`): the three the row offers, and the one a fresh
+/// install starts on.
+pub const REENTRY_DAYS: [u32; 3] = [7, 14, 30];
 pub const DEFAULT_REENTRY_DAYS: u32 = 14;
-pub const MAX_REENTRY_DAYS: u32 = 30;
 
 /// The seed values for every new password, shared by Settings › Security and
 /// the ⌘G dialog: the four character classes, the length, and the look-alike
@@ -162,14 +162,10 @@ pub struct Settings {
     /// not recognise on the way in.
     pub shortcuts: BTreeMap<String, String>,
     /// Days after the master password was last typed that biometric unlock
-    /// refuses and asks for it instead (`auth::reentry_due`).
+    /// refuses and asks for it instead (`auth::password_due`). When it was
+    /// last typed is not a preference and is not kept here
+    /// (`storage::PASSWORD_PROVED_FILE`).
     pub password_reentry_days: u32,
-    /// When the master password was last proved by typing it on this device,
-    /// in epoch milliseconds; `None` until the first proof. Not a preference:
-    /// written only by [`record_password_proof`], and kept out of every patch
-    /// (`merge`), so the webview can neither move it nor clear it. Removing the
-    /// file clears it, which only puts biometric unlock back to never asking.
-    pub password_proved_ms: Option<i64>,
 }
 
 impl Default for Settings {
@@ -190,7 +186,6 @@ impl Default for Settings {
             browser: BrowserSettings::default(),
             shortcuts: BTreeMap::new(),
             password_reentry_days: DEFAULT_REENTRY_DAYS,
-            password_proved_ms: None,
         }
     }
 }
@@ -217,13 +212,12 @@ impl Settings {
             .agents
             .default_standing_days
             .clamp(1, MAX_STANDING_DAYS);
-        // Enforced by Rust like the auto-lock, and bounded for the same
-        // reason: a zero would refuse every biometric unlock, a year would be
-        // "never".
-        self.password_reentry_days = match self.password_reentry_days {
-            0 => DEFAULT_REENTRY_DAYS,
-            days => days.min(MAX_REENTRY_DAYS),
-        };
+        // Enforced by Rust like the auto-lock. Only what the row offers: a
+        // hand-edited zero would refuse every biometric unlock and a year
+        // would be "never", and anything else is the default.
+        if !REENTRY_DAYS.contains(&self.password_reentry_days) {
+            self.password_reentry_days = DEFAULT_REENTRY_DAYS;
+        }
         self
     }
 }
@@ -366,9 +360,6 @@ fn write(app: &AppHandle, patch: &Value) -> Result<Written> {
     })
 }
 
-/// The patch over `base`, normalised. The proof stamp is `base`'s whatever the
-/// patch says: it is a record, not a preference, and a patch reaches this from
-/// the webview.
 fn merge(base: &Settings, patch: &Value) -> Result<Settings> {
     let mut json = serde_json::to_value(base)?;
     if let (Some(target), Some(fields)) = (json.as_object_mut(), patch.as_object()) {
@@ -376,30 +367,7 @@ fn merge(base: &Settings, patch: &Value) -> Result<Settings> {
             target.insert(key.clone(), value.clone());
         }
     }
-    let mut merged = serde_json::from_value::<Settings>(json)?.normalize();
-    merged.password_proved_ms = base.password_proved_ms;
-    Ok(merged)
-}
-
-/// Record that the master password was proved by typing it, now: what starts
-/// biometric unlock's interval over (`auth::reentry_due`). Under the lock `set`
-/// writes under, so a patch landing beside it cannot write the old stamp back.
-/// Best effort: a stamp that cannot be written leaves the last one standing,
-/// which at worst asks for the password sooner.
-pub fn record_password_proof(app: &AppHandle) {
-    let state = app.state::<SettingsState>();
-    let mut guard = state.0.lock().unwrap();
-    let stamped = Settings {
-        password_proved_ms: Some(crate::auth::now_ms()),
-        ..guard.clone()
-    };
-    let written = serde_json::to_string_pretty(&stamped)
-        .map_err(crate::error::Error::from)
-        .and_then(|json| storage::write_settings(app, &json));
-    match written {
-        Ok(()) => *guard = stamped,
-        Err(e) => log::warn!("could not record the master password proof: {e}"),
-    }
+    Ok(serde_json::from_value::<Settings>(json)?.normalize())
 }
 
 #[cfg(test)]
@@ -434,7 +402,6 @@ mod tests {
         assert!(!settings.browser.enabled);
         assert!(settings.browser.keepassxc_compat);
         assert_eq!(settings.password_reentry_days, 14);
-        assert_eq!(settings.password_proved_ms, None);
     }
 
     // A file from before the compatibility setting existed keeps the stock
@@ -638,62 +605,48 @@ mod tests {
         assert_eq!(following.autolock_secs, 900);
     }
 
-    // A file from before the rule existed asks every two weeks, and has no
-    // proof on record — which is what leaves the rule unarmed.
+    // A file from before the rule existed asks every two weeks.
     #[test]
-    fn an_older_file_reads_the_reentry_interval_as_two_weeks_and_unproved() {
+    fn an_older_file_reads_the_reentry_interval_as_two_weeks() {
         let stored: Settings = serde_json::from_str(r#"{"breachCheck":true}"#).unwrap();
         assert_eq!(stored.password_reentry_days, DEFAULT_REENTRY_DAYS);
-        assert_eq!(stored.password_proved_ms, None);
     }
 
     // The interval is enforced by Rust, so a hand-edited file can neither
-    // refuse every biometric unlock nor stretch the interval into "never".
+    // refuse every biometric unlock nor stretch the interval into "never":
+    // what the row offers stands, and anything else is the default.
     #[test]
-    fn the_reentry_interval_is_normalised_on_the_way_in() {
-        let zero = merge(
-            &Settings::default(),
-            &serde_json::json!({ "passwordReentryDays": 0 }),
-        )
-        .unwrap();
-        assert_eq!(zero.password_reentry_days, DEFAULT_REENTRY_DAYS);
-        let year = merge(
-            &Settings::default(),
-            &serde_json::json!({ "passwordReentryDays": 365 }),
-        )
-        .unwrap();
-        assert_eq!(year.password_reentry_days, MAX_REENTRY_DAYS);
-        let week = merge(
-            &Settings::default(),
-            &serde_json::json!({ "passwordReentryDays": 7 }),
-        )
-        .unwrap();
-        assert_eq!(week.password_reentry_days, 7);
+    fn the_reentry_interval_is_one_the_row_offers() {
+        let days = |value: serde_json::Value| {
+            merge(
+                &Settings::default(),
+                &serde_json::json!({ "passwordReentryDays": value }),
+            )
+            .unwrap()
+            .password_reentry_days
+        };
+        for offered in REENTRY_DAYS {
+            assert_eq!(days(offered.into()), offered);
+        }
+        for other in [0, 1, 21, 31, 365, u32::MAX] {
+            assert_eq!(days(other.into()), DEFAULT_REENTRY_DAYS, "{other}");
+        }
     }
 
-    // A patch comes from the webview, and the proof stamp is not its to move
-    // forward or to clear: either would switch the rule off.
+    // When the master password was last typed is Rust's record, not a
+    // setting: a patch from the webview that names it changes nothing, and
+    // the settings handed out never carry it.
     #[test]
-    fn a_patch_cannot_touch_the_proof_stamp() {
-        let proved = Settings {
-            password_proved_ms: Some(1_000),
-            ..Settings::default()
-        };
-        for patch in [
-            serde_json::json!({ "passwordProvedMs": 9_999_999_999_999_i64 }),
-            serde_json::json!({ "passwordProvedMs": null }),
-        ] {
-            assert_eq!(
-                merge(&proved, &patch).unwrap().password_proved_ms,
-                Some(1_000)
-            );
-        }
-        let unproved = merge(
+    fn the_proof_record_is_not_a_setting() {
+        let merged = merge(
             &Settings::default(),
-            &serde_json::json!({ "passwordProvedMs": 1_000 }),
+            &serde_json::json!({ "passwordProvedMs": 9_999_999_999_999_i64 }),
         )
         .unwrap();
-        assert_eq!(unproved.password_proved_ms, None);
+        assert_eq!(merged, Settings::default());
+        assert!(!serde_json::to_string(&merged)
+            .unwrap()
+            .contains("passwordProved"));
     }
 
     // The clipboard delay is armed as a `Duration` on an `Instant`, which

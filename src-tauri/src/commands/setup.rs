@@ -569,7 +569,7 @@ fn adopt(
             take_pending(state);
             // Every way here was the master password, typed: chosen for a new
             // vault, or the one that opened what was restored.
-            crate::settings::record_password_proof(app);
+            crate::auth::record_password_proof(app);
             Ok(UnlockResult {
                 entries,
                 sync_configured,

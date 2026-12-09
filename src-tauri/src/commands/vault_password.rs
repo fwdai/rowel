@@ -42,7 +42,7 @@ use crate::{appkey, storage};
 /// Argon2id speed while the lock screen beside it escalates. A wrong password
 /// is the backoff's refusal (`InvalidPassword`, or `TooManyAttempts` once it
 /// escalates). A right one is recorded as the master password typed
-/// (`settings::record_password_proof`), here and in [`require_vault_password`].
+/// (`auth::record_password_proof`), here and in [`require_vault_password`].
 pub(crate) async fn verify_master_password(
     app: &AppHandle,
     root: &Path,
@@ -124,7 +124,7 @@ async fn check_master_password(
     match proved {
         Some(app_key) => {
             reset_lockout(lockout, root);
-            crate::settings::record_password_proof(app);
+            crate::auth::record_password_proof(app);
             Ok(Proof::Proved(app_key))
         }
         None => Ok(Proof::Refused(penalize(lockout, now, root))),
@@ -184,7 +184,7 @@ pub(crate) async fn prove_lockbox_password(
 /// only when the open lockbox is the primary — an org lockbox has a server's
 /// key, and one beside the primary can be left on an older password by a
 /// change that did not reach it — so only a proof of the primary is recorded
-/// as the master password typed (`settings::record_password_proof`).
+/// as the master password typed (`auth::record_password_proof`).
 pub(crate) async fn prove_session_password(
     app: &AppHandle,
     _step: &SetupStep<'_>,
@@ -203,7 +203,7 @@ pub(crate) async fn prove_session_password(
     })
     .await?;
     if primary {
-        crate::settings::record_password_proof(app);
+        crate::auth::record_password_proof(app);
     }
     Ok(key)
 }

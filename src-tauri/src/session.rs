@@ -735,7 +735,7 @@ pub fn live_records(store: &SqliteStore) -> Result<Vec<Record>> {
 pub(crate) mod lock_scope {
     // Everything above the test module: the fakes below it borrow nothing from
     // the real session and would only confuse the search.
-    fn production(source: &str) -> &str {
+    pub(crate) fn production(source: &str) -> &str {
         match source.find("#[cfg(test)]\nmod ") {
             Some(at) => &source[..at],
             None => source,

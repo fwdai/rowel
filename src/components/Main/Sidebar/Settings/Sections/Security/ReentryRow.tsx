@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
+import { REENTRY_DAYS } from '@/api/app'
 import { useApp, usePrefs, setPref } from '@/store'
 import SettingsRow from '@/components/elements/SettingsRow'
 import Segmented from '@/components/elements/Segmented'
@@ -7,7 +8,7 @@ import { CalendarGlyph } from '@/components/Main/icons'
 
 // Built per render so a locale switch retranslates.
 const intervals = (t: TFunction) =>
-  [7, 14, 30].map(days => ({ value: String(days), label: t('{{days}} days', { days }) }))
+  REENTRY_DAYS.map(days => ({ value: String(days), label: t('{{days}} days', { days }) }))
 
 // How often biometric unlock gives way to the master password. Rust enforces
 // it; this only picks the interval, and only while biometric unlock is on,

@@ -188,6 +188,22 @@ describe('lock screen on compact', () => {
     expect(screen.queryByLabelText('Touch ID')).not.toBeInTheDocument()
   })
 
+  // When the launch probe already says so, the screen starts on the card:
+  // no tile to tap only to be refused.
+  it('starts on the card with the reason when the probe says the password is due', () => {
+    seedApp({
+      biometric: { available: true, canEnroll: true, type: 'face', mode: 'protected', passwordDue: 14 }
+    })
+    render(<LockScreen biometric biometry="face" />)
+
+    expect(screen.getByTestId('unlock-password-input')).toBeInTheDocument()
+    expect(screen.getByTestId('unlock-status')).toHaveTextContent(
+      "Enter your master password. Rowel asks for it every 14 days so you don't forget it."
+    )
+    expect(screen.queryByTestId('biometric-tile')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Face ID')).not.toBeInTheDocument()
+  })
+
   it('shows the passphrase card straight away with no enrollment', () => {
     render(<LockScreen biometric={false} />)
 

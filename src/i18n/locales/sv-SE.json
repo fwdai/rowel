@@ -590,6 +590,7 @@
   "Could not enable {{name}}": "Kunde inte aktivera {{name}}",
   "Not now": "Inte nu",
   "Enter your master password. Rowel asks for it every {{days}} days so you don't forget it.": "Ange ditt huvudlösenord. {{appName}} frågar efter det med {{days}} dagars mellanrum så att du inte glömmer det.",
+  "Switch to your main lockbox and enter your master password there. Rowel asks for it every {{days}} days so you don't forget it.": "Byt till ditt primära bankfack och ange ditt huvudlösenord där. {{appName}} frågar efter det med {{days}} dagars mellanrum så att du inte glömmer det.",
   "Type it once now, and Rowel will ask for it every {{days}} days so you don't forget it.": "Ange det en gång nu, så frågar {{appName}} efter det med {{days}} dagars mellanrum så att du inte glömmer det.",
   "Master password confirmed": "Huvudlösenordet är bekräftat",
   "Confirm": "Bekräfta",

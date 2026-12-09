@@ -597,6 +597,7 @@
   "Could not enable {{name}}": "{{name}} konnte nicht aktiviert werden",
   "Not now": "Jetzt nicht",
   "Enter your master password. Rowel asks for it every {{days}} days so you don't forget it.": "Geben Sie Ihr Hauptpasswort ein. {{appName}} fragt alle {{days}} Tage danach, damit Sie es nicht vergessen.",
+  "Switch to your main lockbox and enter your master password there. Rowel asks for it every {{days}} days so you don't forget it.": "Wechseln Sie zu Ihrem primären Schließfach und geben Sie dort Ihr Hauptpasswort ein. {{appName}} fragt alle {{days}} Tage danach, damit Sie es nicht vergessen.",
   "Type it once now, and Rowel will ask for it every {{days}} days so you don't forget it.": "Geben Sie es jetzt einmal ein, dann fragt {{appName}} alle {{days}} Tage danach, damit Sie es nicht vergessen.",
   "Master password confirmed": "Hauptpasswort bestätigt",
   "Confirm": "Bestätigen",

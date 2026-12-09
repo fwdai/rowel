@@ -610,6 +610,7 @@
   "Could not enable {{name}}": "Не удалось включить {{name}}",
   "Not now": "Не сейчас",
   "Enter your master password. Rowel asks for it every {{days}} days so you don't forget it.": "Введите мастер-пароль. {{appName}} просит его каждые {{days}} дн., чтобы вы его не забыли.",
+  "Switch to your main lockbox and enter your master password there. Rowel asks for it every {{days}} days so you don't forget it.": "Перейдите в основную ячейку и введите мастер-пароль там. {{appName}} просит его каждые {{days}} дн., чтобы вы его не забыли.",
   "Type it once now, and Rowel will ask for it every {{days}} days so you don't forget it.": "Введите его сейчас один раз, и {{appName}} будет просить его каждые {{days}} дн., чтобы вы его не забыли.",
   "Master password confirmed": "Мастер-пароль подтверждён",
   "Confirm": "Подтвердить",

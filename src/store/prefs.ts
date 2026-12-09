@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import {
   DATE_FORMATS,
+  DEFAULT_REENTRY_DAYS,
+  REENTRY_DAYS,
   SORT_MODES,
   setSettings,
   type DateFormat,
@@ -57,8 +59,7 @@ export const DEFAULT_PREFS: Settings = {
     excludeSimilarCharacters: false
   },
   shortcuts: {},
-  passwordReentryDays: 14,
-  passwordProvedMs: null
+  passwordReentryDays: DEFAULT_REENTRY_DAYS
 }
 
 const isTheme = (value: unknown): value is ThemePreference =>
@@ -99,10 +100,9 @@ const sanitize = (raw: Partial<Settings>): Settings => {
       ? generator
       : { ...generator, length: DEFAULT_PREFS.generator.length },
     shortcuts: sanitizeShortcuts(raw.shortcuts),
-    passwordReentryDays: isPositive(raw.passwordReentryDays)
-      ? raw.passwordReentryDays
-      : DEFAULT_PREFS.passwordReentryDays,
-    passwordProvedMs: isPositive(raw.passwordProvedMs) ? raw.passwordProvedMs : null
+    passwordReentryDays: REENTRY_DAYS.includes(raw.passwordReentryDays as number)
+      ? (raw.passwordReentryDays as number)
+      : DEFAULT_REENTRY_DAYS
   }
 }
 

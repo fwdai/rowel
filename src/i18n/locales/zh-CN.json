@@ -580,6 +580,7 @@
   "Could not enable {{name}}": "无法启用 {{name}}",
   "Not now": "暂不",
   "Enter your master password. Rowel asks for it every {{days}} days so you don't forget it.": "请输入主密码。{{appName}} 每 {{days}} 天会要求输入一次，以免你忘记。",
+  "Switch to your main lockbox and enter your master password there. Rowel asks for it every {{days}} days so you don't forget it.": "请切换到主保管箱，在那里输入主密码。{{appName}} 每 {{days}} 天会要求输入一次，以免你忘记。",
   "Type it once now, and Rowel will ask for it every {{days}} days so you don't forget it.": "现在输入一次，之后 {{appName}} 每 {{days}} 天会要求输入一次，以免你忘记。",
   "Master password confirmed": "主密码已确认",
   "Confirm": "确认",

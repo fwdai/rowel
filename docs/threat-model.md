@@ -371,8 +371,9 @@ the row kept) so that sync can propagate it.
   Windows a protected DACL granting the current user and SYSTEM alone
   (`owner_only.rs`), supplied when the temp file is created.
 - Every small state file beside the database (the KDF and lockout sidecars,
-  settings, the biometric marker, the sync-account file) is written by atomic
-  rename, so a crash leaves the previous complete file.
+  settings, the biometric marker, the master-password proof record, the
+  sync-account file) is written by atomic rename, so a crash leaves the
+  previous complete file.
 
 ### Key derivation
 
@@ -691,39 +692,56 @@ behind a biometric gate (`secure_store.rs`).
 
 **The master password is asked for again.** With biometric unlock on, the
 master password can go untyped until it is forgotten. The device records when
-it was last typed and proved (`password_proved_ms` in `settings.json`), and
-only where what was proved is the primary's password, which is the master
-password by definition: a password unlock of the primary, a proof against the
-primary in an unlocked app (`verify_master_password`, `require_vault_password`,
-and `prove_session_password` while the primary is the open lockbox), a
-first-run create or restore, and the adoption of a password changed on another
-device when the primary takes it. A proof of another lockbox's own password is
-not recorded: an org lockbox has a server's key, and a lockbox a change did not
-reach is still on the old password.
-`commands::auth::unlock_biometric` refuses with `PasswordReentryDue` once that
-record is the chosen interval old (7, 14 or 30 days, 14 by default; a
-hand-edited file is held to at most 30), before the keychain item is read.
-The lock screen then asks for the password, and the unlock that takes it
-records a new proof.
+it was last typed and proved, in a file of its own on the data root
+(`storage::PASSWORD_PROVED_FILE`, epoch milliseconds), and only where what was
+proved is the primary's password, which is the master password by definition:
+a password unlock of the primary, a proof against the primary in an unlocked
+app (`verify_master_password`, `require_vault_password`, and
+`prove_session_password` while the primary is the open lockbox), a first-run
+create or restore, and the adoption of a password changed on another device
+when the primary takes it. A proof of another lockbox's own password is not
+recorded: an org lockbox has a server's key, and a lockbox a change did not
+reach is still on the old password. `commands::auth::unlock_biometric` refuses
+with `PasswordReentryDue` once that record is the chosen interval old (7, 14
+or 30 days, 14 by default; any other value a hand-edited `settings.json`
+holds reads as 14), before the keychain item is read (`auth::password_due`).
+The launch probe reports the same answer, so the lock screen starts on the
+password with the reason rather than offering a biometric unlock that would be
+refused; a probe older than the interval falls back on the refusal. With an
+org lockbox in front, whose screen cannot take the master password, the reason
+says to switch to the main lockbox. The unlock that takes the password records
+a new proof.
 
 - **It arms with the first proof.** With no record, biometric unlock is never
   refused. An install updated to this rule has none, so someone who has
   already forgotten the password is not locked out of a vault biometrics
-  still open. After a biometric unlock with no record, the app invites the
+  still open. A biometric unlock with no record says so in its answer
+  (`confirmPassword`), and once that unlock is on screen the app invites the
   user to type the password once (`confirm_master_password`, proved against
   the primary under its backoff, whichever lockbox is open). "Not now" lasts
   until the next unlock.
-- **The record is not the webview's.** Only those proofs write it, and
-  `set_settings` keeps it out of every patch (`settings::merge`), so the
-  webview can neither move it forward nor clear it. The interval is a setting
-  and moves within its bounds. Deleting `settings.json` removes the record,
-  which disarms the rule and grants nothing else.
+- **Once armed, it is a lockout for whoever forgets the password.** A fresh
+  install arms at setup, since creating or restoring the vault is a typed
+  proof. From then on, someone who forgets the master password loses
+  biometric unlock at the next interval, and with it the app (the iOS AutoFill
+  extension aside, below). The ways back are the password, or a recovery kit
+  once one exists. Nothing here resets the password.
+- **The record is Rust's alone.** No command takes it or returns it, and the
+  settings the webview patches do not hold it. The webview is told what
+  follows from it: whether the password is due (the launch probe's
+  `passwordDue`) and whether to invite a confirmation (the biometric unlock's
+  `confirmPassword`). The interval is a setting and moves only among its three
+  values. A record that is absent or does not read as a time is no record, so
+  deleting the file disarms the rule and grants nothing else.
 - **Wall-clock time**, as the auto-lock measures it, so the interval runs
   across sleep and restarts (`auth::reentry_due`). A record stamped more than
-  five minutes later than the current time, after a clock set back, counts as
-  due, so setting the clock back does not hold the interval open by more than
-  that. Setting it forward only brings the prompt sooner.
-- **A memory aid, not a gate.** Whoever passes the biometric check still
+  five minutes later than the current time counts as due, so a clock thrown
+  far back does not hold the interval open. Anywhere from five minutes before
+  the stamp to the interval after it, though, the record is not due: someone
+  who can set the device's clock can put the prompt off for as long as they
+  hold it there. This is a memory aid, and does not stand against the device's
+  own user. Setting the clock forward only brings the prompt sooner.
+- **Not a gate on the vault.** Whoever passes the biometric check still
   reaches the vault through the iOS AutoFill extension, which has no password
   field and is exempt (see [The extension](#the-extension)).
 

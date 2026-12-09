@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import ConfirmPassword from '@/components/Main/ConfirmPassword'
-import { offerPasswordConfirm, usePrefs, useUi } from '@/store'
+import { openPasswordConfirm, usePrefs, useUi } from '@/store'
 import { calls, mockCommandOnce } from './ipc'
 import { seedApp } from './utils'
 
@@ -17,7 +17,7 @@ const field = () => screen.getByTestId('password-confirm-input')
 
 const offered = () => {
   render(<ConfirmPassword />)
-  act(offerPasswordConfirm)
+  act(openPasswordConfirm)
 }
 
 const submit = async (password: string) => {
@@ -28,12 +28,6 @@ const submit = async (password: string) => {
 describe('Confirm your master password', () => {
   it('stays down until an unlock raises it', () => {
     render(<ConfirmPassword />)
-    expect(card()).not.toBeInTheDocument()
-  })
-
-  it('is not raised where a proof is already on record', () => {
-    usePrefs.setState({ passwordProvedMs: Date.now() })
-    offered()
     expect(card()).not.toBeInTheDocument()
   })
 

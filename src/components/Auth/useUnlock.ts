@@ -5,12 +5,19 @@ import type { UnlockResult } from '@/api/types'
 import { unlock, unlockBiometric } from '@/api/auth'
 import { workspaceAdoptVaultPassword } from '@/api/workspace'
 import {
-  describeError,
   errorKind,
   isTooManyAttempts,
+  reentryDueDays,
+  reentryReason,
   vaultPasswordRequiredFor
 } from '@/api/errors'
-import { enterMain, offerPasswordConfirm, useApp, selectActiveWorkspace } from '@/store'
+import {
+  enterMain,
+  useApp,
+  selectActiveWorkspace,
+  selectWorkspaces,
+  type AppState
+} from '@/store'
 import type { MascotState } from '@/components/elements/Mascot'
 import { unsealError } from '@/components/Start/shared/errors'
 import { untilFocused } from '@/utils/untilFocused'
@@ -43,6 +50,11 @@ const biometricError = (t: TFunction, error: unknown): string =>
 
 const lockedMessage = (t: TFunction, seconds: number) =>
   t('Too many failed attempts. Try again in {{seconds}}s', { seconds })
+
+// Whether the lockbox on screen is an org lockbox, whose key its server holds:
+// its lock screen cannot take the master password, the main lockbox's can.
+const orgInFront = (state: AppState): boolean =>
+  !!selectWorkspaces(state).find(w => w.id === selectActiveWorkspace(state))?.server
 
 // One attempt-lifecycle slot instead of separate success/pending booleans:
 // only one of these can be true at a time, and everything below derives from
@@ -95,8 +107,9 @@ export interface Unlock {
   retry?: () => void
   biometric: () => void
   /**
-   * Biometric unlock was refused until the master password is typed again
-   * (`passwordReentryDue`): the screen stops offering it and shows the card.
+   * Biometric unlock gives way to the master password until it is typed
+   * again — the launch probe said so, or a refused unlock did when the probe
+   * was stale: the screen does not offer it and shows the card.
    */
   reentry: boolean
   change: (event: ChangeEvent<HTMLInputElement>) => void
@@ -115,9 +128,12 @@ export function useUnlock(): Unlock {
   const [count, setCount] = useState(0)
   const [phase, setPhase] = useState<Phase>('idle')
   const [moving, setMoving] = useState<Moving | null>(null)
-  // Rust's word for why biometrics gave way to the password, said in the
-  // status line for as long as this screen is up.
-  const [reentry, setReentry] = useState<string | null>(null)
+  // How often the master password is asked for, once biometrics have given
+  // way to it: as the launch probe reported it, or as a refused unlock did
+  // when the probe was older than the interval. Said in the status line.
+  const [refusedDays, setRefusedDays] = useState<number | null>(null)
+  const dueDays = useApp(state => state.status?.biometric.passwordDue) ?? refusedDays
+  const org = useApp(orgInFront)
   const holdTimer = useRef(0)
   // The unlock the hold is sitting on. The backend has already opened the vault
   // by the time this is set, so it must reach `enterMain` whatever happens to
@@ -234,17 +250,15 @@ export function useUnlock(): Unlock {
     setError(null)
     setPhase('verifying')
     unlockBiometric()
-      .then(result => {
-        offerPasswordConfirm()
-        holdThenEnter(result)
-      })
+      .then(holdThenEnter)
       .catch((err: unknown) => {
         setPhase('idle')
         // A prompt the user dismissed is their choice, not a failure to
         // report in red: the screen goes back to waiting, passphrase at hand.
         // Nor is the master password falling due, which is the app asking.
         const kind = errorKind(err)
-        if (kind === 'passwordReentryDue') setReentry(describeError(err))
+        const days = reentryDueDays(err)
+        if (days !== null) setRefusedDays(days)
         else if (kind !== 'cancelled' && kind !== 'locked') setError(biometricError(t, err))
       })
   }
@@ -281,7 +295,9 @@ export function useUnlock(): Unlock {
               ? t(
                   'Rowel opens every lockbox with your vault password. Enter it to move this lockbox over.'
                 )
-              : (reentry ?? t('Vault sealed'))),
+              : dueDays !== null
+                ? reentryReason(dueDays, org)
+                : t('Vault sealed')),
       tone: error ? 'bad' : 'muted',
       busy: phase === 'verifying',
       // The testid names which of the three states is showing rather than
@@ -300,7 +316,7 @@ export function useUnlock(): Unlock {
     submit: handleEnter,
     retry: moving?.moved && phase === 'idle' ? () => handleEnter(moving.vaultPassword) : undefined,
     biometric: handleTouchId,
-    reentry: reentry !== null,
+    reentry: dueDays !== null,
     change: handleChange
   }
 }

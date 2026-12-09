@@ -16,6 +16,7 @@ use crate::state::AppState;
 use crate::store::SqliteStore;
 use crate::workspace::PRIMARY_ID;
 use crate::{appkey, biometrics, crypto, storage};
+use serde::Serialize;
 use std::path::Path;
 use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
@@ -100,7 +101,7 @@ pub async fn unlock(
                     Some(proved?)
                 }
                 None => {
-                    crate::settings::record_password_proof(&app);
+                    crate::auth::record_password_proof(&app);
                     None
                 }
             };
@@ -227,8 +228,15 @@ pub fn touch_activity(app: AppHandle) -> Result<()> {
 // directly, and any other workspace through the copy of that workspace's key
 // sealed under it (`crate::appkey`); a workspace with no such copy is not
 // offered this unlock (`commands::app::snapshot`).
+//
+// The answer says too whether to invite the master password typed once: on a
+// device with no typed proof of it on record, biometric unlock never gives way
+// to it (`auth::reentry_due`), and this is the one unlock that can leave it so.
 #[tauri::command]
-pub async fn unlock_biometric(app: AppHandle, state: State<'_, AppState>) -> Result<UnlockResult> {
+pub async fn unlock_biometric(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BiometricUnlock> {
     // Same two reasons as in `unlock`: no unlock while a change is re-keying,
     // and an interrupted change rolled back before the sidecar decides how to
     // read the stored material.
@@ -240,17 +248,10 @@ pub async fn unlock_biometric(app: AppHandle, state: State<'_, AppState>) -> Res
         return Err(Error::Other("biometric unlock is not enabled".into()));
     };
     // Every so often the master password is asked for instead, so it is not
-    // forgotten behind the biometric (`auth::reentry_due`). Before the
-    // keychain is read, so a refused unlock puts up no biometric sheet.
-    let settings = crate::settings::current(&app);
-    if auth::reentry_due(
-        settings.password_proved_ms,
-        settings.password_reentry_days,
-        auth::now_ms(),
-    ) {
-        return Err(Error::PasswordReentryDue {
-            days: settings.password_reentry_days,
-        });
+    // forgotten behind the biometric. Before the keychain is read, so a refused
+    // unlock puts up no biometric sheet.
+    if let Some(days) = auth::password_due(&app) {
+        return Err(Error::PasswordReentryDue { days });
     }
     // Read through the gate enrollment recorded, never a re-probed one: trying
     // the other mode on failure would either downgrade an OS-enforced gate to an
@@ -294,11 +295,26 @@ pub async fn unlock_biometric(app: AppHandle, state: State<'_, AppState>) -> Res
     seed_vault_name(&app, &state);
     // The app key opens the app: every workspace sealed under it joins the ring.
     appkey::open_all(&app, &app_material);
-    Ok(UnlockResult {
-        entries,
-        sync_configured,
-        session: opened.into(),
+    Ok(BiometricUnlock {
+        unlocked: UnlockResult {
+            entries,
+            sync_configured,
+            session: opened.into(),
+        },
+        confirm_password: auth::proved_at(&app).is_none(),
     })
+}
+
+/// What a biometric unlock answers: the unlock as every other one answers it,
+/// and `confirmPassword` when the webview should invite the master password
+/// typed once. Left out when it should not.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiometricUnlock {
+    #[serde(flatten)]
+    unlocked: UnlockResult,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    confirm_password: bool,
 }
 
 // Whether a failed biometric retrieve means the enrollment itself is gone and
@@ -901,49 +917,149 @@ mod tests {
         assert!(require_new_password("ééééééééééé").is_err());
     }
 
+    // The commands that choose a master password, and every other command the
+    // webview can invoke with one: they open, prove or restore a vault under a
+    // password it already has, or (the E2E reset, debug builds only) make a
+    // test vault under a spec's.
+    const SETS_A_PASSWORD: [&str; 2] = ["setup_create", "change_master_password"];
+    const TAKES_A_PASSWORD: [&str; 17] = [
+        "unlock",
+        "confirm_master_password",
+        "agent_grant_respond",
+        "e2e_reset",
+        "export_entries",
+        "export_vault",
+        "import_swftx",
+        "sync_adopt_password",
+        "setup_restore_from_account",
+        "setup_restore_from_file",
+        "setup_restore_from_legacy",
+        "workspace_adopt_vault_password",
+        "workspace_create",
+        "workspace_delete",
+        "workspace_restore_from_account",
+        "workspace_restore_from_file",
+        "workspace_restore_from_pending",
+    ];
+
+    // Every command registered in `lib.rs`, with its module's source: a module
+    // missing here fails the test rather than going unread.
+    fn registered_commands() -> Vec<(&'static str, &'static str)> {
+        let sources = [
+            ("activity", include_str!("activity.rs")),
+            ("app", include_str!("app.rs")),
+            ("attachments", include_str!("attachments.rs")),
+            ("audit", include_str!("audit.rs")),
+            ("auth", include_str!("auth.rs")),
+            ("browser", include_str!("browser.rs")),
+            ("cli", include_str!("cli.rs")),
+            ("clipboard", include_str!("clipboard.rs")),
+            ("e2e", include_str!("e2e.rs")),
+            ("env", include_str!("env.rs")),
+            ("generator", include_str!("generator.rs")),
+            ("import", include_str!("import.rs")),
+            ("local_agents", include_str!("local_agents.rs")),
+            ("org", include_str!("org.rs")),
+            ("password_sync", include_str!("password_sync.rs")),
+            ("setup", include_str!("setup.rs")),
+            ("share", include_str!("share.rs")),
+            ("sync", include_str!("sync.rs")),
+            ("tools", include_str!("tools.rs")),
+            ("vault", include_str!("vault.rs")),
+            ("vault_password", include_str!("vault_password.rs")),
+            ("workspace", include_str!("workspace.rs")),
+            ("nearby", include_str!("../nearby/commands.rs")),
+        ];
+        let lib = include_str!("../lib.rs");
+        let handler = &lib[lib.find("generate_handler![").unwrap()..];
+        let handler = &handler[..handler.find("])").unwrap()];
+        handler
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| line.split([',', ' ']))
+            .filter(|token| token.matches("::").count() == 2)
+            .map(|path| {
+                let parts: Vec<&str> = path.split("::").collect();
+                let (module, name) = match parts[..] {
+                    ["commands", module, name] => (module, name),
+                    ["nearby", "commands", name] => ("nearby", name),
+                    _ => panic!("`{path}`: a handler path this test cannot place"),
+                };
+                let source = sources
+                    .iter()
+                    .find(|(m, _)| *m == module)
+                    .unwrap_or_else(|| panic!("commands::{module} is not in this test's sources"))
+                    .1;
+                (name, source)
+            })
+            .collect()
+    }
+
+    // Whether the command `name` in `source` takes a password: a parameter
+    // named for one, or `new`.
+    fn takes_a_password(source: &str, name: &str) -> bool {
+        let source = crate::session::lock_scope::production(source);
+        let signature = format!("fn {name}(");
+        let at = source
+            .find(&signature)
+            .unwrap_or_else(|| panic!("no `{signature}`"))
+            + signature.len();
+        let params = &source[at..at + source[at..].find('{').unwrap()];
+        params.split(',').any(|param| {
+            let param = param.trim().split(':').next().unwrap_or_default();
+            param.contains("password") || param == "new"
+        })
+    }
+
     // Held where a password is chosen, before anything else is done, and
     // nowhere a password only opens or proves a vault: one made under an
-    // older, shorter rule still opens, restores and proves.
+    // older, shorter rule still opens, restores and proves. Found from the
+    // handler list itself, so a new command that takes a password fails here
+    // until it is put on one side or the other.
     #[test]
     fn only_the_commands_that_set_a_password_hold_it_to_the_length() {
         use crate::session::lock_scope::body_of;
-        let (auth, setup) = (include_str!("auth.rs"), include_str!("setup.rs"));
-        for (body, first) in [
-            (
-                body_of(auth, "pub async fn change_master_password("),
-                "begin_step(",
-            ),
-            (body_of(setup, "pub async fn setup_create("), "begin_step("),
-        ] {
-            let at = body
-                .find("require_new_password(")
-                .expect("a command that sets a password checks its length");
-            assert!(at < body.find(first).unwrap(), "and checks it first");
+        let mut found = Vec::new();
+        for (name, source) in registered_commands() {
+            if !takes_a_password(source, name) {
+                continue;
+            }
+            let body = body_of(source, &format!("fn {name}("));
+            if SETS_A_PASSWORD.contains(&name) {
+                let at = body
+                    .find("require_new_password(")
+                    .unwrap_or_else(|| panic!("{name} sets a password and checks its length"));
+                assert!(
+                    at < body.find("begin_step(").unwrap(),
+                    "{name} checks it first"
+                );
+            } else {
+                assert!(
+                    TAKES_A_PASSWORD.contains(&name),
+                    "{name} takes a password: does it set one, or open and prove one?"
+                );
+                assert!(
+                    !body.contains("require_new_password"),
+                    "{name} opens or proves a password; it does not set one"
+                );
+            }
+            found.push(name);
         }
-        for (source, signature) in [
-            (auth, "pub async fn unlock("),
-            (auth, "pub async fn confirm_master_password("),
-            (setup, "pub async fn setup_restore_from_account("),
-            (setup, "pub async fn setup_restore_from_file("),
-            (setup, "pub async fn setup_restore_from_legacy("),
-            (
-                include_str!("workspace.rs"),
-                "pub async fn workspace_create(",
-            ),
-            (
-                include_str!("vault_password.rs"),
-                "pub async fn workspace_adopt_vault_password(",
-            ),
-            (
-                include_str!("password_sync.rs"),
-                "pub async fn sync_adopt_password(",
-            ),
-        ] {
-            assert!(
-                !body_of(source, signature).contains("require_new_password"),
-                "{signature} opens or proves a password; it does not set one"
-            );
-        }
+        found.sort_unstable();
+        let mut expected = [SETS_A_PASSWORD.as_slice(), &TAKES_A_PASSWORD].concat();
+        expected.sort_unstable();
+        assert_eq!(found, expected);
+    }
+
+    // The gate is asked before the keychain is, so a biometric unlock it
+    // refuses puts up no biometric sheet and reads nothing of the key.
+    #[test]
+    fn biometric_unlock_asks_the_gate_before_the_keychain() {
+        use crate::session::lock_scope::body_of;
+        let body = body_of(include_str!("auth.rs"), "pub async fn unlock_biometric(");
+        let gate = body.find("auth::password_due(").expect("the gate is asked");
+        let keychain = body.find(".retrieve(").expect("the keychain is read");
+        assert!(gate < keychain, "the gate is asked before the keychain");
     }
 
     // --- the change a workspace beside the open one gets ------------------------

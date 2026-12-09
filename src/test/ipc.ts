@@ -67,8 +67,7 @@ const DEFAULT_SETTINGS: Settings = {
     excludeSimilarCharacters: false
   },
   shortcuts: {},
-  passwordReentryDays: 14,
-  passwordProvedMs: null
+  passwordReentryDays: 14
 }
 
 let settings: Settings = DEFAULT_SETTINGS

@@ -133,9 +133,9 @@ pub fn record_failed_attempt(mut state: LockoutState, now_ms: i64) -> LockoutSta
 //
 // With biometric unlock on, the master password can go untyped for months and
 // be forgotten. So biometric unlock gives way to it once the last time it was
-// typed on this device (`settings::Settings::password_proved_ms`) is `days`
-// old. Wall-clock time, as the auto-lock measures it (`autolock::overdue`):
-// the interval has to run across sleep and restarts.
+// typed on this device (`storage::PASSWORD_PROVED_FILE`) is `days` old.
+// Wall-clock time, as the auto-lock measures it (`autolock::overdue`): the
+// interval has to run across sleep and restarts.
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 // How far ahead of the clock a proof may be stamped and still count as just
@@ -154,10 +154,57 @@ const CLOCK_SLACK_MS: i64 = 5 * 60 * 1000;
 pub fn reentry_due(proved_ms: Option<i64>, days: u32, now_ms: i64) -> bool {
     match proved_ms {
         None => false,
+        // Saturating: the stamp comes from a file, and any number may be in it.
         Some(proved) => {
-            proved - now_ms > CLOCK_SLACK_MS || now_ms - proved >= i64::from(days) * DAY_MS
+            proved.saturating_sub(now_ms) > CLOCK_SLACK_MS
+                || now_ms.saturating_sub(proved) >= i64::from(days) * DAY_MS
         }
     }
+}
+
+/// The interval, in days, when biometric unlock has to give way to the master
+/// password now; `None` when it need not. What `unlock_biometric` refuses on
+/// and what the launch probe tells the lock screen, from the one record and
+/// the one setting.
+pub fn password_due(app: &AppHandle) -> Option<u32> {
+    let days = crate::settings::current(app).password_reentry_days;
+    reentry_due(proved_at(app), days, now_ms()).then_some(days)
+}
+
+/// When the master password was last proved by typing it on this device, or
+/// `None` when there is no record — which is also what a record that cannot
+/// be read or does not hold a time comes to: the rule unarmed, never a refusal.
+pub fn proved_at(app: &AppHandle) -> Option<i64> {
+    proved_at_in(&storage::root_dir(app).ok()?)
+}
+
+/// Record that the master password was proved by typing it, now. For a
+/// caller that has just proved the primary's password, which is the master
+/// password by definition, and only that. Best effort: a record that cannot
+/// be written leaves the previous one (the write is atomic), which at worst
+/// asks for the password sooner.
+pub fn record_password_proof(app: &AppHandle) {
+    let written = storage::root_dir(app).and_then(|root| record_proof_in(&root, now_ms()));
+    if let Err(e) = written {
+        log::warn!("could not record the master password proof: {e}");
+    }
+}
+
+// The record's two halves on a plain path, so they are testable without an
+// `AppHandle`: one decimal number of milliseconds.
+fn proved_at_in(root: &Path) -> Option<i64> {
+    fs::read_to_string(root.join(storage::PASSWORD_PROVED_FILE))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn record_proof_in(root: &Path, at_ms: i64) -> Result<()> {
+    storage::atomic_write_file(
+        &root.join(storage::PASSWORD_PROVED_FILE),
+        &at_ms.to_string(),
+    )
 }
 
 // --- The change-master-password saga ----------------------------------------
@@ -910,6 +957,58 @@ mod reentry_tests {
     fn a_proof_a_moment_ahead_of_the_clock_is_not_due() {
         assert!(!reentry_due(Some(NOW + 1), 14, NOW));
         assert!(!reentry_due(Some(NOW + CLOCK_SLACK_MS), 14, NOW));
+    }
+
+    // Whatever number the record holds, the answer is an answer, not an
+    // overflow.
+    #[test]
+    fn an_extreme_stamp_does_not_overflow() {
+        assert!(reentry_due(Some(i64::MAX), 14, NOW));
+        assert!(reentry_due(Some(i64::MIN), 14, NOW));
+        assert!(reentry_due(Some(NOW), 14, i64::MAX));
+        assert!(reentry_due(Some(i64::MAX), 14, i64::MIN));
+    }
+
+    // --- the record ------------------------------------------------------------
+
+    #[test]
+    fn a_proof_is_read_back_as_it_was_written() {
+        let root = tempfile::tempdir().unwrap();
+        record_proof_in(root.path(), NOW).unwrap();
+        assert_eq!(proved_at_in(root.path()), Some(NOW));
+
+        record_proof_in(root.path(), NOW + DAY_MS).unwrap();
+        assert_eq!(proved_at_in(root.path()), Some(NOW + DAY_MS));
+    }
+
+    // No record and a record that does not read as a time are the same thing:
+    // nothing proved, so the rule is unarmed rather than refusing.
+    #[test]
+    fn no_record_or_a_garbled_one_is_no_proof() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(proved_at_in(root.path()), None);
+
+        for garbage in ["", "yesterday", "17e11", "{\"ms\":1}"] {
+            fs::write(root.path().join(storage::PASSWORD_PROVED_FILE), garbage).unwrap();
+            assert_eq!(proved_at_in(root.path()), None, "{garbage:?}");
+        }
+    }
+
+    // A write that cannot land leaves the proof before it whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_keeps_the_previous_proof() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        record_proof_in(root.path(), NOW).unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o555)).unwrap();
+
+        let refused = record_proof_in(root.path(), NOW + DAY_MS);
+
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(refused.is_err());
+        assert_eq!(proved_at_in(root.path()), Some(NOW));
     }
 }
 

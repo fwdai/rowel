@@ -590,6 +590,7 @@
   "Could not enable {{name}}": "{{name}} etkinleştirilemedi",
   "Not now": "Şimdi değil",
   "Enter your master password. Rowel asks for it every {{days}} days so you don't forget it.": "Ana şifrenizi girin. {{appName}}, unutmamanız için her {{days}} günde bir şifrenizi sorar.",
+  "Switch to your main lockbox and enter your master password there. Rowel asks for it every {{days}} days so you don't forget it.": "Birincil kilitli kutunuza geçin ve ana şifrenizi orada girin. {{appName}}, unutmamanız için her {{days}} günde bir şifrenizi sorar.",
   "Type it once now, and Rowel will ask for it every {{days}} days so you don't forget it.": "Şimdi bir kez girin; ardından {{appName}}, unutmamanız için her {{days}} günde bir şifrenizi soracak.",
   "Master password confirmed": "Ana şifre onaylandı",
   "Confirm": "Onayla",

@@ -136,7 +136,7 @@ pub async fn sync_adopt_password(
     // on when the primary took it, whose password the master password is. A
     // lockbox beside it taking it proves that lockbox's password and no more.
     if (open && primary_open) || beside.primary {
-        crate::settings::record_password_proof(&app);
+        crate::auth::record_password_proof(&app);
     }
 
     // The pull now matches this device's descriptor: it merges, and pushes

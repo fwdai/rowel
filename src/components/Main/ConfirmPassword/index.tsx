@@ -9,8 +9,8 @@ import Form from './Form'
  * The invitation to type the master password once. Biometric unlock gives way
  * to the password every few days, but only once a typed proof of it is on
  * record — so a device that only ever unlocks by biometrics is asked here,
- * after such an unlock (`offerPasswordConfirm`), and "Not now" lasts until the
- * next one.
+ * once an unlock Rust said should ask has been entered (`enterMain`), and
+ * "Not now" lasts until the next one.
  *
  * The update toast's card, in the corner the scan status uses (bottom-right is
  * the update's). On the phone it hangs from the top instead, clear of the tab

@@ -625,6 +625,7 @@
   "Could not enable {{name}}": "Could not enable {{name}}",
   "Not now": "Not now",
   "Enter your master password. Rowel asks for it every {{days}} days so you don't forget it.": "Enter your master password. {{appName}} asks for it every {{days}} days so you don't forget it.",
+  "Switch to your main lockbox and enter your master password there. Rowel asks for it every {{days}} days so you don't forget it.": "Switch to your main lockbox and enter your master password there. {{appName}} asks for it every {{days}} days so you don't forget it.",
   "Type it once now, and Rowel will ask for it every {{days}} days so you don't forget it.": "Type it once now, and {{appName}} will ask for it every {{days}} days so you don't forget it.",
   "Master password confirmed": "Master password confirmed",
   "Confirm": "Confirm",
