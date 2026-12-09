@@ -35,6 +35,22 @@ fn concealed(label: &str, value: &str) -> ExtraField {
     }
 }
 
+// An item's fields as (key, label, value, type, concealed), in order.
+fn rows(extra: &[ExtraField]) -> Vec<(Option<&str>, &str, &str, &str, bool)> {
+    extra
+        .iter()
+        .map(|f| {
+            (
+                f.key.as_deref(),
+                f.label.as_str(),
+                f.value.as_str(),
+                f.field_type(),
+                f.secret,
+            )
+        })
+        .collect()
+}
+
 // Bitwarden's history is a member of the item, `null` when there is none, and
 // an entry without a password in it says nothing worth keeping.
 #[test]
@@ -1306,17 +1322,17 @@ fn enpass_sorts_other_templates_and_skips_the_trash() {
     let json = br#"{"items":[
       {"category":"password","title":"Door code","fields":[
         {"label":"Password","type":"password","value":"1234"}]},
-      {"category":"computer","template_type":"computer.wifi","title":"Router","fields":[
-        {"label":"SSID","type":"text","value":"home"},
+      {"category":"computer","template_type":"computer.ftp","title":"FTP","fields":[
+        {"label":"Server","type":"text","value":"ftp.example"},
         {"label":"Password","type":"password","value":"hunter2"},
-        {"label":"Admin URL","type":"url","value":"http://192.168.0.1"}]},
+        {"label":"URL","type":"url","value":"ftp://ftp.example"}]},
       {"category":"travel","template_type":"travel.passport","title":"Passport","fields":[
         {"label":"Number","type":"text","value":"X1234567"},
         {"label":"Nationality","type":"text","value":"British"},
         {"label":"Place of issue","type":"text","value":"London"},
         {"label":"Expiry date","type":"date","value":"2030-01-01"}]},
-      {"category":"license","template_type":"license.software","title":"IDE","fields":[
-        {"label":"Key","type":"text","value":"ABCD-EFGH"}]},
+      {"category":"license","template_type":"license.hunting","title":"Hunting","fields":[
+        {"label":"Permit","type":"text","value":"HP-7"}]},
       {"category":"login","title":"Gone","trashed":1,"fields":[
         {"label":"Password","type":"password","value":"pw"}]},
       {"category":"login","title":"","fields":[
@@ -1328,11 +1344,11 @@ fn enpass_sorts_other_templates_and_skips_the_trash() {
     assert_eq!(r.entries[0].kind, EntryKind::Login);
     assert_eq!(r.entries[0].password.as_deref(), Some("1234"));
 
-    let router = &r.entries[1];
-    assert_eq!(router.kind, EntryKind::Login);
-    assert_eq!(router.password.as_deref(), Some("hunter2"));
-    assert_eq!(router.url.as_deref(), Some("http://192.168.0.1"));
-    assert_eq!(router.extra, vec![field("SSID", "home")]);
+    let ftp = &r.entries[1];
+    assert_eq!(ftp.kind, EntryKind::Login);
+    assert_eq!(ftp.password.as_deref(), Some("hunter2"));
+    assert_eq!(ftp.url.as_deref(), Some("ftp://ftp.example"));
+    assert_eq!(ftp.extra, vec![field("Server", "ftp.example")]);
 
     let passport = &r.entries[2];
     assert_eq!(passport.kind, EntryKind::Identity);
@@ -1343,15 +1359,189 @@ fn enpass_sorts_other_templates_and_skips_the_trash() {
     assert_eq!(passport.doc_expiry_date.as_deref(), Some("2030-01-01"));
     assert!(passport.extra.is_empty());
 
-    // A software licence is not an ID document.
-    let ide = &r.entries[3];
-    assert_eq!(ide.kind, EntryKind::Note);
-    assert_eq!(ide.extra, vec![field("Key", "ABCD-EFGH")]);
+    // A licence that is not a driving one is not an ID document.
+    let hunting = &r.entries[3];
+    assert_eq!(hunting.kind, EntryKind::Note);
+    assert_eq!(hunting.extra, vec![field("Permit", "HP-7")]);
 
     // A login with no title is called after its site.
     assert_eq!(r.entries[4].title, "https://untitled.example");
     assert_eq!(r.errors.len(), 1);
     assert_eq!(r.errors[0].row, 7);
+}
+
+// A template that is one of the app's is that template's item: its keys are
+// filled by a field's type or English label, in the template's order and of
+// its types, under Enpass's labels; a field Enpass concealed stays concealed,
+// a date is a day, and every other filled-in field follows as it would on a
+// note. A template with no equivalent is still a note.
+#[test]
+fn enpass_reads_the_templates_the_app_has_as_its_items() {
+    let json = br#"{"items":[
+      {"category":"finance","template_type":"finance.bankaccount","title":"Lloyds","note":"joint",
+       "favorite":1,"createdAt":1650000000,"fields":[
+        {"label":"Bank name","type":"text","value":"Lloyds"},
+        {"label":"Account holder","type":"text","value":"Ada Lovelace"},
+        {"label":"Account type","type":"text","value":"Savings"},
+        {"label":"Account number","type":"numeric","value":"12345678"},
+        {"label":"IBAN","type":"text","value":"GB33BUKB20201555555555","sensitive":1},
+        {"label":"SWIFT","type":"text","value":"LOYDGB2L"},
+        {"label":"Routing number","type":"text","value":""},
+        {"label":"PIN","type":"pin","value":"1234","sensitive":1},
+        {"label":"Login","type":"username","value":"ada"},
+        {"label":"Password","type":"password","value":"pw","sensitive":1},
+        {"label":"Website","type":"url","value":"https://lloyds.example"},
+        {"label":"Branch phone","type":"phone","value":"+44 20 7626 1500"}]},
+      {"category":"computer","template_type":"computer.wifi","title":"Home","fields":[
+        {"label":"SSID","type":"text","value":"home"},
+        {"label":"Password","type":"password","value":"hunter2","sensitive":1},
+        {"label":"Security","type":"text","value":"WPA2"},
+        {"label":"Admin URL","type":"url","value":"http://192.168.0.1"}]},
+      {"category":"license","template_type":"license.software","title":"IDE","fields":[
+        {"label":"Version","type":"text","value":"2024.1"},
+        {"label":"License key","type":"text","value":"ABCD-EFGH"},
+        {"label":"Licensed to","type":"text","value":"Ada"},
+        {"label":"Email","type":"email","value":"ada@example.com"},
+        {"label":"Purchase date","type":"date","value":"25/06/2020"},
+        {"label":"Order number","type":"text","value":"42"}]},
+      {"category":"computer","template_type":"computer.database","title":"Prod DB","fields":[
+        {"label":"Type","type":"text","value":"PostgreSQL"},
+        {"label":"Server","type":"text","value":"db.example"},
+        {"label":"Port","type":"numeric","value":"5432"},
+        {"label":"Database","type":"text","value":"app"},
+        {"label":"Username","type":"username","value":"app"},
+        {"label":"Password","type":"password","value":"s3cret"},
+        {"label":"SID","type":"text","value":"ORCL"}]},
+      {"category":"finance","template_type":"finance.insurance","title":"Policy","fields":[
+        {"label":"Policy number","type":"text","value":"P-1"}]}
+    ]}"#;
+    let r = parse(Format::Enpass, json);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(r.entries.len(), 5);
+
+    let bank = &r.entries[0];
+    assert_eq!(bank.kind, EntryKind::Custom);
+    assert_eq!(bank.template.as_deref(), Some("bank_account"));
+    assert_eq!(bank.title, "Lloyds");
+    assert_eq!(bank.notes.as_deref(), Some("joint"));
+    assert!(bank.favorite);
+    assert_eq!(
+        bank.created_at.as_deref(),
+        Some("2022-04-15T05:20:00+00:00")
+    );
+    assert_eq!(
+        rows(&bank.extra),
+        [
+            (Some("bank_name"), "Bank name", "Lloyds", FIELD_TEXT, false),
+            (
+                Some("account_holder"),
+                "Account holder",
+                "Ada Lovelace",
+                FIELD_TEXT,
+                false
+            ),
+            (
+                Some("account_number"),
+                "Account number",
+                "12345678",
+                FIELD_SECRET,
+                true
+            ),
+            (
+                Some("iban"),
+                "IBAN",
+                "GB33BUKB20201555555555",
+                FIELD_SECRET,
+                true
+            ),
+            (Some("swift"), "SWIFT", "LOYDGB2L", FIELD_TEXT, false),
+            (Some("pin"), "PIN", "1234", FIELD_SECRET, true),
+            (
+                Some("phone"),
+                "Branch phone",
+                "+44 20 7626 1500",
+                FIELD_PHONE,
+                false
+            ),
+            (
+                Some("website"),
+                "Website",
+                "https://lloyds.example",
+                FIELD_URL,
+                false
+            ),
+            (None, "Account type", "Savings", FIELD_TEXT, false),
+            (None, "Login", "ada", FIELD_TEXT, false),
+            (None, "Password", "pw", FIELD_SECRET, true),
+        ]
+    );
+
+    let wifi = &r.entries[1];
+    assert_eq!(wifi.kind, EntryKind::Custom);
+    assert_eq!(wifi.template.as_deref(), Some("wifi"));
+    assert_eq!(
+        rows(&wifi.extra),
+        [
+            (Some("ssid"), "SSID", "home", FIELD_TEXT, false),
+            (Some("password"), "Password", "hunter2", FIELD_SECRET, true),
+            (Some("security"), "Security", "WPA2", FIELD_TEXT, false),
+            (None, "Admin URL", "http://192.168.0.1", FIELD_URL, false),
+        ]
+    );
+
+    let licence = &r.entries[2];
+    assert_eq!(licence.kind, EntryKind::Custom);
+    assert_eq!(licence.template.as_deref(), Some("software_license"));
+    assert_eq!(
+        rows(&licence.extra),
+        [
+            (
+                Some("license_key"),
+                "License key",
+                "ABCD-EFGH",
+                FIELD_SECRET,
+                true
+            ),
+            (Some("licensed_to"), "Licensed to", "Ada", FIELD_TEXT, false),
+            (
+                Some("email"),
+                "Email",
+                "ada@example.com",
+                FIELD_EMAIL,
+                false
+            ),
+            (
+                Some("purchase_date"),
+                "Purchase date",
+                "2020-06-25",
+                FIELD_DATE,
+                false
+            ),
+            (Some("version"), "Version", "2024.1", FIELD_TEXT, false),
+            (None, "Order number", "42", FIELD_TEXT, false),
+        ]
+    );
+
+    let db = &r.entries[3];
+    assert_eq!(db.kind, EntryKind::Custom);
+    assert_eq!(db.template.as_deref(), Some("database"));
+    assert_eq!(
+        rows(&db.extra),
+        [
+            (Some("db_type"), "Type", "PostgreSQL", FIELD_TEXT, false),
+            (Some("host"), "Server", "db.example", FIELD_TEXT, false),
+            (Some("port"), "Port", "5432", FIELD_TEXT, false),
+            (Some("database"), "Database", "app", FIELD_TEXT, false),
+            (Some("username"), "Username", "app", FIELD_TEXT, false),
+            (Some("password"), "Password", "s3cret", FIELD_SECRET, true),
+            (None, "SID", "ORCL", FIELD_TEXT, false),
+        ]
+    );
+
+    let policy = &r.entries[4];
+    assert_eq!(policy.kind, EntryKind::Note);
+    assert_eq!(policy.template, None);
+    assert_eq!(policy.extra, vec![field("Policy number", "P-1")]);
 }
 
 #[test]
@@ -2709,15 +2899,26 @@ fn onepux_maps_cards_documents_keys_and_notes() {
     assert_eq!(wifi.kind, EntryKind::Login);
     assert_eq!(wifi.password.as_deref(), Some("hunter2"));
 
+    // A Server is the app's server template; the site the item names has no
+    // key there and is kept after the template's fields.
     let server = &r.entries[7];
-    assert_eq!(server.kind, EntryKind::Login);
-    assert_eq!(server.url.as_deref(), Some("ssh://box"));
-    assert_eq!(server.username.as_deref(), Some("root"));
-    assert_eq!(server.password.as_deref(), Some("toor"));
-    assert!(server.websites.is_empty());
+    assert_eq!(server.kind, EntryKind::Custom);
+    assert_eq!(server.template.as_deref(), Some("server"));
+    assert_eq!(server.url, None);
     assert_eq!(
-        server.extra,
-        vec![typed("URL", "https://box.example", FIELD_URL)]
+        rows(&server.extra),
+        [
+            (
+                Some("host"),
+                "URL",
+                "https://box.example",
+                FIELD_TEXT,
+                false
+            ),
+            (Some("username"), "username", "root", FIELD_TEXT, false),
+            (Some("password"), "password", "toor", FIELD_SECRET, true),
+            (None, "website", "ssh://box", FIELD_TEXT, false),
+        ]
     );
 
     let person = &r.entries[8];
@@ -2744,6 +2945,366 @@ fn onepux_maps_cards_documents_keys_and_notes() {
             concealed("key", "-----BEGIN KEY-----"),
             concealed("card", "4111"),
         ]
+    );
+}
+
+// A category that is one of the app's templates is that template's item: its
+// keys are filled by field id, in the template's order and of its types, under
+// 1Password's titles (the template's label for an untitled one). A field
+// 1Password concealed stays concealed; a date is a day, and a month stays
+// text. Every other field, and the sites the item names, follow as on a note.
+// A category with no equivalent is still a note.
+#[test]
+fn onepux_reads_the_categories_a_template_has_as_its_items() {
+    let file = onepux(&one_vault(
+        r#"{"categoryUuid":"101","favIndex":1,"createdAt":1650000000,
+            "overview":{"title":"Lloyds","url":"https://lloyds.example","tags":["money"]},
+            "details":{"notesPlain":"joint","sections":[
+              {"fields":[
+                {"title":"bank name","id":"bankName","value":{"string":"Lloyds"}},
+                {"title":"name on account","id":"owner","value":{"string":"Octo Cat"}},
+                {"title":"type","id":"accountType","value":{"menu":"checking"}},
+                {"title":"routing number","id":"routingNo","value":{"string":"021000021"}},
+                {"title":"account number","id":"accountNo","value":{"string":"12345678"}},
+                {"title":"SWIFT","id":"swift","value":{"string":"LOYDGB2L"}},
+                {"title":"IBAN","id":"iban","value":{"concealed":"GB33BUKB20201555555555"}},
+                {"title":"PIN","id":"telephonePin","value":{"concealed":"1234"}}]},
+              {"title":"Branch Information","fields":[
+                {"title":"phone","id":"branchPhone","value":{"phone":"+44 20 7626 1500"}},
+                {"title":"address","id":"branchAddress","value":{"string":"25 Gresham St"}}]}]}},
+          {"categoryUuid":"109","overview":{"title":"Home router"},"details":{"sections":[{"fields":[
+            {"title":"base station name","id":"name","value":{"string":"AirPort"}},
+            {"title":"base station password","id":"password","value":{"concealed":"admin1"}},
+            {"title":"server / IP address","id":"server","value":{"string":"10.0.1.1"}},
+            {"title":"AirPort ID","id":"airport_id","value":{"string":""}},
+            {"title":"network name","id":"network_name","value":{"string":"home"}},
+            {"title":"wireless security","id":"wireless_security","value":{"menu":"wpa2p"}},
+            {"title":"wireless network password","id":"wireless_password","value":{"concealed":"hunter2"}},
+            {"title":"attached storage password","id":"disk_password","value":{"concealed":""}}]}]}},
+          {"categoryUuid":"100","overview":{"title":"IDE"},"details":{"sections":[
+            {"fields":[
+              {"title":"version","id":"product_version","value":{"string":"2024.1"}},
+              {"title":"license key","id":"reg_code","value":{"string":"ABCD-EFGH"},"multiline":true}]},
+            {"title":"Customer","fields":[
+              {"title":"licensed to","id":"reg_name","value":{"string":"Octo Cat"}},
+              {"title":"registered email","id":"reg_email","value":{"email":{"email_address":"octo@example.com","provider":"gmail"}}},
+              {"title":"company","id":"company","value":{"string":"Octo Inc"}}]},
+            {"title":"Publisher","fields":[
+              {"title":"download page","id":"download_link","value":{"url":"https://ide.example/download"}},
+              {"title":"publisher","id":"publisher_name","value":{"string":"IDE Co"}},
+              {"title":"website","id":"publisher_website","value":{"url":"https://ide.example"}}]},
+            {"title":"Order","fields":[
+              {"title":"purchase date","id":"order_date","value":{"date":1590969600}},
+              {"title":"order number","id":"order_number","value":{"string":"42"}}]}]}},
+          {"categoryUuid":"115","overview":{"title":"Ledger"},"details":{"sections":[{"fields":[
+            {"title":"recovery phrase","id":"recoveryPhrase","value":{"concealed":"abandon ability able"}},
+            {"title":"password","id":"password","value":{"concealed":"pw"}},
+            {"title":"wallet address","id":"walletAddress","value":{"string":"bc1qxy"}}]}]}},
+          {"categoryUuid":"105","overview":{"title":"Gym"},"details":{"sections":[{"fields":[
+            {"title":"group","id":"org_name","value":{"string":"Gym Co"}},
+            {"title":"website","id":"website","value":{"url":"https://gym.example"}},
+            {"title":"telephone","id":"phone","value":{"phone":"+1 555 0100"}},
+            {"title":"member name","id":"member_name","value":{"string":"Octo Cat"}},
+            {"title":"member since","id":"member_since","value":{"monthYear":202001}},
+            {"title":"expiry date","id":"expiry_date","value":{"monthYear":202705}},
+            {"title":"member ID","id":"membership_no","value":{"string":"M-9"}},
+            {"title":"PIN","id":"pin","value":{"concealed":"4321"}}]}]}},
+          {"categoryUuid":"110","overview":{"title":"Box"},"details":{"sections":[
+            {"fields":[
+              {"title":"URL","id":"url","value":{"url":"box.example"}},
+              {"title":"username","id":"username","value":{"string":"root"}},
+              {"title":"password","id":"password","value":{"concealed":"toor"}}]},
+            {"title":"Admin Console","fields":[
+              {"title":"admin console URL","id":"admin_console_url","value":{"url":"https://box.example:8443"}},
+              {"title":"admin console username","id":"admin_console_username","value":{"string":"admin"}},
+              {"title":"console password","id":"admin_console_password","value":{"concealed":"adminpw"}}]},
+            {"title":"Hosting Provider","fields":[
+              {"title":"name","id":"name","value":{"string":"Hetzner"}}]}]}},
+          {"categoryUuid":"102","overview":{"title":"Prod DB"},"details":{"sections":[{"fields":[
+            {"title":"type","id":"database_type","value":{"menu":"postgresql"}},
+            {"title":"server","id":"hostname","value":{"string":"db.example"}},
+            {"title":"port","id":"port","value":{"string":"5432"}},
+            {"title":"database","id":"database","value":{"string":"app"}},
+            {"title":"username","id":"username","value":{"string":"app"}},
+            {"title":"","id":"password","value":{"concealed":"s3cret"}},
+            {"title":"SID","id":"sid","value":{"string":""}},
+            {"title":"alias","id":"alias","value":{"string":"prod"}},
+            {"title":"connection options","id":"options","value":{"string":"sslmode=require"}}]}]}},
+          {"categoryUuid":"107","overview":{"title":"Miles"},"details":{"sections":[{"fields":[
+            {"title":"member ID","id":"membership_no","value":{"string":"FF-1"}},
+            {"title":"PIN","id":"pin","value":{"concealed":"0000"}}]}]}}"#,
+    ));
+    let r = parse(Format::Onepux, &file);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(r.entries.len(), 8);
+
+    let bank = &r.entries[0];
+    assert_eq!(bank.kind, EntryKind::Custom);
+    assert_eq!(bank.template.as_deref(), Some("bank_account"));
+    assert_eq!(bank.title, "Lloyds");
+    assert_eq!(bank.notes.as_deref(), Some("joint"));
+    assert_eq!(bank.tags, vec!["money".to_string()]);
+    assert!(bank.favorite);
+    assert_eq!(
+        bank.created_at.as_deref(),
+        Some("2022-04-15T05:20:00+00:00")
+    );
+    assert_eq!(
+        rows(&bank.extra),
+        [
+            (Some("bank_name"), "bank name", "Lloyds", FIELD_TEXT, false),
+            (
+                Some("account_holder"),
+                "name on account",
+                "Octo Cat",
+                FIELD_TEXT,
+                false
+            ),
+            (
+                Some("account_number"),
+                "account number",
+                "12345678",
+                FIELD_SECRET,
+                true
+            ),
+            (
+                Some("iban"),
+                "IBAN",
+                "GB33BUKB20201555555555",
+                FIELD_SECRET,
+                true
+            ),
+            (Some("swift"), "SWIFT", "LOYDGB2L", FIELD_TEXT, false),
+            (
+                Some("routing_number"),
+                "routing number",
+                "021000021",
+                FIELD_TEXT,
+                false
+            ),
+            (Some("pin"), "PIN", "1234", FIELD_SECRET, true),
+            (
+                Some("phone"),
+                "phone",
+                "+44 20 7626 1500",
+                FIELD_PHONE,
+                false
+            ),
+            (None, "type", "checking", FIELD_TEXT, false),
+            (None, "address", "25 Gresham St", FIELD_TEXT, false),
+            (None, "website", "https://lloyds.example", FIELD_TEXT, false),
+        ]
+    );
+
+    // The network is the template's; the base station is kept beside it.
+    let wifi = &r.entries[1];
+    assert_eq!(wifi.kind, EntryKind::Custom);
+    assert_eq!(wifi.template.as_deref(), Some("wifi"));
+    assert_eq!(
+        rows(&wifi.extra),
+        [
+            (Some("ssid"), "network name", "home", FIELD_TEXT, false),
+            (
+                Some("password"),
+                "wireless network password",
+                "hunter2",
+                FIELD_SECRET,
+                true
+            ),
+            (
+                Some("security"),
+                "wireless security",
+                "wpa2p",
+                FIELD_TEXT,
+                false
+            ),
+            (None, "base station name", "AirPort", FIELD_TEXT, false),
+            (None, "base station password", "admin1", FIELD_SECRET, true),
+            (None, "server / IP address", "10.0.1.1", FIELD_TEXT, false),
+        ]
+    );
+
+    let licence = &r.entries[2];
+    assert_eq!(licence.kind, EntryKind::Custom);
+    assert_eq!(licence.template.as_deref(), Some("software_license"));
+    assert_eq!(
+        rows(&licence.extra),
+        [
+            (
+                Some("license_key"),
+                "license key",
+                "ABCD-EFGH",
+                FIELD_SECRET,
+                true
+            ),
+            (
+                Some("licensed_to"),
+                "licensed to",
+                "Octo Cat",
+                FIELD_TEXT,
+                false
+            ),
+            (
+                Some("email"),
+                "registered email",
+                "octo@example.com",
+                FIELD_EMAIL,
+                false
+            ),
+            (
+                Some("purchase_date"),
+                "purchase date",
+                "2020-06-01",
+                FIELD_DATE,
+                false
+            ),
+            (Some("version"), "version", "2024.1", FIELD_TEXT, false),
+            (
+                Some("website"),
+                "website",
+                "https://ide.example",
+                FIELD_URL,
+                false
+            ),
+            (None, "company", "Octo Inc", FIELD_TEXT, false),
+            (
+                None,
+                "download page",
+                "https://ide.example/download",
+                FIELD_URL,
+                false
+            ),
+            (None, "publisher", "IDE Co", FIELD_TEXT, false),
+            (None, "order number", "42", FIELD_TEXT, false),
+            (
+                None,
+                "registered email provider",
+                "gmail",
+                FIELD_TEXT,
+                false
+            ),
+        ]
+    );
+
+    let wallet = &r.entries[3];
+    assert_eq!(wallet.kind, EntryKind::Custom);
+    assert_eq!(wallet.template.as_deref(), Some("crypto_wallet"));
+    assert_eq!(
+        rows(&wallet.extra),
+        [
+            (
+                Some("recovery_phrase"),
+                "recovery phrase",
+                "abandon ability able",
+                FIELD_SECRET,
+                true
+            ),
+            (
+                Some("address"),
+                "wallet address",
+                "bc1qxy",
+                FIELD_TEXT,
+                false
+            ),
+            (Some("pin"), "password", "pw", FIELD_SECRET, true),
+        ]
+    );
+
+    // A membership's expiry is a month, not a day: it fills its key as text.
+    let gym = &r.entries[4];
+    assert_eq!(gym.kind, EntryKind::Custom);
+    assert_eq!(gym.template.as_deref(), Some("membership"));
+    assert_eq!(
+        rows(&gym.extra),
+        [
+            (Some("organization"), "group", "Gym Co", FIELD_TEXT, false),
+            (Some("member_number"), "member ID", "M-9", FIELD_TEXT, false),
+            (
+                Some("member_name"),
+                "member name",
+                "Octo Cat",
+                FIELD_TEXT,
+                false
+            ),
+            (
+                Some("expiry_date"),
+                "expiry date",
+                "2027-05",
+                FIELD_TEXT,
+                false
+            ),
+            (
+                Some("phone"),
+                "telephone",
+                "+1 555 0100",
+                FIELD_PHONE,
+                false
+            ),
+            (
+                Some("website"),
+                "website",
+                "https://gym.example",
+                FIELD_URL,
+                false
+            ),
+            (None, "member since", "2020-01", FIELD_TEXT, false),
+            (None, "PIN", "4321", FIELD_SECRET, true),
+        ]
+    );
+
+    let server = &r.entries[5];
+    assert_eq!(server.kind, EntryKind::Custom);
+    assert_eq!(server.template.as_deref(), Some("server"));
+    assert_eq!(
+        rows(&server.extra),
+        [
+            (Some("host"), "URL", "box.example", FIELD_TEXT, false),
+            (Some("username"), "username", "root", FIELD_TEXT, false),
+            (Some("password"), "password", "toor", FIELD_SECRET, true),
+            (
+                Some("admin_url"),
+                "admin console URL",
+                "https://box.example:8443",
+                FIELD_URL,
+                false
+            ),
+            (None, "admin console username", "admin", FIELD_TEXT, false),
+            (None, "console password", "adminpw", FIELD_SECRET, true),
+            (None, "name", "Hetzner", FIELD_TEXT, false),
+        ]
+    );
+
+    let db = &r.entries[6];
+    assert_eq!(db.kind, EntryKind::Custom);
+    assert_eq!(db.template.as_deref(), Some("database"));
+    assert_eq!(
+        rows(&db.extra),
+        [
+            (Some("db_type"), "type", "postgresql", FIELD_TEXT, false),
+            (Some("host"), "server", "db.example", FIELD_TEXT, false),
+            (Some("port"), "port", "5432", FIELD_TEXT, false),
+            (Some("database"), "database", "app", FIELD_TEXT, false),
+            (Some("username"), "username", "app", FIELD_TEXT, false),
+            (Some("password"), "Password", "s3cret", FIELD_SECRET, true),
+            (None, "alias", "prod", FIELD_TEXT, false),
+            (
+                None,
+                "connection options",
+                "sslmode=require",
+                FIELD_TEXT,
+                false
+            ),
+        ]
+    );
+
+    // A Reward Program has no template: a note, every field kept.
+    let miles = &r.entries[7];
+    assert_eq!(miles.kind, EntryKind::Note);
+    assert_eq!(miles.template, None);
+    assert_eq!(
+        miles.extra,
+        vec![field("member ID", "FF-1"), concealed("PIN", "0000")]
     );
 }
 

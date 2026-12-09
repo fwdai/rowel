@@ -21,7 +21,10 @@ mod tests;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::models::{ExtraField, Website, MATCH_SITE};
+use crate::models::{
+    ExtraField, Website, FIELD_DATE, FIELD_EMAIL, FIELD_PHONE, FIELD_SECRET, FIELD_TEXT, FIELD_URL,
+    MATCH_SITE,
+};
 
 /// Read a number a foreign exporter may have written as anything: an integer, a
 /// string holding one, a float, or a member it simply left out. Never an error.
@@ -304,6 +307,145 @@ pub(crate) fn take_labelled(extra: &mut Vec<ExtraField>, label: &str) -> Option<
         .iter()
         .position(|f| f.label.eq_ignore_ascii_case(label))?;
     non_empty(Some(extra.remove(at).value))
+}
+
+/// One of the frontend's templates, as an import fills it: the id a custom
+/// item takes, and each field's key, type and English label in the template's
+/// order. An importer says which of its source's fields fills which key.
+pub(crate) struct Template {
+    pub id: &'static str,
+    pub fields: &'static [(&'static str, &'static str, &'static str)],
+}
+
+/// Which of a source's fields fills which of a template's keys: the source's
+/// own name for the field, then the key.
+pub(crate) type TemplateKeys = &'static [(&'static str, &'static str)];
+
+pub(crate) const BANK_ACCOUNT: Template = Template {
+    id: "bank_account",
+    fields: &[
+        ("bank_name", FIELD_TEXT, "Bank name"),
+        ("account_holder", FIELD_TEXT, "Account holder"),
+        ("account_number", FIELD_SECRET, "Account number"),
+        ("iban", FIELD_TEXT, "IBAN"),
+        ("swift", FIELD_TEXT, "SWIFT/BIC"),
+        ("routing_number", FIELD_TEXT, "Routing number"),
+        ("pin", FIELD_SECRET, "PIN"),
+        ("phone", FIELD_PHONE, "Phone"),
+        ("website", FIELD_URL, "Website"),
+    ],
+};
+
+pub(crate) const WIFI: Template = Template {
+    id: "wifi",
+    fields: &[
+        ("ssid", FIELD_TEXT, "Network name"),
+        ("password", FIELD_SECRET, "Password"),
+        ("security", FIELD_TEXT, "Security"),
+    ],
+};
+
+pub(crate) const SOFTWARE_LICENSE: Template = Template {
+    id: "software_license",
+    fields: &[
+        ("product", FIELD_TEXT, "Product"),
+        ("license_key", FIELD_SECRET, "License key"),
+        ("licensed_to", FIELD_TEXT, "Licensed to"),
+        ("email", FIELD_EMAIL, "Email"),
+        ("purchase_date", FIELD_DATE, "Purchase date"),
+        ("version", FIELD_TEXT, "Version"),
+        ("website", FIELD_URL, "Website"),
+    ],
+};
+
+pub(crate) const CRYPTO_WALLET: Template = Template {
+    id: "crypto_wallet",
+    fields: &[
+        ("wallet_name", FIELD_TEXT, "Wallet name"),
+        ("recovery_phrase", FIELD_SECRET, "Recovery phrase"),
+        ("address", FIELD_TEXT, "Address"),
+        ("pin", FIELD_SECRET, "PIN or passphrase"),
+    ],
+};
+
+pub(crate) const MEMBERSHIP: Template = Template {
+    id: "membership",
+    fields: &[
+        ("organization", FIELD_TEXT, "Organization"),
+        ("member_number", FIELD_TEXT, "Member number"),
+        ("member_name", FIELD_TEXT, "Member name"),
+        ("expiry_date", FIELD_DATE, "Expires"),
+        ("phone", FIELD_PHONE, "Phone"),
+        ("website", FIELD_URL, "Website"),
+    ],
+};
+
+pub(crate) const SERVER: Template = Template {
+    id: "server",
+    fields: &[
+        ("host", FIELD_TEXT, "Host"),
+        ("username", FIELD_TEXT, "Username"),
+        ("password", FIELD_SECRET, "Password"),
+        ("admin_url", FIELD_URL, "Admin console"),
+    ],
+};
+
+pub(crate) const DATABASE: Template = Template {
+    id: "database",
+    fields: &[
+        ("db_type", FIELD_TEXT, "Type"),
+        ("host", FIELD_TEXT, "Host"),
+        ("port", FIELD_TEXT, "Port"),
+        ("database", FIELD_TEXT, "Database name"),
+        ("username", FIELD_TEXT, "Username"),
+        ("password", FIELD_SECRET, "Password"),
+    ],
+};
+
+impl Template {
+    /// `entry` as an item of this template. `fields` are the source's, each
+    /// an extra as the importer keeps one, with the key it fills if any. The
+    /// first field for a key takes it, of the key's type; those come first,
+    /// in the template's order, and every other field after them as it came.
+    /// A keyed field the source left unlabelled wears the template's label. A
+    /// field the source concealed stays concealed, and a date is one only as
+    /// a day (`YYYY-MM-DD`): any other value stays text.
+    pub(crate) fn fill(
+        &self,
+        mut entry: ImportedEntry,
+        fields: impl IntoIterator<Item = (Option<&'static str>, ExtraField)>,
+    ) -> ImportedEntry {
+        entry.kind = EntryKind::Custom;
+        entry.template = Some(self.id.to_owned());
+        let mut slots: Vec<Option<ExtraField>> = vec![None; self.fields.len()];
+        let mut rest = Vec::new();
+        for (key, mut field) in fields {
+            let Some(at) = key.and_then(|k| self.fields.iter().position(|f| f.0 == k)) else {
+                rest.push(field);
+                continue;
+            };
+            let (key, field_type, label) = self.fields[at];
+            if field.label.trim().is_empty() {
+                field.label = label.to_owned();
+            }
+            if slots[at].is_some() {
+                rest.push(field);
+                continue;
+            }
+            let day = chrono::NaiveDate::parse_from_str(&field.value, "%Y-%m-%d").is_ok();
+            let field_type = match field_type {
+                _ if field.secret => FIELD_SECRET,
+                FIELD_DATE if !day => FIELD_TEXT,
+                other => other,
+            };
+            slots[at] = Some(ExtraField {
+                key: Some(key.to_owned()),
+                ..ExtraField::typed(field.label, field.value, field_type)
+            });
+        }
+        entry.extra.extend(slots.into_iter().flatten().chain(rest));
+        entry
+    }
 }
 
 /// A passkey as an import parses it. It is the app's own [`crate::models::Passkey`]:
