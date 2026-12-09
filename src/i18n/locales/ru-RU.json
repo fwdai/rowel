@@ -1171,5 +1171,6 @@
   "Paste secret, link or QR screenshot": "Вставьте секрет, ссылку или снимок QR-кода",
   "No QR code in that picture": "На этом изображении нет QR-кода",
   "That QR code is not a one-time code link": "Этот QR-код не является ссылкой одноразового кода",
-  "Drop to read the QR code": "Отпустите, чтобы прочитать QR-код"
+  "Drop to read the QR code": "Отпустите, чтобы прочитать QR-код",
+  "This export is encrypted. Export again without encryption, then import that file.": "Этот экспорт зашифрован. Экспортируйте ещё раз без шифрования, а затем импортируйте этот файл."
 }

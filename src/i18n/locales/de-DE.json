@@ -1113,5 +1113,6 @@
   "Paste secret, link or QR screenshot": "Secret, Link oder QR-Screenshot einfügen",
   "No QR code in that picture": "Kein QR-Code in diesem Bild",
   "That QR code is not a one-time code link": "Dieser QR-Code ist kein Link für Einmalcodes",
-  "Drop to read the QR code": "Ablegen, um den QR-Code zu lesen"
+  "Drop to read the QR code": "Ablegen, um den QR-Code zu lesen",
+  "This export is encrypted. Export again without encryption, then import that file.": "Dieser Export ist verschlüsselt. Exportieren Sie erneut ohne Verschlüsselung und importieren Sie dann diese Datei."
 }
