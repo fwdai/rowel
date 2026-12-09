@@ -130,8 +130,15 @@ fn content_protected(allow_screenshots: bool) -> bool {
     !allow_screenshots && !cfg!(debug_assertions)
 }
 
-/// Put a change to "Allow screenshots" in force on the main window.
-pub fn allow_screenshots(app: &AppHandle, allow: bool) {
+/// Put "Allow screenshots" in force on the main window, as the settings hold
+/// it now. Read here, one caller at a time, rather than handed in: two
+/// changes close together are stored in one order, and each applying the
+/// value it wrote could reach the window in the other and leave it on the
+/// earlier one.
+pub fn apply_screenshot_setting(app: &AppHandle) {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let allow = crate::settings::current(app).allow_screenshots;
     if let Some(window) = app.get_webview_window(MAIN) {
         if let Err(e) = window.set_content_protected(content_protected(allow)) {
             log::warn!("the window's capture exclusion was not changed: {e}");

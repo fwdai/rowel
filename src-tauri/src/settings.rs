@@ -330,9 +330,11 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
         crate::tray::relabel(app, written.settings.locale.as_deref());
     }
     // The window's capture exclusion is also set on the main thread, so it
-    // waits for the locks too.
+    // waits for the locks too. It is not handed this write's value: it reads
+    // the setting as it stands when its turn comes, so the window ends on
+    // what was stored last whichever of two changes gets there first.
     if written.screenshots_changed {
-        crate::window::allow_screenshots(app, written.settings.allow_screenshots);
+        crate::window::apply_screenshot_setting(app);
     }
     Ok(written.settings)
 }
