@@ -32,7 +32,8 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   lock also clears a secret Rowel put on the clipboard. On iOS it does not:
   see "What is not protected".
 - **Sync.** Optional. A lockbox is uploaded to the user's own Google Drive,
-  Dropbox or iCloud as one encrypted file. The provider never receives the
+  Dropbox or iCloud as one encrypted file, or written as that file to a
+  folder on the computer the user picks. The provider never receives the
   password or a key, and a file written without the key fails authentication.
 - **Updates.** Desktop updates are minisign-signed and verified against a
   public key compiled into the app. A verified update is applied at the next
@@ -105,7 +106,10 @@ Each of these is described in the section named.
   account's other lockboxes. ([Unlock](#unlock))
 - **Google Drive writes are not conditional.** Two devices pushing at once
   can cross, and the later write replaces the earlier until the next sync
-  merges them. Dropbox and iCloud writes are compare-and-swap.
+  merges them. Dropbox and iCloud writes are compare-and-swap. A folder's
+  write is checked against the file's hash just before it lands, which a
+  file-sync tool carrying the folder can still cross: it keeps one write as
+  the pack and the other as a conflict copy until the next sync merges them.
   ([Cloud sync](#cloud-sync))
 - **Provider revision history.** Whoever controls the cloud account can put
   back an old copy of a lockbox. A copy older than 90 days brings back items
@@ -155,6 +159,10 @@ makes the request, over HTTPS.
 | The hosts an approved agent grant names | From `rowel proxy` (the command line), only while it serves that grant | The request the agent sent, with the granted value put in |
 | The relying party's `/.well-known/webauthn` | From the browser extension, during a passkey ceremony | A request with no credential |
 | The local network | Only with nearby sync on and the vault unlocked | An mDNS advertisement, and TLS 1.3 connections (not HTTPS) to private addresses ([Nearby sync](#nearby-sync)) |
+
+A lockbox synced to a folder contacts no host: the core reads and writes files
+in the folder, and whatever carries it further (a file-sync tool, a network
+share, a cloud drive's own client) is the user's choice and not the app's.
 
 The OAuth consent page (`accounts.google.com`, `www.dropbox.com`) opens in
 the system browser, not in the app. The extension inherits
@@ -1222,9 +1230,10 @@ after the open removes the new vault.
 ## Cloud sync
 
 Sync is optional and set per lockbox. A lockbox syncs through one account:
-Google Drive, Dropbox or iCloud. An org lockbox syncs through its company's
-Rowel Server instead (see [Org lockboxes](#org-lockboxes)). Every sync
-request is made by the Rust core, not the webview.
+Google Drive, Dropbox, iCloud, or a folder on the computer. An org lockbox
+syncs through its company's Rowel Server instead (see
+[Org lockboxes](#org-lockboxes)). Every sync request, and every read and
+write in a sync folder, is made by the Rust core, not the webview.
 
 ### What the account holds
 
@@ -1246,18 +1255,19 @@ the header gives nothing to guess against: its code is 128 random bits.
 
 ### Providers
 
-| | Google Drive | Dropbox | iCloud |
-| --- | --- | --- | --- |
-| What the app can reach | Files it created (`drive.file` scope) | Its app folder, `Apps/Rowel/` | Its own CloudKit container, `iCloud.app.rowel`, private database |
-| Where packs are | `Rowel/Vaults/` | `Apps/Rowel/Vaults/` | Records of type `VaultEntry`; no folder the user can open |
-| Sign-in | OAuth 2 with PKCE | OAuth 2 with PKCE; public client, no secret | None: the device's iCloud account |
-| Stored credential | Access and refresh tokens | Access and refresh tokens | No token; the account's CloudKit user record name |
-| Overwriting a pack | By file id; the revision is not checked | Compare-and-swap on `rev` | Conditional on `recordChangeTag` (`ifServerRecordUnchanged`) |
-| Two files of one name | Possible; the oldest is used | Not possible | Not possible |
-| Available on | Every platform | Every platform | Apple devices, in builds signed with the iCloud entitlement |
+| | Google Drive | Dropbox | iCloud | Folder |
+| --- | --- | --- | --- | --- |
+| What the app can reach | Files it created (`drive.file` scope) | Its app folder, `Apps/Rowel/` | Its own CloudKit container, `iCloud.app.rowel`, private database | The folder the user picked; it reads and writes only under its `Rowel/` |
+| Where packs are | `Rowel/Vaults/` | `Apps/Rowel/Vaults/` | Records of type `VaultEntry`; no folder the user can open | `<folder>/Rowel/Vaults/` |
+| Sign-in | OAuth 2 with PKCE | OAuth 2 with PKCE; public client, no secret | None: the device's iCloud account | None: the folder picked in the OS dialog |
+| Stored credential | Access and refresh tokens | Access and refresh tokens | No token; the account's CloudKit user record name | No token; the folder's path |
+| Overwriting a pack | By file id; the revision is not checked | Compare-and-swap on `rev` | Conditional on `recordChangeTag` (`ifServerRecordUnchanged`) | Written beside, then renamed over it if the file's SHA-256 is still the one the run pulled |
+| Two files of one name | Possible; the oldest is used | Not possible | Not possible | Not possible |
+| Available on | Every platform | Every platform | Apple devices, in builds signed with the iCloud entitlement | Desktop |
 
 Code: `sync/providers/gdrive/`, `sync/providers/dropbox/`,
-`sync/providers/icloud/`, behind one trait (`sync/store.rs`).
+`sync/providers/icloud/`, `sync/providers/folder.rs`, behind one trait
+(`sync/store.rs`).
 
 **Google Drive's unconditional write.** The engine reads the pack's head
 revision before uploading, but Drive's update does not check it. Two devices
@@ -1266,6 +1276,30 @@ earlier. The replaced device has lost nothing locally: its state still
 differs from the account's, so its next run pulls, merges and pushes the
 union (`sync/engine.rs`). Dropbox and iCloud fail the second write instead,
 and that run retries.
+
+**A folder is as private as the folder.** The core writes the same encrypted
+pack there that a provider would hold, so whoever can read the folder (another
+account on the computer, the admins of a network share, the tool or cloud
+client that carries it, a backup of it) gets what a provider gets: a pack to
+guess the master password against offline. Whoever can write there can do
+what write access to a cloud account allows: delete the pack, put an old one
+back ([Rollback](#rollback-through-a-providers-revision-history)) or plant a
+deletion marker. On macOS and Linux the files are created readable by their
+owner only; on Windows they take the folder's permissions.
+
+- **Its revision is the content's.** Every look at the pack hashes the file
+  afresh, so another device's write through the folder is seen whatever the
+  file's times say.
+- **A missing folder is an error, never an empty account.** Picking a folder
+  makes `Rowel/` in it, and every later call requires it. An unmounted share,
+  an unplugged disk or an empty mount point is reported as a sync failure
+  naming the folder, so no run reads it as a first sync and uploads again.
+- **Conflict copies are left alone.** A file-sync tool that saw two writes at
+  once keeps one under a name of its own (`*.sync-conflict-*`,
+  `* (conflicted copy) *`). Only the exact pack and marker names are ever read
+  or removed, so a copy stays in the folder, as an older pack, until the user
+  deletes it. The device whose write became the copy still holds what it
+  wrote, and its next run merges it back in.
 
 **Google's client secret.** The desktop build carries a Google "Desktop app"
 OAuth client id and secret. A secret shipped in an installed app is not
@@ -1285,10 +1319,13 @@ confidential. PKCE is what protects the code exchange.
 - **iCloud.** Connecting checks that the device has an iCloud account and
   records its CloudKit user record name. Every run compares the device's
   account with it and refuses to sync through a different one.
-- **Storage.** The tokens (or, for iCloud, the account id) are in one file
-  per lockbox, `auth/<provider>.swftx`, sealed under that lockbox's key and
-  resealed on a master-password change. They are unreadable while the vault
-  is locked.
+- **Folder.** Connecting opens the OS folder dialog from the Rust core, as
+  `pick_file` does; the webview never names the path. The path is the
+  account, and Settings shows it while the lockbox is unlocked.
+- **Storage.** The tokens (or, for iCloud, the account id, and for a folder,
+  its path) are in one file per lockbox, `auth/<provider>.swftx`, sealed
+  under that lockbox's key and resealed on a master-password change. They are
+  unreadable while the vault is locked.
 
 ### A run
 
@@ -1306,6 +1343,14 @@ the result (`sync/engine.rs`).
   engine refuses to upload a larger pack.
 - **Deadlines** are 15 seconds to connect and 60 seconds of read silence.
   There is no whole-run deadline (see [Lock](#lock)).
+- **Checks between runs.** While a lockbox is unlocked the webview asks the
+  core every 15 minutes, and when the window comes back to the front (at
+  most once a minute), whether the account moved (`sync_check`). The core
+  reads the pack's revision and compares it with the one the last run here
+  left; a run follows only when they differ, when the last run failed, or
+  when a local write is waiting for one. A check takes the run claim and the
+  same key copy a run takes (to read the token file), and nothing else; a
+  locked lockbox answers it with nothing.
 
 ### The deletion marker
 
