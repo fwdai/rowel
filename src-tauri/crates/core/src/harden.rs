@@ -105,13 +105,13 @@ fn current_process() -> windows::Win32::Foundation::HANDLE {
 /// What the current user may open the process for once it is restricted:
 /// wait on it, query it and end it (`SYNCHRONIZE`,
 /// `PROCESS_QUERY_INFORMATION`, `PROCESS_QUERY_LIMITED_INFORMATION`,
-/// `PROCESS_TERMINATE`), so Task Manager and the updater keep working, and
-/// so does the installer, which queries the running app's token to tell it
-/// is the user's before it closes it. Reading or writing its memory,
-/// injecting a thread and duplicating its handles are not among them. The owner, who
-/// may otherwise always rewrite an object's DACL, is held to reading it
-/// (`OW`, the Owner Rights SID), so a program running as the user cannot
-/// grant itself the rest back. Nothing is granted to anyone else.
+/// `PROCESS_TERMINATE`), so Task Manager, and anything else that only waits
+/// on a `rowel` or ends it, keeps working. Reading or writing its memory,
+/// injecting a thread and duplicating its
+/// handles are not among them. The owner, who may otherwise always rewrite
+/// an object's DACL, is held to reading it (`OW`, the Owner Rights SID), so
+/// a program running as the user cannot grant itself the rest back. Nothing
+/// is granted to anyone else.
 #[cfg(windows)]
 fn process_sddl(user_sid: &str) -> String {
     format!("D:(A;;0x101401;;;{user_sid})(A;;RC;;;OW)")

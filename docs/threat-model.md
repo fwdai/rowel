@@ -397,7 +397,11 @@ the row kept) so that sync can propagate it.
   lists, so nothing above about file permissions holds there: whoever holds
   the drive reads every file on it, and what protects the vault is its
   encryption alone. The plaintext state files (settings, the lockout
-  counter, the last-backup date) are readable to them as they are.
+  counter, the last-backup date) are readable to them as they are. On a
+  drive that does store them (NTFS), the database of a portable copy is
+  still left under the folder's permissions: the DACL above names one
+  machine's account, and under it the vault would not open on the next
+  machine the drive is carried to.
 
 ### Key derivation
 
@@ -623,16 +627,19 @@ What keeps other processes out of that memory is in
 
 What can reach the disk while the vault is unlocked:
 
-- **SQLCipher and SQLite.** SQLCipher keeps its copies of the database key
-  in memory it locks against swap and wipes when freed. On desktop, with
-  `cipher_memory_security` on (`store/sqlite.rs`), it does the same for
-  every allocation SQLite makes, the page cache included, which holds
-  decrypted pages and so the plaintext metadata columns. iOS and Android
-  leave it off: they have no swap file to keep those pages out of. A lock closes the
-  store, and what it freed is wiped. Locking is bounded by the system's
-  limit on locked memory: about 200 KiB by default on Windows (the minimum
-  working set), 8 MiB on current Linux kernels and 64 KiB on older ones.
-  Past it the memory is still wiped but may be swapped.
+- **SQLCipher and SQLite.** SQLCipher overwrites its copies of the database
+  key when it frees them. On desktop, with `cipher_memory_security` on
+  (`store/sqlite.rs`), it does the same for every allocation SQLite makes,
+  the page cache included, which holds decrypted pages and so the plaintext
+  metadata columns: a lock closes the store, and what it freed is
+  overwritten. SQLCipher also asks the system to lock that memory against
+  swap, and that is not to be relied on. A lock is held on whole pages and
+  is not counted, so freeing one allocation unlocks whatever else shares
+  its page, a key included, and the system's limit on locked memory (about
+  200 KiB by default on Windows, 8 MiB on current Linux kernels and 64 KiB
+  on older ones) is soon passed. iOS and Android leave the setting off, and
+  with it the overwriting of SQLite's own memory: its cost has not been
+  measured on a device.
 - **The Rust copies of the key** (`appkey::Keyring`, `VaultKey` and the
   subkeys derived from them) are `Zeroizing` buffers, scrubbed when dropped
   but not locked, so the OS may write them to swap. Locking them would take
@@ -893,14 +900,17 @@ there the system already keeps one app out of another's memory.
   user cannot attach with `ptrace` or read `/proc/<pid>/mem`, whatever the
   system's ptrace policy. A program Rowel starts is dumpable again from its
   `exec`. The webview's processes (WebKitGTK) are programs of their own and
-  are not covered.
+  are not covered, and neither is a `rowel` that was started under `ptrace`
+  to begin with.
 - **Windows, release builds, the command line only: a restricted process
   DACL**, the approach KeePassXC takes. A program running as the user may
   wait on the process, query it and end it. It may not open it to read or
   write its memory, start a thread in it or duplicate its handles, and an
   Owner Rights entry stops it granting itself those rights back. This does
   not hold against an administrator, whose debug privilege passes over any
-  DACL.
+  DACL, nor against the program that started `rowel`, which keeps the
+  handle it was given with every right. The process's threads keep their
+  own default permissions.
 - **Windows, the app: no restriction.** Another program running as the user
   can open the app's process and read its memory. The app's window is drawn
   by WebView2, a browser process of its own that works with handles into
