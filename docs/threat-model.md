@@ -440,10 +440,12 @@ counts. An I/O error or a schema-too-new refusal does not.
   that does not parse, reads as "no lockout". A sidecar that cannot be read
   at all fails the unlock: `LockoutState::load` propagates the I/O error.
 - **Every master-password prompt shares the counter.** An export, a password
-  change, an agent grant's step-up and the in-app confirmation of the master
-  password all prove it through
+  change and an agent grant's step-up all prove the password through
   `commands::vault_password::prove_session_password`, which reads and raises
-  the same counter. None is a faster way to guess than the lock screen.
+  the same counter. The in-app confirmation of the master password proves it
+  against the primary whichever lockbox is open (`verify_master_password`),
+  under the primary's counter. None is a faster way to guess than the lock
+  screen.
 - **Proofs do not race.** Every proof of a password, an unlock included,
   holds the app's one setup step while it runs, so two never read the same
   count and overwrite each other, and the open lockbox does not change under
@@ -689,10 +691,15 @@ behind a biometric gate (`secure_store.rs`).
 
 **The master password is asked for again.** With biometric unlock on, the
 master password can go untyped until it is forgotten. The device records when
-it was last typed and proved (`password_proved_ms` in `settings.json`): a
-password unlock, a typed proof in an unlocked app (`prove_session_password`,
-`verify_master_password`, `require_vault_password`), a first-run create or
-restore, and the adoption of a password changed on another device.
+it was last typed and proved (`password_proved_ms` in `settings.json`), and
+only where what was proved is the primary's password, which is the master
+password by definition: a password unlock of the primary, a proof against the
+primary in an unlocked app (`verify_master_password`, `require_vault_password`,
+and `prove_session_password` while the primary is the open lockbox), a
+first-run create or restore, and the adoption of a password changed on another
+device when the primary takes it. A proof of another lockbox's own password is
+not recorded: an org lockbox has a server's key, and a lockbox a change did not
+reach is still on the old password.
 `commands::auth::unlock_biometric` refuses with `PasswordReentryDue` once that
 record is the chosen interval old (7, 14 or 30 days, 14 by default; a
 hand-edited file is held to at most 30), before the keychain item is read.
@@ -703,9 +710,9 @@ records a new proof.
   refused. An install updated to this rule has none, so someone who has
   already forgotten the password is not locked out of a vault biometrics
   still open. After a biometric unlock with no record, the app invites the
-  user to type the password once (`confirm_master_password`, a
-  `prove_session_password` under the unlock's backoff). "Not now" lasts until
-  the next unlock.
+  user to type the password once (`confirm_master_password`, proved against
+  the primary under its backoff, whichever lockbox is open). "Not now" lasts
+  until the next unlock.
 - **The record is not the webview's.** Only those proofs write it, and
   `set_settings` keeps it out of every patch (`settings::merge`), so the
   webview can neither move it forward nor clear it. The interval is a setting

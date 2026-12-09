@@ -96,6 +96,7 @@ pub async fn sync_adopt_password(
     // The lockboxes beside need the password once this one is done.
     let password_beside = password.clone();
     let active = workspace_id.clone();
+    let primary_open = active == PRIMARY_ID;
     let (adopt, current_key) = blocking(move || {
         let adopt = key_for_packs(&dir, &workspace_id, &current_key, &packs, &password);
         Ok((adopt, current_key))
@@ -130,7 +131,11 @@ pub async fn sync_adopt_password(
             forgiven(&app, lockout);
         }
         forget_nearby_packs(&app);
-        // The new master password, typed and proved against the account.
+    }
+    // Typed and proved against the account, and the master password from here
+    // on when the primary took it, whose password the master password is. A
+    // lockbox beside it taking it proves that lockbox's password and no more.
+    if (open && primary_open) || beside.primary {
         crate::settings::record_password_proof(&app);
     }
 
@@ -449,6 +454,7 @@ async fn adopt_beside(
             Ok(Some(material)) => {
                 beside.adopted = true;
                 if id == PRIMARY_ID {
+                    beside.primary = true;
                     appkey::replace_app_key(app, &material);
                     super::auth::restore_enrollment(app, material.clone()).await;
                 } else if let Err(e) = appkey::rekeyed(app, &id, app_key, &material) {
@@ -473,11 +479,13 @@ async fn adopt_beside(
     beside
 }
 
-/// What [`adopt_beside`] came to: whether any lockbox took the password,
-/// whether any refused it, and the ids of those left as they were.
+/// What [`adopt_beside`] came to: whether any lockbox took the password, and
+/// whether the primary was one of them, whether any refused it, and the ids of
+/// those left as they were.
 #[derive(Default)]
 struct Beside {
     adopted: bool,
+    primary: bool,
     refused: bool,
     unchanged: Vec<String>,
 }

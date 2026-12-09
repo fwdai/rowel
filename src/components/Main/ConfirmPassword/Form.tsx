@@ -11,10 +11,11 @@ import { verbatimInput } from '@/components/elements/inputProps'
 import { useRetryAfter } from '@/hooks/useRetryAfter'
 
 /**
- * The password, checked by Rust against the open lockbox and recorded there
- * once it is right. A wrong one counts against the lock screen's backoff, so
- * the countdown is the lock screen's; the field is emptied as soon as it is
- * sent, as `PasswordChanged` does.
+ * The password, checked by Rust as the master password — against the main
+ * lockbox, whichever one is open — and recorded once it is right. A wrong one
+ * counts against the main lockbox's unlock backoff, so the countdown is the
+ * lock screen's; the field is emptied as soon as it is sent, as
+ * `PasswordChanged` does.
  */
 export default function Form() {
   const { t } = useTranslation()

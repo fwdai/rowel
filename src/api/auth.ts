@@ -27,8 +27,8 @@ export const disableBiometric = (): Promise<void> => call('disable_biometric')
 
 /**
  * Type the master password once in an unlocked app, for the record: until a
- * device has one, biometric unlock never gives way to the password. Under the
- * lock screen's backoff, as every prompt for it is.
+ * device has one, biometric unlock never gives way to the password. Proved
+ * against the main lockbox whichever one is open, under its unlock backoff.
  */
 export const confirmMasterPassword = (password: string): Promise<void> =>
   call('confirm_master_password', { password })

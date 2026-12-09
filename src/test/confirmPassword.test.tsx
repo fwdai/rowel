@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import ConfirmPassword from '@/components/Main/ConfirmPassword'
 import { offerPasswordConfirm, usePrefs, useUi } from '@/store'
 import { calls, mockCommandOnce } from './ipc'
+import { seedApp } from './utils'
 
 /*
  * The invitation to type the master password once, on a device that has only
@@ -49,6 +50,26 @@ describe('Confirm your master password', () => {
   })
 
   it('records the password through Rust and goes', async () => {
+    offered()
+
+    await submit('correct horse battery')
+
+    expect(calls('confirm_master_password')).toEqual([{ password: 'correct horse battery' }])
+    expect(card()).not.toBeInTheDocument()
+    expect(useUi.getState().notice).toBe('Master password confirmed')
+  })
+
+  // An org lockbox has no password of its own: what is asked for is the
+  // master password, which Rust proves against the main lockbox, so the card
+  // reads and works the same whichever lockbox is open.
+  it('takes the master password with an org lockbox open', async () => {
+    seedApp({
+      workspaces: [
+        { id: 'default', name: null },
+        { id: 'org1', name: 'Acme', server: 'https://rowel.acme.test' }
+      ],
+      activeWorkspace: 'org1'
+    })
     offered()
 
     await submit('correct horse battery')

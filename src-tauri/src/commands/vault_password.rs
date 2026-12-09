@@ -180,14 +180,18 @@ pub(crate) async fn prove_lockbox_password(
 /// ([`super::vault::prove_password`], under the guard it reads with): this
 /// proof's own look at the session ends when it returns.
 ///
-/// A proof is the master password, typed — the open lockbox opens with no
-/// other — and is recorded as one (`settings::record_password_proof`).
+/// What it proves is the open lockbox's password. That is the master password
+/// only when the open lockbox is the primary — an org lockbox has a server's
+/// key, and one beside the primary can be left on an older password by a
+/// change that did not reach it — so only a proof of the primary is recorded
+/// as the master password typed (`settings::record_password_proof`).
 pub(crate) async fn prove_session_password(
     app: &AppHandle,
     _step: &SetupStep<'_>,
     password: Zeroizing<String>,
 ) -> Result<VaultKey> {
     let dir = storage::workspace_dir(app)?;
+    let primary = workspace::is_primary(app);
     let handle = app.clone();
     // Argon2id, so off the command thread.
     let key = blocking(move || {
@@ -198,7 +202,9 @@ pub(crate) async fn prove_session_password(
         })
     })
     .await?;
-    crate::settings::record_password_proof(app);
+    if primary {
+        crate::settings::record_password_proof(app);
+    }
     Ok(key)
 }
 

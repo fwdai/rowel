@@ -344,17 +344,21 @@ pub async fn disable_biometric(app: AppHandle) -> Result<()> {
 
 // The master password typed once in an unlocked app, for nothing but the
 // record: a device that unlocks by biometrics alone has no typed proof yet,
-// and until it has one biometric unlock never asks for the password. Proved
-// like every other prompt for it, under the unlock's backoff, which is also
-// what records it (`prove_session_password`).
+// and until it has one biometric unlock never asks for the password. Proved as
+// the master password whichever lockbox is open — against the primary's
+// descriptor and under the primary's backoff, which is also what records it
+// (`verify_master_password`). The open lockbox's own password would not do: an
+// org lockbox has none, and one a password change left behind is on the old.
+// Under the setup step, as every proof of a password is.
 #[tauri::command]
 pub async fn confirm_master_password(
     password: Zeroizing<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    let step = super::setup::begin_step(&state)?;
-    super::vault_password::prove_session_password(&app, &step, password).await?;
+    let _step = super::setup::begin_step(&state)?;
+    let root = storage::root_dir(&app)?;
+    super::vault_password::verify_master_password(&app, &root, &state, password).await?;
     Ok(())
 }
 
