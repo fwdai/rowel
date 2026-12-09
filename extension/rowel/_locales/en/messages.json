@@ -1605,5 +1605,9 @@
     "rowelTryAgainButton": {
         "message": "Try again",
         "description": "Rowel: button that looks for Rowel again, finishing \"Open the Rowel app and\" above it."
+    },
+    "rowelPasskeyRow": {
+        "message": "Sign in with a passkey",
+        "description": "Rowel: the first row of a sign-in field's list of logins, which signs in with the site's passkey from Rowel. The site's domain is shown under it."
     }
 }

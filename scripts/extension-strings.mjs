@@ -143,6 +143,10 @@ const ROWEL_MESSAGES = {
     'Try again',
     'Rowel: button that looks for Rowel again, finishing "Open the Rowel app and" above it.'
   ],
+  rowelPasskeyRow: [
+    'Sign in with a passkey',
+    "Rowel: the first row of a sign-in field's list of logins, which signs in with the site's passkey from Rowel. The site's domain is shown under it."
+  ],
   errorMessageGrantDenied: ['Grant denied', 'Rowel: error code 40.'],
   errorMessageGrantPending: ['Grant pending approval', 'Rowel: error code 41.'],
   errorMessageGrantExpired: ['Grant expired', 'Rowel: error code 42.'],

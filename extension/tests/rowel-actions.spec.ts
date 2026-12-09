@@ -1,5 +1,5 @@
-// Rowel: the popup's Unlock in background/rowel-actions.js, against fake
-// keepass, keepassClient and
+// Rowel: the popup's Unlock and the conditional passkey lookup in
+// background/rowel-actions.js, against fake keepass, keepassClient and
 // browser globals: what goes to the native host, and when nothing does.
 import { test, expect } from '@playwright/test';
 import { rowelActions } from '../rowel/background/rowel-actions.js';
@@ -104,5 +104,49 @@ test.describe('Unlock from the popup', () => {
 
         expect(sent).toEqual([]);
         expect(reopened).toEqual([ [ false, true ], [ false, true ], [ false, true ] ]);
+    });
+});
+
+test.describe('Whether Rowel holds a passkey for the page', () => {
+    test('Asked for the asking frame\'s origin and the rpId the page claims; the yes is read off the reply', async () => {
+        reply = () => ({ message: JSON.stringify({ hasPasskey: true }), nonce: 'nonce+1' });
+
+        expect(await rowelActions.hasPasskey(TAB, [ 'example.com' ], PAGE)).toBe(true);
+        expect(sent).toHaveLength(1);
+        expect(sent[0].action).toBe('has-passkey');
+        expect(sent[0].triggerUnlock).toBeUndefined();
+        expect(JSON.parse(sent[0].message)).toEqual({
+            action: 'has-passkey',
+            origin: 'https://login.example.com',
+            rpId: 'example.com',
+            keys: [ { id: 'Chrome', key: 'id-key' } ]
+        });
+
+        reply = () => ({ message: JSON.stringify({ hasPasskey: false }), nonce: 'nonce+1' });
+        expect(await rowelActions.hasPasskey(TAB, [ undefined ], PAGE)).toBe(false);
+        expect(JSON.parse(sent[1].message)).not.toHaveProperty('rpId');
+    });
+
+    test('A refusal in the clear is a no, as from a host that does not know the action', async () => {
+        reply = (request) => ({ action: request.action, errorCode: '12', error: 'Incorrect action' });
+        expect(await rowelActions.hasPasskey(TAB, [ 'example.com' ], PAGE)).toBe(false);
+    });
+
+    test('No without asking: agent mode, passkeys off, an opaque frame, or no association', async () => {
+        agentMode = true;
+        expect(await rowelActions.hasPasskey(TAB, [ 'example.com' ], PAGE)).toBe(false);
+        agentMode = false;
+
+        globalThis.page = { settings: { passkeys: false } };
+        expect(await rowelActions.hasPasskey(TAB, [ 'example.com' ], PAGE)).toBe(false);
+        globalThis.page = { settings: { passkeys: true } };
+
+        expect(await rowelActions.hasPasskey(TAB, [ 'example.com' ], { url: 'about:blank' })).toBe(false);
+        expect(await rowelActions.hasPasskey(TAB, [ 'example.com' ], {})).toBe(false);
+
+        associated = false;
+        expect(await rowelActions.hasPasskey(TAB, [ 'example.com' ], PAGE)).toBe(false);
+
+        expect(sent).toEqual([]);
     });
 });
