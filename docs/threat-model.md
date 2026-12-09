@@ -383,7 +383,11 @@ Inside the decrypted database:
   (`url_hosts`, not only the first one's), and a custom item's template id
   (`template`, such as `bank_account` or `wifi`). SQLCipher protects them at
   rest. They are not sealed a second time: whoever holds the database key
-  reads them.
+  reads them. The webview is sent them with the rest of the list's
+  metadata, `url_hosts` for a login with more than one website, so the
+  list's search finds a login by any of its websites. The hosts carry no
+  match rule: which pages a website is filled on stays in the sealed
+  payload.
 - **The payload.** Each row carries a `payload` BLOB that the storage layer
   never inspects (`store/sqlite.rs`). The application seals it: the whole
   item is serialized to JSON and sealed with AES-256-GCM, and each sensitive
@@ -1862,21 +1866,43 @@ association below does.
 
 What the user could copy out of the app for the site in front of them:
 
-- **Logins for the page.** Those whose website is the page's host or a
-  parent of it: `accounts.example.com` gets `example.com`'s, not the
-  reverse, and `notexample.com` gets neither. Scheme and port count
-  (`host::site_matches`): a login saved for `https://` is not served to an
-  `http://` page (except `localhost`, `127.0.0.1` and `::1`), one saved with
-  an explicit port is served only to that port, and one saved with no scheme
-  matches by host alone.
-- **The match is made on sealed data.** It uses the website inside the
-  item's sealed payload, after it is opened. The plaintext `url_host` column
-  only picks candidates, so a row re-pointed at another site by someone
-  holding the SQLCipher key is not served there.
+- **Logins for the page.** A login can hold several websites, each under
+  one of three match rules, and a page gets the login when one of its
+  websites admits the page by its own rule (`host::login_matches`):
+  - **site** (the default): the website's host or a subdomain of it.
+    `accounts.example.com` gets `example.com`'s login, not the reverse, and
+    `notexample.com` gets neither. A website under a public suffix (`com`,
+    `co.uk`, `github.io`) is served to no page beneath it.
+  - **exact**: the website's host and no other, a leading `www.` on either
+    side not counting. `example.com` and `www.example.com` are one host;
+    `accounts.example.com` is another.
+  - **never**: no page. The website stays on the login, for the user and
+    for search, and is never filled.
+
+  Under site and exact, scheme and port count (`host::site_matches`): a
+  login saved for `https://` is not served to an `http://` page (except
+  `localhost`, `127.0.0.1` and `::1`), one saved with an explicit port is
+  served only to that port, and one saved with no scheme matches by host
+  alone. A rule this build does not know, written by a newer one, fills
+  nothing. A login with no website is held to its passkey's rpId under the
+  site rule.
+- **The rules are enforced in Rust.** The extension is handed only the
+  logins the host has already matched; nothing it sends can widen the
+  match, and `never` is a refusal in the broker (`lockbox::logins_in`), not
+  a preference the extension honours. The same rule decides for the app,
+  for a headless broker (`rowel serve`), and for a fill an agent's grant
+  covers.
+- **The match is made on sealed data.** It uses the websites inside the
+  item's sealed payload, with their rules, after it is opened. The
+  plaintext host columns (`url_host`, and `url_hosts` with every website's
+  host) only pick candidates, and carry no rules, so a row re-pointed at
+  another site by someone holding the SQLCipher key is not served there,
+  and a host listed there for a `never` website is not served either.
 - **Also:** the current TOTP code of one of those logins, a password
   generated to the Settings defaults, the lock action, and saving a login (a
   new one for the page, or a new username and password over a login it was
-  handed).
+  handed, which keeps every one of its websites and their rules as they
+  were).
 - **Association required.** Every one of these except a generated password
   needs an association, the lock included, so a stranger on the socket
   cannot end the user's session.
@@ -2105,6 +2131,11 @@ no dialog.
 
 **Scope of a grant.** One login at one origin.
 
+- An agent that names a site is offered the logins whose plaintext host
+  columns name it, without a payload being opened. What the grant then
+  fills is decided at the fill by the login's sealed websites and their
+  rules ([What an extension can reach](#what-an-extension-can-reach)), so a
+  login offered for a website it is never filled on is never filled there.
 - A second request for the same page is served without asking, and so is
   the TOTP step.
 - A page that shows the secret as text ends the grant (`exposed`). The
@@ -2581,13 +2612,24 @@ lockbox id as associated data). It never sees a member's personal lockboxes.
 The app hands iOS the names of its accounts so QuickType can suggest them
 (`credential_identities.rs`):
 
-- for each login with a site, a password and a username (or, lacking one,
-  an email): the domain and that name;
+- for each login with a password and a username (or, lacking one, an
+  email): that name under the domain of each of its websites it may be
+  filled on — one per website under the site or exact rule, none for a
+  website under never;
 - for each passkey: its rpId, user name, credential id and user handle.
 
 No password, no private key and nothing sealed is handed over. The names
 stay with iOS while the vault is locked. Tapping a suggestion is what makes
-the AutoFill extension ask for the unlock.
+the AutoFill extension ask for the unlock. To read the rules, which are
+sealed, the app unseals every login when it publishes, after letting go of
+the session lock, and keeps nothing but the names.
+
+Which pages a suggestion appears on is iOS's decision, made against the
+domain it was published under; a tap then names that domain, not the page.
+So an `exact` website's suggestion may be shown on a page iOS matches to
+its domain, such as a subdomain, and the extension, checking the record
+against the domain it was published for, fills it there. The sheet's own
+list, where iOS names the page, holds `exact` to the host.
 
 ### The shared container
 
@@ -2651,12 +2693,19 @@ item.
   rollback, which the recovery snapshot beside the database indicates, it
   opens nothing.
 - **What it shows.** Names only: title, user name, site. As passwords, only
-  logins that have one to fill. A password is unsealed for the one row the
-  user picks, handed to iOS to fill, and not kept.
+  logins that have one to fill. For a site iOS names, the rows whose
+  plaintext hosts may be that site's are unsealed to read their websites and
+  rules; only a row's name leaves it. A password is handed to iOS for the
+  one row the user picks, and not kept.
+- **Which logins a site gets.** The browser extension's rule
+  ([What an extension can reach](#what-an-extension-can-reach)), on the
+  sealed websites, by host alone (`host::login_matches_host`): iOS names a
+  site by domain, so scheme and port are not checked. Under site, the host
+  or a subdomain; under exact, the host itself; under never, nothing.
 - **A suggestion is not a grant.** Every fill names the sites iOS is filling
   for, and the vault decides by the same rule the list uses. A suggestion
-  iOS still shows for a login since deleted, or moved off that site, is
-  refused.
+  iOS still shows for a login since deleted, moved off that site, or set
+  never to be filled there, is refused.
 
 ### Passkeys on iOS
 

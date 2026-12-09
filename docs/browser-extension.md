@@ -23,6 +23,29 @@ This covers Chrome, Chromium, Edge and Firefox. Safari on macOS runs the same
 extension from a Safari build that ships inside Rowel.app, with no native
 messaging host: see [safari-extension.md](safari-extension.md).
 
+## Which logins a page gets
+
+The extension asks the host for the page's logins (`get-logins`, with the
+page's URL) and fills from what comes back; it does no matching of its own.
+The host decides, in Rust, on each login's sealed websites
+(`rowel_core::host::login_matches`). A login can hold several websites, and
+each is matched by its own rule, set in the login's editor:
+
+| Rule | Filled on | Saved as `https://bank.com` |
+| --- | --- | --- |
+| Whole site (`site`, the default) | the host and its subdomains | `bank.com`, `www.bank.com`, `online.bank.com` |
+| Exact host (`exact`) | the host alone, `www.` aside | `bank.com`, `www.bank.com` |
+| Never (`never`) | nothing | — |
+
+Under either of the first two, a login saved for `https://` is not filled on
+an `http://` page (`localhost` and loopback addresses aside), and one saved
+with a port only on that port. A never website is refused by the host, so
+an extension, upstream's or a modified one, cannot fill it. Saving a login
+from a page (`set-login`) over one it was handed changes its username and
+password and keeps every website as it was. The full account is in the
+threat model's [browser extension](threat-model.md#what-an-extension-can-reach)
+section.
+
 ## Fixed identifiers
 
 The desktop host allows exactly these (`src-tauri/src/browser/manifest.rs`).
