@@ -12,6 +12,7 @@ use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
 use super::actions::{Client, ClientKind, Hello, Host, Login, Refusal, VisibleRef};
+use super::autofill;
 use super::consent::{
     ask, busy_refusal, refuse_grant_ask, Answer, AskKind, AskUser, Busy, NotAsked, StepUp, CONSENT,
 };
@@ -195,6 +196,14 @@ impl Host for AppHost {
 
     fn has_passkey(&self, rp_id: &str) -> std::result::Result<bool, Code> {
         host::has_passkey(self, rp_id)
+    }
+
+    fn request_autofill(
+        &self,
+        client: &Client,
+        request: &rowel_broker::autofill::Request,
+    ) -> std::result::Result<rowel_broker::autofill::Fill, Refusal> {
+        autofill::request(&self.0, client, request)
     }
 
     fn lock(&self) {

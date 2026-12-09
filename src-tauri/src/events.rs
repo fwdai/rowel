@@ -35,6 +35,8 @@ pub const BROWSER_PASSKEY: &str = "browser:passkey";
 pub const BROWSER_CLIENTS: &str = "browser:clients";
 #[cfg(desktop)]
 pub const BROWSER_UNLOCK: &str = "browser:unlock";
+#[cfg(desktop)]
+pub const BROWSER_FILL: &str = "browser:fill";
 // Desktop only, like the agent grants the extension host issues (`crate::agents`).
 #[cfg(desktop)]
 pub const AGENT_GRANT: &str = "agent:grant";
@@ -342,6 +344,51 @@ struct UnlockAsk<'a> {
 #[cfg(desktop)]
 pub fn browser_unlock(app: &AppHandle, id: &str) {
     let _ = app.emit(BROWSER_UNLOCK, UnlockAsk { id });
+}
+
+#[cfg(desktop)]
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct FillAsk<'a> {
+    id: &'a str,
+    kind: &'static str,
+    origin: &'a str,
+    requested_by: RequestedBy<'a>,
+    candidates: &'a [rowel_broker::autofill::Candidate],
+    step_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verify: Option<&'static str>,
+}
+
+/// The page at `request.origin` asks, through the extension `requested_by`,
+/// for a card or an address for its form. `candidates` are the open
+/// lockbox's items of that kind as the dialog lists them, with no value but
+/// a card's last four digits; the person picks one or none. `verify` is
+/// there when the yes takes a verified person first, as a card's does: the
+/// biometric prompt, or the master password sent with the answer. The answer
+/// comes back through `commands::browser::browser_fill_respond`, naming
+/// `id`, so a dialog left up past this ask cannot answer the next.
+#[cfg(desktop)]
+pub fn browser_fill(
+    app: &AppHandle,
+    id: &str,
+    request: &rowel_broker::autofill::Request,
+    requested_by: &rowel_broker::actions::Client,
+    candidates: &[rowel_broker::autofill::Candidate],
+    verify: Option<&'static str>,
+) {
+    let _ = app.emit(
+        BROWSER_FILL,
+        FillAsk {
+            id,
+            kind: request.kind.as_str(),
+            origin: &request.origin,
+            requested_by: RequestedBy::from(requested_by),
+            candidates,
+            step_up: verify.is_some(),
+            verify,
+        },
+    );
 }
 
 /// Where a grant ask would let the item be used, as the dialog names it: the

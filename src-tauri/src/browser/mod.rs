@@ -12,7 +12,9 @@
 //! the site it is on, a TOTP code, a generated password, and the lock — and
 //! it can save the login the user just typed into a page. It can also ask for
 //! a passkey to be created or used (`passkeys`), which the user answers one
-//! ceremony at a time; the private key never leaves the app. An extension gets
+//! ceremony at a time; the private key never leaves the app. And it can ask
+//! for a card or an address for a form, which the user picks in the app, or
+//! refuses, every time (`autofill`). An extension gets
 //! in once per vault, by the user naming it in a dialog; after that its
 //! identification key, kept inside that vault, is what it proves itself with
 //! — to that vault, and to no other workspace on the device.
@@ -23,6 +25,7 @@
 //! (`consent`); the clients let in (`pairing`); and where the Safari
 //! extension's socket is (`safari`).
 
+mod autofill;
 mod consent;
 mod host;
 mod pairing;
@@ -46,8 +49,9 @@ pub use rowel_broker::socket::{root_dir, socket_name, IDENTIFIER, SOCKET_FILE, S
 pub use rowel_broker::{actions, frame, manifest, passkeys, protocol};
 
 pub use self::actions::Client;
+pub use self::autofill::{end_ask as end_fill_ask, respond as respond_fill};
 pub use self::consent::{
-    ask, ask_passkey, ask_remote_grant, grant_ask_needs_step_up, refuse_grant_ask, respond,
+    ask, ask_needs_step_up, ask_passkey, ask_remote_grant, refuse_grant_ask, respond,
     respond_grant, respond_passkey, Busy, Pairing, StepUp, CONSENT_TIMEOUT,
 };
 pub use self::host::AppHost;

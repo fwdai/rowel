@@ -995,13 +995,14 @@ mod tests {
         "setup_restore_from_account_with_code",
         "setup_restore_from_file_with_code",
     ];
-    const TAKES_A_PASSWORD: [&str; 20] = [
+    const TAKES_A_PASSWORD: [&str; 21] = [
         "recovery_kit_begin",
         "recovery_kit_replace",
         "recovery_kit_remove",
         "unlock",
         "confirm_master_password",
         "agent_grant_respond",
+        "browser_fill_respond",
         "e2e_reset",
         "export_entries",
         "export_vault",
