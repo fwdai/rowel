@@ -4,7 +4,6 @@ import { recoveryKitRemove, recoveryKitReplace, type KitRekeyed } from '@/api/re
 import { refreshApp, showRecoveryKit } from '@/store'
 import { useDates } from '@/hooks/useDates'
 import Button from '@/components/elements/Button'
-import Note from '@/components/elements/Note'
 import SettingsRow from '@/components/elements/SettingsRow'
 import { ShieldGlyph } from '@/components/Main/icons'
 import PasswordProof from './PasswordProof'
@@ -16,15 +15,20 @@ type Action = 'replace' | 'remove'
  * lockbox under the same password, which is what stops the old code opening
  * anything; a replace then shows the new one.
  */
-export default function KitRow({ createdAt }: { createdAt: number | null }) {
+interface Props {
+  createdAt: number | null
+  /** A replace or a remove is done: whether it left any lockbox as it was. */
+  onSettled: (unchanged: boolean) => void
+}
+
+export default function KitRow({ createdAt, onSettled }: Props) {
   const { t } = useTranslation()
   const { shortDate } = useDates()
   const [action, setAction] = useState<Action | null>(null)
-  const [unchanged, setUnchanged] = useState(false)
 
   const settled = (result: KitRekeyed) => {
     setAction(null)
-    setUnchanged(result.unchanged.length > 0)
+    onSettled(result.unchanged.length > 0)
     void refreshApp()
   }
 
@@ -77,13 +81,6 @@ export default function KitRow({ createdAt }: { createdAt: number | null }) {
             />
           </div>
         </div>
-      )}
-      {unchanged && (
-        <Note tone="bad" testid="settings-recovery-kit-unchanged" className="pt-2">
-          {t(
-            'Some lockboxes on this device kept their own password, and their old recovery kit still opens them.'
-          )}
-        </Note>
       )}
     </SettingsRow>
   )

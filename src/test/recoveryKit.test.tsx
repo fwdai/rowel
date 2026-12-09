@@ -10,7 +10,7 @@ import LockScreen from '@/components/Auth/LockScreen'
 import Report from '@/components/Main/Health/Report'
 import type { KitDraft } from '@/api/recovery'
 import { offerRecoveryKit, useApp, useUi } from '@/store'
-import { calls, mockCommand, mockCommandOnce } from './ipc'
+import { appStatusDefault, calls, mockCommand, mockCommandOnce } from './ipc'
 import { seedApp } from './utils'
 import { setLayout } from './layout'
 
@@ -137,6 +137,25 @@ describe('Settings › Security › Recovery', () => {
 
     expect(calls('recovery_kit_remove')).toEqual([{ password: 'pw' }])
     await waitFor(() => expect(calls('app_status').length).toBeGreaterThan(0))
+  })
+
+  // A lockbox the remove could not re-key still answers to the old code. The
+  // row that asked gives way to the one that makes a kit, and the warning
+  // stays.
+  it('keeps saying some lockboxes were left as they were once the kit is gone', async () => {
+    withKit()
+    mockCommandOnce('recovery_kit_remove', () => ({ unchanged: ['b1'], kit: null }))
+    mockCommand('app_status', () => ({
+      ...appStatusDefault(),
+      recoveryKit: { state: 'none', createdAt: null }
+    }))
+    render(<SecurityRecoveryKit />)
+    await userEvent.click(screen.getByTestId('settings-recovery-kit-remove-toggle'))
+    await userEvent.type(screen.getByTestId('settings-recovery-kit-remove-password'), 'pw')
+    await userEvent.click(screen.getByTestId('settings-recovery-kit-remove-submit'))
+
+    expect(await screen.findByTestId('settings-recovery-kit-create')).toBeInTheDocument()
+    expect(screen.getByTestId('settings-recovery-kit-unchanged')).toBeInTheDocument()
   })
 
   it('shows the new code a replace begins', async () => {

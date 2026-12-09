@@ -396,15 +396,15 @@ pub async fn recover_with_code(
             ),
         }
     };
-    let (key, store, entries) = open_off_thread(&app, key).await.map_err(|e| match e {
+    let (key, store, _) = open_off_thread(&app, key).await.map_err(|e| match e {
         Error::InvalidPassword => Error::RecoveryCodeWrong,
         e => e,
     })?;
     let sync_configured = storage::sync_configured(&app);
     let material = Zeroizing::new(key.biometric_material().to_vec());
-    let Some(opened) = crate::session::open(&app, ticket, key, store, sync_configured) else {
+    if crate::session::open(&app, ticket, key, store, sync_configured).is_none() {
         return Err(crate::session::locked_meanwhile());
-    };
+    }
     // The way back in is the code's: whatever the lock screen counted against
     // the password is not owed any more.
     if let Err(e) = LockoutState::default().save(&app) {
@@ -415,15 +415,9 @@ pub async fn recover_with_code(
     appkey::open_all(&app, &app_material);
     appkey::adopt_or_log(&app, &active, &material);
 
-    let unchanged = onto_new_password(&app, &state, &step, material, code, new_password).await?;
-    Ok(Recovered {
-        unlock: UnlockResult {
-            entries,
-            sync_configured,
-            session: opened.into(),
-        },
-        unchanged,
-    })
+    let (unlock, unchanged) =
+        onto_new_password(&app, &state, &step, material, code, new_password).await?;
+    Ok(Recovered { unlock, unchanged })
 }
 
 /// The code, parsed, once `new_password` is long enough to set: what every way
@@ -438,9 +432,13 @@ pub(crate) fn new_password_with(code: &str, new_password: &str) -> Result<Recove
 /// A vault the code has just opened, as the open session under `material`,
 /// put on `new_password` at once: every lockbox re-keyed, the one the ring
 /// does not hold opened with its own kit, and the kit used ended
-/// (`commands::auth::rekey_vault`). The lockboxes left as they were come back.
-/// A re-key that fails locks the vault again, as it was, so the code still
-/// opens it for another try. The caller holds the setup step.
+/// (`commands::auth::rekey_vault`). What comes back is the vault as the page
+/// is to show it, and the lockboxes left as they were. The vault is read once
+/// the re-key is done: the sync that runs before it may have merged what
+/// another device changed, and a list read at the open would put the older
+/// one back on the page. A re-key that fails locks the vault again, as it was,
+/// so the code still opens it for another try. The caller holds the setup
+/// step.
 pub(crate) async fn onto_new_password(
     app: &AppHandle,
     state: &AppState,
@@ -448,7 +446,7 @@ pub(crate) async fn onto_new_password(
     material: Zeroizing<Vec<u8>>,
     code: RecoveryCode,
     new_password: Zeroizing<String>,
-) -> Result<Vec<String>> {
+) -> Result<(UnlockResult, Vec<String>)> {
     let root = storage::root_dir(app)?;
     let sync_claim = super::sync::sync_before_rekey(app).await;
     let current_key = VaultKey::from_material(material, true);
@@ -464,12 +462,23 @@ pub(crate) async fn onto_new_password(
     )
     .await
     {
-        Ok(unchanged) => Ok(unchanged),
+        Ok(unchanged) => Ok((opened_now(state)?, unchanged)),
         Err(e) => {
             crate::session::lock(app);
             Err(e)
         }
     }
+}
+
+// The open vault as an unlock answers with it, read from the session as it
+// stands.
+fn opened_now(state: &AppState) -> Result<UnlockResult> {
+    let session = state.session.lock().unwrap();
+    Ok(UnlockResult {
+        entries: crate::session::list_metas(session.store()?)?,
+        sync_configured: session.sync_configured,
+        session: session.epoch().into(),
+    })
 }
 
 // A vault whose primary cannot have a kit (a legacy-keyed one) is not offered

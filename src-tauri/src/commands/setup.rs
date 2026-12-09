@@ -378,7 +378,7 @@ pub async fn setup_restore_from_account_with_code(
     })
     .await?;
     let material = Zeroizing::new(key.biometric_material().to_vec());
-    let result = adopt(
+    adopt(
         &app,
         &state,
         ticket,
@@ -387,8 +387,10 @@ pub async fn setup_restore_from_account_with_code(
         Some(&tokens),
         Some(&vault_id),
     )?;
-    super::recovery::onto_new_password(&app, &state, &step, material, code, new_password).await?;
-    Ok(result)
+    let (unlocked, _) =
+        super::recovery::onto_new_password(&app, &state, &step, material, code, new_password)
+            .await?;
+    Ok(unlocked)
 }
 
 /// [`setup_restore_from_file`] opened by the recovery code of the kit the
@@ -422,9 +424,11 @@ pub async fn setup_restore_from_file_with_code(
     .await?;
     grants.take(&chosen, Purpose::Backup);
     let material = Zeroizing::new(key.biometric_material().to_vec());
-    let result = adopt(&app, &state, ticket, key, store, None, None)?;
-    super::recovery::onto_new_password(&app, &state, &step, material, code, new_password).await?;
-    Ok(result)
+    adopt(&app, &state, ticket, key, store, None, None)?;
+    let (unlocked, _) =
+        super::recovery::onto_new_password(&app, &state, &step, material, code, new_password)
+            .await?;
+    Ok(unlocked)
 }
 
 /// Restore from a legacy `.swftx` vault on disk. Onboarding only.
