@@ -46,6 +46,39 @@ password and keeps every website as it was. The full account is in the
 threat model's [browser extension](threat-model.md#what-an-extension-can-reach)
 section.
 
+## Which lockboxes answer
+
+A page is filled from every lockbox the master password opens, not only
+the open one: the open lockbox's logins first, then those of each other
+lockbox whose **Fill from this lockbox when another is open** switch is on
+(in the lockbox's settings, on by default). An org lockbox fills only while
+it is open. No extension change is needed for this:
+
+- **The lockbox's name is the login's group.** A login from another lockbox
+  comes with `group` set to that lockbox's name, which the extension draws
+  beside the login in its dropdown and popup and sorts by (its default sort
+  is by group, then title). The open lockbox's logins carry no group, so
+  they come first.
+- **Its id names its lockbox.** Such a login's `uuid` is
+  `<lockbox id>:<item id>`, so its TOTP code is read from that lockbox, and
+  the banner's "update password" writes there and then syncs that lockbox.
+  A new login is saved to the open lockbox.
+- **Pairing once is enough.** An extension paired in any lockbox that fills
+  beside the open one is let in, so a switch to another lockbox does not
+  ask for pairing again: `get-databasehash` tells the extension the hash of
+  a lockbox it holds a key for (from its `connectedKeys`) when it holds none
+  for the open one. An extension paired nowhere pairs as before, and the
+  pairing is kept in the open lockbox. Settings › Browser & agents lists the
+  open lockbox's paired extensions, so one paired in another lockbox is
+  listed, and forgotten, while that lockbox is open.
+- **A fill does not wait for sync.** While a sync run holds the lockboxes
+  for more than 300 ms, a page gets the open lockbox's logins only. A
+  lockbox that does not open is left out.
+- **Agents and passkeys keep to the open lockbox.** An extension in agent
+  mode, one marked **Used by an AI agent**, and every fill under a grant are
+  answered from the open lockbox alone, and must be paired in it. Passkey
+  sign-in and registration use the open lockbox only.
+
 ## Fixed identifiers
 
 The desktop host allows exactly these (`src-tauri/src/browser/manifest.rs`).

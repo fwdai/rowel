@@ -29,6 +29,14 @@ Two switches, both off by default:
 Agents are served only while Rowel is unlocked and the lockbox they use is the
 open one. Locking Rowel ends every grant.
 
+Your own autofill keeps working from your other lockboxes meanwhile: with
+the agents' lockbox open, your browser extension and iOS AutoFill still fill
+your logins from every lockbox whose **Fill from this lockbox when another
+is open** switch is on (see [browser-extension.md](./browser-extension.md#which-lockboxes-answer)).
+That reach is a person's alone. An agent, an extension in agent mode or
+marked **Used by an AI agent**, and every fill under a grant are answered
+from the open lockbox and no other.
+
 ## Agentic browsers
 
 For a browser profile an agent drives, open the Rowel extension's popup and

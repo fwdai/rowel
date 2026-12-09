@@ -118,7 +118,8 @@ Each of these is described in the section named.
   ([Sharing a secret](#sharing-a-secret))
 - **The browser extension has no per-site prompt** while a person drives the
   browser. A compromised browser profile or a malicious extension holding the
-  association key can request logins URL by URL.
+  association key can request logins URL by URL, from the open lockbox and
+  from every lockbox that fills beside it.
   ([The browser extension](#the-browser-extension))
 - **Agent modes that hand the value on.** In `env` mode the approved command
   receives the real value. In `body` mode the approved endpoint receives it as
@@ -673,13 +674,26 @@ What keeps other processes out of that memory is in
 [Process hardening](#process-hardening).
 
 Another lockbox's database is opened beside the session, with its key from
-the ring, only for a search across lockboxes and for moving or copying items
-into it (`commands/across.rs`). It is opened under the run claim and closed
+the ring (`aside.rs`), for a search across lockboxes and for moving or copying
+items into it (`commands/across.rs`), and for a person's autofill: a browser
+extension's fill, its code and an update of one of its logins
+(`browser/across.rs`), and on iOS the suggestions published to QuickType
+(`credential_identities.rs`). It is opened under the run claim and closed
 before the claim is let go. A search reads the plaintext metadata columns and
 unseals nothing. A move or a copy unseals one item at a time with the open
-lockbox's key and seals it with the other's. The unsealed file bytes are
+lockbox's key and seals it with the other's. A fill unseals the logins whose
+plaintext hosts may be the page's, as it does in the open lockbox, and hands
+the extension only those its rules admit. The unsealed file bytes are
 `Zeroizing`. Of the unsealed `Entry`, as on a reveal, only the passkeys'
 private keys are scrubbed; the rest is freed without being overwritten.
+
+The extensions the other answering lockboxes let in, their identification
+keys included, are read once per session and held in memory
+(`AppState::answering_clients`), so that an association can be checked on
+every request without opening each lockbox each time. They are kept only
+under the session, the ring's keys and the set of answering lockboxes they
+were read under, and dropped as every session ends, a lock or a lockbox
+switch included.
 
 What can reach the disk while the vault is unlocked:
 
@@ -897,6 +911,19 @@ open lockbox reaches the others while the app is unlocked:
   it was written with, still under the run claim.
 - **Org lockboxes** are refused as the source or the target of a move or a
   copy: their items and key are their server's.
+- **Autofill.** A person's fill, in the browser and on iOS, is answered from
+  the open lockbox and from every other lockbox that fills beside it: one
+  the ring holds a key for (on desktop) or whose key is sealed under the app
+  key (on iOS), that is not an org lockbox, and whose switch **Fill from this
+  lockbox when another is open** is on (`Workspace::fill_when_not_open` in
+  `workspaces.json`, on by default, local to the device;
+  `Workspace::fills_beside_open` is the rule). Turning the switch off takes
+  the lockbox out of the browser extension's fills, codes, updates and
+  associations and out of the iOS sheet and QuickType while another lockbox
+  is open; it does nothing to the lockbox while it is the open one, and
+  nothing to search, moves or agents. What each party reaches is in
+  [What an extension can reach](#what-an-extension-can-reach),
+  [Association](#association) and [The extension](#the-extension) (iOS).
 - **Agent rules and grants stay with their lockbox.** Rules are kept in a
   lockbox and match its items by id, tag, kind or the whole lockbox. A moved
   item leaves the reach of the open lockbox's rules (one that named its id
@@ -1775,6 +1802,24 @@ What the user could copy out of the app for the site in front of them:
   new one for the page, or a new username and password over a login it was
   handed, which keeps every one of its websites and their rules as they
   were).
+- **From every lockbox that fills beside the open one.** A person's
+  extension — one not marked as an agent's, not in agent mode and not
+  filling under a grant — gets the logins for the page from the open
+  lockbox first and then from each other lockbox the ring holds a key for
+  that is not an org lockbox and whose **Fill from this lockbox when
+  another is open** switch is on (`aside::answering`), each decided by the
+  same rule on that lockbox's own store with its own key
+  (`browser/across.rs`). A login from another lockbox carries that
+  lockbox's name as its `group` and an id that names the lockbox
+  (`<lockbox id>:<item id>`). Its code is read from that lockbox, and a
+  save over it is written there, with a fresh modification time, and that
+  lockbox then syncs. A new login is saved to the open lockbox. Which
+  lockboxes a request reaches is decided in the broker
+  (`actions::reach`), for every host. A fill does not wait on a sync run:
+  with one holding the run claim for more than 300 ms the page gets the
+  open lockbox's logins alone, and a lockbox that will not open is left
+  out. A lock while the others are read hands nothing over and writes
+  nothing.
 - **Association required.** Every one of these except a generated password
   needs an association, the lock included, so a stranger on the socket
   cannot end the user's session.
@@ -1818,24 +1863,52 @@ parent's passkey is visible. An unanswered dialog is refused after a minute.
   login when there is none or several.
 - **Session pinning.** The write is pinned to the session the ceremony began
   in. A lock or a lockbox switch while the user decides fails it.
+- **The open lockbox only.** A sign-in uses the open lockbox's passkeys and a
+  registration saves to it. The lockboxes that fill beside it are not asked.
 
 ### Association
 
-An extension asks once per lockbox. The app comes forward with a dialog, one
-ask at a time and refused after a minute unanswered. The extension is let in
-only if the user gives it a name.
+An extension asks when no lockbox that answers it holds its key. The app
+comes forward with a dialog, one ask at a time and refused after a minute
+unanswered. The extension is let in only if the user gives it a name.
 
 - **What is stored.** The name and the extension's identification key, as a
-  row inside the lockbox it was let into (`browser::clients`), sealed with
-  the rest of it. The protocol never has the extension sign with a private
-  half, so the key is the whole credential.
-- **Scope.** An association is to one lockbox. Another lockbox on the device
-  does not answer to it.
+  row inside the lockbox that was open when it was let in
+  (`browser::clients`), sealed with the rest of it. The protocol never has
+  the extension sign with a private half, so the key is the whole
+  credential.
+- **Scope.** An association is stored in one lockbox and admits two ways.
+  In the open lockbox it admits the client as it always did, whatever its
+  kind. In any other lockbox that fills beside the open one, it admits a
+  person's extension and nothing else: not an agent, not a sidecar, not an
+  extension marked as an agent's (`Client::fills_for_a_person`), and not an
+  extension in agent mode or filling under a grant, which are refused as
+  not associated. A client both let in is the open lockbox's record. A
+  paired browser profile therefore reaches the logins of every answering
+  lockbox by URL, where it used to reach the logins of the one lockbox it
+  was paired with, and it does so whichever of them is open. A lockbox
+  with its switch off, an org lockbox, and one whose key is not in the ring
+  admit nobody but while open.
 - **Checked on every request.** Each request presents the key inside the
-  sealed channel, and it is checked against the open lockbox's list.
-  Forgetting an extension in Settings › Browser & agents, or switching
-  lockbox, ends its access at its next request. Switching the host off ends
-  open connections.
+  sealed channel, and it is checked against the open lockbox's list, then
+  against what the other answering lockboxes let in. Those lists are read
+  once per session under the run claim and kept in memory under the
+  session, the ring's keys and the set of answering lockboxes they were
+  read under (see [In memory](#in-memory)); a client is let in, marked or
+  forgotten only in the lockbox that is open, and leaving that lockbox ends
+  the session, so what is kept cannot outlive a change. Forgetting an
+  extension in Settings › Browser & agents (which lists the open lockbox's
+  clients), switching to a lockbox that answers to it nowhere, or turning
+  off the switch of the lockbox it was let into, ends its access at its
+  next request. Switching the host off ends open connections.
+- **The hash it is told.** An extension keys its associations by the hash
+  of the lockbox it paired with, and proves one only under the hash it is
+  told. `get-databasehash` tells it the open lockbox's hash, unless the
+  extension holds no association under that one and holds one under the
+  hash of a lockbox that fills beside it (its `connectedKeys`), whose hash it
+  is told instead (`Host::answering_hash`). The hash is a digest of the
+  lockbox's id, which the extension learned when it paired, and telling it
+  admits nothing: the key is still checked as above.
 
 ### Transport
 
@@ -1865,9 +1938,18 @@ only if the user gives it a name.
 - **A compromised browser profile, or a malicious extension holding an
   association key.** While a person is driving, it can pull every login it
   asks for by URL, ask for URL after URL, and overwrite the password of any
-  login it was handed. A fill asks nothing, and URL matching is the only
-  guard. This is the same position as KeePassXC's. In agent mode each fill
-  is a grant and needs a dialog or a standing rule (see [Agents](#agents)).
+  login it was handed — in the open lockbox and in every lockbox that fills
+  beside it, whichever of them it was paired with. A fill asks nothing, and
+  URL matching is the only guard. This is the same position as KeePassXC's.
+  Turning a lockbox's fill switch off keeps it out while another lockbox is
+  open. In agent mode each fill is a grant and needs a dialog or a standing
+  rule (see [Agents](#agents)), from the open lockbox alone.
+- **An agent's browser that is not marked as one** is a person's extension
+  to the host. With the extension's own agent mode off — which an agent
+  driving the browser can do — it fills from every answering lockbox, not
+  only from the lockbox it was paired in. Mark such a browser **Used by an
+  AI agent** when pairing it, or in Settings (see
+  [Which fills are an agent's](#which-fills-are-an-agents)).
 - **With passkeys it gets less.** It can ask for a registration or an
   assertion for any site, but each needs a click in the app's dialog, which
   names the site, and nothing it can ask for returns a private key.
@@ -1916,6 +1998,19 @@ agents only while the app is unlocked and a person approves or has written a
 standing rule. The recommended setup is a dedicated lockbox for the items
 agents need.
 
+**Agents are served from the open lockbox alone.** A lockbox's third switch,
+*Fill from this lockbox when another is open*, is a person's: it decides
+whether the user's own autofill reaches the lockbox while another is open
+(see [One master password for every lockbox](#one-master-password-for-every-lockbox)).
+An agent client, a sidecar, an extension marked as an agent's, an extension
+in agent mode and every fill under a grant are answered from the open
+lockbox and no other, whatever that switch says, because the grants, the
+rules and the audit chain live there; the broker decides it for every host
+(`actions::reach`), and another lockbox's association never admits them. So
+a lockbox kept open for agents leaves the person's autofill working from
+their other lockboxes, and its own logins fill for the person's extension
+while it is open and, with its switch on, while another one is.
+
 ### Which fills are an agent's
 
 Rowel decides, not the browser. An extension marked **Used by an AI agent**
@@ -1932,7 +2027,7 @@ For a device-held lockbox with agent access on:
 | Client | Reads |
 | --- | --- |
 | The app | Plaintext, while unlocked |
-| The browser extension (kind `extension`) | The logins for the page in front of it, after URL match; under a grant, the one item the grant admits |
+| The browser extension (kind `extension`) | The logins for the page in front of it, after URL match, from the open lockbox and every lockbox that fills beside it; in agent mode or under a grant, the one item the grant admits, from the open lockbox |
 | A local agent (`rowel mcp`, kind `agent`) | No value. Grant ids and states, and the title and username of the items a grant admits |
 | A local sidecar (`rowel run`, `rowel proxy`, `rowel redact`, `rowel hook post`, kind `sidecar`) | The value of one field per `resolve`, for a grant that is active and covers that item at that place in that mode |
 
@@ -2376,6 +2471,11 @@ the master password. The server minted it, holds a copy wrapped under its
 own root key, and hands each enrolled device a copy sealed to that device's
 enrollment key. The UI says so when one is added.
 
+**An org lockbox fills only while it is open.** It never answers a person's
+autofill beside another lockbox, in the browser or on iOS, whatever its
+switch says, and the extensions it let in admit nobody beside it
+(`Workspace::fills_beside_open`). Its settings offer no fill switch.
+
 **A recorded copy stays sealed when X25519 falls.** A device's enrollment key
 is two keys, X25519 and ML-KEM-768, and a box sealed to it is a `crypto_box`
 sealed box to the first around an ML-KEM-768 box to the second
@@ -2482,7 +2582,8 @@ lockbox id as associated data). It never sees a member's personal lockboxes.
 ### What iOS is given
 
 The app hands iOS the names of its accounts so QuickType can suggest them
-(`credential_identities.rs`):
+(`credential_identities.rs`), from the open lockbox and from every lockbox
+that fills beside it ([One master password for every lockbox](#one-master-password-for-every-lockbox)):
 
 - for each login with a password and a username (or, lacking one, an
   email): that name under the domain of each of its websites it may be
@@ -2490,11 +2591,19 @@ The app hands iOS the names of its accounts so QuickType can suggest them
   website under never;
 - for each passkey: its rpId, user name, credential id and user handle.
 
-No password, no private key and nothing sealed is handed over. The names
-stay with iOS while the vault is locked. Tapping a suggestion is what makes
-the AutoFill extension ask for the unlock. To read the rules, which are
-sealed, the app unseals every login when it publishes, after letting go of
-the session lock, and keeps nothing but the names.
+Each carries a record id, `<lockbox id>/<item id>`, which names the lockbox
+the item is in. No password, no private key and nothing sealed is handed
+over. The names stay with iOS while the vault is locked. Tapping a
+suggestion is what makes the AutoFill extension ask for the unlock. To read
+the rules, which are sealed, the app unseals every login when it publishes,
+after letting go of the session lock, and keeps nothing but the names. The
+other lockboxes are opened for it under the run claim, as a move between
+lockboxes opens one; when a sync run keeps the claim for longer than a move
+would wait, nothing is published and iOS keeps the names it had. The whole
+list is replaced on every publish, at every unlock among other times, so an
+install updated to this publishes the other lockboxes' names at its first
+unlock; turning a lockbox's switch off, or moving an item to another
+lockbox, publishes again.
 
 Which pages a suggestion appears on is iOS's decision, made against the
 domain it was published under; a tap then names that domain, not the page.
@@ -2536,24 +2645,34 @@ and the auto-lock is what ends that.
 
 The extension (`app.rowel.mobile.autofill`: Swift for the sheet, and the
 `rowel-autofill` crate over `rowel_core` for the vault) reaches two things:
-the active lockbox's database in the shared container, and the keychain
-item.
+the lockboxes' databases in the shared container — the active lockbox's,
+and every other's that fills beside it — and the keychain item.
 
 - **Nothing opens before Face ID or Touch ID.** The item's access control
-  requires it. The extension then opens the vault with the app key the app's
-  own biometric unlock uses.
+  requires it. The extension then opens the active lockbox with the app key
+  the app's own biometric unlock uses, and after it every other lockbox the
+  registry has fill beside it (`Workspace::fills_beside_open`: its switch on,
+  not an org lockbox): the primary with the app key itself, any other
+  through its key sealed under the app key. One that does not open is left
+  out; the sheet's list, a fill and a passkey sign-in cover the rest, the
+  active lockbox's first, and a row from another lockbox is shown with its
+  name.
 - **What stays closed.** A lockbox not yet sealed under the app key (one
   never opened on this device, or still waiting to be moved onto the master
-  password). On a device with biometric unlock off, the extension gets
-  nothing.
+  password), one whose fill switch is off while it is not the active one,
+  and an org lockbox while it is not the active one. On a device with
+  biometric unlock off, the extension gets nothing.
 - **No master-password re-entry.** The extension has no password field, so
   the interval after which the app's biometric unlock asks for the master
   password does not apply to it (see [Biometric unlock](#biometric-unlock)).
   It opens with the biometric item whatever the record says.
 - **Writes.** It never creates a vault, and writes to one only to keep a
-  passkey it registered. While an interrupted password change awaits its
-  rollback, which the recovery snapshot beside the database indicates, it
-  opens nothing.
+  passkey it registered, which goes to the active lockbox, and to keep the
+  counter of an imported passkey that signs and keeps one, in the lockbox
+  that passkey is in. While an interrupted password change awaits its
+  rollback, which the recovery snapshot beside a lockbox's database
+  indicates, it opens nothing of that lockbox: nothing at all when it is
+  the active one.
 - **What it shows.** Names only: title, user name, site. As passwords, only
   logins that have one to fill. For a site iOS names, the rows whose
   plaintext hosts may be that site's are unsealed to read their websites and
@@ -2565,9 +2684,10 @@ item.
   site by domain, so scheme and port are not checked. Under site, the host
   or a subdomain; under exact, the host itself; under never, nothing.
 - **A suggestion is not a grant.** Every fill names the sites iOS is filling
-  for, and the vault decides by the same rule the list uses. A suggestion
-  iOS still shows for a login since deleted, moved off that site, or set
-  never to be filled there, is refused.
+  for, and the vault decides by the same rule the list uses, in the lockbox
+  the record names. A suggestion iOS still shows for a login since deleted,
+  moved off that site, set never to be filled there, or in a lockbox that
+  no longer fills beside the active one, is refused.
 
 ### Passkeys on iOS
 
@@ -2582,9 +2702,13 @@ browser host uses (`rowel_core::passkey`).
 - **Consent** is the sheet: for a sign-in, the account tapped in the list or
   the QuickType suggestion (which names one passkey); for a registration, an
   explicit "Save Passkey" naming the site and the account.
-- A passkey registered in the extension is stored in the vault at once. It
-  reaches QuickType the next time the app runs and publishes its identities.
-  Until then the sheet's list offers it.
+- **Which lockbox.** A sign-in is offered the passkeys of the active lockbox
+  and of every lockbox open beside it, each named by its lockbox when not
+  the active one, and signs in the lockbox the account is in. With no
+  account named, the site must leave exactly one across them all.
+- A passkey registered in the extension is stored in the active lockbox at
+  once. It reaches QuickType the next time the app runs and publishes its
+  identities. Until then the sheet's list offers it.
 
 ## Android
 
