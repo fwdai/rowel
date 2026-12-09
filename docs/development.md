@@ -15,7 +15,9 @@ The command line tool ships only with the packaged app, as a Tauri sidecar: the 
   own pack; its sync identity is `vault_id` in the code (`store::identity`).
   Health reports on the lockbox that is open ("Lockbox health").
 - **Item** (or secret) — what goes in a lockbox: a login, card, note, identity
-  or document, SSH key, API key or env file. The code calls it an `Entry`.
+  or document, SSH key, API key, env file, or a custom item (a bank account, a
+  Wi-Fi network, anything else, made from a template or from scratch). The
+  code calls it an `Entry`, and a custom item's kind `custom`.
 - The code still calls a lockbox a **workspace**: `src-tauri/src/workspace.rs`,
   `src/store/workspace.ts`, `WorkspacePicker`, the `workspace_*` commands, the
   `workspaces:*` events, the `workspaces/` directory and `workspaces.json`. Docs
@@ -264,6 +266,7 @@ is provided to CI via the `TAURI_SIGNING_PRIVATE_KEY` (and
 
 - **New import format:** add an `Importer` adapter and a `Format` variant in `src-tauri/crates/core/src/import/`.
 - **New item type:** add a kind under `src/kinds/`. A build that does not know it lists the item with its title and asks for an update to open it.
+- **New item template:** add it to `TEMPLATE_IDS` and `TEMPLATES` in `src/kinds/custom/templates.ts`: an id, a name, a glyph, a tint and its fields as `{ key, label, type }`, with every new name and label in all ten locale files. A template is only where a custom item starts: its fields are ordinary custom fields carrying the template's keys, so it needs no change in Rust and no migration, and a build without it opens the item as one made from no template. The keys are what other code finds a field by, so a key never changes once released. An importer with an equivalent category maps onto the same keys (`crates/core/src/import`).
 - **New item field:** add it to the payload (`Entry` in `src-tauri/crates/core/src/models.rs`) as an optional, skipped-when-unset member, with no migration. Builds without it keep it through every edit (`Entry::unknown`) and keep syncing. A migration that adds a table, or changes one other than an image cache (an index aside), raises the reader floor (`store/sqlite.rs`) and keeps older builds out of the lockbox's sync until they update.
 - **Browser extension:** `bun run extension:install`, then `bun run extension:build`. See [docs/browser-extension.md](./browser-extension.md).
 

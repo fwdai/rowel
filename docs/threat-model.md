@@ -126,8 +126,8 @@ Each of these is described in the section named.
 - **The audit log is unsigned.** Whoever holds the lockbox key can rewrite a
   writer's chain and recompute it. ([The audit log](#the-audit-log))
 - **Two requests reveal something about the vault's contents.** A favicon
-  lookup contacts each saved website's host and any host that site names for
-  its icon or redirects to, and a passport item fetches its cover emblem
+  lookup contacts each saved website's host (a URL field's too, once its
+  item is open) and any host that site names for its icon or redirects to, and a passport item fetches its cover emblem
   from `rowel.app` by issuing country.
   ([Outside hosts](#outside-hosts))
 - **Platform gaps.** On macOS 15.4 and later a screen capture can include
@@ -146,7 +146,7 @@ makes the request, over HTTPS.
 | Host | When | What it receives |
 | --- | --- | --- |
 | `github.com` and the hosts it redirects release downloads to | Desktop: two seconds after launch, and on a manual update check | A request for `latest.json`, then for the signed update: at once with "Install updates automatically" on (the default), otherwise only when the user chooses Install. Nothing about the vault. |
-| The host of each saved website, and any public HTTPS host that site's page names for its icon or redirects to (a CDN, for example) | While unlocked, once per saved host per lockbox; a miss is cached for 7 days. No setting turns it off. | A request for the page, then for an icon, with the User-Agent `Rowel-Password-Manager`. Never sent to an IP literal, a local-only name or an address that is not public. |
+| The host of each saved website (an API key's base URL and a URL field among them), and any public HTTPS host that site's page names for its icon or redirects to (a CDN, for example) | While unlocked, once per saved host per lockbox; a miss is cached for 7 days. No setting turns it off. | A request for the page, then for an icon, with the User-Agent `Rowel-Password-Manager`. Never sent to an IP literal, a local-only name or an address that is not public. |
 | `rowel.app` | While unlocked, when a passport item is drawn: the emblem set's `version.json` at most every 6 hours, and one emblem per issuing country, then cached in the lockbox | The issuing country's three-letter code, in the URL path |
 | `api.pwnedpasswords.com` | Only with Breach monitoring on in Settings › Health (off by default), each time the audit runs | The first 5 hex characters of each distinct password's SHA-1 hash, with response padding requested |
 | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` | Only when a lockbox is connected to Google Drive, a share is made, or a share link is opened | OAuth sign-in and token refresh, encrypted packs, encrypted shares. Opening a share sends the file id and a public API key. |
@@ -349,6 +349,9 @@ Inside the decrypted database:
   the whole-item seal only. One the user marks concealed is masked on screen
   and exported as a hidden field, but is not sealed again on its own; a
   field's type (date, URL, phone…) changes nothing about how it is sealed.
+  A custom item is a title, custom fields and a note: its fields, the ones a
+  template laid out included, sit in the whole-item seal like any other
+  item's custom fields, and only its template id is a plaintext column.
 - **Fields a newer build wrote are carried through edits.** A payload key
   this build does not know is read into the item and written back by every
   edit made in Rust (`Entry::unknown` in `models.rs`). A reveal does not send
@@ -614,6 +617,12 @@ whole and its bytes would reach the webview on every reveal.
 - **Export.** A `.rowel` backup is the database snapshot and carries
   attachments. Shares, the Bitwarden, CXF and CSV exports and the legacy
   `.swftx` export do not.
+- **Duplicate.** Duplicating an item (`duplicate_entry` in
+  `commands/vault.rs`) copies its files in Rust: each is unsealed and sealed
+  again under a fresh id bound to the copy, so the webview never holds the
+  bytes. The copy takes them only if all of them fit in what is left of the
+  128 MiB, and none otherwise. The copy carries no passkey, so a credential
+  never exists on two items, and no password history.
 
 ### Password history
 
@@ -1186,6 +1195,12 @@ The system's own windows that Rowel opens (a file dialog, the Touch ID or
 Windows Hello prompt) and the tray menu are not covered. Nothing here stops
 a keylogger.
 
+A Wi-Fi network's "Show QR code" draws the network's join code, which holds
+its password in the clear for anyone who can see the screen or photograph
+it. It is drawn in the webview from the revealed item, only when asked for,
+and is gone when the dialog closes or the vault locks; nothing is written to
+disk or sent anywhere.
+
 ## Starting and importing
 
 A new install starts with no vault. `app_status.initialized` is true only
@@ -1485,7 +1500,9 @@ to Google Drive.
   held the key, not that the item is well-formed. On receipt the item is
   sanitized again (id, timestamps, favorite, passkeys and password history
   stripped), its kind is checked, and it is always saved as a new row, so a
-  crafted share cannot overwrite an existing item.
+  crafted share cannot overwrite an existing item. A custom item travels
+  whole: its fields, its note and its template id. A template the
+  receiving build does not know opens there as an item made from none.
 - **Size.** Downloads are capped at 2 MiB and time-limited, because a pasted
   link can name any public Drive file. The same cap applies to the sealed
   item before upload, so a share nobody could open is never published.
