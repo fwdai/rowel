@@ -48,13 +48,15 @@ interface Props {
  */
 export default function LockScreen({ biometric, biometry = 'touch' }: Props) {
   const { t } = useTranslation()
-  const { mascot, eyebrow, field, submit, retry, biometric: unlock, change } = useUnlock()
+  const { mascot, eyebrow, field, submit, retry, biometric: unlock, reentry, change } = useUnlock()
   const viewport = useVisualViewport()
   // Derived, not seeded: `biometric` only becomes true once the launch probe
   // answers, which is after this mounts — a card seeded from the first render
-  // would never give way to the tile.
+  // would never give way to the tile. Nor is it offered once Rust has asked
+  // for the master password instead.
   const [revealed, setRevealed] = useState(false)
-  const password = revealed || !biometric
+  const offered = biometric && !reentry
+  const password = revealed || !offered
 
   // ...but that probe can also land *between* two keystrokes, and swapping the
   // card for the tile then would throw away a passphrase already being typed.
@@ -98,7 +100,7 @@ export default function LockScreen({ biometric, biometry = 'touch' }: Props) {
               <Masterpass
                 key={field.vault}
                 submit
-                biometric={biometric}
+                biometric={offered}
                 biometry={biometry}
                 testid="unlock-password-input"
                 placeholder={field.placeholder}

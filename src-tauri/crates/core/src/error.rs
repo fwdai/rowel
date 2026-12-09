@@ -204,10 +204,18 @@ pub enum Error {
     #[error("that is not the group of the code shown")]
     RecoveryGroupMismatch,
 
-    /// A new master password shorter than the twelve characters every one
-    /// set through recovery has to have.
-    #[error("a master password is at least 12 characters")]
-    PasswordTooShort,
+    /// Biometric unlock refused because the master password is due again: it
+    /// was last typed on this device `days` or more ago (the app's
+    /// `auth::reentry_due`). The lock screen asks for it instead, and `days`
+    /// rides along so it can say how often that is.
+    #[error("the master password is asked for every {days} days; enter it to unlock")]
+    PasswordReentryDue { days: u32 },
+
+    /// A new master password shorter than the app allows one to be set at (the
+    /// app's `commands::auth::require_new_password`). Opening a vault made
+    /// under a shorter one is not refused.
+    #[error("a new master password needs at least {min} characters")]
+    PasswordTooShort { min: usize },
 
     #[error("the file is too large")]
     FileTooLarge,
@@ -295,7 +303,8 @@ impl Error {
             Error::RecoveryCodeWrong => "recoveryCodeWrong",
             Error::NoRecoveryKit => "noRecoveryKit",
             Error::RecoveryGroupMismatch => "recoveryGroupMismatch",
-            Error::PasswordTooShort => "passwordTooShort",
+            Error::PasswordReentryDue { .. } => "passwordReentryDue",
+            Error::PasswordTooShort { .. } => "passwordTooShort",
             Error::FileTooLarge => "fileTooLarge",
             Error::FileNotText => "fileNotText",
             Error::VaultFull => "vaultFull",
@@ -325,6 +334,8 @@ impl Serialize for Error {
             retry_after_secs: Option<u64>,
             #[serde(skip_serializing_if = "Option::is_none")]
             workspace_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reentry_days: Option<u32>,
         }
 
         ErrorDto {
@@ -336,6 +347,10 @@ impl Serialize for Error {
             },
             workspace_id: match self {
                 Error::VaultPasswordRequired { workspace_id } => Some(workspace_id),
+                _ => None,
+            },
+            reentry_days: match self {
+                Error::PasswordReentryDue { days } => Some(*days),
                 _ => None,
             },
         }
@@ -399,6 +414,17 @@ mod tests {
         assert!(serde_json::to_value(Error::Locked)
             .unwrap()
             .get("workspaceId")
+            .is_none());
+    }
+
+    #[test]
+    fn a_master_password_due_again_says_how_often() {
+        let json = serde_json::to_value(Error::PasswordReentryDue { days: 14 }).unwrap();
+        assert_eq!(json["kind"], "passwordReentryDue");
+        assert_eq!(json["reentryDays"], 14);
+        assert!(serde_json::to_value(Error::Locked)
+            .unwrap()
+            .get("reentryDays")
             .is_none());
     }
 

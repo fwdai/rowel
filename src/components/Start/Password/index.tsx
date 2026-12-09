@@ -3,8 +3,9 @@ import { useTranslation } from 'react-i18next'
 import Masterpass from '@/components/elements/Masterpass'
 import PasswordStrength from '@/components/elements/PasswordStrength'
 import Button from '@/components/elements/Button'
-import { evaluate, MIN_LENGTH } from '@/services/strength'
+import { MIN_LENGTH } from '@/services/strength'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
+import { useMasterPasswordRule } from '@/hooks/useMasterPasswordRule'
 import StepHeader from '../shared/StepHeader'
 import { COLUMN } from '../shared/layout'
 import { describeError } from '@/api/errors'
@@ -30,27 +31,17 @@ export default function Password({ onContinue }: Props) {
   // Once shown, the confirmation stays: folding it away on a backspace would
   // take what was typed into it with it.
   const [confirming, setConfirming] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  // What the rule found wrong with the password in the field, said on its
+  // strength line.
+  const { problem: error, check } = useMasterPasswordRule(password)
   const [mismatch, setMismatch] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const begin = useLatestRequest()
-
-  // Returns the message, so the two entry points (Enter on the first field,
-  // and Continue) agree on what makes a password acceptable. Async because the
-  // zxcvbn dictionaries are fetched on first use.
-  const strengthError = async (): Promise<string | null> => {
-    if (!password) return t('Fill in the password')
-    const { tooShort, acceptable } = await evaluate(password)
-    if (tooShort) return t('Use at least {{count}} characters', { count: MIN_LENGTH })
-    if (!acceptable) return t('Choose a stronger master password')
-    return null
-  }
 
   // A mismatch is about the pair, so a change to either half retires it: the
   // screen never says two things about the password at once.
   const changePassword = (event: ChangeEvent<HTMLInputElement>) => {
     const value = event.currentTarget.value
-    setError(null)
     setMismatch(null)
     setPassword(value)
     if (value.length >= MIN_LENGTH) setConfirming(true)
@@ -61,40 +52,19 @@ export default function Password({ onContinue }: Props) {
     setConfirmation(event.currentTarget.value)
   }
 
-  // Enter on the first field reports what is wrong with it; it does not submit.
-  const reportStrength = () => {
-    void strengthError()
-      .then(setError)
-      .catch(() => setError(t('Something went wrong')))
-  }
-
-  // Busy goes up before the check, not after it: the check now awaits a chunk
+  // Busy goes up before the check, not after it: the check awaits a chunk
   // fetch, and that window must not let a second press through.
   const submit = async () => {
     if (busy) return
     const current = begin()
     setBusy(true)
 
-    let weak: string | null
-    try {
-      weak = await strengthError()
-    } catch {
-      // The chunk never arrived. Say so rather than leaving the form locked on
-      // a check that will never answer.
-      if (current()) {
-        setBusy(false)
-        setError(t('Something went wrong'))
-      }
-      return
-    }
+    const weak = await check()
     // The screen may have been left, or a newer submission started, while the
     // chunk was in flight: this answer is about a password nobody is waiting on.
     if (!current()) return
 
-    if (weak) {
-      setBusy(false)
-      return setError(weak)
-    }
+    if (weak) return setBusy(false)
     if (password !== confirmation) {
       setBusy(false)
       return setMismatch(t('Passwords do not match'))
@@ -125,7 +95,8 @@ export default function Password({ onContinue }: Props) {
           testid="setup-password-input"
           invalid={!!error}
           disabled={busy}
-          onEnter={reportStrength}
+          // Enter here reports what is wrong with the password; it does not submit.
+          onEnter={() => void check()}
           onChange={changePassword}
         />
         {/* Inset to the card's own padding so the meter reads as its caption. */}

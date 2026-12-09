@@ -164,6 +164,13 @@ export interface UiState {
    * lockboxes the re-key before it did not reach.
    */
   recoveryKit: RecoveryKitDialog | null
+  /**
+   * The invitation to type the master password once (`ConfirmPassword`), up
+   * once a biometric unlock Rust said should ask for it has been entered
+   * (`enterMain`, which raises it at most once per launch). Dropped with the
+   * session, and not raised again until the app is started again.
+   */
+  passwordConfirm: boolean
 }
 
 export type RecoveryKitDialog =
@@ -209,7 +216,8 @@ export const initialUi: UiState = {
   browserClientsSeq: 0,
   agentsSeq: 0,
   passwordPrompt: false,
-  recoveryKit: null
+  recoveryKit: null,
+  passwordConfirm: false
 }
 
 export const useUi = create<UiState>()(() => initialUi)
@@ -450,6 +458,10 @@ export const offerRecoveryKit = (reason: 'changed' | 'recovered', unchanged: str
 export const showRecoveryKit = (draft: KitDraft, unchanged: string[] = []) =>
   useUi.setState({ recoveryKit: { step: 'draft', draft, unchanged } })
 export const closeRecoveryKit = () => useUi.setState({ recoveryKit: null })
+
+/** After a biometric unlock: invite a typed proof when Rust has none on record. */
+export const openPasswordConfirm = () => useUi.setState({ passwordConfirm: true })
+export const closePasswordConfirm = () => useUi.setState({ passwordConfirm: false })
 
 export const scanStarted = () => useUi.setState({ scanBusy: true, scanError: null })
 export const scanFinished = (error?: ScanError | null) =>

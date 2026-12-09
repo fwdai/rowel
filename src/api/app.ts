@@ -65,7 +65,14 @@ export interface Settings {
    * one keyboard can clash on another.
    */
   shortcuts: ShortcutOverrides
+  /** Days after the master password was last typed that biometric unlock asks for it; enforced by Rust. */
+  passwordReentryDays: number
 }
+
+// The intervals the row offers, in its order, and the one a fresh install
+// starts on. Rust holds a file to the same three (`settings::normalize`).
+export const REENTRY_DAYS = [7, 14, 30]
+export const DEFAULT_REENTRY_DAYS = 14
 
 /**
  * Patch one or more preferences. Rust merges the patch over the file, persists
@@ -127,6 +134,12 @@ export interface AppStatus {
     canEnroll: boolean
     type: BiometryType
     mode: BiometricMode | null
+    /**
+     * Only when biometric unlock would refuse right now because the master
+     * password is due: how often it is asked for, in days. The lock screen
+     * starts on the password with the reason instead of offering the gate.
+     */
+    passwordDue?: number
   }
   /**
    * Every workspace on this install, primary first — exactly one until the

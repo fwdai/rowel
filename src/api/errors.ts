@@ -47,6 +47,7 @@ export type BackendErrorKind =
   | 'recoveryCodeWrong'
   | 'noRecoveryKit'
   | 'recoveryGroupMismatch'
+  | 'passwordReentryDue'
   | 'passwordTooShort'
   | 'fileTooLarge'
   | 'fileNotText'
@@ -64,6 +65,8 @@ export interface BackendError {
   retryAfterSecs?: number
   /** Only on `vaultPasswordRequired`: the lockbox to move onto the vault password. */
   workspaceId?: string
+  /** Only on `passwordReentryDue`: how often, in days, the master password is asked for. */
+  reentryDays?: number
 }
 
 export const isBackendError = (error: unknown): error is BackendError =>
@@ -184,6 +187,10 @@ export const describeError = (error: unknown): string => {
       return t('This vault has no recovery kit on this device')
     case 'recoveryGroupMismatch':
       return t("That doesn't match the group shown. Check what you wrote down.")
+    case 'passwordReentryDue': {
+      const days = reentryDueDays(error)
+      return days === null ? messageOf(error) : reentryReason(days)
+    }
     case 'passwordTooShort':
       return t('Use at least {{count}} characters', { count: MIN_LENGTH })
     case 'fileTooLarge':
@@ -209,6 +216,33 @@ export const vaultPasswordRequiredFor = (error: unknown): string | null =>
   typeof (error as BackendError).workspaceId === 'string'
     ? ((error as BackendError).workspaceId as string)
     : null
+
+/**
+ * How often the master password is asked for, in days, when a rejection is a
+ * biometric unlock refused because it is due — or `null` for any other.
+ */
+export const reentryDueDays = (error: unknown): number | null =>
+  errorKind(error) === 'passwordReentryDue' &&
+  typeof (error as BackendError).reentryDays === 'number'
+    ? ((error as BackendError).reentryDays as number)
+    : null
+
+/**
+ * Why biometric unlock has given way to the master password, every `days`
+ * days: the one sentence for it, whether the launch probe said so or a
+ * refused unlock did. With an org lockbox in front (`org`) the lock screen
+ * cannot take the master password, so the sentence says where it can.
+ */
+export const reentryReason = (days: number, org = false): string =>
+  org
+    ? t(
+        "Switch to your main lockbox and enter your master password there. Rowel asks for it every {{days}} days so you don't forget it.",
+        { days }
+      )
+    : t(
+        "Enter your master password. Rowel asks for it every {{days}} days so you don't forget it.",
+        { days }
+      )
 
 export const isTooManyAttempts = (
   error: unknown

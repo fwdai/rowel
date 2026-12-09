@@ -29,6 +29,11 @@ pub const MAX_AUTOLOCK_SECS: u64 = 24 * 60 * 60;
 /// addition panics on overflow. Clamped here, at the one place the number
 /// enters the app.
 pub const MAX_CLIPBOARD_MS: u64 = 60 * 60 * 1000;
+/// How often biometric unlock gives way to the master password, in days
+/// (`auth::password_due`): the three the row offers, and the one a fresh
+/// install starts on.
+pub const REENTRY_DAYS: [u32; 3] = [7, 14, 30];
+pub const DEFAULT_REENTRY_DAYS: u32 = 14;
 
 /// The seed values for every new password, shared by Settings › Security and
 /// the ⌘G dialog: the four character classes, the length, and the look-alike
@@ -156,6 +161,11 @@ pub struct Settings {
     /// actions and their defaults (`lib/shortcuts.ts`) and drops what it does
     /// not recognise on the way in.
     pub shortcuts: BTreeMap<String, String>,
+    /// Days after the master password was last typed that biometric unlock
+    /// refuses and asks for it instead (`auth::password_due`). When it was
+    /// last typed is not a preference and is not kept here
+    /// (`storage::PASSWORD_PROVED_FILE`).
+    pub password_reentry_days: u32,
 }
 
 impl Default for Settings {
@@ -175,6 +185,7 @@ impl Default for Settings {
             generator: GeneratorDefaults::default(),
             browser: BrowserSettings::default(),
             shortcuts: BTreeMap::new(),
+            password_reentry_days: DEFAULT_REENTRY_DAYS,
         }
     }
 }
@@ -201,6 +212,12 @@ impl Settings {
             .agents
             .default_standing_days
             .clamp(1, MAX_STANDING_DAYS);
+        // Enforced by Rust like the auto-lock. Only what the row offers: a
+        // hand-edited zero would refuse every biometric unlock and a year
+        // would be "never", and anything else is the default.
+        if !REENTRY_DAYS.contains(&self.password_reentry_days) {
+            self.password_reentry_days = DEFAULT_REENTRY_DAYS;
+        }
         self
     }
 }
@@ -384,6 +401,7 @@ mod tests {
         assert_eq!(settings.generator.length, 20);
         assert!(!settings.browser.enabled);
         assert!(settings.browser.keepassxc_compat);
+        assert_eq!(settings.password_reentry_days, 14);
     }
 
     // A file from before the compatibility setting existed keeps the stock
@@ -585,6 +603,50 @@ mod tests {
         let following = merge(&older, &serde_json::json!({ "autolockFollowsOs": true })).unwrap();
         assert!(following.autolock_follows_os);
         assert_eq!(following.autolock_secs, 900);
+    }
+
+    // A file from before the rule existed asks every two weeks.
+    #[test]
+    fn an_older_file_reads_the_reentry_interval_as_two_weeks() {
+        let stored: Settings = serde_json::from_str(r#"{"breachCheck":true}"#).unwrap();
+        assert_eq!(stored.password_reentry_days, DEFAULT_REENTRY_DAYS);
+    }
+
+    // The interval is enforced by Rust, so a hand-edited file can neither
+    // refuse every biometric unlock nor stretch the interval into "never":
+    // what the row offers stands, and anything else is the default.
+    #[test]
+    fn the_reentry_interval_is_one_the_row_offers() {
+        let days = |value: serde_json::Value| {
+            merge(
+                &Settings::default(),
+                &serde_json::json!({ "passwordReentryDays": value }),
+            )
+            .unwrap()
+            .password_reentry_days
+        };
+        for offered in REENTRY_DAYS {
+            assert_eq!(days(offered.into()), offered);
+        }
+        for other in [0, 1, 21, 31, 365, u32::MAX] {
+            assert_eq!(days(other.into()), DEFAULT_REENTRY_DAYS, "{other}");
+        }
+    }
+
+    // When the master password was last typed is Rust's record, not a
+    // setting: a patch from the webview that names it changes nothing, and
+    // the settings handed out never carry it.
+    #[test]
+    fn the_proof_record_is_not_a_setting() {
+        let merged = merge(
+            &Settings::default(),
+            &serde_json::json!({ "passwordProvedMs": 9_999_999_999_999_i64 }),
+        )
+        .unwrap();
+        assert_eq!(merged, Settings::default());
+        assert!(!serde_json::to_string(&merged)
+            .unwrap()
+            .contains("passwordProved"));
     }
 
     // The clipboard delay is armed as a `Duration` on an `Instant`, which

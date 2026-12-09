@@ -71,6 +71,13 @@ pub struct Biometric {
     /// Which gate the enrolled key actually sits behind, or `null` when there
     /// is no enrollment.
     mode: Option<String>,
+    /// The interval, in days, when biometric unlock would refuse right now
+    /// because the master password is due (`auth::password_due`); left out
+    /// when it would not, or when biometric unlock is not offered at all. The
+    /// lock screen then starts on the password, with the reason, rather than
+    /// offering a gate that refuses on the tap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password_due: Option<u32>,
 }
 
 /// Run the probe off the main thread: it stats a handful of files and asks the
@@ -117,6 +124,7 @@ pub fn snapshot(app: &AppHandle) -> Result<AppStatus> {
     let app_key = state.keyring.lock().unwrap().app_key();
     let app_key_known = primary || app_key.is_some();
     let recovery_kit = crate::recovery::status(&root, app_key.as_deref().map(|key| &key[..]));
+    let available = hardware && storage::biometric_enrolled(app) && openable;
 
     Ok(AppStatus {
         initialized: storage::db_exists(app),
@@ -128,10 +136,11 @@ pub fn snapshot(app: &AppHandle) -> Result<AppStatus> {
         org_connect: cfg!(desktop),
         scan_supported: scan::is_supported(),
         biometric: Biometric {
-            available: hardware && storage::biometric_enrolled(app) && openable,
+            available,
             can_enroll: hardware && app_key_known,
             kind: gate.kind,
             mode: marker.map(|m| GateMode::from_marker(&m).as_marker().to_string()),
+            password_due: available.then(|| crate::auth::password_due(app)).flatten(),
         },
         workspaces: crate::workspace::statuses(&registry, &root),
         active_workspace,

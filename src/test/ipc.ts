@@ -66,7 +66,8 @@ const DEFAULT_SETTINGS: Settings = {
     exclude: '',
     excludeSimilarCharacters: false
   },
-  shortcuts: {}
+  shortcuts: {},
+  passwordReentryDays: 14
 }
 
 let settings: Settings = DEFAULT_SETTINGS
@@ -154,6 +155,7 @@ const DEFAULTS: Record<string, Handler> = {
   unlock_biometric: opened,
   enable_biometric: () => 'protected',
   disable_biometric: () => undefined,
+  confirm_master_password: () => undefined,
   change_master_password: () => undefined,
 
   // The recovery kit. A begun code is this fixed one, asking for its third

@@ -312,6 +312,7 @@ pub fn run() {
             commands::auth::unlock_biometric,
             commands::auth::enable_biometric,
             commands::auth::disable_biometric,
+            commands::auth::confirm_master_password,
             commands::auth::change_master_password,
             commands::recovery::recovery_kit_begin,
             commands::recovery::recovery_kit_confirm,

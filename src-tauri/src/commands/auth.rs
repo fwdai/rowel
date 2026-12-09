@@ -16,6 +16,7 @@ use crate::state::AppState;
 use crate::store::SqliteStore;
 use crate::workspace::PRIMARY_ID;
 use crate::{appkey, biometrics, crypto, storage};
+use serde::Serialize;
 use std::path::Path;
 use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
@@ -87,7 +88,9 @@ pub async fn unlock(
             }
             // A lockbox beside the primary opens only with the vault password.
             // One that opened with a password of its own stays closed — its
-            // store goes with this frame — until the user moves it over.
+            // store goes with this frame — until the user moves it over. The
+            // proof that it is the vault password records itself; the primary
+            // opening is that proof already, and is recorded here.
             let app_key = match vault {
                 Some(password) => {
                     let root = storage::root_dir(&app)?;
@@ -97,7 +100,10 @@ pub async fn unlock(
                     .await;
                     Some(proved?)
                 }
-                None => None,
+                None => {
+                    crate::auth::record_password_proof(&app);
+                    None
+                }
             };
             let sync_configured = storage::sync_configured(&app);
             let material = Zeroizing::new(key.biometric_material().to_vec());
@@ -222,8 +228,15 @@ pub fn touch_activity(app: AppHandle) -> Result<()> {
 // directly, and any other workspace through the copy of that workspace's key
 // sealed under it (`crate::appkey`); a workspace with no such copy is not
 // offered this unlock (`commands::app::snapshot`).
+//
+// The answer says too whether to invite the master password typed once: on a
+// device with no typed proof of it on record, biometric unlock never gives way
+// to it (`auth::reentry_due`), and this is the one unlock that can leave it so.
 #[tauri::command]
-pub async fn unlock_biometric(app: AppHandle, state: State<'_, AppState>) -> Result<UnlockResult> {
+pub async fn unlock_biometric(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BiometricUnlock> {
     // Same two reasons as in `unlock`: no unlock while a change is re-keying,
     // and an interrupted change rolled back before the sidecar decides how to
     // read the stored material.
@@ -234,6 +247,12 @@ pub async fn unlock_biometric(app: AppHandle, state: State<'_, AppState>) -> Res
     let Some(marker) = storage::biometric_marker(&app) else {
         return Err(Error::Other("biometric unlock is not enabled".into()));
     };
+    // Every so often the master password is asked for instead, so it is not
+    // forgotten behind the biometric. Before the keychain is read, so a refused
+    // unlock puts up no biometric sheet.
+    if let Some(days) = auth::password_due(&app) {
+        return Err(Error::PasswordReentryDue { days });
+    }
     // Read through the gate enrollment recorded, never a re-probed one: trying
     // the other mode on failure would either downgrade an OS-enforced gate to an
     // app-enforced one behind the user's back, or just miss.
@@ -276,11 +295,26 @@ pub async fn unlock_biometric(app: AppHandle, state: State<'_, AppState>) -> Res
     seed_vault_name(&app, &state);
     // The app key opens the app: every workspace sealed under it joins the ring.
     appkey::open_all(&app, &app_material);
-    Ok(UnlockResult {
-        entries,
-        sync_configured,
-        session: opened.into(),
+    Ok(BiometricUnlock {
+        unlocked: UnlockResult {
+            entries,
+            sync_configured,
+            session: opened.into(),
+        },
+        confirm_password: auth::proved_at(&app).is_none(),
     })
+}
+
+/// What a biometric unlock answers: the unlock as every other one answers it,
+/// and `confirmPassword` when the webview should invite the master password
+/// typed once. Left out when it should not.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiometricUnlock {
+    #[serde(flatten)]
+    unlocked: UnlockResult,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    confirm_password: bool,
 }
 
 // Whether a failed biometric retrieve means the enrollment itself is gone and
@@ -321,6 +355,45 @@ pub async fn enable_biometric(app: AppHandle, state: State<'_, AppState>) -> Res
 pub async fn disable_biometric(app: AppHandle) -> Result<()> {
     blocking(move || secure_store::Platform.delete()).await?;
     storage::set_biometric_marker(&app, None)?;
+    Ok(())
+}
+
+// The master password typed once in an unlocked app, for nothing but the
+// record: a device that unlocks by biometrics alone has no typed proof yet,
+// and until it has one biometric unlock never asks for the password. Proved as
+// the master password whichever lockbox is open — against the primary's
+// descriptor and under the primary's backoff, which is also what records it
+// (`verify_master_password`). The open lockbox's own password would not do: an
+// org lockbox has none, and one a password change left behind is on the old.
+// Under the setup step, as every proof of a password is.
+#[tauri::command]
+pub async fn confirm_master_password(
+    password: Zeroizing<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let _step = super::setup::begin_step(&state)?;
+    let root = storage::root_dir(&app)?;
+    super::vault_password::verify_master_password(&app, &root, &state, password).await?;
+    Ok(())
+}
+
+/// The fewest characters a master password is set at. The webview holds a
+/// chosen one to the same length and to a strength score as well
+/// (`services/masterPassword.ts`); this is the half that does not depend on it.
+pub(crate) const MIN_PASSWORD_CHARS: usize = 12;
+
+/// Refuse a master password being *set* — a new vault, a change — shorter than
+/// [`MIN_PASSWORD_CHARS`]. Counted in UTF-16 units, as the webview counts it,
+/// so the two never disagree about one at the edge. Never asked of a password
+/// that opens or proves a vault: one made under an older, shorter rule still
+/// opens.
+pub(crate) fn require_new_password(password: &str) -> Result<()> {
+    if password.encode_utf16().count() < MIN_PASSWORD_CHARS {
+        return Err(Error::PasswordTooShort {
+            min: MIN_PASSWORD_CHARS,
+        });
+    }
     Ok(())
 }
 
@@ -365,6 +438,9 @@ pub async fn change_master_password(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>> {
+    // Before the current password is proved, so a new one that is refused
+    // costs no attempt against the backoff.
+    require_new_password(&new)?;
     // This rewrites the KDF sidecar and the database through the workspace
     // paths, so it holds the same step a workspace switch has to take first —
     // and that every unlock takes, so no unlock can run recovery against the
@@ -569,16 +645,17 @@ pub(crate) async fn rekey_open_workspace(
         );
     }
 
-    // The ring held the old key: it takes the new one, and — for the primary,
-    // whose key is what every other workspace is sealed under — every sidecar
-    // is resealed under it. The primary's is the one replacement of an app key
-    // made on purpose; every other route into the ring refuses to overwrite
-    // one, so a slower proof of the old password cannot undo this. A lock that
-    // won while the saga ran has cleared the ring, and neither writes to it —
-    // but another workspace's sealed copy is still written, under the app key
-    // read before the saga, since the database is on the new key regardless.
+    // The ring held the old key: it takes the new one, and for the primary
+    // everything that hangs off its key follows (`primary_rekeyed`). Done
+    // here rather than after the workspaces beside it, which can take an
+    // Argon2id run apiece: the biometric item is stale from the moment the
+    // primary's database is re-keyed, and the shorter that window the better.
+    // A lock that won while the saga ran has cleared the ring, and neither
+    // writes to it — but another workspace's sealed copy is still written,
+    // under the app key read before the saga, since the database is on the new
+    // key regardless.
     let sealed = if primary {
-        appkey::replace_app_key(app, &new_material);
+        primary_rekeyed(app, new_material).await;
         Ok(appkey::Adoption::Sealed)
     } else {
         appkey::rekeyed(app, &workspace_id, app_key, &new_material)
@@ -593,14 +670,6 @@ pub(crate) async fn rekey_open_workspace(
         log::warn!("could not re-seal the Drive token under the new key: {e}");
     }
 
-    // The enrollment holds the app key, so only a change of the primary's key
-    // makes it stale; a change elsewhere leaves the stored bytes exactly as good
-    // as they were. Done here rather than after the workspaces beside it, which
-    // can take an Argon2id run apiece: the item is stale from the moment the
-    // primary's database is re-keyed, and the shorter that window the better.
-    if primary {
-        restore_enrollment(app, new_material).await;
-    }
     let adoption = sealed.map_err(|e| {
         Error::Other(format!(
             "the new key is in use, but could not be kept for the next unlock: {e}"
@@ -619,13 +688,33 @@ pub(crate) struct Rekeyed {
     pub adoption: appkey::Adoption,
 }
 
+/// The primary has just been re-keyed onto `material`, the key a password
+/// derives: everything that hangs off the primary's key, in the one place
+/// every such re-key ends, whichever lockbox was open when it was asked for.
+///
+/// - The ring takes the new app key and every sidecar is resealed under it.
+///   This is the one replacement of an app key made on purpose; every other
+///   route into the ring refuses to overwrite one, so a slower proof of the
+///   old password cannot undo it.
+/// - The master password is the primary's, and a key derived from a password
+///   takes the password in hand, which the app keeps nowhere: whoever re-keys
+///   the primary was given it just now. That is the master password typed,
+///   and is recorded as such (`auth::record_password_proof`).
+/// - The biometric item holds the app key and is stale from here on, so it is
+///   stored again (`restore_enrollment`).
+pub(super) async fn primary_rekeyed(app: &AppHandle, material: Zeroizing<Vec<u8>>) {
+    appkey::replace_app_key(app, &material);
+    crate::auth::record_password_proof(app);
+    restore_enrollment(app, material).await;
+}
+
 // The biometric-stored key is the app key, and a change of the primary's key
 // has just retired it: re-store the new material, or clear the enrollment if it
 // cannot be written. Re-storing is a fresh enrollment, so the gate is decided
 // again and the marker refreshed — a build that has since gained (or lost) its
 // entitlement moves the key to the matching mode instead of leaving a
 // mislabelled item. A device that never enrolled has nothing to re-store.
-pub(super) async fn restore_enrollment(app: &AppHandle, material: Zeroizing<Vec<u8>>) {
+async fn restore_enrollment(app: &AppHandle, material: Zeroizing<Vec<u8>>) {
     if !storage::biometric_enrolled(app) {
         return;
     }
@@ -717,8 +806,7 @@ async fn rekey_beside(
         match blocking(move || rekey_one(&rekeyed, &workspace_id, held, &current, &new)).await {
             Ok(material) => {
                 if id == PRIMARY_ID {
-                    appkey::replace_app_key(app, &material);
-                    restore_enrollment(app, material.clone()).await;
+                    primary_rekeyed(app, material.clone()).await;
                 } else if let Err(e) = appkey::rekeyed(app, &id, app_key, &material) {
                     // On the new password regardless: its own unlock opens it.
                     log::warn!(
@@ -868,6 +956,247 @@ mod tests {
         ] {
             assert!(!unenroll_on(&err), "{err} must not clear the marker");
         }
+    }
+
+    // --- the length a master password is set at ---------------------------------
+
+    #[test]
+    fn a_new_master_password_needs_twelve_characters() {
+        assert!(matches!(
+            require_new_password("eleven-char"),
+            Err(Error::PasswordTooShort { min: 12 })
+        ));
+        assert!(matches!(
+            require_new_password(""),
+            Err(Error::PasswordTooShort { .. })
+        ));
+        assert!(require_new_password("twelve-chars").is_ok());
+    }
+
+    // As the webview's `length` counts: a character outside the BMP is two,
+    // an accented letter one, however many bytes it takes.
+    #[test]
+    fn the_length_is_counted_as_the_webview_counts_it() {
+        assert!(require_new_password("🔑🔑🔑🔑🔑🔑").is_ok());
+        assert!(require_new_password("ééééééééééé").is_err());
+    }
+
+    // The commands that choose a master password (a recovery code puts a
+    // vault on a new one), and every other command the webview can invoke
+    // with one: they open, prove or restore a vault under a password it
+    // already has, re-key it under the same one (a recovery kit replaced or
+    // removed), or (the E2E reset, debug builds only) make a test vault under
+    // a spec's.
+    const SETS_A_PASSWORD: [&str; 5] = [
+        "setup_create",
+        "change_master_password",
+        "recover_with_code",
+        "setup_restore_from_account_with_code",
+        "setup_restore_from_file_with_code",
+    ];
+    const TAKES_A_PASSWORD: [&str; 20] = [
+        "recovery_kit_begin",
+        "recovery_kit_replace",
+        "recovery_kit_remove",
+        "unlock",
+        "confirm_master_password",
+        "agent_grant_respond",
+        "e2e_reset",
+        "export_entries",
+        "export_vault",
+        "import_swftx",
+        "sync_adopt_password",
+        "setup_restore_from_account",
+        "setup_restore_from_file",
+        "setup_restore_from_legacy",
+        "workspace_adopt_vault_password",
+        "workspace_create",
+        "workspace_delete",
+        "workspace_restore_from_account",
+        "workspace_restore_from_file",
+        "workspace_restore_from_pending",
+    ];
+
+    // Every command registered in `lib.rs`, with its module's source: a module
+    // missing here fails the test rather than going unread.
+    fn registered_commands() -> Vec<(&'static str, &'static str)> {
+        let sources = [
+            ("activity", include_str!("activity.rs")),
+            ("app", include_str!("app.rs")),
+            ("attachments", include_str!("attachments.rs")),
+            ("audit", include_str!("audit.rs")),
+            ("auth", include_str!("auth.rs")),
+            ("browser", include_str!("browser.rs")),
+            ("cli", include_str!("cli.rs")),
+            ("clipboard", include_str!("clipboard.rs")),
+            ("e2e", include_str!("e2e.rs")),
+            ("env", include_str!("env.rs")),
+            ("generator", include_str!("generator.rs")),
+            ("import", include_str!("import.rs")),
+            ("local_agents", include_str!("local_agents.rs")),
+            ("org", include_str!("org.rs")),
+            ("password_sync", include_str!("password_sync.rs")),
+            ("recovery", include_str!("recovery.rs")),
+            ("setup", include_str!("setup.rs")),
+            ("share", include_str!("share.rs")),
+            ("sync", include_str!("sync.rs")),
+            ("tools", include_str!("tools.rs")),
+            ("vault", include_str!("vault.rs")),
+            ("vault_password", include_str!("vault_password.rs")),
+            ("workspace", include_str!("workspace.rs")),
+            ("nearby", include_str!("../nearby/commands.rs")),
+        ];
+        let lib = include_str!("../lib.rs");
+        let handler = &lib[lib.find("generate_handler![").unwrap()..];
+        let handler = &handler[..handler.find("])").unwrap()];
+        handler
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| line.split([',', ' ']))
+            .filter(|token| token.matches("::").count() == 2)
+            .map(|path| {
+                let parts: Vec<&str> = path.split("::").collect();
+                let (module, name) = match parts[..] {
+                    ["commands", module, name] => (module, name),
+                    ["nearby", "commands", name] => ("nearby", name),
+                    _ => panic!("`{path}`: a handler path this test cannot place"),
+                };
+                let source = sources
+                    .iter()
+                    .find(|(m, _)| *m == module)
+                    .unwrap_or_else(|| panic!("commands::{module} is not in this test's sources"))
+                    .1;
+                (name, source)
+            })
+            .collect()
+    }
+
+    // Whether the command `name` in `source` takes a password: a parameter
+    // named for one, or `new`.
+    fn takes_a_password(source: &str, name: &str) -> bool {
+        let source = crate::session::lock_scope::production(source);
+        let signature = format!("fn {name}(");
+        let at = source
+            .find(&signature)
+            .unwrap_or_else(|| panic!("no `{signature}`"))
+            + signature.len();
+        let params = &source[at..at + source[at..].find('{').unwrap()];
+        params.split(',').any(|param| {
+            let param = param.trim().split(':').next().unwrap_or_default();
+            param.contains("password") || param == "new"
+        })
+    }
+
+    // Held where a password is chosen, before anything else is done, and
+    // nowhere a password only opens or proves a vault: one made under an
+    // older, shorter rule still opens, restores and proves. Found from the
+    // handler list itself, so a new command that takes a password fails here
+    // until it is put on one side or the other.
+    #[test]
+    fn only_the_commands_that_set_a_password_hold_it_to_the_length() {
+        use crate::session::lock_scope::body_of;
+        let mut found = Vec::new();
+        for (name, source) in registered_commands() {
+            if !takes_a_password(source, name) {
+                continue;
+            }
+            let body = body_of(source, &format!("fn {name}("));
+            if SETS_A_PASSWORD.contains(&name) {
+                let at = body
+                    .find("require_new_password(")
+                    .unwrap_or_else(|| panic!("{name} sets a password and checks its length"));
+                assert!(
+                    at < body.find("begin_step(").unwrap(),
+                    "{name} checks it first"
+                );
+            } else {
+                assert!(
+                    TAKES_A_PASSWORD.contains(&name),
+                    "{name} takes a password: does it set one, or open and prove one?"
+                );
+                assert!(
+                    !body.contains("require_new_password"),
+                    "{name} opens or proves a password; it does not set one"
+                );
+            }
+            found.push(name);
+        }
+        found.sort_unstable();
+        let mut expected = [SETS_A_PASSWORD.as_slice(), &TAKES_A_PASSWORD].concat();
+        expected.sort_unstable();
+        assert_eq!(found, expected);
+    }
+
+    // The gate is asked before the keychain is, so a biometric unlock it
+    // refuses puts up no biometric sheet and reads nothing of the key.
+    #[test]
+    fn biometric_unlock_asks_the_gate_before_the_keychain() {
+        use crate::session::lock_scope::body_of;
+        let body = body_of(include_str!("auth.rs"), "pub async fn unlock_biometric(");
+        let gate = body.find("auth::password_due(").expect("the gate is asked");
+        let keychain = body.find(".retrieve(").expect("the keychain is read");
+        assert!(gate < keychain, "the gate is asked before the keychain");
+    }
+
+    // Every production source of the app crate under `dir`, by path.
+    fn sources_under(dir: &Path, found: &mut Vec<(std::path::PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources_under(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                let production = crate::session::lock_scope::production(&source).to_owned();
+                found.push((path, production));
+            }
+        }
+    }
+
+    // The primary takes a new password from more than one command, and from
+    // whichever lockbox is open at the time. What follows from it (the ring,
+    // the record of the master password typed, the biometric item) is done in
+    // `primary_rekeyed` and nowhere else, so a re-key that reaches the primary
+    // by a new road cannot leave one of them behind: the app key is replaced
+    // by that function alone.
+    #[test]
+    fn the_primary_takes_a_new_key_in_one_place_which_records_the_password_typed() {
+        use crate::session::lock_scope::body_of;
+        let body = body_of(
+            include_str!("auth.rs"),
+            "pub(super) async fn primary_rekeyed(",
+        );
+        for step in [
+            "appkey::replace_app_key(",
+            "record_password_proof(",
+            "restore_enrollment(",
+        ] {
+            assert!(
+                body.contains(step),
+                "primary_rekeyed no longer does `{step}`"
+            );
+        }
+
+        let mut sources = Vec::new();
+        sources_under(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut sources,
+        );
+        let callers: Vec<_> = sources
+            .iter()
+            .filter(|(path, _)| !path.ends_with("appkey.rs"))
+            .flat_map(|(path, source)| {
+                source
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .filter(|line| line.contains("replace_app_key("))
+                    .map(move |_| path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap())
+            })
+            .collect();
+        assert_eq!(
+            callers,
+            [Path::new("src/commands/auth.rs")],
+            "the app key is replaced by `primary_rekeyed` alone"
+        );
     }
 
     // --- the change a workspace beside the open one gets ------------------------

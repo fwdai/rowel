@@ -23,7 +23,7 @@ interface Props {
 // keyboard here, so typing is the lead affordance. The phone leads the other
 // way round (see LockScreen); both run the same `useUnlock`.
 export function Auth({ biometric, biometry = 'touch' }: Props) {
-  const { mascot, eyebrow, field, submit, retry, biometric: unlock, change } = useUnlock()
+  const { mascot, eyebrow, field, submit, retry, biometric: unlock, reentry, change } = useUnlock()
   const [recovering, setRecovering] = useState(false)
 
   if (recovering)
@@ -47,7 +47,7 @@ export function Auth({ biometric, biometry = 'touch' }: Props) {
         <Masterpass
           key={field.vault}
           submit
-          biometric={biometric}
+          biometric={biometric && !reentry}
           biometry={biometry}
           testid="unlock-password-input"
           refocus

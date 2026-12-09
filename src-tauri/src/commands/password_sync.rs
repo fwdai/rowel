@@ -135,7 +135,6 @@ pub async fn sync_adopt_password(
         // account's, if there is one.
         crate::events::recovery_changed(&app);
     }
-
     // The pull now matches this device's descriptor: it merges, and pushes
     // whatever this device had that the account has not.
     drop(claim);
@@ -451,8 +450,7 @@ async fn adopt_beside(
             Ok(Some(material)) => {
                 beside.adopted = true;
                 if id == PRIMARY_ID {
-                    appkey::replace_app_key(app, &material);
-                    super::auth::restore_enrollment(app, material.clone()).await;
+                    super::auth::primary_rekeyed(app, material.clone()).await;
                 } else if let Err(e) = appkey::rekeyed(app, &id, app_key, &material) {
                     // On the new password regardless: its own unlock opens it.
                     log::warn!("lockbox {id}'s new key could not be kept for the next unlock: {e}");

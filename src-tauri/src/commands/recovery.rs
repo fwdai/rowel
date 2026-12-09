@@ -33,9 +33,6 @@ use crate::state::AppState;
 use crate::workspace::{self, PRIMARY_ID};
 use crate::{appkey, storage};
 
-/// The shortest master password a recovery sets, as setup asks of one.
-pub(crate) const MIN_PASSWORD_CHARS: usize = 12;
-
 /// A code shown for the user to write down, before anything is sealed with it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -368,7 +365,8 @@ pub async fn recover_with_code(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Recovered> {
-    let code = new_password_with(&code, &new_password)?;
+    super::auth::require_new_password(&new_password)?;
+    let code = RecoveryCode::parse(&code)?;
     let step = begin_step(&state)?;
     let ticket = state.session.lock().unwrap().ticket();
     let root = storage::root_dir(&app)?;
@@ -418,15 +416,6 @@ pub async fn recover_with_code(
     let (unlock, unchanged) =
         onto_new_password(&app, &state, &step, material, code, new_password).await?;
     Ok(Recovered { unlock, unchanged })
-}
-
-/// The code, parsed, once `new_password` is long enough to set: what every way
-/// in by code checks before anything is opened.
-pub(crate) fn new_password_with(code: &str, new_password: &str) -> Result<RecoveryCode> {
-    if new_password.chars().count() < MIN_PASSWORD_CHARS {
-        return Err(Error::PasswordTooShort);
-    }
-    Ok(RecoveryCode::parse(code)?)
 }
 
 /// A vault the code has just opened, as the open session under `material`,
@@ -674,27 +663,19 @@ mod tests {
     }
 
     #[test]
-    fn a_code_is_checked_and_a_short_password_refused_before_anything_opens() {
-        let code = RecoveryCode::generate();
-        let text = code.to_text();
-        assert!(new_password_with(&text, NEW).is_ok());
-        assert!(matches!(
-            new_password_with(&text, "too short"),
-            Err(Error::PasswordTooShort)
-        ));
+    fn a_code_that_is_not_one_is_told_apart_from_one_with_a_typo() {
+        let text = RecoveryCode::generate().to_text();
+        let check = |code: &str| recovery_code_check(Zeroizing::new(code.to_string()));
+        assert!(check(&text).is_ok());
         let typo = format!(
             "{}{}",
             &text[..34],
             if text.ends_with('0') { '1' } else { '0' }
         );
+        assert!(matches!(check(&typo), Err(Error::RecoveryCodeTypo)));
         assert!(matches!(
-            new_password_with(&typo, NEW),
-            Err(Error::RecoveryCodeTypo)
-        ));
-        assert!(matches!(
-            new_password_with("not a code", NEW),
+            check("not a code"),
             Err(Error::RecoveryCodeMalformed)
         ));
-        assert!(recovery_code_check(Zeroizing::new(text.to_string())).is_ok());
     }
 }

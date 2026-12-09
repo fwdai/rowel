@@ -363,7 +363,8 @@ pub async fn setup_restore_from_account_with_code(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<UnlockResult> {
-    let code = super::recovery::new_password_with(&code, &new_password)?;
+    super::auth::require_new_password(&new_password)?;
+    let code = crate::crypto::recovery::RecoveryCode::parse(&code)?;
     guard_no_vault(&app)?;
     let step = begin_step(&state)?;
     let ticket = state.session.lock().unwrap().ticket();
@@ -405,7 +406,8 @@ pub async fn setup_restore_from_file_with_code(
     state: State<'_, AppState>,
     grants: State<'_, PathGrants>,
 ) -> Result<UnlockResult> {
-    let code = super::recovery::new_password_with(&code, &new_password)?;
+    super::auth::require_new_password(&new_password)?;
+    let code = crate::crypto::recovery::RecoveryCode::parse(&code)?;
     guard_no_vault(&app)?;
     let step = begin_step(&state)?;
     let ticket = state.session.lock().unwrap().ticket();
@@ -562,6 +564,9 @@ pub async fn setup_create(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<UnlockResult> {
+    // The one first-run path that sets a password rather than opening a vault
+    // under one: the restores below take whatever their vault was made under.
+    super::auth::require_new_password(&password)?;
     // `create_vault` writes a fresh KDF sidecar before it opens the database,
     // so running it over an existing vault would leave that vault unopenable.
     guard_no_vault(&app)?;
@@ -660,6 +665,9 @@ fn adopt(
             crate::credential_identities::publish(app);
             crate::appkey::adopt_or_log(app, &crate::workspace::active_id(app), &material);
             take_pending(state);
+            // Every way here was the master password, typed: chosen for a new
+            // vault, or the one that opened what was restored.
+            crate::auth::record_password_proof(app);
             Ok(UnlockResult {
                 entries,
                 sync_configured,

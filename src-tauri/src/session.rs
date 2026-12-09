@@ -734,10 +734,10 @@ pub fn live_records(store: &SqliteStore) -> Result<Vec<Record>> {
 /// order their statements are in, so re-introducing the old shape fails the
 /// build with the reason attached.
 #[cfg(test)]
-mod lock_scope {
+pub(crate) mod lock_scope {
     // Everything above the test module: the fakes below it borrow nothing from
     // the real session and would only confuse the search.
-    fn production(source: &str) -> &str {
+    pub(crate) fn production(source: &str) -> &str {
         match source.find("#[cfg(test)]\nmod ") {
             Some(at) => &source[..at],
             None => source,
@@ -746,7 +746,7 @@ mod lock_scope {
 
     // The brace-matched body of the function `signature` introduces, with
     // full-line comments dropped so prose about a lock never reads as one.
-    fn body_of(source: &str, signature: &str) -> String {
+    pub(crate) fn body_of(source: &str, signature: &str) -> String {
         let source = production(source);
         let start = source
             .find(signature)
