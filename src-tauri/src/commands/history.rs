@@ -90,10 +90,13 @@ fn unseal_version(
 
 /// Write version `version` of the live item `id` over it, stamped `now`.
 /// The version comes out of Rust whole — passkey keys and the keys a newer
-/// build wrote included — so nothing is taken from the row it replaces but
-/// the password history and its stamp, which move on from there as a save's
-/// do (`Entry::record_password_change`). An archived item is not restored
-/// into: it is `NotFound`, as its reveal is.
+/// build wrote included. Two things are taken from the row it replaces: the
+/// password history and its stamp, which move on from there as a save's do
+/// (`Entry::record_password_change`), and its passkeys, which are kept beside
+/// the version's own. A passkey is a credential a site holds the other half
+/// of: one registered since the version was made would otherwise be left in
+/// history alone, to age out of it, and the account with it. An archived item
+/// is not restored into: it is `NotFound`, as its reveal is.
 pub(crate) fn restore_version_in(
     store: &SqliteStore,
     cipher: &PayloadCipher,
@@ -105,6 +108,7 @@ pub(crate) fn restore_version_in(
     let current = store.get(id).map_err(store_err)?.ok_or(Error::NotFound)?;
     let mut current = cipher.unseal(&current.id, &current.payload)?;
     entry.record_password_change(Some(&mut current), now);
+    keep_passkeys(&mut entry, &mut current);
     entry.updated_at = Some(now.to_string());
     let payload = cipher.seal(&entry)?;
     store
@@ -113,6 +117,21 @@ pub(crate) fn restore_version_in(
             &migrate::same_item(cipher),
         )
         .map_err(store_err)
+}
+
+// `current`'s passkeys, then those of `entry` it does not hold: the item's own
+// first, since theirs are the counters last signed with.
+fn keep_passkeys(entry: &mut Entry, current: &mut Entry) {
+    let mut kept = current.passkeys.take().unwrap_or_default();
+    for passkey in entry.passkeys.take().unwrap_or_default() {
+        if !kept
+            .iter()
+            .any(|held| held.credential_id == passkey.credential_id)
+        {
+            kept.push(passkey);
+        }
+    }
+    entry.passkeys = (!kept.is_empty()).then_some(kept);
 }
 
 #[cfg(test)]
@@ -237,6 +256,50 @@ mod tests {
             .collect();
         assert_eq!(history, ["two", "one"]);
         assert_eq!(passwords(&store, &cipher), ["two", "one"]);
+    }
+
+    // A passkey registered after the version was made stays on the item when
+    // the version is restored, beside the one the version held and the item
+    // has since lost.
+    #[test]
+    fn a_restore_keeps_the_items_passkeys_beside_the_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        let passkey = |id: &str| -> crate::models::Passkey {
+            serde_json::from_value(serde_json::json!({
+                "credentialId": id, "rpId": "acme.test", "userHandle": "dWgx",
+                "userName": "alice", "userDisplayName": "Alice", "privateKey": "a2V5"
+            }))
+            .unwrap()
+        };
+        let write = |entry: &Entry| {
+            store
+                .save(
+                    &migrate::build_record(entry, cipher.seal(entry).unwrap()).unwrap(),
+                    &migrate::same_item(&cipher),
+                )
+                .unwrap()
+        };
+        let mut first = login("one");
+        first.passkeys = Some(vec![passkey("old")]);
+        write(&first);
+        let mut second = login("two");
+        second.passkeys = Some(vec![passkey("new")]);
+        second.updated_at = Some(NOW.into());
+        write(&second);
+        let version = store.versions("l1").unwrap()[0].id;
+
+        restore_version_in(&store, &cipher, "l1", version, NOW).unwrap();
+
+        let restored = current(&store, &cipher);
+        assert_eq!(restored.password.as_deref(), Some("one"));
+        let ids: Vec<&str> = restored
+            .passkeys
+            .iter()
+            .flatten()
+            .map(|key| key.credential_id.as_str())
+            .collect();
+        assert_eq!(ids, ["new", "old"]);
     }
 
     // A version is opened for its own item only, and an archived item has
