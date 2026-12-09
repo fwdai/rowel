@@ -11,6 +11,8 @@ use rowel_core::passkey;
 #[cfg(desktop)]
 mod agents;
 mod appkey;
+// A lockbox that is not open, opened beside the session with the ring's key.
+mod aside;
 // The master-password domain: the failed-unlock backoff and the rekey saga.
 mod auth;
 mod autolock;

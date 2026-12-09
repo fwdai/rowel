@@ -2,34 +2,29 @@
 //! which search shows under the open one's, and items moved or copied out of
 //! the open lockbox into another.
 //!
-//! The session holds one lockbox. Another is opened here with the key the ring
-//! holds for it (`crate::appkey`), as a nearby step or a backup opens one: its
-//! own SQLCipher file, under the run claim ([`AsideClaim`]) so that no sync run
-//! or nearby step has the same database open meanwhile, and closed again before
-//! the claim goes. A read takes list metadata off the plaintext columns and
-//! unseals nothing. Only a move or a copy unseals, one item at a time and in
-//! Rust, so every reveal is still the open lockbox's.
+//! Another lockbox is opened beside the session (`crate::aside`). A read takes
+//! list metadata off the plaintext columns and unseals nothing. Only a move or
+//! a copy unseals, one item at a time and in Rust, so every reveal is still
+//! the open lockbox's.
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
-use zeroize::Zeroizing;
 
+use crate::aside::{held_others, not_unlocked, open_lockbox, sync_after, Held};
 use crate::crypto::{AttachmentCipher, PayloadCipher, VaultKey};
 use crate::error::{Error, Result};
 use crate::models::EntryMetaDto;
 use crate::org::lockboxes::is_org_lockbox_dir;
 use crate::session::{store_err, Epoch};
 use crate::state::AppState;
-use crate::store::{
-    migrate, Attachment, AttachmentMeta, Record, SqliteStore, StoreError, VaultStore,
-};
+use crate::store::{migrate, Attachment, AttachmentMeta, Record, SqliteStore, VaultStore};
 use crate::workspace::{self, Registry};
-use crate::{auth, storage, sync};
+use crate::{auth, storage};
 
 use super::attachments::MAX_VAULT_ATTACHMENT_BYTES;
-use super::sync::{wait_aside, AsideClaim};
+use super::sync::wait_aside;
 
 // --- search ------------------------------------------------------------------
 
@@ -66,40 +61,6 @@ pub async fn other_lockbox_entries(
     Ok(rows)
 }
 
-/// A lockbox that is not open, with the key the ring holds for it.
-struct Held {
-    id: String,
-    dir: PathBuf,
-    material: Zeroizing<Vec<u8>>,
-}
-
-/// Every lockbox the registry names but the open one, with its key, while
-/// `epoch` is the session's. The ring is read under the session guard, as
-/// everything that opens a lockbox from it reads it, so a lock lands wholly
-/// before this or wholly after.
-fn held_others(app: &AppHandle, epoch: Epoch) -> Result<Vec<Held>> {
-    let state = app.state::<AppState>();
-    let root = storage::root_dir(app)?;
-    let _paths = state.workspace_lock.lock().unwrap();
-    let active = workspace::active_id(app);
-    let registry = Registry::load(&root);
-    let session = state.session.lock().unwrap();
-    session.store_at(epoch)?;
-    let ring = state.keyring.lock().unwrap();
-    Ok(registry
-        .workspaces
-        .into_iter()
-        .filter(|w| w.id != active)
-        .filter_map(|w| {
-            Some(Held {
-                material: ring.get(&w.id)?,
-                dir: workspace::dir_of(&root, &w.id),
-                id: w.id,
-            })
-        })
-        .collect())
-}
-
 /// `held`'s live items, or none when it does not open with its key.
 fn rows_of(held: &Held) -> Vec<LockboxEntry> {
     let listed = open_lockbox(&held.dir, held.material.clone())
@@ -117,28 +78,6 @@ fn rows_of(held: &Held) -> Vec<LockboxEntry> {
             Vec::new()
         }
     }
-}
-
-/// The database in `dir`, opened with `material` as an unlock of it would
-/// read the key: an Argon2id master beside a descriptor, the legacy secret
-/// without one. A directory with no database is refused, never given one.
-fn open_lockbox(dir: &Path, material: Zeroizing<Vec<u8>>) -> Result<(VaultKey, SqliteStore)> {
-    let db = dir.join(storage::DB_FILE);
-    if !db.exists() {
-        return Err(Error::NotFound);
-    }
-    let key = VaultKey::from_material(material, dir.join(storage::KDF_SIDECAR_FILE).exists());
-    let store = SqliteStore::open(&db, &*key.sqlcipher_key()).map_err(|e| match e {
-        StoreError::WrongKey => not_unlocked(),
-        e => store_err(e),
-    })?;
-    Ok((key, store))
-}
-
-fn not_unlocked() -> Error {
-    Error::Unsupported(
-        "this lockbox is not unlocked on this device; switch to it once to unlock it".into(),
-    )
 }
 
 // --- move and copy -------------------------------------------------------------
@@ -194,7 +133,10 @@ pub async fn entries_copy(
 /// The whole of a move or a copy. The setup step is held from start to end,
 /// so nothing switches away from the open lockbox and nothing re-keys,
 /// creates or deletes a lockbox while items cross; the run claim besides, for
-/// the other lockbox's database, and on into that lockbox's sync.
+/// the other lockbox's database, and on into that lockbox's sync. The open
+/// one, which a move changed too, syncs as after any write: the webview
+/// schedules it, and a run asked for while the claim is held starts when it
+/// is let go.
 async fn transfer(
     app: AppHandle,
     state: &AppState,
@@ -515,34 +457,6 @@ fn remove_moved(state: &AppState, epoch: Epoch, moved: &Stored) -> Result<()> {
     }
     store.delete(id).map_err(store_err)?;
     store.purge(id).map_err(store_err)
-}
-
-/// The other lockbox changed. If it syncs, it runs at once on the key it was
-/// written with and under the claim still held (`sync::run_workspace`), as a
-/// lockbox re-keyed beside the open one does; nearby devices are asked last,
-/// once the claim is free for them. The open one, which a move changed too,
-/// syncs as after any write: the webview schedules it, and a run asked for
-/// while the claim is held starts when it is let go.
-fn sync_after(app: &AppHandle, target: Held, key: VaultKey, claim: AsideClaim) {
-    let app = app.clone();
-    super::detached(move || {
-        if storage::token_file_in(&target.dir).is_some() {
-            match sync::run_workspace(&app, &target.dir, &target.id, key) {
-                Ok(outcome) => log::info!(
-                    "lockbox {} synced after items came in (pushed: {})",
-                    target.id,
-                    outcome.pushed
-                ),
-                Err(e) => log::warn!(
-                    "lockbox {} did not sync after items came in: {e}",
-                    target.id
-                ),
-            }
-        }
-        drop(claim);
-        #[cfg(desktop)]
-        crate::nearby::request_run(&app);
-    });
 }
 
 #[cfg(test)]
