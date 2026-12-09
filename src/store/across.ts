@@ -43,11 +43,28 @@ export const loadOtherLockboxes = () => {
   otherLockboxEntries().then(land, () => land([]))
 }
 
-export const dropOtherLockboxes = () => {
+// Whatever is held, and whatever a read still out would bring, is let go.
+// Says whether a read was out.
+const letGo = (): boolean => {
+  const waited = reading
   reads++
   reading = false
   if (useAcross.getState().entries !== null) useAcross.setState({ entries: null })
+  return waited
 }
+
+/**
+ * Let go of what is held of the other lockboxes: it may no longer be true. A
+ * read that was still out is for a search that is waiting on it, and its
+ * answer is no longer taken, so it is asked again: holding nothing before and
+ * after, the store does not change, and nothing else would ask.
+ */
+export const dropOtherLockboxes = () => {
+  if (letGo()) loadOtherLockboxes()
+}
+
+/** The session ended: nothing is held, and nothing is read for it again. */
+export const forgetOtherLockboxes = () => void letGo()
 
 export type TransferMode = 'move' | 'copy'
 

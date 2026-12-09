@@ -158,16 +158,32 @@ describe('what search holds of the other lockboxes', () => {
     expect(useAcross.getState().entries).toBeNull()
   })
 
-  it('keeps nothing a read brings back after it was dropped', async () => {
+  it('keeps nothing a read brings back after the session ended', async () => {
     const answer = deferred<LockboxEntry[]>()
     mockCommand('other_lockbox_entries', () => answer.promise)
     loadOtherLockboxes()
 
-    dropOtherLockboxes()
+    clearSession()
     answer.resolve(OTHERS)
     await act(() => answer.promise)
 
     expect(useAcross.getState().entries).toBeNull()
+    expect(calls('other_lockbox_entries')).toHaveLength(1)
+  })
+
+  // A search is waiting on the read: its answer is stale, and it is asked
+  // again so the search is not left without the other lockboxes.
+  it('reads again when it is dropped while a read is out', async () => {
+    const first = deferred<LockboxEntry[]>()
+    mockCommand('other_lockbox_entries', () => first.promise)
+    loadOtherLockboxes()
+
+    mockCommand('other_lockbox_entries', () => OTHERS)
+    dropOtherLockboxes()
+    first.resolve([])
+    await act(() => first.promise)
+
+    await waitFor(() => expect(useAcross.getState().entries).toHaveLength(OTHERS.length))
   })
 })
 

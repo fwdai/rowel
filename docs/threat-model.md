@@ -866,14 +866,17 @@ open lockbox reaches the others while the app is unlocked:
   out.
 - **Move and copy.** An item of the open lockbox is unsealed with its key and
   sealed with the other lockbox's, with its custom fields, password history,
-  passkeys, tags, star and files, and written there in one transaction. A
-  copy gets a new id. A moved item keeps its id unless the other lockbox
-  already has a row under it. Files that would take the other lockbox past
-  its 128 MiB attachment budget refuse that item. A moved item is then
-  deleted and purged from the open lockbox, as Delete forever does: it is not
-  in the Archive, and the emptied row is what reaches the lockbox's other
-  devices and is final there. If that removal fails, the item is in both
-  lockboxes and the user is told. The other lockbox syncs at once on the key
+  passkeys, tags, star and files, and written there in one transaction,
+  under a new id whether it is moved or copied: an id it kept could meet an
+  emptied row of the same id that another device has yet to send, which
+  every merge holds final. Files that would take the other lockbox past its
+  128 MiB attachment budget refuse that item. A moved item is then archived
+  and emptied in the open lockbox in one write, as Delete forever leaves
+  one: it is not in the Archive, and the emptied row is what reaches the
+  lockbox's other devices and is final there. If that write fails, the item
+  is still live in the open lockbox as well as in the other, and the user is
+  told. A lock part way through a batch stops it; the other lockbox still
+  syncs what had crossed. The other lockbox syncs at once on the key
   it was written with, still under the run claim.
 - **Org lockboxes** are refused as the source or the target of a move or a
   copy: their items and key are their server's.
