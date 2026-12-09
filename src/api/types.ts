@@ -202,6 +202,10 @@ export interface EntryMeta {
   title: string
   tags: string[]
   urlHost: string
+  // The hosts of every website of a login with more than one, first first,
+  // derived at save time like urlHost, so search finds the login by any of
+  // them. Absent for a login with one website, which urlHost says alone.
+  urlHosts?: string[]
   // Card network slug ("visa", …) derived from the number at save time;
   // absent for non-cards and unrecognized numbers.
   cardBrand?: string
