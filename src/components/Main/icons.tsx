@@ -60,6 +60,7 @@ import {
   Palette,
   Pencil,
   Paperclip,
+  Phone,
   Plus,
   Puzzle,
   RefreshCw,
@@ -76,8 +77,10 @@ import {
   Sun,
   Tags,
   Terminal,
+  TextAlignStart,
   Trash2,
   TriangleAlert,
+  Type,
   Upload,
   User,
   Wifi,
@@ -191,6 +194,13 @@ export const KeyGlyph = glyph(KeyRound, 14)
 // link is how it travels, not what the action is, and `ExternalGlyph` already
 // owns the chain-and-arrow look for "opens elsewhere".
 export const ShareGlyph = glyph(Share2, 14)
+// What a custom field holds, on its type menu. A secret wears the eye and an
+// e-mail address the @, as their rows already do.
+export const TextGlyph = glyph(Type, 14)
+export const MultilineGlyph = glyph(TextAlignStart, 14)
+export const CalendarFieldGlyph = glyph(Calendar, 14)
+export const LinkFieldGlyph = glyph(Link, 14)
+export const PhoneFieldGlyph = glyph(Phone, 14)
 
 // Row / tile / rail tier
 export const PlusGlyph = glyph(Plus, 16)

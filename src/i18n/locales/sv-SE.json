@@ -120,8 +120,6 @@
   "Add field": "Lägg till fält",
   "Remove field": "Ta bort fält",
   "Remove photo": "Ta bort foto",
-  "Conceal value": "Dölj värdet",
-  "Stop concealing": "Sluta dölja",
   "Label": "Etikett",
   "Field name": "Fältnamn",
   "Value": "Värde",
@@ -1112,5 +1110,12 @@
   "I’ve written it down": "Jag har skrivit ner den",
   "This code opens your vault if you forget your master password.": "Koden öppnar valvet om du glömmer huvudlösenordet.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Förvara den inte på dina enheter: på papper, eller där bara du kommer åt den.",
-  "Anyone with this code and a copy of your vault can open it.": "Den som har koden och en kopia av valvet kan öppna det."
+  "Anyone with this code and a copy of your vault can open it.": "Den som har koden och en kopia av valvet kan öppna det.",
+  "Text": "Text",
+  "Secret": "Hemlig",
+  "Multiline": "Flera rader",
+  "Date": "Datum",
+  "URL": "URL",
+  "Phone": "Telefon",
+  "Field type: {{type}}": "Fälttyp: {{type}}"
 }

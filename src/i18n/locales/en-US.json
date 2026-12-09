@@ -117,8 +117,6 @@
   "Add field": "Add field",
   "Remove field": "Remove field",
   "Remove photo": "Remove photo",
-  "Conceal value": "Conceal value",
-  "Stop concealing": "Stop concealing",
   "Label": "Label",
   "Field name": "Field name",
   "Value": "Value",
@@ -1112,5 +1110,12 @@
   "I’ve written it down": "I’ve written it down",
   "This code opens your vault if you forget your master password.": "This code opens your vault if you forget your master password.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Keep it off your devices: on paper, or somewhere only you can reach.",
-  "Anyone with this code and a copy of your vault can open it.": "Anyone with this code and a copy of your vault can open it."
+  "Anyone with this code and a copy of your vault can open it.": "Anyone with this code and a copy of your vault can open it.",
+  "Text": "Text",
+  "Secret": "Secret",
+  "Multiline": "Multiline",
+  "Date": "Date",
+  "URL": "URL",
+  "Phone": "Phone",
+  "Field type: {{type}}": "Field type: {{type}}"
 }

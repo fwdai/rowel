@@ -18,11 +18,19 @@ export const rowsOf = (value: unknown): ExtraField[] =>
 export const isBlank = (field: ExtraField) => !field.label.trim() && !field.value.trim()
 
 /**
+ * Whether reading shows the row: one that says something. A row a template
+ * laid out and nobody filled in (a `key` and no value) is the editor's
+ * business, kept for typing into later.
+ */
+export const isRead = (field: ExtraField) =>
+  !isBlank(field) && !(field.key && !field.value.trim())
+
+/**
  * Whether reading the entry has any custom row to show — for a kind whose read
  * face is an object (a card, a document) rather than a card of rows, which has
  * to know before it draws the panel the rows go on.
  */
-export const hasExtra = (entry: EntryDraft) => rowsOf(entry.extra).some(field => !isBlank(field))
+export const hasExtra = (entry: EntryDraft) => rowsOf(entry.extra).some(isRead)
 
 /**
  * What a save should send: the rows that say something, and no `extra` key at

@@ -120,8 +120,6 @@
   "Add field": "Dodaj pole",
   "Remove field": "Usuń pole",
   "Remove photo": "Usuń zdjęcie",
-  "Conceal value": "Ukryj wartość",
-  "Stop concealing": "Przestań ukrywać",
   "Label": "Etykieta",
   "Field name": "Nazwa pola",
   "Value": "Wartość",
@@ -1172,5 +1170,12 @@
   "I’ve written it down": "Zapisałem go",
   "This code opens your vault if you forget your master password.": "Ten kod otwiera sejf, jeśli zapomnisz hasła głównego.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Nie trzymaj go na urządzeniach: zapisz na papierze lub tam, gdzie tylko Ty masz dostęp.",
-  "Anyone with this code and a copy of your vault can open it.": "Każdy, kto ma ten kod i kopię sejfu, może go otworzyć."
+  "Anyone with this code and a copy of your vault can open it.": "Każdy, kto ma ten kod i kopię sejfu, może go otworzyć.",
+  "Text": "Tekst",
+  "Secret": "Sekret",
+  "Multiline": "Wielowierszowe",
+  "Date": "Data",
+  "URL": "URL",
+  "Phone": "Telefon",
+  "Field type: {{type}}": "Typ pola: {{type}}"
 }

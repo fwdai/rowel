@@ -120,8 +120,6 @@
   "Add field": "添加字段",
   "Remove field": "删除字段",
   "Remove photo": "删除照片",
-  "Conceal value": "隐藏值",
-  "Stop concealing": "取消隐藏",
   "Label": "标签",
   "Field name": "字段名称",
   "Value": "值",
@@ -1082,5 +1080,12 @@
   "I’ve written it down": "我已记下",
   "This code opens your vault if you forget your master password.": "忘记主密码时，此代码可以打开你的保险库。",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "不要存放在设备上：写在纸上，或放在只有你能拿到的地方。",
-  "Anyone with this code and a copy of your vault can open it.": "任何拥有此代码和保险库副本的人都能打开它。"
+  "Anyone with this code and a copy of your vault can open it.": "任何拥有此代码和保险库副本的人都能打开它。",
+  "Text": "文本",
+  "Secret": "机密",
+  "Multiline": "多行",
+  "Date": "日期",
+  "URL": "网址",
+  "Phone": "电话",
+  "Field type: {{type}}": "字段类型：{{type}}"
 }

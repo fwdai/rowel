@@ -120,8 +120,6 @@
   "Add field": "Ajouter un champ",
   "Remove field": "Supprimer le champ",
   "Remove photo": "Supprimer la photo",
-  "Conceal value": "Masquer la valeur",
-  "Stop concealing": "Ne plus masquer",
   "Label": "Libellé",
   "Field name": "Nom du champ",
   "Value": "Valeur",
@@ -1142,5 +1140,12 @@
   "I’ve written it down": "Je l’ai noté",
   "This code opens your vault if you forget your master password.": "Ce code ouvre votre coffre si vous oubliez votre mot de passe principal.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Gardez-le hors de vos appareils : sur papier, ou là où vous seul pouvez y accéder.",
-  "Anyone with this code and a copy of your vault can open it.": "Quiconque a ce code et une copie de votre coffre peut l’ouvrir."
+  "Anyone with this code and a copy of your vault can open it.": "Quiconque a ce code et une copie de votre coffre peut l’ouvrir.",
+  "Text": "Texte",
+  "Secret": "Secret",
+  "Multiline": "Multiligne",
+  "Date": "Date",
+  "URL": "URL",
+  "Phone": "Téléphone",
+  "Field type: {{type}}": "Type de champ : {{type}}"
 }

@@ -307,7 +307,8 @@ describe('Env fields, editing', () => {
     await userEvent.click(screen.getByTestId('add-extra-field'))
     await userEvent.type(document.querySelector('input[name="extra-label-0"]')!, 'Deployed to')
     await userEvent.type(document.querySelector('input[name="extra-value-0"]')!, 'fly.io')
-    await userEvent.click(screen.getByTestId('conceal-extra-0'))
+    await userEvent.click(screen.getByTestId('type-extra-0'))
+    await userEvent.click(screen.getByTestId('type-extra-0-secret'))
 
     expect(onSet).toHaveBeenLastCalledWith('extra', [
       { label: 'Deployed to', value: 'fly.io', secret: true }

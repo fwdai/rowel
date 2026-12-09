@@ -120,8 +120,6 @@
   "Add field": "Додати поле",
   "Remove field": "Видалити поле",
   "Remove photo": "Видалити фото",
-  "Conceal value": "Приховувати значення",
-  "Stop concealing": "Не приховувати",
   "Label": "Назва",
   "Field name": "Назва поля",
   "Value": "Значення",
@@ -1172,5 +1170,12 @@
   "I’ve written it down": "Я записав код",
   "This code opens your vault if you forget your master password.": "Цей код відкриє сховище, якщо ви забудете головний пароль.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Не зберігайте його на пристроях: на папері або там, куди маєте доступ лише ви.",
-  "Anyone with this code and a copy of your vault can open it.": "Будь-хто, маючи цей код і копію сховища, може його відкрити."
+  "Anyone with this code and a copy of your vault can open it.": "Будь-хто, маючи цей код і копію сховища, може його відкрити.",
+  "Text": "Текст",
+  "Secret": "Секрет",
+  "Multiline": "Багаторядковий",
+  "Date": "Дата",
+  "URL": "URL",
+  "Phone": "Телефон",
+  "Field type: {{type}}": "Тип поля: {{type}}"
 }
