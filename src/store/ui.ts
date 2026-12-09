@@ -350,6 +350,27 @@ export const unregisterDialog = (id: string) =>
 /** Whether a modal surface owns the keyboard and the window, for an event handler. */
 export const isModalOpen = () => useDialogs.getState().open.size > 0
 
+/**
+ * The surfaces that take an image dropped on the window for themselves — the
+ * one-time-code row of a login being edited — so the window-wide scan of a
+ * card or a document stands aside while one is mounted. Presence, as for the
+ * dialogs above, and kept out of `useUi` for the same reason.
+ */
+const useImageDrops = create<{ held: ReadonlySet<string> }>()(() => ({ held: new Set() }))
+
+export const claimImageDrops = (id: string) =>
+  useImageDrops.setState(state => ({ held: new Set(state.held).add(id) }))
+
+export const releaseImageDrops = (id: string) =>
+  useImageDrops.setState(state => {
+    const held = new Set(state.held)
+    held.delete(id)
+    return { held }
+  })
+
+/** Whether a dropped image is some surface's other than the scanner's, for an event handler. */
+export const imageDropsClaimed = () => useImageDrops.getState().held.size > 0
+
 export const openPalette = () => useUi.setState({ palette: true })
 export const closePalette = () => useUi.setState({ palette: false })
 

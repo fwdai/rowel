@@ -304,6 +304,10 @@ const DEFAULTS: Record<string, Handler> = {
   hide_window: () => undefined,
   scan_image: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   scan_image_bytes: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
+  // A picture with no QR code in it, wherever it came from.
+  scan_otp_qr: () => ({ status: 'none' }),
+  scan_otp_qr_bytes: () => ({ status: 'none' }),
+  scan_otp_qr_clipboard: () => ({ status: 'none' }),
   // The dialog Rust opens: nothing picked unless a test says otherwise.
   pick_file: () => null,
 

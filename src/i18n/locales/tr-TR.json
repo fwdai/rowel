@@ -1107,5 +1107,11 @@
   "I’ve written it down": "Not ettim",
   "This code opens your vault if you forget your master password.": "Ana şifrenizi unutursanız bu kod kasanızı açar.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Cihazlarınızda saklamayın: kâğıtta veya yalnızca sizin ulaşabileceğiniz bir yerde tutun.",
-  "Anyone with this code and a copy of your vault can open it.": "Bu koda ve kasanızın bir kopyasına sahip olan herkes kasayı açabilir."
+  "Anyone with this code and a copy of your vault can open it.": "Bu koda ve kasanızın bir kopyasına sahip olan herkes kasayı açabilir.",
+  "Scan QR code": "QR kodu tara",
+  "Take a photo of the QR code or choose a screenshot of it. It is read on this device.": "QR kodun fotoğrafını çekin veya ekran görüntüsünü seçin. Bu cihazda okunur.",
+  "Paste secret, link or QR screenshot": "Anahtarı, bağlantıyı veya QR ekran görüntüsünü yapıştır",
+  "No QR code in that picture": "Bu görselde QR kod yok",
+  "That QR code is not a one-time code link": "Bu QR kod bir tek kullanımlık kod bağlantısı değil",
+  "Drop to read the QR code": "QR kodu okumak için bırakın"
 }

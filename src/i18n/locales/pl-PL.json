@@ -1165,5 +1165,11 @@
   "I’ve written it down": "Zapisałem go",
   "This code opens your vault if you forget your master password.": "Ten kod otwiera sejf, jeśli zapomnisz hasła głównego.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Nie trzymaj go na urządzeniach: zapisz na papierze lub tam, gdzie tylko Ty masz dostęp.",
-  "Anyone with this code and a copy of your vault can open it.": "Każdy, kto ma ten kod i kopię sejfu, może go otworzyć."
+  "Anyone with this code and a copy of your vault can open it.": "Każdy, kto ma ten kod i kopię sejfu, może go otworzyć.",
+  "Scan QR code": "Zeskanuj kod QR",
+  "Take a photo of the QR code or choose a screenshot of it. It is read on this device.": "Zrób zdjęcie kodu QR lub wybierz jego zrzut ekranu. Zostanie odczytany na tym urządzeniu.",
+  "Paste secret, link or QR screenshot": "Wklej sekret, link lub zrzut ekranu kodu QR",
+  "No QR code in that picture": "Na tym obrazie nie ma kodu QR",
+  "That QR code is not a one-time code link": "Ten kod QR nie jest linkiem kodu jednorazowego",
+  "Drop to read the QR code": "Upuść, aby odczytać kod QR"
 }

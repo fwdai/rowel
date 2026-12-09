@@ -1107,5 +1107,11 @@
   "I’ve written it down": "I’ve written it down",
   "This code opens your vault if you forget your master password.": "This code opens your vault if you forget your master password.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Keep it off your devices: on paper, or somewhere only you can reach.",
-  "Anyone with this code and a copy of your vault can open it.": "Anyone with this code and a copy of your vault can open it."
+  "Anyone with this code and a copy of your vault can open it.": "Anyone with this code and a copy of your vault can open it.",
+  "Scan QR code": "Scan QR code",
+  "Take a photo of the QR code or choose a screenshot of it. It is read on this device.": "Take a photo of the QR code or choose a screenshot of it. It is read on this device.",
+  "Paste secret, link or QR screenshot": "Paste secret, link or QR screenshot",
+  "No QR code in that picture": "No QR code in that picture",
+  "That QR code is not a one-time code link": "That QR code is not a one-time code link",
+  "Drop to read the QR code": "Drop to read the QR code"
 }

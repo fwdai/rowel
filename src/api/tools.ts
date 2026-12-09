@@ -119,6 +119,32 @@ export const scanImage = (path: string): Promise<ScanResult> => call('scan_image
 export const scanImageBytes = (image: Uint8Array): Promise<ScanResult> =>
   call('scan_image_bytes', image)
 
+/**
+ * What a picture's QR code held for the one-time-code field: the enrolment
+ * link as the code spelled it, with who it is for; or why there is none — no
+ * code, a code that sets up no one-time code, or a link the generator
+ * refuses (counter-based, or parameters it cannot generate for). Read in Rust,
+ * on every platform.
+ */
+export type OtpQr =
+  | { status: 'found'; link: string; issuer: string | null; account: string | null }
+  | { status: 'none' }
+  | { status: 'notOtp' }
+  | { status: 'refused' }
+
+/** The QR code in the image at `path`, chosen as an image (`scanImage`'s terms). */
+export const scanOtpQr = (path: string): Promise<OtpQr> => call('scan_otp_qr', { path })
+
+/** The QR code in a photo the webview holds — the phone's camera. */
+export const scanOtpQrBytes = (image: Uint8Array): Promise<OtpQr> =>
+  call('scan_otp_qr_bytes', image)
+
+/**
+ * The QR code in the picture on the clipboard, read by Rust so the picture
+ * never reaches the webview. Desktop only; no picture reads as `none`.
+ */
+export const scanOtpQrClipboard = (): Promise<OtpQr> => call('scan_otp_qr_clipboard')
+
 // The site's favicon as a data: URI, or null when it has none. The backend
 // fetches straight from the entry's own host (never a third-party favicon
 // service) and caches on disk, so repeat calls are a file read.

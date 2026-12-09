@@ -1165,5 +1165,11 @@
   "I’ve written it down": "Я записав код",
   "This code opens your vault if you forget your master password.": "Цей код відкриє сховище, якщо ви забудете головний пароль.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Не зберігайте його на пристроях: на папері або там, куди маєте доступ лише ви.",
-  "Anyone with this code and a copy of your vault can open it.": "Будь-хто, маючи цей код і копію сховища, може його відкрити."
+  "Anyone with this code and a copy of your vault can open it.": "Будь-хто, маючи цей код і копію сховища, може його відкрити.",
+  "Scan QR code": "Сканувати QR-код",
+  "Take a photo of the QR code or choose a screenshot of it. It is read on this device.": "Сфотографуйте QR-код або виберіть його знімок екрана. Він розпізнається на цьому пристрої.",
+  "Paste secret, link or QR screenshot": "Вставте ключ, посилання або знімок QR-коду",
+  "No QR code in that picture": "На цьому зображенні немає QR-коду",
+  "That QR code is not a one-time code link": "Цей QR-код не є посиланням одноразового коду",
+  "Drop to read the QR code": "Відпустіть, щоб прочитати QR-код"
 }
