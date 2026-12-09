@@ -148,6 +148,11 @@ pub async fn recovery_kit_confirm(
         return Err(Error::RecoveryGroupMismatch);
     }
     let root = storage::root_dir(&app)?;
+    // Asked again where the kit is written, not only where it was begun: a
+    // kit made on another device may have synced in while this one's code was
+    // on screen. The draft is dropped with the refusal; its code seals nothing.
+    let app_key = state.keyring.lock().unwrap().app_key();
+    no_kit_yet(&root, app_key.as_deref().map(|key| &key[..]))?;
     let ring = state.keyring.lock().unwrap().all();
     let now_ms = auth::now_ms();
     // The draft goes to the blocking pool with the code and comes back with
@@ -272,9 +277,9 @@ pub fn recovery_kit_cancel(state: State<'_, AppState>) {
     state.recovery_kit.lock().unwrap().clear();
 }
 
-/// Replace the vault's kit: every lockbox re-keyed under the same `password`
-/// with its kit ended, then a new code begun, as [`recovery_kit_begin`] would
-/// begin one.
+/// Replace the vault's kit: every lockbox re-keyed under `password`, the
+/// vault password it is already on, with its kit ended, then a new code begun,
+/// as [`recovery_kit_begin`] would begin one.
 #[tauri::command]
 pub async fn recovery_kit_replace(
     password: Zeroizing<String>,
@@ -293,8 +298,8 @@ pub async fn recovery_kit_replace(
     Ok(KitRekeyed { unchanged, kit })
 }
 
-/// Remove the vault's kit: every lockbox re-keyed under the same `password`,
-/// which ends its slot, and no new kit. `NoRecoveryKit` when the main lockbox
+/// Remove the vault's kit: every lockbox re-keyed under `password`, the vault
+/// password it is already on, which ends its slot, and no new kit. `NoRecoveryKit` when the main lockbox
 /// holds no slot.
 #[tauri::command]
 pub async fn recovery_kit_remove(
@@ -319,6 +324,13 @@ pub async fn recovery_kit_remove(
 // the next generation for every lockbox, so a new master each, with the kit
 // ended (`commands::auth::rekey_vault`). The user's other devices are asked
 // for the master password once, as after any change.
+//
+// `password` is proved as the vault password, against the primary, whichever
+// lockbox is open: every lockbox the ring holds is about to be re-keyed under
+// what was typed, the primary among them, and a password that opens only the
+// lockbox in front (one a change reached alone, or did not reach) would
+// become the master password by being typed here. With another lockbox open
+// it has to open that one too, since that is the session being re-keyed.
 async fn rekey_in_place(
     app: &AppHandle,
     state: &AppState,
@@ -333,8 +345,13 @@ async fn rekey_in_place(
     }
     let sync_claim = super::sync::sync_before_rekey(app).await;
     let beside = Beside::Password(password.clone());
-    let current_key =
-        super::vault_password::prove_session_password(app, step, password.clone()).await?;
+    let app_key =
+        super::vault_password::verify_master_password(app, root, state, password.clone()).await?;
+    let current_key = if workspace::is_primary(app) {
+        VaultKey::from_material(app_key, true)
+    } else {
+        super::vault_password::prove_session_password(app, step, password.clone()).await?
+    };
     rekey_vault(app, state, root, current_key, beside, password, sync_claim).await
 }
 
