@@ -1,3 +1,9 @@
+Rowel (unreleased)
+=========================
+- Unlock Rowel in the popup unlocks with Touch ID while Rowel stays behind the browser, where Touch ID is on in Rowel (macOS); elsewhere it brings Rowel forward as before
+- Passkeys: offer a site's passkey from Rowel in the sign-in field's dropdown for conditional (autofill) requests, above the page's logins; isConditionalMediationAvailable() reports true
+- Passkeys: a conditional request Rowel has no passkey for, or made while Rowel is locked or not running, goes to the browser as before
+
 1.10.4 (2026-09-16)
 =========================
 - Add keyboard shortcut support for lock database (thanks a2kolbasov)

@@ -91,7 +91,7 @@ Down the road there may be a paid option for professional teams that need extra 
 - Logins, credit cards, identities and documents, secure notes, and file attachments
 - Passkeys and TOTP codes, plus a password and passphrase generator
 - Health: a report on weak, reused and breached passwords, with the items that share a password listed together; each flagged item says what is wrong with it and offers a new password; and an optional private breach check that never sends your password
-- Browser autofill and passkeys for Chrome, Edge, Brave, Vivaldi and Firefox, plus Safari on macOS ([details](docs/browser-extension.md)). Passkeys are on by default from extension 0.1.1; an earlier install turns them on in the extension's options
+- Browser autofill and passkeys for Chrome, Edge, Brave, Vivaldi and Firefox, plus Safari on macOS ([details](docs/browser-extension.md)). Passkeys are on by default from extension 0.1.1; an earlier install turns them on in the extension's options. A site that offers passkey autofill gets your Rowel passkey in its sign-in field's list, and on a Mac with Touch ID on, the extension's Unlock button unlocks Rowel without leaving the browser
 - iOS AutoFill for passwords and passkeys, unlocked with Face ID (passkeys need iOS 17 or later)
 - Agents: Claude Code, Codex, Cursor and agentic browsers use your logins and API keys through grants you approve, with a readable audit log in Settings › Health ([details](docs/agents.md)). The agent itself never receives the value; a command you approve to run with a key does, so approve only command lines you would run yourself
 - Touch ID, Face ID or Windows Hello unlock
