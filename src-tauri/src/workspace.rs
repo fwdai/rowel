@@ -22,7 +22,9 @@ use crate::storage;
 
 // The registry itself, and where each workspace's files are, are in the core:
 // the iOS AutoFill extension reads them too.
-pub use rowel_core::workspace::{dir_of, Deletion, Registry, Workspace, PRIMARY_ID};
+pub use rowel_core::workspace::{
+    dir_of, is_server_held, Deletion, Registry, Workspace, PRIMARY_ID,
+};
 
 /// A registry entry as the frontend is handed it: the record, plus what is
 /// true of the workspace right now and is not the registry's to keep.
@@ -46,6 +48,9 @@ pub struct WorkspaceStatus {
     /// The registry's agent-access switch, lifted beside `synced` so the
     /// frontend reads it off every row (see [`Workspace::agents`]).
     pub agents: bool,
+    /// The registry's fill switch, lifted for the same reason: on disk it is
+    /// written only while off (see [`Workspace::fill_when_not_open`]).
+    pub fill_when_not_open: bool,
     /// When a backup of it was last saved on this device (RFC 3339), read off
     /// the stamp beside its vault ([`storage::LAST_BACKUP_FILE`]). Left out for
     /// one never saved here.
@@ -65,6 +70,7 @@ pub fn statuses(registry: &Registry, root: &Path) -> Vec<WorkspaceStatus> {
                 synced: provider.is_some(),
                 provider,
                 agents: workspace.agents,
+                fill_when_not_open: workspace.fill_when_not_open,
                 backed_up_at: backed_up_at_in(&dir),
                 workspace: workspace.clone(),
             }
@@ -658,6 +664,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "a1b2".into(),
@@ -667,6 +674,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         };
@@ -732,6 +740,7 @@ mod tests {
             color: None,
             agents: false,
             server: Some("https://rowel.acme.example".into()),
+            fill_when_not_open: true,
         }
     }
 
@@ -782,6 +791,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "a1b2".into(),
@@ -791,6 +801,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         };
@@ -1116,6 +1127,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "w2".into(),
@@ -1125,6 +1137,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         };
@@ -1169,6 +1182,7 @@ mod tests {
                 color: None,
                 agents: false,
                 server: None,
+                fill_when_not_open: true,
             }],
         };
         let token = dir_of(&root, "w2").join(Provider::Dropbox.token_file_name());

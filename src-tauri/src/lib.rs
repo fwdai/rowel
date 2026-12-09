@@ -410,6 +410,7 @@ pub fn run() {
             commands::workspace::workspace_rename,
             commands::workspace::workspace_set_color,
             commands::workspace::workspace_set_agents,
+            commands::workspace::workspace_set_fill,
             commands::workspace::workspace_delete,
             commands::vault_password::workspace_adopt_vault_password,
             // A company's Rowel Server: the sign-in, this device's standing

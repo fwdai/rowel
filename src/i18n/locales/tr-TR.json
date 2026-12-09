@@ -881,6 +881,8 @@
   "Ended": "Sonlandı",
   "Agents can use items in this lockbox": "Ajanlar bu kilitli kutudaki öğeleri kullanabilir",
   "While {{appName}} is unlocked, an agent with a standing rule uses items here without asking.": "{{appName}} kilidi açık olduğu sürece, kalıcı kuralı olan bir ajan buradaki öğeleri sormadan kullanır.",
+  "Fill from this lockbox when another is open": "Başka bir kilitli kutu açıkken bundan doldur",
+  "Your browser and AutoFill offer its logins while you work in another lockbox.": "Siz başka bir kilitli kutuda çalışırken tarayıcınız ve otomatik doldurma bunun girişlerini sunar.",
   "Agent": "Ajan",
   "Command line tool": "Komut satırı aracı",
   "An agent ({{platform}}) wants to connect to {{appName}}": "Bir ajan ({{platform}}) {{appName}} uygulamasına bağlanmak istiyor",

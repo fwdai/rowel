@@ -115,6 +115,7 @@ fn the_registry_names_the_workspace_that_is_opened() {
         color: None,
         agents: false,
         server: None,
+        fill_when_not_open: true,
     };
     Registry {
         active: "w2".into(),
@@ -144,6 +145,7 @@ fn a_workspace_with_no_sealed_key_is_locked() {
         color: None,
         agents: false,
         server: None,
+        fill_when_not_open: true,
     });
     registry.active = "w2".into();
     registry.save(&root).unwrap();

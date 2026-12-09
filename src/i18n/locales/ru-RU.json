@@ -913,6 +913,8 @@
   "Ended": "Завершено",
   "Agents can use items in this lockbox": "Агенты могут использовать элементы в этой ячейке",
   "While {{appName}} is unlocked, an agent with a standing rule uses items here without asking.": "Пока {{appName}} разблокирован, агент с постоянным правилом использует элементы отсюда без вопросов.",
+  "Fill from this lockbox when another is open": "Заполнять из этой ячейки, когда открыта другая",
+  "Your browser and AutoFill offer its logins while you work in another lockbox.": "Браузер и автозаполнение предлагают её логины, пока вы работаете в другой ячейке.",
   "Agent": "Агент",
   "Command line tool": "Инструмент командной строки",
   "An agent ({{platform}}) wants to connect to {{appName}}": "Агент ({{platform}}) хочет подключиться к {{appName}}",

@@ -865,6 +865,8 @@
   "Ended": "已结束",
   "Agents can use items in this lockbox": "代理可以使用此保管箱中的项目",
   "While {{appName}} is unlocked, an agent with a standing rule uses items here without asking.": "{{appName}} 处于解锁状态时，拥有常设规则的代理无需询问即可使用这里的项目。",
+  "Fill from this lockbox when another is open": "打开其他保管箱时也从此保管箱填充",
+  "Your browser and AutoFill offer its logins while you work in another lockbox.": "当你在其他保管箱中工作时，浏览器和自动填充也会提供此保管箱的登录项。",
   "Agent": "代理",
   "Command line tool": "命令行工具",
   "An agent ({{platform}}) wants to connect to {{appName}}": "有代理（{{platform}}）想要连接到 {{appName}}",

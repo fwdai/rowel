@@ -1,6 +1,7 @@
 //! The workspace registry: which vaults ("workspaces") this install has,
 //! which one is active, and where each one's files are. Read by the app and by
-//! the iOS AutoFill extension alike, which opens the active one.
+//! the iOS AutoFill extension alike, which opens the active one and every
+//! other that fills beside it ([`Workspace::fills_beside_open`]).
 //!
 //! The registry holds nothing secret: ids and user-chosen labels. The primary
 //! workspace *is* the data dir itself, so an install that never made a second
@@ -11,7 +12,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic::atomic_write_file;
+use crate::crypto::KdfParams;
 use crate::error::{Error, Result};
+use crate::layout::KDF_SIDECAR_FILE;
 
 /// The workspace every install starts with, and the only one that is not held
 /// in a subdirectory. Its id is stable and reserved: generated ids are hex.
@@ -80,6 +83,46 @@ pub struct Workspace {
     /// pulled from, and another device learns the server by signing in to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// Whether this lockbox's logins are offered to the browser extension and
+    /// iOS AutoFill while another lockbox is open: the switch in its
+    /// settings, on until the user turns it off. The open lockbox answers
+    /// whatever this says.
+    ///
+    /// Device-local like the colour: what this device fills is its own
+    /// choice. Not written while on, so a registry from before the switch
+    /// reads as on.
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    pub fill_when_not_open: bool,
+}
+
+fn on() -> bool {
+    true
+}
+
+fn is_on(value: &bool) -> bool {
+    *value
+}
+
+impl Workspace {
+    /// Whether this lockbox, with its files in `dir`, answers a person's fill
+    /// while another is open: its switch is on, and it is not an org lockbox,
+    /// whose key and items are its server's. The rest of the rule is the
+    /// caller's: that it is not the open one, and that the caller holds its
+    /// key — the app in its ring, the AutoFill extension through the key
+    /// sealed under the app key.
+    pub fn fills_beside_open(&self, dir: &Path) -> bool {
+        self.fill_when_not_open && !is_server_held(dir)
+    }
+}
+
+/// Whether the lockbox in `dir` is an org lockbox: its KDF sidecar names a
+/// master a server holds. A lockbox with no sidecar, or one that does not
+/// parse, is not one — it is whatever its own unlock makes of it.
+pub fn is_server_held(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(KDF_SIDECAR_FILE))
+        .ok()
+        .and_then(|json| KdfParams::from_json(&json).ok())
+        .is_some_and(|params| params.is_external())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102,6 +145,7 @@ impl Default for Registry {
                 color: None,
                 agents: false,
                 server: None,
+                fill_when_not_open: true,
             }],
         }
     }
@@ -309,6 +353,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "a1b2".into(),
@@ -318,6 +363,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         };
@@ -394,6 +440,60 @@ mod tests {
         assert!(!json.contains("\"agents\":false"), "{json}");
     }
 
+    // The fill switch is on for a lockbox written before it existed, survives
+    // a save turned off, and on is not written back at all.
+    #[test]
+    fn the_fill_switch_is_on_and_unwritten_by_default_and_round_trips_off() {
+        let root = tmp_root();
+        fs::write(
+            root.join(REGISTRY_FILE),
+            r#"{"active":"default","workspaces":[{"id":"default","name":null},{"id":"a1b2","name":"Work"}]}"#,
+        )
+        .unwrap();
+        let mut registry = Registry::load(&root);
+        assert!(registry.workspaces.iter().all(|w| w.fill_when_not_open));
+
+        registry.save(&root).unwrap();
+        let json = fs::read_to_string(root.join(REGISTRY_FILE)).unwrap();
+        assert!(!json.contains("fillWhenNotOpen"), "{json}");
+
+        registry.workspaces[1].fill_when_not_open = false;
+        registry.save(&root).unwrap();
+        let loaded = Registry::load(&root);
+        assert!(loaded.workspaces[0].fill_when_not_open);
+        assert!(!loaded.workspaces[1].fill_when_not_open);
+        let json = fs::read_to_string(root.join(REGISTRY_FILE)).unwrap();
+        assert_eq!(
+            json.matches("\"fillWhenNotOpen\":false").count(),
+            1,
+            "{json}"
+        );
+    }
+
+    // A lockbox fills beside the open one while its switch is on, and an org
+    // lockbox — its sidecar names a server's master — never does.
+    #[test]
+    fn an_org_lockbox_never_fills_beside_the_open_one() {
+        let dir = tmp_root();
+        let mut work = Registry::default().workspaces.remove(0);
+        assert!(
+            work.fills_beside_open(&dir),
+            "no sidecar is a lockbox of the user's"
+        );
+
+        work.fill_when_not_open = false;
+        assert!(!work.fills_beside_open(&dir));
+
+        work.fill_when_not_open = true;
+        fs::write(
+            dir.join(KDF_SIDECAR_FILE),
+            KdfParams::external("kid", 1).to_json().unwrap(),
+        )
+        .unwrap();
+        assert!(is_server_held(&dir));
+        assert!(!work.fills_beside_open(&dir));
+    }
+
     #[test]
     fn recolor_sets_and_clears_and_refuses_an_unknown_id() {
         let mut registry = Registry::default();
@@ -424,6 +524,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "a1b2".into(),
@@ -433,6 +534,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         };
@@ -460,6 +562,7 @@ mod tests {
                 color: None,
                 agents: false,
                 server: None,
+                fill_when_not_open: true,
             }],
         }
         .save(&root)
@@ -491,6 +594,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "a1b2".into(),
@@ -500,6 +604,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "c3d4".into(),
@@ -509,6 +614,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         }
@@ -551,6 +657,7 @@ mod tests {
                 color: None,
                 agents: false,
                 server: None,
+                fill_when_not_open: true,
             }
         );
         // The one that was not promoted is untouched, and still second.
