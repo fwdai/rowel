@@ -1231,5 +1231,10 @@
   "Join “{{network}}”": "Dołącz do „{{network}}”",
   "Point a phone’s camera at the code to join this network.": "Skieruj aparat telefonu na kod, aby dołączyć do tej sieci.",
   "QR code to join {{network}}": "Kod QR do dołączenia do {{network}}",
-  "The code holds the password: anyone who can see it can join.": "Kod zawiera hasło: każdy, kto go widzi, może dołączyć."
+  "The code holds the password: anyone who can see it can join.": "Kod zawiera hasło: każdy, kto go widzi, może dołączyć.",
+  "Duplicate": "Duplikuj",
+  "{{title}} copy": "{{title}} kopia",
+  "{{title}} copy {{number}}": "{{title}} kopia {{number}}",
+  "The copy was made without its attachments: they do not fit in this lockbox.": "Kopię utworzono bez załączników: nie mieszczą się w tej skrytce.",
+  "Could not duplicate. Please try again.": "Nie udało się zduplikować. Spróbuj ponownie."
 }

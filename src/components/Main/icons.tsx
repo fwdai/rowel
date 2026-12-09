@@ -29,6 +29,7 @@ import {
   ClipboardList,
   Cloud,
   Copy,
+  CopyPlus,
   CreditCard,
   Database,
   Download,
@@ -202,6 +203,8 @@ export const KeyGlyph = glyph(KeyRound, 14)
 // link is how it travels, not what the action is, and `ExternalGlyph` already
 // owns the chain-and-arrow look for "opens elsewhere".
 export const ShareGlyph = glyph(Share2, 14)
+// Another item like this one, made from it.
+export const DuplicateGlyph = glyph(CopyPlus, 14)
 export const QrCodeGlyph = glyph(QrCode, 14)
 // What a custom field holds, on its type menu. A secret wears the eye and an
 // e-mail address the @, as their rows already do.

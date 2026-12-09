@@ -1,6 +1,7 @@
 import type { Entry, EntryMeta } from '@/api/types'
 import { editEntry, openSend } from '@/store'
 import { isKnownKind } from '@/kinds'
+import { duplicate } from '@/services/duplicate'
 import Archived from './Archived'
 import MoreMenu from './MoreMenu'
 import PrimaryButton from './PrimaryButton'
@@ -13,7 +14,7 @@ interface Props {
   onDelete: () => void
 }
 
-// The detail header's action cluster: an overflow menu (Edit, Share, Archive)
+// The detail header's action cluster: an overflow menu (Edit, Share, Duplicate, Archive)
 // and the per-type primary copy action — or, for a tombstone, Restore and the
 // last delete. The phone shell spreads the same two across its nav row and
 // bottom button.
@@ -31,6 +32,7 @@ export default function Actions({ entry, revealed, settling, onDelete }: Props) 
         onDelete={onDelete}
         onEdit={() => editEntry()}
         onShare={() => openSend(entry.id)}
+        onDuplicate={() => void duplicate(entry)}
       />
       <PrimaryButton type={entry.type} revealed={revealed} settling={settling} />
     </div>

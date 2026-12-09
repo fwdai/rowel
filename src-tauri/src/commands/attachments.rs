@@ -336,6 +336,37 @@ fn seal_bytes(
     })
 }
 
+/// Copies of the live files on the entry `from` for the entry `to`, ready to
+/// insert: each unsealed and sealed again under an id of its own, since the
+/// cipher binds a blob to its id and a blob cannot be shared between two. All
+/// of them or none: when together they do not fit what is left of the vault's
+/// budget, none are copied, and how many were left behind comes back beside
+/// the empty list.
+pub(crate) fn copies_of(
+    store: &SqliteStore,
+    cipher: &AttachmentCipher,
+    from: &str,
+    to: &str,
+) -> Result<(Vec<Attachment>, usize)> {
+    let files = store.list_attachments(from).map_err(store_err)?;
+    let total: u64 = files.iter().map(|m| m.size.max(0) as u64).sum();
+    let used = store.attachment_bytes().map_err(store_err)?;
+    let room = MAX_VAULT_ATTACHMENT_BYTES.saturating_sub(used);
+    if total > room {
+        return Ok((Vec::new(), files.len()));
+    }
+    let mut copies = Vec::with_capacity(files.len());
+    for file in files {
+        let original = store
+            .get_attachment(&file.id)
+            .map_err(store_err)?
+            .ok_or(Error::NotFound)?;
+        let bytes = cipher.unseal(&original.meta.id, &original.blob)?;
+        copies.push(seal_bytes(cipher, to, &original.meta.name, &bytes, room)?);
+    }
+    Ok((copies, 0))
+}
+
 /// Write the sealed file into the session the read was for, and only that
 /// one. The entry is asked about again: it may have been archived meanwhile.
 fn finish_add(state: &AppState, epoch: Epoch, attachment: &Attachment) -> Result<AttachmentDto> {

@@ -1231,5 +1231,10 @@
   "Join “{{network}}”": "Подключиться к «{{network}}»",
   "Point a phone’s camera at the code to join this network.": "Наведите камеру телефона на код, чтобы подключиться к этой сети.",
   "QR code to join {{network}}": "QR-код для подключения к {{network}}",
-  "The code holds the password: anyone who can see it can join.": "В коде есть пароль: подключиться сможет любой, кто его видит."
+  "The code holds the password: anyone who can see it can join.": "В коде есть пароль: подключиться сможет любой, кто его видит.",
+  "Duplicate": "Дублировать",
+  "{{title}} copy": "{{title}} копия",
+  "{{title}} copy {{number}}": "{{title}} копия {{number}}",
+  "The copy was made without its attachments: they do not fit in this lockbox.": "Копия создана без вложений: они не помещаются в эту ячейку.",
+  "Could not duplicate. Please try again.": "Не удалось дублировать. Попробуйте ещё раз."
 }

@@ -1171,5 +1171,10 @@
   "Join “{{network}}”": "Anslut till ”{{network}}”",
   "Point a phone’s camera at the code to join this network.": "Rikta en telefons kamera mot koden för att ansluta till nätverket.",
   "QR code to join {{network}}": "QR-kod för att ansluta till {{network}}",
-  "The code holds the password: anyone who can see it can join.": "Koden innehåller lösenordet: alla som ser den kan ansluta."
+  "The code holds the password: anyone who can see it can join.": "Koden innehåller lösenordet: alla som ser den kan ansluta.",
+  "Duplicate": "Duplicera",
+  "{{title}} copy": "{{title}} kopia",
+  "{{title}} copy {{number}}": "{{title}} kopia {{number}}",
+  "The copy was made without its attachments: they do not fit in this lockbox.": "Kopian gjordes utan bilagor: de får inte plats i det här bankfacket.",
+  "Could not duplicate. Please try again.": "Kunde inte duplicera. Försök igen."
 }

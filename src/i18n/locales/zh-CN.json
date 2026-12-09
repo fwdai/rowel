@@ -1141,5 +1141,10 @@
   "Join “{{network}}”": "加入“{{network}}”",
   "Point a phone’s camera at the code to join this network.": "用手机相机扫描此码即可加入该网络。",
   "QR code to join {{network}}": "加入 {{network}} 的二维码",
-  "The code holds the password: anyone who can see it can join.": "此码包含密码：任何看到它的人都能加入。"
+  "The code holds the password: anyone who can see it can join.": "此码包含密码：任何看到它的人都能加入。",
+  "Duplicate": "复制一份",
+  "{{title}} copy": "{{title}}的副本",
+  "{{title}} copy {{number}}": "{{title}}的副本 {{number}}",
+  "The copy was made without its attachments: they do not fit in this lockbox.": "副本未包含附件：此保管箱放不下它们。",
+  "Could not duplicate. Please try again.": "复制失败，请重试。"
 }

@@ -1171,5 +1171,10 @@
   "Join “{{network}}”": "Join “{{network}}”",
   "Point a phone’s camera at the code to join this network.": "Point a phone’s camera at the code to join this network.",
   "QR code to join {{network}}": "QR code to join {{network}}",
-  "The code holds the password: anyone who can see it can join.": "The code holds the password: anyone who can see it can join."
+  "The code holds the password: anyone who can see it can join.": "The code holds the password: anyone who can see it can join.",
+  "Duplicate": "Duplicate",
+  "{{title}} copy": "{{title}} copy",
+  "{{title}} copy {{number}}": "{{title}} copy {{number}}",
+  "The copy was made without its attachments: they do not fit in this lockbox.": "The copy was made without its attachments: they do not fit in this lockbox.",
+  "Could not duplicate. Please try again.": "Could not duplicate. Please try again."
 }

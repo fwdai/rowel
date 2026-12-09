@@ -341,6 +341,7 @@ pub fn run() {
             commands::vault::purge_entry,
             commands::vault::set_favorite,
             commands::vault::clear_password_history,
+            commands::vault::duplicate_entry,
             commands::vault::import_swftx,
             commands::vault::export_vault,
             commands::vault::save_env_file,

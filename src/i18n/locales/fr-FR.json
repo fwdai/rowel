@@ -1201,5 +1201,10 @@
   "Join “{{network}}”": "Rejoindre « {{network}} »",
   "Point a phone’s camera at the code to join this network.": "Pointez l’appareil photo d’un téléphone vers le code pour rejoindre ce réseau.",
   "QR code to join {{network}}": "Code QR pour rejoindre {{network}}",
-  "The code holds the password: anyone who can see it can join.": "Le code contient le mot de passe : quiconque le voit peut se connecter."
+  "The code holds the password: anyone who can see it can join.": "Le code contient le mot de passe : quiconque le voit peut se connecter.",
+  "Duplicate": "Dupliquer",
+  "{{title}} copy": "{{title}} copie",
+  "{{title}} copy {{number}}": "{{title}} copie {{number}}",
+  "The copy was made without its attachments: they do not fit in this lockbox.": "La copie a été faite sans ses pièces jointes : elles ne tiennent pas dans ce coffret.",
+  "Could not duplicate. Please try again.": "Duplication impossible. Veuillez réessayer."
 }

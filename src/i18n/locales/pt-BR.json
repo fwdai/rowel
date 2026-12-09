@@ -1201,5 +1201,10 @@
   "Join “{{network}}”": "Entrar em “{{network}}”",
   "Point a phone’s camera at the code to join this network.": "Aponte a câmera de um celular para o código para entrar nesta rede.",
   "QR code to join {{network}}": "Código QR para entrar em {{network}}",
-  "The code holds the password: anyone who can see it can join.": "O código contém a senha: quem puder vê-lo pode entrar."
+  "The code holds the password: anyone who can see it can join.": "O código contém a senha: quem puder vê-lo pode entrar.",
+  "Duplicate": "Duplicar",
+  "{{title}} copy": "{{title}} cópia",
+  "{{title}} copy {{number}}": "{{title}} cópia {{number}}",
+  "The copy was made without its attachments: they do not fit in this lockbox.": "A cópia foi feita sem os anexos: eles não cabem neste compartimento.",
+  "Could not duplicate. Please try again.": "Não foi possível duplicar. Tente novamente."
 }
