@@ -121,6 +121,19 @@ impl Default for BrowserSettings {
     }
 }
 
+/// Desktop: back the open lockbox up into a folder by itself (`crate::backup`).
+/// Off by default. Written by Rust alone (`set_auto_backup`): a `set_settings`
+/// patch that names it is not taken, so the folder is only ever one the OS
+/// dialog answered with, never a path the webview made up.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoBackupSettings {
+    pub enabled: bool,
+    /// The folder chosen for them; `None` is the default one
+    /// (`backup::default_folder`).
+    pub folder: Option<std::path::PathBuf>,
+}
+
 /// Every preference the app has, with the defaults a fresh install starts from.
 ///
 /// The enum-ish fields are plain strings: the frontend's union types narrow
@@ -170,6 +183,7 @@ pub struct Settings {
     /// last typed is not a preference and is not kept here
     /// (`storage::PASSWORD_PROVED_FILE`).
     pub password_reentry_days: u32,
+    pub auto_backup: AutoBackupSettings,
 }
 
 impl Default for Settings {
@@ -191,6 +205,7 @@ impl Default for Settings {
             browser: BrowserSettings::default(),
             shortcuts: BTreeMap::new(),
             password_reentry_days: DEFAULT_REENTRY_DAYS,
+            auto_backup: AutoBackupSettings::default(),
         }
     }
 }
@@ -375,14 +390,32 @@ fn write(app: &AppHandle, patch: &Value) -> Result<Written> {
     })
 }
 
+/// The settings key a patch may not write (see [`AutoBackupSettings`]).
+const RUST_ONLY: &str = "autoBackup";
+
 fn merge(base: &Settings, patch: &Value) -> Result<Settings> {
     let mut json = serde_json::to_value(base)?;
     if let (Some(target), Some(fields)) = (json.as_object_mut(), patch.as_object()) {
-        for (key, value) in fields {
+        for (key, value) in fields.iter().filter(|(key, _)| *key != RUST_ONLY) {
             target.insert(key.clone(), value.clone());
         }
     }
     Ok(serde_json::from_value::<Settings>(json)?.normalize())
+}
+
+/// Change the automatic backup settings, the one way they are written: under
+/// the settings lock, as `set`'s writes are, and persisted before the swap.
+pub fn set_auto_backup(
+    app: &AppHandle,
+    change: impl FnOnce(&mut AutoBackupSettings),
+) -> Result<AutoBackupSettings> {
+    let state = app.state::<SettingsState>();
+    let mut guard = state.0.lock().unwrap();
+    let mut next = guard.clone();
+    change(&mut next.auto_backup);
+    storage::write_settings(app, &serde_json::to_string_pretty(&next)?)?;
+    *guard = next;
+    Ok(guard.auto_backup.clone())
 }
 
 #[cfg(test)]
@@ -418,6 +451,24 @@ mod tests {
         assert!(!settings.browser.enabled);
         assert!(settings.browser.keepassxc_compat);
         assert_eq!(settings.password_reentry_days, 14);
+        assert_eq!(settings.auto_backup, AutoBackupSettings::default());
+        assert!(!settings.auto_backup.enabled);
+    }
+
+    // The folder backups go to is one the OS dialog answered with: a patch
+    // from the webview naming one, or switching them on, is not taken.
+    #[test]
+    fn a_patch_cannot_write_the_automatic_backups() {
+        let merged = merge(
+            &Settings::default(),
+            &serde_json::json!({
+                "autoBackup": { "enabled": true, "folder": "/tmp/elsewhere" },
+                "theme": "dark"
+            }),
+        )
+        .unwrap();
+        assert_eq!(merged.auto_backup, AutoBackupSettings::default());
+        assert_eq!(merged.theme, "dark");
     }
 
     // A file from before the compatibility setting existed keeps the stock

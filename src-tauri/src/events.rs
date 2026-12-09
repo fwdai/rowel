@@ -50,6 +50,9 @@ pub const OS_LOCK_STATUS: &str = "oslock:status";
 // Desktop only, like nearby sync (`crate::nearby`), whose whole status it is.
 #[cfg(desktop)]
 pub const NEARBY_STATUS: &str = "nearby:status";
+// Desktop only, like automatic backups (`crate::backup`).
+#[cfg(desktop)]
+pub const BACKUP_AUTO: &str = "backup:auto";
 
 #[derive(Serialize, Clone)]
 struct Entries {
@@ -110,6 +113,13 @@ pub fn sync_status(app: &AppHandle, status: SyncStatus) {
 #[cfg(desktop)]
 pub fn nearby_status(app: &AppHandle, status: crate::nearby::session::NearbyStatus) {
     let _ = app.emit(NEARBY_STATUS, status);
+}
+
+/// An automatic backup was tried: how they stand now, as Settings shows them.
+/// A backup that landed also moved the lockbox's "last saved".
+#[cfg(desktop)]
+pub fn auto_backup(app: &AppHandle, status: &crate::backup::AutoBackupStatus) {
+    let _ = app.emit(BACKUP_AUTO, status);
 }
 
 #[cfg(desktop)]

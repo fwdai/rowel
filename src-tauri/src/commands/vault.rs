@@ -417,9 +417,6 @@ pub async fn export_vault(
     };
 
     let bytes = if target.open {
-        let kdf_params_json = target.sealed_under.clone();
-        let scratch = storage::sync_scratch_dir(&app)?;
-
         // Proved before the lock is taken, not under it: the Argon2id behind it
         // is hundreds of milliseconds, and the session guard held across one
         // stalls every other command for the duration. The check below is the
@@ -428,33 +425,13 @@ pub async fn export_vault(
             super::vault_password::prove_session_password(&app, &step, password).await?;
         drop(step);
 
-        let (key, source, recovery) = {
+        let pack = {
             let session = state.session.lock().unwrap();
             // Guard: the export key must match the unlocked vault.
             prove_password(&session, &candidate)?;
-            let vault_key = session.key()?;
-            let key = vault_key.sqlcipher_key();
-            // A connection of its own, so the whole-database copy below does not
-            // borrow the session's for its duration.
-            let source = crate::session::open_snapshot_source(&app, &*key)?;
-            let recovery = crate::recovery::held(
-                &crate::recovery::path_in(&target.dir),
-                &kdf_params_json,
-                vault_key,
-            );
-            (key, source, recovery)
+            pack_open(&app, &session, &target)?
         };
-
-        super::blocking(move || {
-            Ok(sync::pack::pack_store(
-                &source,
-                &*key,
-                &kdf_params_json,
-                recovery.as_ref(),
-                &scratch,
-            )?)
-        })
-        .await?
+        super::blocking(pack).await?
     } else {
         // Not the session's lockbox, so not the session's password: its key is
         // sealed under the app key, and the password that opens it is the vault
@@ -505,21 +482,21 @@ fn no_descriptor() -> Error {
 
 /// The lockbox [`export_vault`] saves.
 #[derive(Debug)]
-struct BackupTarget {
-    id: String,
+pub(crate) struct BackupTarget {
+    pub(crate) id: String,
     /// The registry's name for it, for the file name: `None` for a primary
     /// nobody has named.
-    name: Option<String>,
-    dir: PathBuf,
+    pub(crate) name: Option<String>,
+    pub(crate) dir: PathBuf,
     /// Its key descriptor, as its sidecar had it when it was picked: the pack's
     /// header, and what the lockbox is known by once the step is released. The
     /// registry's id is a slot, not a lockbox — `default` names whichever
     /// lockbox is the primary, and a delete of the primary moves a survivor
     /// into it — while the descriptor carries the lockbox's own random salt
     /// and moves with its files.
-    sealed_under: String,
+    pub(crate) sealed_under: String,
     /// The session's own, packed through the session rather than its files.
-    open: bool,
+    pub(crate) open: bool,
 }
 
 /// The lockbox `requested` names — `active`, the open one, when it names none
@@ -532,7 +509,7 @@ struct BackupTarget {
 ///
 /// The caller holds the setup step: a lockbox that is not open is first put
 /// back as an interrupted password change left it (see below).
-fn backup_target(
+pub(crate) fn backup_target(
     root: &Path,
     registry: &Registry,
     active: &str,
@@ -588,6 +565,37 @@ fn backup_target(
     })
 }
 
+/// The session's lockbox `target`, ready to be packed without the session
+/// guard: a connection of its own, keyed as the session is, so the
+/// whole-database copy does not borrow the session's for its duration, and the
+/// recovery slot its header carries. Taken under the guard; the pack the
+/// returned work makes is blocking, and is the one a sync pushes.
+pub(crate) fn pack_open(
+    app: &AppHandle,
+    session: &Session,
+    target: &BackupTarget,
+) -> Result<impl FnOnce() -> Result<Vec<u8>> + Send + 'static> {
+    let vault_key = session.key()?;
+    let key = vault_key.sqlcipher_key();
+    let source = crate::session::open_snapshot_source(app, &*key)?;
+    let sealed_under = target.sealed_under.clone();
+    let recovery = crate::recovery::held(
+        &crate::recovery::path_in(&target.dir),
+        &sealed_under,
+        vault_key,
+    );
+    let scratch = storage::sync_scratch_dir_in(&target.dir);
+    Ok(move || {
+        Ok(sync::pack::pack_store(
+            &source,
+            &*key,
+            &sealed_under,
+            recovery.as_ref(),
+            &scratch,
+        )?)
+    })
+}
+
 /// A lockbox the session does not have open, packed from its own directory and
 /// descriptor with `key`: opened as a sync of it is (`WorkspaceVault::open`)
 /// and copied whole, nothing reclaimed. Blocking — a SQLCipher open and a copy
@@ -613,7 +621,7 @@ pub(crate) fn pack_lockbox(dir: &Path, workspace_id: &str, key: VaultKey) -> Res
 ///
 /// Best effort: the backup is on disk either way. For a caller holding
 /// `workspace_lock` (see [`workspace::record_backup_in`]).
-fn record_saved(
+pub(crate) fn record_saved(
     root: &Path,
     sealed_under: &str,
     dest: Option<PathBuf>,
@@ -635,7 +643,7 @@ fn record_saved(
 /// two lockboxes saved the same day are two files rather than one offered to
 /// overwrite the other. A primary nobody has named has no name to give, and is
 /// the one lockbox without one, so it still reads apart from the rest.
-fn backup_file_name(lockbox: Option<&str>, date: &str) -> String {
+pub(crate) fn backup_file_name(lockbox: Option<&str>, date: &str) -> String {
     match lockbox.map(file_safe).filter(|name| !name.is_empty()) {
         Some(name) => format!("{APP_NAME} backup {name} {date}.{BACKUP_EXTENSION}"),
         None => format!("{APP_NAME} backup {date}.{BACKUP_EXTENSION}"),

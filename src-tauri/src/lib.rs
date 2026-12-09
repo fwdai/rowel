@@ -14,6 +14,9 @@ mod appkey;
 // The master-password domain: the failed-unlock backoff and the rekey saga.
 mod auth;
 mod autolock;
+// Automatic backups of the open lockbox into a folder. Desktop only.
+#[cfg(desktop)]
+mod backup;
 // iOS: the vault's connection is let go while the app is in the background,
 // so the suspended process holds no lock in the App Group container.
 #[cfg(target_os = "ios")]
@@ -265,6 +268,10 @@ pub fn run() {
             if let Ok(local_data) = commands::cli::local_data(app.handle()) {
                 std::thread::spawn(move || cli::refresh(&local_data));
             }
+            // Automatic backups look every hour from here on; a check finds
+            // nothing to do while the switch is off or the vault is locked.
+            #[cfg(desktop)]
+            backup::start(app.handle());
             #[cfg(desktop)]
             {
                 let host = settings::current(app.handle()).browser;
@@ -344,6 +351,12 @@ pub fn run() {
             commands::history::list_entry_versions,
             commands::history::reveal_entry_version,
             commands::history::restore_entry_version,
+            #[cfg(desktop)]
+            commands::backup::auto_backup_status,
+            #[cfg(desktop)]
+            commands::backup::auto_backup_set_enabled,
+            #[cfg(desktop)]
+            commands::backup::auto_backup_choose_folder,
             commands::vault::import_swftx,
             commands::vault::export_vault,
             commands::vault::save_env_file,
