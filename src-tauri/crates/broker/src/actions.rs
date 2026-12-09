@@ -709,8 +709,13 @@ impl<H: Host> Connection<H> {
             }
             // Locking takes no secret, but it is the user's session to end:
             // a client that was never let in does not get to end it.
+            //
+            // A person's extension that only another answering lockbox let in
+            // may still end it, as it may fill ([`reach`]): locking seals, and
+            // gives it nothing.
             "lock-database" => {
-                self.admit(action, message)?;
+                let admitted = self.admitted(action, message)?;
+                reach(&admitted, message)?;
                 self.host.lock();
                 Ok(Map::new())
             }
@@ -827,12 +832,21 @@ impl<H: Host> Connection<H> {
         }
     }
 
-    /// The client behind an action that needs one: associated, and of a kind
-    /// that may say `action`. The kind is checked second, so a stranger hears
-    /// the refusal it always heard and a known client hears which door it
-    /// knocked on.
+    /// The client behind an action that needs one: associated in the open
+    /// lockbox, and of a kind that may say `action`. The kind is checked
+    /// second, so a stranger hears the refusal it always heard and a known
+    /// client hears which door it knocked on.
+    ///
+    /// A client only another answering lockbox let in is a stranger here: that
+    /// pairing reaches a person's fill and nothing else (the actions that go
+    /// through [`Self::admitted`] and [`reach`]). A passkey ceremony, a grant
+    /// and everything else act on the open lockbox, which never let it in.
     fn admit(&mut self, action: &str, message: &Map<String, Value>) -> Result<Client, Code> {
-        Ok(self.admitted(action, message)?.client)
+        let admitted = self.admitted(action, message)?;
+        if !admitted.here {
+            return Err(Code::AssociationFailed);
+        }
+        Ok(admitted.client)
     }
 
     /// [`Self::admit`], saying whether the open lockbox's own list let the

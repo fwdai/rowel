@@ -1000,6 +1000,47 @@ fn an_extension_another_answering_lockbox_let_in_is_served_from_all_of_them() {
     assert_eq!(offered["count"], 2);
 }
 
+// What another lockbox's pairing reaches is a person's fill, and ending the
+// session. Everything else an extension may say acts on the open lockbox,
+// which never let this client in: a passkey ceremony there, the signals, a
+// report of an exposure.
+#[test]
+fn a_pairing_from_another_lockbox_reaches_fills_and_nothing_else() {
+    let (extension, mut connection) = across(
+        Mock::unlocked()
+            .with_work()
+            .known_beside(extension_client("Chrome", "work-key")),
+        "work-key",
+        "Chrome",
+    );
+    for action in [
+        "passkeys-get",
+        "passkeys-register",
+        "get-signals",
+        "report-exposure",
+    ] {
+        let response = extension.send(&mut connection, action, json!({}));
+        assert_eq!(
+            error_code(&response),
+            Code::AssociationFailed as u8,
+            "{action}"
+        );
+    }
+    assert_eq!(connection.host().locks.get(), 0);
+
+    // In agent mode it does not end the session either.
+    let refused = extension.send(
+        &mut connection,
+        "lock-database",
+        json!({ "agentMode": true }),
+    );
+    assert_eq!(error_code(&refused), Code::AssociationFailed as u8);
+    assert_eq!(connection.host().locks.get(), 0);
+
+    extension.send(&mut connection, "lock-database", json!({}));
+    assert_eq!(connection.host().locks.get(), 1);
+}
+
 // Another lockbox lets in a person's extension and nothing else: not an
 // agent, not an extension marked as an agent's, and not one in agent mode
 // or filling under a grant — those are the open lockbox's to let in.
