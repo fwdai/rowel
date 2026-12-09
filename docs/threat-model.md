@@ -1909,6 +1909,14 @@ unanswered. The extension is let in only if the user gives it a name.
   is told instead (`Host::answering_hash`). The hash is a digest of the
   lockbox's id, which the extension learned when it paired, and telling it
   admits nothing: the key is still checked as above.
+- **What that pairing reaches.** A key only another answering lockbox holds
+  is good for a person's fill (logins, their codes, an update of one) and
+  for locking the vault. Every other action is refused it as an unpaired
+  client's is: a passkey ceremony acts on the open lockbox, which never let
+  the extension in.
+- **A lock during a fill.** The open lockbox's logins are read first and the
+  others' after a wait. A lock in between drops the whole answer, the open
+  lockbox's logins included.
 
 ### Transport
 

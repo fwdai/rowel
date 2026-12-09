@@ -67,8 +67,11 @@ it is open. No extension change is needed for this:
   beside the open one is let in, so a switch to another lockbox does not
   ask for pairing again: `get-databasehash` tells the extension the hash of
   a lockbox it holds a key for (from its `connectedKeys`) when it holds none
-  for the open one. An extension paired nowhere pairs as before, and the
-  pairing is kept in the open lockbox. Settings › Browser & agents lists the
+  for the open one. That pairing reaches fills (logins, their codes, an
+  update of a login) and locking the vault, and nothing else: a passkey
+  sign-in or registration acts on the open lockbox, and needs a pairing
+  there. An extension paired nowhere pairs as before, and the pairing is
+  kept in the open lockbox. Settings › Browser & agents lists the
   open lockbox's paired extensions, so one paired in another lockbox is
   listed, and forgotten, while that lockbox is open.
 - **A fill does not wait for sync.** While a sync run holds the lockboxes
