@@ -720,13 +720,23 @@ pub(crate) fn status(app: &AppHandle) -> SyncStatus {
     } else {
         crate::storage::sync_configured(app)
     };
+    let cryptor = session.cryptor().ok();
     drop(session);
     // Which provider is the token file's name to say, locked or not; nothing
     // to say for a vault that is not connected.
     let provider = configured
         .then(|| crate::storage::sync_provider(app))
         .flatten();
-    state.sync_run(|run| run.status(configured, provider))
+    let mut status = state.sync_run(|run| run.status(configured, provider));
+    // The account's own name is sealed in the token file, so it is said only
+    // while the key to read it is open, and only where it is one the user
+    // chose (a folder's path).
+    if provider.is_some_and(sync::Provider::names_its_account) {
+        status.account = cryptor
+            .and_then(|cryptor| sync::account::read_tokens(app, &cryptor))
+            .and_then(|tokens| tokens.account);
+    }
+    status
 }
 
 /// The active workspace changed: say what sync looks like for the new one.
