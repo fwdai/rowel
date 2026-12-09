@@ -12,7 +12,9 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
-use crate::actions::{Client, ClientKind, Connection, Hello, Host, Login, Refusal, VisibleRef};
+use crate::actions::{
+    Client, ClientKind, Connection, Hello, Host, Login, Reach, Refusal, VisibleRef,
+};
 use crate::client::{Channel, ChannelError, Transport};
 use crate::grant::{GrantReply, GrantRequest, Mode, ResolveContext, State, Target, VisibleItem};
 use crate::hub::Hub;
@@ -88,6 +90,16 @@ pub struct Mock {
     pub audit_fails: Cell<bool>,
     /// The connections serving this host, and no other.
     pub hub: Hub,
+    /// The other lockboxes that answer a person's fills: the logins they
+    /// hold for GitHub, labelled and addressed as the app sends them.
+    pub answering: Vec<Login>,
+    /// The clients those lockboxes let in, whatever their kind: the broker,
+    /// not the host, is what admits only a person's extension from there.
+    pub answering_clients: Vec<Client>,
+    /// Those lockboxes' hashes, which `answering_hash` picks among.
+    pub answering_hashes: Vec<String>,
+    /// The reach of every request for a login, in order.
+    pub reaches: RefCell<Vec<Reach>>,
 }
 
 pub type Save = (Option<String>, String, String, String, String);
@@ -289,7 +301,30 @@ impl Mock {
             exposures: RefCell::new(Vec::new()),
             audit_fails: Cell::new(false),
             hub: Hub::default(),
+            answering: Vec::new(),
+            answering_clients: Vec::new(),
+            answering_hashes: Vec::new(),
+            reaches: RefCell::new(Vec::new()),
         }
+    }
+
+    /// With a second lockbox, "Work", answering beside the open one: one
+    /// login for GitHub, with a code, and the hash `work-hash`.
+    pub fn with_work(self) -> Self {
+        Self {
+            answering: vec![Login {
+                lockbox: Some("Work".into()),
+                ..login("w1:gh", "GitHub", "octocorp", "s3cret", Some("777777"))
+            }],
+            answering_hashes: vec!["work-hash".into()],
+            ..self
+        }
+    }
+
+    /// With `client` let into the answering lockboxes and not the open one.
+    pub fn known_beside(mut self, client: Client) -> Self {
+        self.answering_clients.push(client);
+        self
     }
 
     /// With a grant already in force for `item_id` in `mode`, anywhere.
@@ -390,6 +425,13 @@ impl Mock {
         })
     }
 
+    /// The answering lockboxes' login `id`, when `reach` takes in theirs.
+    fn beside(&self, id: &str, reach: Reach) -> Option<&Login> {
+        (reach == Reach::Answering)
+            .then(|| self.answering.iter().find(|login| login.id == id))
+            .flatten()
+    }
+
     fn visible_item(&self, item_id: &str) -> Option<VisibleItem> {
         self.logins
             .iter()
@@ -404,7 +446,7 @@ impl Mock {
 
 /// A stored client as the scripted host writes one: what the `hello` said,
 /// at time zero, since this host has no clock.
-fn client(name: &str, key: &str, hello: &Hello) -> Client {
+pub fn client(name: &str, key: &str, hello: &Hello) -> Client {
     Client {
         name: name.into(),
         key: key.into(),
@@ -424,6 +466,7 @@ pub fn login(id: &str, title: &str, username: &str, password: &str, totp: Option
         username: username.into(),
         password: password.into(),
         totp: totp.map(String::from),
+        lockbox: None,
     }
 }
 
@@ -439,6 +482,15 @@ impl Host for Mock {
     }
     fn clients(&self) -> Vec<Client> {
         self.clients.borrow().clone()
+    }
+    fn answering_clients(&self) -> Vec<Client> {
+        self.answering_clients.clone()
+    }
+    fn answering_hash(&self, held: &[String]) -> Option<String> {
+        self.answering_hashes
+            .iter()
+            .find(|hash| held.contains(hash))
+            .cloned()
     }
     // The real hosts' order: the Agents switch, a key already let in (its
     // record, nobody asked), a dialog another ask holds, then the user.
@@ -467,15 +519,23 @@ impl Host for Mock {
     fn client_seen(&self, key: &str) {
         self.seen.borrow_mut().push(key.to_string());
     }
-    fn logins_for(&self, _page_url: &str, host: &str) -> Vec<Login> {
-        if host == "github.com" {
-            self.logins.clone()
-        } else {
-            Vec::new()
+    fn logins_for(&self, _page_url: &str, host: &str, reach: Reach) -> Vec<Login> {
+        self.reaches.borrow_mut().push(reach);
+        if host != "github.com" {
+            return Vec::new();
         }
+        let mut logins = self.logins.clone();
+        if reach == Reach::Answering {
+            logins.extend(self.answering.iter().cloned());
+        }
+        logins
     }
-    fn totp(&self, id: &str) -> Option<String> {
-        (id == "gh").then(|| self.totp.clone()).flatten()
+    fn totp(&self, id: &str, reach: Reach) -> Option<String> {
+        self.reaches.borrow_mut().push(reach);
+        if id == "gh" {
+            return self.totp.clone();
+        }
+        self.beside(id, reach)?.totp.clone()
     }
     fn generate_password(&self) -> Option<String> {
         Some("generated".into())
@@ -487,8 +547,10 @@ impl Host for Mock {
         host: &str,
         username: &str,
         password: &str,
+        reach: Reach,
     ) -> Result<(), Code> {
-        if id.is_some_and(|id| id != "gh") {
+        self.reaches.borrow_mut().push(reach);
+        if id.is_some_and(|id| id != "gh" && self.beside(id, reach).is_none()) {
             return Err(Code::NoValidUuidProvided);
         }
         if self.read_only {

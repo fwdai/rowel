@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::actions::{Client, ClientKind, Hello, Host, Login, Refusal, VisibleRef};
+use super::actions::{Client, ClientKind, Hello, Host, Login, Reach, Refusal, VisibleRef};
 use super::consent::{
     ask, busy_refusal, refuse_grant_ask, Answer, AskKind, AskUser, Busy, NotAsked, StepUp, CONSENT,
 };
@@ -108,7 +108,7 @@ impl Host for AppHost {
         }
     }
 
-    fn logins_for(&self, page_url: &str, host: &str) -> Vec<Login> {
+    fn logins_for(&self, page_url: &str, host: &str, _reach: Reach) -> Vec<Login> {
         let state = self.0.state::<AppState>();
         let session = state.session.lock().unwrap();
         let (Ok(cipher), Ok(store)) = (session.payload_cipher(), session.store()) else {
@@ -117,7 +117,7 @@ impl Host for AppHost {
         logins_in(store, &cipher, page_url, host)
     }
 
-    fn totp(&self, id: &str) -> Option<String> {
+    fn totp(&self, id: &str, _reach: Reach) -> Option<String> {
         let state = self.0.state::<AppState>();
         let session = state.session.lock().unwrap();
         let cipher = session.payload_cipher().ok()?;
@@ -146,6 +146,7 @@ impl Host for AppHost {
         host: &str,
         username: &str,
         password: &str,
+        _reach: Reach,
     ) -> std::result::Result<(), Code> {
         let state = self.0.state::<AppState>();
         let (epoch, entries) = {
