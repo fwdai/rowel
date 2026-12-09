@@ -1,5 +1,5 @@
 import { call } from './client'
-import type { Provider } from './provider'
+import type { Provider, WebDavLogin } from './provider'
 import type { UnlockResult } from './types'
 
 /**
@@ -114,8 +114,8 @@ export const workspaceAdoptVaultPassword = (
  * The tokens it leaves pending are forgotten with `setupDisconnect`, which both
  * flows share.
  */
-export const workspaceConnect = (provider: Provider): Promise<void> =>
-  call('workspace_connect', { provider })
+export const workspaceConnect = (provider: Provider, login?: WebDavLogin): Promise<void> =>
+  call('workspace_connect', login ? { provider, login } : { provider })
 
 /**
  * Make a new workspace out of one of the connected account's vaults. `fileId`

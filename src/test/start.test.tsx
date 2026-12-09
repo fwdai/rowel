@@ -187,6 +187,69 @@ describe('welcome', () => {
     expect(screen.getByText('The folder could not be used')).toBeInTheDocument()
   })
 
+  // WebDAV, offered on every build, a phone's included: its row opens the
+  // sign-in form in place of a consent, the connect carries what was typed,
+  // and the account it reaches goes on like any other. A failure is said in
+  // the form; Switch account is the form again, without the password.
+  it('signs in to a WebDAV server in a form and goes on from what it holds', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'webDav'] })
+    render(<Start />)
+    await openCloud()
+    await userEvent.click(screen.getByTestId('start-webdav-button'))
+    expect(calls('setup_connect')).toEqual([])
+    expect(screen.getByText('Sign in to your WebDAV server')).toBeInTheDocument()
+
+    await userEvent.type(
+      screen.getByTestId('start-webdav-form-url'),
+      'https://cloud.example.com/remote.php/dav/files/alex'
+    )
+    await userEvent.type(screen.getByTestId('start-webdav-form-user'), 'alex')
+    await userEvent.type(screen.getByTestId('start-webdav-form-password'), 'app-pass')
+    await userEvent.click(screen.getByTestId('start-webdav-form-connect'))
+    expect(calls('setup_connect')).toEqual([
+      {
+        provider: 'webDav',
+        login: {
+          url: 'https://cloud.example.com/remote.php/dav/files/alex',
+          user: 'alex',
+          password: 'app-pass'
+        }
+      }
+    ])
+
+    await act(async () => setupAccountFailed('this address is not a WebDAV folder'))
+    expect(screen.getByTestId('start-webdav-form-error')).toHaveTextContent(
+      'this address is not a WebDAV folder'
+    )
+    expect(screen.getByTestId('start-webdav-form-user')).toHaveValue('alex')
+
+    await userEvent.click(screen.getByTestId('start-webdav-form-connect'))
+    await act(async () => setupAccountProbed([]))
+    expect(screen.queryByTestId('start-webdav-form')).not.toBeInTheDocument()
+    expect(
+      screen.getByText('This WebDAV account has no Rowel data. Start fresh and it will sync here.')
+    ).toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('drive-switch-account'))
+    expect(screen.getByTestId('start-webdav-form-password')).toHaveValue('')
+    expect(calls('setup_connect')).toHaveLength(2)
+  })
+
+  // From the backup step, the form stands where the provider buttons were;
+  // Cancel takes it back to them.
+  it('backs up to a WebDAV server from the backup step', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'webDav'] })
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-webdav-connect'))
+    expect(screen.getByTestId('start-webdav-form')).toBeInTheDocument()
+    expect(screen.queryByTestId('setup-skip-drive-button')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('start-webdav-form-cancel'))
+    expect(screen.getByTestId('setup-skip-drive-button')).toBeInTheDocument()
+    expect(calls('setup_connect')).toEqual([])
+  })
+
   // The mascot belongs to the flow, not the screen: the same element stays
   // mounted from step to step and brightens as the steps go by.
   it('keeps one mascot through the steps and brightens it', async () => {

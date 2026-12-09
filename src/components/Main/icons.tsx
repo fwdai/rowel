@@ -42,6 +42,7 @@ import {
   FileText,
   Fingerprint,
   Folder,
+  FolderSync,
   Globe,
   House,
   IdCard,
@@ -230,6 +231,8 @@ export const BoxGlyph = glyph(Box, 16)
 // A company's Rowel Server: the row that connects to one, each connection's
 // card, and the provider mark of a lockbox synced through one.
 export const ServerGlyph = glyph(Server, 16)
+// A WebDAV server's mark: a folder somewhere else, kept in step with this one.
+export const WebDavGlyph = glyph(FolderSync, 16)
 // Settings › General: the app's own preferences, as sliders rather than the gear
 // the rail already uses for Settings as a whole.
 export const GeneralGlyph = glyph(Settings2, 16)

@@ -3,12 +3,19 @@ import { useTranslation } from 'react-i18next'
 import Button from '@/components/elements/Button'
 import { META_TYPE } from '@/components/elements/tokens'
 import ProviderButtons from '@/components/elements/ProviderButtons'
-import { useApp, setupAccountReset, connectAccount } from '@/store'
+import {
+  useApp,
+  setupAccountReset,
+  connectAccount,
+  forgetAccount,
+  typingWebDavSignIn
+} from '@/store'
 import { providerName, type Provider } from '@/api/provider'
 import StepHeader from '../shared/StepHeader'
 import SpinnerCard from '../shared/SpinnerCard'
 import { COLUMN, STACK, FOOTNOTE } from '../shared/layout'
 import { describeError } from '@/api/errors'
+import WebDav from '../WebDav'
 
 interface Props {
   /** Create the data here and now, with sync on if consent already landed. */
@@ -68,16 +75,20 @@ export default function Sync({ onCreate, onConflict }: Props) {
     } else if (account.status === 'found') {
       settled.current = true
       onConflict()
-    } else if (account.status === 'error') {
+    } else if (account.status === 'error' && account.provider !== 'webDav') {
+      // WebDAV's form says its own failures, and keeps what was typed.
       fail(account.error || t('Something went wrong'))
     }
-  }, [account.status, account.error, create, onConflict, t])
+  }, [account.status, account.error, account.provider, create, onConflict, t])
 
   const connect = (provider: Provider) => {
     if (busy) return
     setError(null)
     connectAccount(provider)
   }
+
+  if (typingWebDavSignIn(account))
+    return <WebDav eyebrow={t('Get started · 2 of 2')} onCancel={forgetAccount} />
 
   if (account.status === 'pending')
     return (

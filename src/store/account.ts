@@ -1,12 +1,13 @@
 import { setupConnect, setupDisconnect } from '@/api/setup'
 import { workspaceConnect } from '@/api/workspace'
 import { syncConnect } from '@/api/sync'
-import type { Provider } from '@/api/provider'
+import type { Provider, WebDavLogin } from '@/api/provider'
 import {
   useApp,
   setupAccountPending,
   setupAccountFailed,
-  setupAccountReset
+  setupAccountReset,
+  setupAccountSignIn
 } from './app'
 import { describeError } from '@/api/errors'
 
@@ -21,7 +22,7 @@ import { describeError } from '@/api/errors'
  * screen.
  */
 
-type Connect = (provider: Provider) => Promise<void>
+type Connect = (provider: Provider, login?: WebDavLogin) => Promise<void>
 
 /**
  * The store is moved to `pending` here rather than waiting for
@@ -29,19 +30,34 @@ type Connect = (provider: Provider) => Promise<void>
  * frame, and the event only confirms what this already said. A rejection is an
  * immediate failure (no OAuth client, no browser) and lands in the same place
  * `setup:account:error` would.
+ *
+ * WebDAV has no consent to open: picking it puts up the form
+ * (`setupAccountSignIn`), and the form's answer is what connects.
  */
-const start = (connect: Connect, provider: Provider): void => {
+const start = (connect: Connect, provider: Provider, login?: WebDavLogin): void => {
+  if (provider === 'webDav' && !login) {
+    setupAccountSignIn()
+    return
+  }
   setupAccountPending(provider)
-  connect(provider).catch((error: unknown) => setupAccountFailed(describeError(error)))
+  connect(provider, login).catch((error: unknown) => setupAccountFailed(describeError(error)))
 }
 
 // The flow's own provider. Every way into a switch passes through a press that
 // set it; Google Drive is only the answer for a slice nothing has touched.
 const current = (): Provider => useApp.getState().setupAccount.provider ?? 'googleDrive'
 
-/** Sign in as somebody else with the same provider: the old tokens go first. */
+/**
+ * Sign in as somebody else with the same provider: the old tokens go first.
+ * For WebDAV that is the form again, empty of the password.
+ */
 const switchAccount = (connect: Connect): void => {
   const provider = current()
+  if (provider === 'webDav') {
+    setupAccountSignIn()
+    setupDisconnect().catch(() => {})
+    return
+  }
   setupAccountPending(provider)
   setupDisconnect()
     .catch(() => {})
@@ -49,12 +65,16 @@ const switchAccount = (connect: Connect): void => {
     .catch((error: unknown) => setupAccountFailed(describeError(error)))
 }
 
-/** Open `provider`'s consent flow for a device that has no data yet. */
-export const connectAccount = (provider: Provider): void => start(setupConnect, provider)
+/**
+ * Open `provider`'s consent flow for a device that has no data yet; for
+ * WebDAV, its form, and with the form's `login`, the connect.
+ */
+export const connectAccount = (provider: Provider, login?: WebDavLogin): void =>
+  start(setupConnect, provider, login)
 
 /** The same, for a device that has data and wants another of the account's. */
-export const connectWorkspaceAccount = (provider: Provider): void =>
-  start(workspaceConnect, provider)
+export const connectWorkspaceAccount = (provider: Provider, login?: WebDavLogin): void =>
+  start(workspaceConnect, provider, login)
 
 export const switchSetupAccount = (): void => switchAccount(setupConnect)
 
@@ -64,11 +84,15 @@ export const switchWorkspaceAccount = (): void => switchAccount(workspaceConnect
  * Connect the open vault (Settings › Sync). Marked pending at the press for the
  * same reason as the others, which is also what tells the card whose name to
  * wait on. A rejection has already been reported on `sync:status`, so it only
- * puts the slice back.
+ * puts the slice back. WebDAV's press puts up its form, as `start` does.
  */
-export const connectSync = (provider: Provider): void => {
+export const connectSync = (provider: Provider, login?: WebDavLogin): void => {
+  if (provider === 'webDav' && !login) {
+    setupAccountSignIn()
+    return
+  }
   setupAccountPending(provider)
-  syncConnect(provider).catch(setupAccountReset)
+  syncConnect(provider, login).catch(setupAccountReset)
 }
 
 /** Drop the pending tokens and everything the probe said about them. */
