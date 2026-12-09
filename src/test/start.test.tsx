@@ -274,6 +274,29 @@ describe('choosing a master password', () => {
     expect(screen.queryByText('Passwords do not match')).not.toBeInTheDocument()
   })
 
+  // The first check awaits a chunk, and the field stays open meanwhile: an
+  // answer about what it held when Enter was pressed says nothing about what
+  // it holds when the answer lands.
+  it('does not show a late verdict on a password that has since changed', async () => {
+    const check = deferred<Strength>()
+    vi.mocked(evaluate).mockImplementation(async password =>
+      password === 'secret' ? check.promise : scored(password)
+    )
+    render(<Start />)
+    await userEvent.click(screen.getByTestId('start-setup-button'))
+    const input = screen.getByTestId('setup-password-input')
+    await userEvent.type(input, 'secret{enter}')
+    await userEvent.type(input, '-and-a-good-deal-more')
+
+    await act(async () => check.resolve(scored('secret')))
+
+    expect(screen.queryByTestId('form-error')).not.toBeInTheDocument()
+    // Asked again of what is there now, the same answer is shown.
+    await userEvent.clear(input)
+    await userEvent.type(input, 'secret')
+    expect(await screen.findByTestId('form-error')).toHaveTextContent(/Use at least/)
+  })
+
   // Going back unmounts this screen. The check landing afterwards must not
   // carry the abandoned password on into the flow behind it.
   it('does not create the vault when the user goes back while the check is pending', async () => {

@@ -41,7 +41,8 @@ use crate::{appkey, storage};
 /// without the backoff it would be a way to guess that password at full
 /// Argon2id speed while the lock screen beside it escalates. A wrong password
 /// is the backoff's refusal (`InvalidPassword`, or `TooManyAttempts` once it
-/// escalates).
+/// escalates). A right one is recorded as the master password typed
+/// (`auth::record_password_proof`), here and in [`require_vault_password`].
 pub(crate) async fn verify_master_password(
     app: &AppHandle,
     root: &Path,
@@ -123,6 +124,7 @@ async fn check_master_password(
     match proved {
         Some(app_key) => {
             reset_lockout(lockout, root);
+            crate::auth::record_password_proof(app);
             Ok(Proof::Proved(app_key))
         }
         None => Ok(Proof::Refused(penalize(lockout, now, root))),
@@ -177,22 +179,33 @@ pub(crate) async fn prove_lockbox_password(
 /// The key is compared again by whoever goes on to use the session
 /// ([`super::vault::prove_password`], under the guard it reads with): this
 /// proof's own look at the session ends when it returns.
+///
+/// What it proves is the open lockbox's password. That is the master password
+/// only when the open lockbox is the primary — an org lockbox has a server's
+/// key, and one beside the primary can be left on an older password by a
+/// change that did not reach it — so only a proof of the primary is recorded
+/// as the master password typed (`auth::record_password_proof`).
 pub(crate) async fn prove_session_password(
     app: &AppHandle,
     _step: &SetupStep<'_>,
     password: Zeroizing<String>,
 ) -> Result<VaultKey> {
     let dir = storage::workspace_dir(app)?;
-    let app = app.clone();
+    let primary = workspace::is_primary(app);
+    let handle = app.clone();
     // Argon2id, so off the command thread.
-    blocking(move || {
+    let key = blocking(move || {
         prove_in(&dir, &password, |candidate| {
-            let state = app.state::<AppState>();
+            let state = handle.state::<AppState>();
             let session = state.session.lock().unwrap();
             super::vault::prove_password(&session, candidate)
         })
     })
-    .await
+    .await?;
+    if primary {
+        crate::auth::record_password_proof(app);
+    }
+    Ok(key)
 }
 
 // `password` derived under the descriptor in `dir` and put to `is_session_key`,

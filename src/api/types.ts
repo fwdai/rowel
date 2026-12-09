@@ -235,6 +235,12 @@ export interface UnlockResult {
   syncConfigured: boolean
   /** The session epoch this opened (see `vault:locked`). */
   session: number
+  /**
+   * Only from a biometric unlock, on a device with no typed proof of the
+   * master password on record: invite the user to type it once
+   * (`ConfirmPassword`), since until then biometrics never give way to it.
+   */
+  confirmPassword?: boolean
 }
 
 // One encrypted database, with its own master password. Optional: an install

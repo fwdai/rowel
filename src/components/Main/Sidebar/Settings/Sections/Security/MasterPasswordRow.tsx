@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { changeMasterPassword } from '@/api/auth'
 import { describeError } from '@/api/errors'
 import type { TKey } from '@/i18n'
+import { useMasterPasswordRule } from '@/hooks/useMasterPasswordRule'
 import { cx } from '@/utils/cx'
 import Button from '@/components/elements/Button'
 import Field from '@/components/elements/Field'
@@ -27,18 +28,25 @@ export default function MasterPasswordRow() {
 
   const current = values.current_password ?? ''
   const next = values.new_password ?? ''
+  // What the rule found wrong with the new password, said on its strength
+  // line as the first run says it.
+  const rule = useMasterPasswordRule(next)
   const repeat = values.new_password_repeat ?? ''
   const mismatch = !!repeat && next !== repeat
   const disabled = !current || !next || !repeat || mismatch
 
+  // Inert while a change is pending: what is checked and sent is what was in
+  // the fields at the click, and it has to still be what they show when the
+  // change lands and they are cleared.
   const input = (name: Name, type = 'password', className?: string) => (
     <input
       id={`${id}-${name}`}
       type={type}
       name={name}
       {...verbatimInput}
-      className={cx(inputClass, className)}
+      className={cx(inputClass, 'disabled:opacity-60', className)}
       value={values[name] ?? ''}
+      disabled={processing}
       onChange={e => setValues({ ...values, [name]: e.target.value })}
     />
   )
@@ -49,11 +57,14 @@ export default function MasterPasswordRow() {
     </Field>
   )
 
-  const onSubmit = () => {
-    if (disabled) return
+  // The new password is held to the first run's rule before anything is sent,
+  // so a weak one costs no attempt against the current password's backoff.
+  const onSubmit = async () => {
+    if (disabled || processing) return
     setProcessing(true)
     setError(null)
     setSuccess(null)
+    if (await rule.check()) return setProcessing(false)
     changeMasterPassword(current, next)
       .then(unchanged => {
         setValues({})
@@ -98,7 +109,7 @@ export default function MasterPasswordRow() {
                 </IconButton>
               </div>
             </div>
-            <PasswordStrength password={next} />
+            <PasswordStrength password={next} error={rule.problem} />
           </>
         )}
         {field(
@@ -112,7 +123,7 @@ export default function MasterPasswordRow() {
         <div className="flex flex-wrap items-center gap-3">
           <Button
             testid="change-password-submit"
-            onClick={onSubmit}
+            onClick={() => void onSubmit()}
             disabled={disabled}
             loading={processing}
           >

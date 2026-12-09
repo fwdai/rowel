@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import SettingsGroup from '@/components/elements/SettingsGroup'
 import MasterPasswordRow from './MasterPasswordRow'
 import BiometricRow from './BiometricRow'
+import ReentryRow from './ReentryRow'
 import SessionGroup from './SessionGroup'
 import GeneratorGroup from './GeneratorGroup'
 import ScreenCaptureGroup from './ScreenCaptureGroup'
@@ -14,6 +15,7 @@ export default function Security() {
       <SettingsGroup label={t('Unlock')}>
         <MasterPasswordRow />
         <BiometricRow />
+        <ReentryRow />
       </SettingsGroup>
       <SessionGroup />
       <ScreenCaptureGroup />

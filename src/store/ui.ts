@@ -155,6 +155,13 @@ export interface UiState {
    * `Main`, so both open the same dialog.
    */
   passwordPrompt: boolean
+  /**
+   * The invitation to type the master password once (`ConfirmPassword`), up
+   * once a biometric unlock Rust said should ask for it has been entered
+   * (`enterMain`, which raises it at most once per launch). Dropped with the
+   * session, and not raised again until the app is started again.
+   */
+  passwordConfirm: boolean
 }
 
 const GENERATOR_CLOSED: Generator = { open: false, apply: null, ssh: null }
@@ -195,7 +202,8 @@ export const initialUi: UiState = {
   consentAsk: null,
   browserClientsSeq: 0,
   agentsSeq: 0,
-  passwordPrompt: false
+  passwordPrompt: false,
+  passwordConfirm: false
 }
 
 export const useUi = create<UiState>()(() => initialUi)
@@ -430,6 +438,10 @@ export const agentsChanged = () => useUi.setState(state => ({ agentsSeq: state.a
 // A new run replaces the previous run's complaint: the user is answering it.
 export const openPasswordPrompt = () => useUi.setState({ passwordPrompt: true })
 export const closePasswordPrompt = () => useUi.setState({ passwordPrompt: false })
+
+/** After a biometric unlock: invite a typed proof when Rust has none on record. */
+export const openPasswordConfirm = () => useUi.setState({ passwordConfirm: true })
+export const closePasswordConfirm = () => useUi.setState({ passwordConfirm: false })
 
 export const scanStarted = () => useUi.setState({ scanBusy: true, scanError: null })
 export const scanFinished = (error?: ScanError | null) =>

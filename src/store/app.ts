@@ -12,7 +12,7 @@ import { resetEmblems } from '@/hooks/useEmblem'
 import { resetFavicons } from '@/hooks/useFavicon'
 import { setEntries, resetVault } from './vault'
 import { isMobile } from '@/lib/platform'
-import { focusSearch, openSettings, resetUi } from './ui'
+import { focusSearch, openPasswordConfirm, openSettings, resetUi } from './ui'
 import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs } from './prefs'
 
 /**
@@ -137,6 +137,14 @@ export interface AppState {
   exchange: { arrival: number; shown: boolean } | null
   /** The newest of Rust's tellings of that to have been applied. */
   exchangeChange: number
+  /**
+   * The invitation to type the master password once (`ConfirmPassword`) has
+   * been up since the app started. It comes up at most once per launch: with
+   * the default one-minute auto-lock, a device that unlocks by biometrics
+   * alone would otherwise meet it at every unlock. Not persisted, and kept
+   * across locks.
+   */
+  passwordConfirmShown: boolean
   update: {
     // Version + release notes of a newer release a check found (null = none).
     version: string | null
@@ -185,6 +193,7 @@ export const initialApp: AppState = {
   openedFile: null,
   exchange: null,
   exchangeChange: 0,
+  passwordConfirmShown: false,
   update: NO_UPDATE
 }
 
@@ -360,6 +369,14 @@ export const enterMain = async (result: UnlockResult): Promise<boolean> => {
   // The rows, and with them the session's first audit (see `setEntries`).
   setEntries(result.entries)
   flowMain()
+  // A biometric unlock on a device with no typed proof of the master password
+  // asks for one, now that it is the session on screen: raised any earlier, a
+  // lock racing the answer would leave it up for whatever unlock came next.
+  // Once per launch, whatever became of it.
+  if (result.confirmPassword && !useApp.getState().passwordConfirmShown) {
+    useApp.setState({ passwordConfirmShown: true })
+    openPasswordConfirm()
+  }
   // A backup the OS opened while the vault was locked (or before it existed),
   // or another app's data handed over then, has waited for this: the only
   // screen that can import it is now reachable.
