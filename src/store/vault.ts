@@ -9,6 +9,7 @@ import {
   setFavorite,
   clearPasswordHistory as clearPasswordHistoryCmd
 } from '@/api/vault'
+import { restoreEntryVersion } from '@/api/history'
 import { addAttachment, addAttachmentBytes, deleteAttachment } from '@/api/attachments'
 import { getAudit, type Audit } from '@/api/tools'
 import type { EntryDraft } from '@/kinds/draft'
@@ -542,6 +543,15 @@ export const toggleFavorite = async (id: string) => {
 export const clearPasswordHistory = async (id: string) => {
   const meta = await clearPasswordHistoryCmd(id)
   setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
+  scheduleSync()
+}
+
+// A past version saved as the item. The row's `updatedAt` moves, so the open
+// item reveals itself again with what was restored, and it has a history now
+// if it had none: what it held before is the newest past version.
+export const restoreVersion = async (id: string, version: number) => {
+  const meta = await restoreEntryVersion(id, version)
+  setEntries(upsert(useVault.getState().items, meta))
   scheduleSync()
 }
 

@@ -1,5 +1,5 @@
 import type { Entry, EntryMeta } from '@/api/types'
-import { editEntry, openSend } from '@/store'
+import { editEntry, openHistory, openSend } from '@/store'
 import { isKnownKind } from '@/kinds'
 import Archived from './Archived'
 import MoreMenu from './MoreMenu'
@@ -31,6 +31,7 @@ export default function Actions({ entry, revealed, settling, onDelete }: Props) 
         onDelete={onDelete}
         onEdit={() => editEntry()}
         onShare={() => openSend(entry.id)}
+        onHistory={entry.hasHistory ? () => openHistory(entry.id) : undefined}
       />
       <PrimaryButton type={entry.type} revealed={revealed} settling={settling} />
     </div>

@@ -1112,5 +1112,13 @@
   "I’ve written it down": "Ich habe ihn notiert",
   "This code opens your vault if you forget your master password.": "Dieser Code öffnet Ihren Tresor, falls Sie Ihr Hauptpasswort vergessen.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Bewahren Sie ihn nicht auf Ihren Geräten auf, sondern auf Papier oder an einem Ort, den nur Sie erreichen.",
-  "Anyone with this code and a copy of your vault can open it.": "Wer diesen Code und eine Kopie Ihres Tresors hat, kann ihn öffnen."
+  "Anyone with this code and a copy of your vault can open it.": "Wer diesen Code und eine Kopie Ihres Tresors hat, kann ihn öffnen.",
+  "History": "Verlauf",
+  "Past version": "Frühere Version",
+  "Kept on this device only: what the item held before an edit or a sync replaced it.": "Nur auf diesem Gerät gespeichert: was der Eintrag enthielt, bevor eine Bearbeitung oder eine Synchronisierung ihn ersetzt hat.",
+  "This is an old version of the item. Restoring it makes it the current one; what the item holds now is kept in its history.": "Dies ist eine alte Version des Eintrags. Wenn Sie sie wiederherstellen, wird sie zur aktuellen; was der Eintrag jetzt enthält, bleibt in seinem Verlauf erhalten.",
+  "Restore this version": "Diese Version wiederherstellen",
+  "Could not restore this version. Please try again.": "Diese Version konnte nicht wiederhergestellt werden. Bitte erneut versuchen.",
+  "Could not open the history. Please try again.": "Der Verlauf konnte nicht geöffnet werden. Bitte erneut versuchen.",
+  "No past versions on this device.": "Keine früheren Versionen auf diesem Gerät."
 }

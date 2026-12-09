@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import IconButton from '@/components/elements/IconButton'
 import { Dropdown, DropdownGlyph, DropdownItem } from '@/components/elements/Dropdown'
-import { ArchiveGlyph, MoreGlyph, PencilGlyph, ShareGlyph } from '../../../icons'
+import { ArchiveGlyph, HistoryGlyph, MoreGlyph, PencilGlyph, ShareGlyph } from '../../../icons'
 
 interface Props {
   onDelete: () => void
@@ -17,13 +17,19 @@ interface Props {
    * whether the menu offers it is the caller's call, not this menu's.
    */
   onShare?: () => void
+  /**
+   * Given, the entry's past versions on this device can be opened. Left out
+   * when it has none, and for a kind this build cannot draw them in.
+   */
+  onHistory?: () => void
   /** The trigger's own dress — the phone's nav row wants a 44px target. */
   className?: string
   /** Placement of the panel against the trigger (see Dropdown). */
   menu?: string
 }
 
-// The overflow menu of a live entry: editing it, sharing it, and archiving it.
+// The overflow menu of a live entry: editing it, sharing it, its history, and
+// archiving it.
 // Archiving is two-press by design — the first press arms the row
 // ("Archive entry?"), the second executes; closing or reopening the menu
 // disarms. Both shells mount this one menu, so the confirm dance is written
@@ -32,6 +38,7 @@ export default function MoreMenu({
   onDelete,
   onEdit,
   onShare,
+  onHistory,
   className = 'border border-line2 hover:border-accent-line',
   menu = 'right-0 top-8'
 }: Props) {
@@ -92,11 +99,25 @@ export default function MoreMenu({
               {t('Share…')}
             </DropdownItem>
           )}
+          {onHistory && (
+            <DropdownItem
+              testid="entry-history-button"
+              onClick={() => {
+                setOpen(false)
+                onHistory()
+              }}
+            >
+              <DropdownGlyph>
+                <HistoryGlyph />
+              </DropdownGlyph>
+              {t('History')}
+            </DropdownItem>
+          )}
           {/* Same element for both presses: arm, then confirm. A rule above it
               keeps the destructive item off the others' heels. */}
           <DropdownItem
             danger
-            separated={!!onEdit || !!onShare}
+            separated={!!onEdit || !!onShare || !!onHistory}
             testid={armed ? 'delete-entry-confirm' : 'delete-entry-button'}
             onClick={armed ? confirm : () => setArmed(true)}
           >

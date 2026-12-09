@@ -1142,5 +1142,13 @@
   "I’ve written it down": "Je l’ai noté",
   "This code opens your vault if you forget your master password.": "Ce code ouvre votre coffre si vous oubliez votre mot de passe principal.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Gardez-le hors de vos appareils : sur papier, ou là où vous seul pouvez y accéder.",
-  "Anyone with this code and a copy of your vault can open it.": "Quiconque a ce code et une copie de votre coffre peut l’ouvrir."
+  "Anyone with this code and a copy of your vault can open it.": "Quiconque a ce code et une copie de votre coffre peut l’ouvrir.",
+  "History": "Historique",
+  "Past version": "Version précédente",
+  "Kept on this device only: what the item held before an edit or a sync replaced it.": "Conservé sur cet appareil uniquement : ce que contenait l’élément avant qu’une modification ou une synchronisation ne le remplace.",
+  "This is an old version of the item. Restoring it makes it the current one; what the item holds now is kept in its history.": "Ceci est une ancienne version de l’élément. La restaurer en fait la version actuelle ; ce que contient l’élément maintenant est conservé dans son historique.",
+  "Restore this version": "Restaurer cette version",
+  "Could not restore this version. Please try again.": "Impossible de restaurer cette version. Veuillez réessayer.",
+  "Could not open the history. Please try again.": "Impossible d’ouvrir l’historique. Veuillez réessayer.",
+  "No past versions on this device.": "Aucune version précédente sur cet appareil."
 }

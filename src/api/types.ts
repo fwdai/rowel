@@ -212,6 +212,10 @@ export interface EntryMeta {
   // save time so the list can mark the row without revealing anything. The
   // passkeys themselves only ever arrive via revealEntry.
   hasPasskey?: boolean
+  // Whether this device keeps a past version of the item: what an edit or a
+  // sync merge replaced. The versions themselves arrive one at a time, from
+  // `revealEntryVersion`.
+  hasHistory?: boolean
   // What an env file was called (".env.production") and how many variables it
   // defines, derived at save time like cardBrand so the list can subtitle the
   // row without a reveal. Absent on other kinds, on env rows saved before the

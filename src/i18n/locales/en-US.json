@@ -1112,5 +1112,13 @@
   "I’ve written it down": "I’ve written it down",
   "This code opens your vault if you forget your master password.": "This code opens your vault if you forget your master password.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Keep it off your devices: on paper, or somewhere only you can reach.",
-  "Anyone with this code and a copy of your vault can open it.": "Anyone with this code and a copy of your vault can open it."
+  "Anyone with this code and a copy of your vault can open it.": "Anyone with this code and a copy of your vault can open it.",
+  "History": "History",
+  "Past version": "Past version",
+  "Kept on this device only: what the item held before an edit or a sync replaced it.": "Kept on this device only: what the item held before an edit or a sync replaced it.",
+  "This is an old version of the item. Restoring it makes it the current one; what the item holds now is kept in its history.": "This is an old version of the item. Restoring it makes it the current one; what the item holds now is kept in its history.",
+  "Restore this version": "Restore this version",
+  "Could not restore this version. Please try again.": "Could not restore this version. Please try again.",
+  "Could not open the history. Please try again.": "Could not open the history. Please try again.",
+  "No past versions on this device.": "No past versions on this device."
 }

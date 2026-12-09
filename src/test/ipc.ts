@@ -225,6 +225,10 @@ const DEFAULTS: Record<string, Handler> = {
   restore_entry: ({ id }) => meta(id as string),
   purge_entry: () => undefined,
   set_favorite: ({ id, favorite }) => meta(id as string, 'login', '', favorite as boolean),
+  // No past versions until a spec seeds some.
+  list_entry_versions: () => [],
+  reveal_entry_version: ({ id }) => ({ id, type: 'login', title: '' }),
+  restore_entry_version: ({ id }) => meta(id as string),
 
   import_entries: ({ dryRun }) => ({
     total: 0,
