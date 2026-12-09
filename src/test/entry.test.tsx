@@ -283,9 +283,9 @@ describe('Editing in the pane', () => {
   })
 })
 
-// The editor edits `website` alone. A login's other websites ride through the
-// draft as revealed, and the core lines the list's first URL up with `website`
-// on save — so what the webview has to do is send the list back untouched.
+// A login's other websites ride through an edit that does not touch them as
+// revealed, and an edit of the first one moves both `website` and the list's
+// first URL — the core keeps `website` where the two disagree.
 describe('Editing a login with several websites', () => {
   const websites = [
     { url: 'https://a.test', match: 'site' },
@@ -314,7 +314,7 @@ describe('Editing a login with several websites', () => {
     expect(saved().websites).toEqual(websites)
   })
 
-  it('sends them back as they came when only the website changes', async () => {
+  it('moves only the first of them when the website changes', async () => {
     await edit()
     await userEvent.clear(field('website'))
     await userEvent.type(field('website'), 'https://c.test')
@@ -322,7 +322,7 @@ describe('Editing a login with several websites', () => {
 
     expect(calls('save_entry')).toHaveLength(1)
     expect(saved().website).toBe('https://c.test')
-    expect(saved().websites).toEqual(websites)
+    expect(saved().websites).toEqual([{ url: 'https://c.test', match: 'site' }, websites[1]])
   })
 })
 

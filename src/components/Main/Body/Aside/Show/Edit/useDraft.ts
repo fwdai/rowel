@@ -9,7 +9,7 @@ import {
 } from '@/store'
 import { useBack } from '@/hooks/useBack'
 import { kindOf } from '@/kinds'
-import { pruneExtra } from '@/components/elements/fields'
+import { pruneExtra, pruneWebsites } from '@/components/elements/fields'
 import { mergeFields } from '@/components/Main/Scan/fields'
 import type { DraftValue, EntryDraft } from '@/kinds/draft'
 import type { Entry, EntryType } from '@/api/types'
@@ -110,7 +110,7 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
     // compares the saved password with the stored one, so a password typed
     // back to what it was is no change (see `Entry::record_password_change`).
     // Never imply success on a failed write: surface the error, stay in edit.
-    saveEntry(pruneExtra(model))
+    saveEntry(pruneWebsites(pruneExtra(model)))
       .catch(() => setSaveError(t('Could not save. Please try again.')))
       .finally(() => setSaving(false))
   }

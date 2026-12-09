@@ -81,10 +81,11 @@ export interface LoginEntry extends BaseEntry {
   note: string
   otp: string // base32 TOTP secret, or an otpauth:// URI when the parameters are not the defaults
   // Every website, first one first; absent for one website under `site`,
-  // which `website` says alone. Nothing here edits it. On save the core
-  // brings the two in line with whichever was edited: a changed `website`
-  // becomes the list's first URL, and with `website` as revealed the list's
-  // first URL becomes `website`.
+  // which `website` says alone. On save the core brings the two in line with
+  // whichever was edited: a changed `website` becomes the list's first URL,
+  // and with `website` as revealed the list is kept row for row and its first
+  // URL becomes `website`. The editor writes the first row's URL to both, so
+  // either way the list it sends is the one kept (see `fields/Websites`).
   websites?: Website[]
   // Both written by the core on save, never by the webview: whatever a save
   // sends for them is replaced with the stored row's (see
