@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "default",
-  "description": "Capabilities the main window has on every platform. Validated against the mobile schema — the narrower of the two — so a desktop-only permission added here is caught in the editor rather than at the iOS build.",
-  "windows": ["main"],
+  "description": "Capabilities the main window (and, on desktop, the quick window) has on every platform. Validated against the mobile schema — the narrower of the two — so a desktop-only permission added here is caught in the editor rather than at the iOS build.",
+  "windows": ["main", "quick"],
   "permissions": [
     "core:default",
     "dialog:allow-save",

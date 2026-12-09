@@ -120,8 +120,14 @@ export interface Unlock {
  * lock screen has lives here — the attempt phase, the lockout countdown, the
  * gaze the mascot reads along with — so the wide card and the phone's
  * biometric-first screen are the same behaviour laid out two ways.
+ *
+ * `enter` takes the vault the unlock opened into whatever this screen leads
+ * to — the main window's vault by default, the quick window's search there —
+ * and says whether it did: a result a lock has since ended is turned away.
  */
-export function useUnlock(): Unlock {
+export function useUnlock(
+  enter: (result: UnlockResult) => Promise<boolean> = enterMain
+): Unlock {
   const { t } = useTranslation()
   const [error, setError] = useState<string | null>(null)
   const [retryAfter, setRetryAfter] = useState(0)
@@ -136,8 +142,8 @@ export function useUnlock(): Unlock {
   const org = useApp(orgInFront)
   const holdTimer = useRef(0)
   // The unlock the hold is sitting on. The backend has already opened the vault
-  // by the time this is set, so it must reach `enterMain` whatever happens to
-  // this hook — see the unmount cleanup below.
+  // by the time this is set, so it must reach `enter` whatever happens to this
+  // hook — see the unmount cleanup below.
   const pending = useRef<UnlockResult | null>(null)
   const vault = useApp(selectActiveWorkspace)
   const switching = useApp(state => state.switching)
@@ -175,14 +181,17 @@ export function useUnlock(): Unlock {
   // it on. An unmount because the flow itself moved on — a workspace create
   // landing its own unlock, a return to setup — means someone else owns the
   // session now, and this result describes a vault that is no longer open.
+  //
+  // `enter` is a module function that a screen never swaps, so this cleanup
+  // runs on unmount alone.
   useEffect(
     () => () => {
       clearTimeout(holdTimer.current)
       const result = pending.current
       pending.current = null
-      if (result && useApp.getState().flow === 'auth') void enterMain(result)
+      if (result && useApp.getState().flow === 'auth') void enter(result)
     },
-    []
+    [enter]
   )
 
   // Let the mascot celebrate, then wait for the window to be in front, before
@@ -195,7 +204,7 @@ export function useUnlock(): Unlock {
       void untilFocused(FOCUS_WAIT_MS).then(async () => {
         if (pending.current !== result) return
         pending.current = null
-        if (!(await enterMain(result))) setPhase('idle')
+        if (!(await enter(result))) setPhase('idle')
       })
     }, SUCCESS_HOLD_MS)
   }

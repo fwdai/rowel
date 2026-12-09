@@ -34,7 +34,7 @@ export function useGenerator() {
 
   // Whatever the dialog is set to becomes the default for next time. Idempotent,
   // so the initial pass (which read those very values) is a no-op write.
-  useEffect(() => persistDefaults(settings), [settings])
+  useEffect(() => void persistDefaults(settings), [settings])
 
   const update = useCallback(
     (patch: Partial<GeneratorSettings>) =>

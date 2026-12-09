@@ -156,6 +156,24 @@ describe('prefs', () => {
     expect(state.passwordReentryDays).toBe(14)
   })
 
+  // A file from before the setting has no key; one with an empty chord has
+  // nothing to register.
+  it('reads the quick window’s shortcut as on, on the default chord, unless the file says otherwise', () => {
+    const older: Partial<Settings> = { ...DEFAULT_PREFS }
+    delete older.quickAccess
+    hydratePrefs(older as Settings)
+    expect(usePrefs.getState().quickAccess).toEqual({
+      enabled: true,
+      shortcut: 'CmdOrCtrl+Shift+Space'
+    })
+
+    hydratePrefs({ ...DEFAULT_PREFS, quickAccess: { enabled: false, shortcut: '' } })
+    expect(usePrefs.getState().quickAccess).toEqual({
+      enabled: false,
+      shortcut: 'CmdOrCtrl+Shift+Space'
+    })
+  })
+
   it('applies a patch before the write and sends only what changed', async () => {
     setPref('autolockSecs', 900)
 

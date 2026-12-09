@@ -1165,5 +1165,14 @@
   "I’ve written it down": "Я записал код",
   "This code opens your vault if you forget your master password.": "Этот код откроет хранилище, если вы забудете мастер-пароль.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Не храните его на устройствах: запишите на бумаге или держите там, куда есть доступ только у вас.",
-  "Anyone with this code and a copy of your vault can open it.": "Любой, у кого есть этот код и копия хранилища, может его открыть."
+  "Anyone with this code and a copy of your vault can open it.": "Любой, у кого есть этот код и копия хранилища, может его открыть.",
+  "Quick search": "Быстрый поиск",
+  "Items": "Записи",
+  "Open in {{appName}}": "Открыть в {{appName}}",
+  "Nothing to copy": "Нечего копировать",
+  "Shortcut": "Сочетание клавиш",
+  "Search your vault from any app.": "Ищите в хранилище из любого приложения.",
+  "Add a modifier, such as {{key}}": "Добавьте клавишу-модификатор, например {{key}}",
+  "Another app is using this shortcut. Choose another.": "Это сочетание занято другим приложением. Выберите другое.",
+  "This desktop may not pass shortcuts on to apps. Quick search is also in the tray menu.": "Это окружение рабочего стола может не передавать сочетания клавиш приложениям. Быстрый поиск есть и в меню значка в системном трее."
 }

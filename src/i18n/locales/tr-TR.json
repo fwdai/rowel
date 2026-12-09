@@ -1107,5 +1107,14 @@
   "I’ve written it down": "Not ettim",
   "This code opens your vault if you forget your master password.": "Ana şifrenizi unutursanız bu kod kasanızı açar.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Cihazlarınızda saklamayın: kâğıtta veya yalnızca sizin ulaşabileceğiniz bir yerde tutun.",
-  "Anyone with this code and a copy of your vault can open it.": "Bu koda ve kasanızın bir kopyasına sahip olan herkes kasayı açabilir."
+  "Anyone with this code and a copy of your vault can open it.": "Bu koda ve kasanızın bir kopyasına sahip olan herkes kasayı açabilir.",
+  "Quick search": "Hızlı arama",
+  "Items": "Kayıtlar",
+  "Open in {{appName}}": "{{appName}} içinde aç",
+  "Nothing to copy": "Kopyalanacak bir şey yok",
+  "Shortcut": "Kısayol",
+  "Search your vault from any app.": "Herhangi bir uygulamadan kasanızda arama yapın.",
+  "Add a modifier, such as {{key}}": "{{key}} gibi bir değiştirici tuş ekleyin",
+  "Another app is using this shortcut. Choose another.": "Bu kısayolu başka bir uygulama kullanıyor. Başka bir kısayol seçin.",
+  "This desktop may not pass shortcuts on to apps. Quick search is also in the tray menu.": "Bu masaüstü ortamı kısayolları uygulamalara iletmeyebilir. Hızlı arama, sistem tepsisindeki simgenin menüsünde de var."
 }

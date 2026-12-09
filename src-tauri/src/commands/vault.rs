@@ -149,6 +149,26 @@ pub fn delete_entry(id: String, app: AppHandle, state: State<'_, AppState>) -> R
     Ok(())
 }
 
+/// The open lockbox's rows as an unlock hands them over, and the session they
+/// were read in, so a `vault:locked` that overtakes the answer makes it stale.
+#[derive(Serialize)]
+pub struct Listed {
+    entries: Vec<EntryMetaDto>,
+    session: u64,
+}
+
+// The live list, for a window that did not open the vault and reads it when
+// it is shown (the quick window). Metadata only, as after an unlock; `locked`
+// when there is no session.
+#[tauri::command(async)]
+pub fn list_entries(state: State<'_, AppState>) -> Result<Listed> {
+    let session = state.session.lock().unwrap();
+    Ok(Listed {
+        entries: list_metas(session.store()?)?,
+        session: session.epoch().into(),
+    })
+}
+
 // The Trash: tombstoned entries' metadata, newest deletion first.
 #[tauri::command]
 pub fn list_deleted(state: State<'_, AppState>) -> Result<Vec<EntryMetaDto>> {

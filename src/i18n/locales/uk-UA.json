@@ -1165,5 +1165,14 @@
   "I’ve written it down": "Я записав код",
   "This code opens your vault if you forget your master password.": "Цей код відкриє сховище, якщо ви забудете головний пароль.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Не зберігайте його на пристроях: на папері або там, куди маєте доступ лише ви.",
-  "Anyone with this code and a copy of your vault can open it.": "Будь-хто, маючи цей код і копію сховища, може його відкрити."
+  "Anyone with this code and a copy of your vault can open it.": "Будь-хто, маючи цей код і копію сховища, може його відкрити.",
+  "Quick search": "Швидкий пошук",
+  "Items": "Записи",
+  "Open in {{appName}}": "Відкрити в {{appName}}",
+  "Nothing to copy": "Нічого копіювати",
+  "Shortcut": "Комбінація клавіш",
+  "Search your vault from any app.": "Шукайте у сховищі з будь-якої програми.",
+  "Add a modifier, such as {{key}}": "Додайте клавішу-модифікатор, наприклад {{key}}",
+  "Another app is using this shortcut. Choose another.": "Цю комбінацію використовує інша програма. Виберіть іншу.",
+  "This desktop may not pass shortcuts on to apps. Quick search is also in the tray menu.": "Це стільничне середовище може не передавати комбінації клавіш програмам. Швидкий пошук є також у меню значка в системному лотку."
 }

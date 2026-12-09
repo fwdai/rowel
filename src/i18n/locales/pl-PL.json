@@ -1165,5 +1165,14 @@
   "I’ve written it down": "Zapisałem go",
   "This code opens your vault if you forget your master password.": "Ten kod otwiera sejf, jeśli zapomnisz hasła głównego.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Nie trzymaj go na urządzeniach: zapisz na papierze lub tam, gdzie tylko Ty masz dostęp.",
-  "Anyone with this code and a copy of your vault can open it.": "Każdy, kto ma ten kod i kopię sejfu, może go otworzyć."
+  "Anyone with this code and a copy of your vault can open it.": "Każdy, kto ma ten kod i kopię sejfu, może go otworzyć.",
+  "Quick search": "Szybkie wyszukiwanie",
+  "Items": "Elementy",
+  "Open in {{appName}}": "Otwórz w {{appName}}",
+  "Nothing to copy": "Nie ma czego skopiować",
+  "Shortcut": "Skrót",
+  "Search your vault from any app.": "Przeszukuj sejf z poziomu dowolnej aplikacji.",
+  "Add a modifier, such as {{key}}": "Dodaj klawisz modyfikujący, np. {{key}}",
+  "Another app is using this shortcut. Choose another.": "Inna aplikacja używa tego skrótu. Wybierz inny.",
+  "This desktop may not pass shortcuts on to apps. Quick search is also in the tray menu.": "To środowisko pulpitu może nie przekazywać skrótów aplikacjom. Szybkie wyszukiwanie jest też w menu ikony w zasobniku systemowym."
 }

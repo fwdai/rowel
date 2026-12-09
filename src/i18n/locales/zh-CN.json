@@ -1078,5 +1078,14 @@
   "I’ve written it down": "我已记下",
   "This code opens your vault if you forget your master password.": "忘记主密码时，此代码可以打开你的保险库。",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "不要存放在设备上：写在纸上，或放在只有你能拿到的地方。",
-  "Anyone with this code and a copy of your vault can open it.": "任何拥有此代码和保险库副本的人都能打开它。"
+  "Anyone with this code and a copy of your vault can open it.": "任何拥有此代码和保险库副本的人都能打开它。",
+  "Quick search": "快速搜索",
+  "Items": "条目",
+  "Open in {{appName}}": "在 {{appName}} 中打开",
+  "Nothing to copy": "没有可复制的内容",
+  "Shortcut": "快捷键",
+  "Search your vault from any app.": "在任何应用中搜索保险库。",
+  "Add a modifier, such as {{key}}": "请加上修饰键，例如 {{key}}",
+  "Another app is using this shortcut. Choose another.": "其他应用正在使用此快捷键，请另选一个。",
+  "This desktop may not pass shortcuts on to apps. Quick search is also in the tray menu.": "此桌面环境可能不会把快捷键传给应用。也可以从系统托盘图标的菜单中打开快速搜索。"
 }

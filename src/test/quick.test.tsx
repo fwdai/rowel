@@ -1,0 +1,203 @@
+import { describe, it, expect, beforeEach } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import Quick from '@/components/Quick'
+import { useQuick } from '@/components/Quick/store'
+import { EVENTS } from '@/api/events'
+import type { EntryMeta } from '@/api/types'
+import { calls, mockCommand } from './ipc'
+import { emitEvent } from './events'
+import { loginEntry, loginMeta, seedApp } from './utils'
+
+const locked = () => Promise.reject({ kind: 'locked', message: 'the vault is locked' })
+
+const listing = (entries: EntryMeta[]) =>
+  mockCommand('list_entries', () => ({ entries, session: 0 }))
+
+const rows = [
+  loginMeta({ id: 'g', title: 'GitHub', urlHost: 'github.com', updatedAt: '2024-03-01T00:00:00.000Z' }),
+  loginMeta({ id: 'b', title: 'Bank', favorite: true }),
+  { id: 'n', type: 'note', title: 'Wifi', tags: [], urlHost: '', favorite: false } as EntryMeta
+]
+
+const field = () => screen.getByTestId('quick-search-input')
+
+beforeEach(() => {
+  useQuick.setState({ entries: null, shown: 0, unlocking: false })
+})
+
+describe('the quick window over a locked vault', () => {
+  it('asks for biometrics the moment it is up, and searches once they open it', async () => {
+    mockCommand('list_entries', locked)
+    seedApp({ biometric: { available: true, canEnroll: true, type: 'touch', mode: null } })
+    mockCommand('unlock_biometric', () => ({ entries: rows, syncConfigured: false, session: 1 }))
+    render(<Quick />)
+
+    await waitFor(() => expect(calls('unlock_biometric')).toHaveLength(1))
+    await waitFor(() => expect(field()).toBeInTheDocument(), { timeout: 3000 })
+  })
+
+  it('takes the master password where biometrics are not set up', async () => {
+    mockCommand('list_entries', locked)
+    mockCommand('unlock', () => ({ entries: rows, syncConfigured: false, session: 1 }))
+    render(<Quick />)
+
+    await userEvent.type(await screen.findByTestId('quick-unlock-input'), 'correct horse{Enter}')
+
+    expect(calls('unlock_biometric')).toEqual([])
+    expect(calls('unlock')).toEqual([{ password: 'correct horse' }])
+    await waitFor(() => expect(field()).toBeInTheDocument(), { timeout: 3000 })
+  })
+
+  // A biometric prompt takes focus from the window while it is up.
+  it('stays up while an unlock is out', async () => {
+    mockCommand('list_entries', locked)
+    mockCommand('unlock', () => new Promise(() => {}))
+    render(<Quick />)
+    await userEvent.type(await screen.findByTestId('quick-unlock-input'), 'pw{Enter}')
+
+    fireEvent.blur(window)
+
+    expect(calls('quick_hide')).toEqual([])
+  })
+
+  it('enters a session the main window opened', async () => {
+    mockCommand('list_entries', locked)
+    render(<Quick />)
+    await screen.findByTestId('quick-unlock')
+
+    act(() =>
+      emitEvent(EVENTS.vaultUnlocked, {
+        window: 'main',
+        entries: rows,
+        syncConfigured: false,
+        session: 1
+      })
+    )
+
+    expect(await screen.findByTestId('quick-search-input')).toBeInTheDocument()
+  })
+})
+
+describe('the quick window over an open vault', () => {
+  it('opens on the favorites, then what changed last', async () => {
+    listing(rows)
+    render(<Quick />)
+
+    const favorites = await screen.findByRole('group', { name: 'Favorites' })
+    const recent = screen.getByRole('group', { name: 'Recently edited' })
+    expect(within(favorites).getAllByTestId('quick-item').map(row => row.textContent)).toEqual([
+      expect.stringContaining('Bank')
+    ])
+    expect(within(recent).getAllByTestId('quick-item')).toHaveLength(2)
+    expect(within(recent).getAllByTestId('quick-item')[0]).toHaveTextContent('GitHub')
+  })
+
+  it('narrows to what the query matches, and points the field at the focused row', async () => {
+    listing(rows)
+    render(<Quick />)
+    await screen.findAllByTestId('quick-item')
+
+    await userEvent.type(field(), 'githb')
+
+    const found = screen.getAllByTestId('quick-item')
+    expect(found).toHaveLength(1)
+    expect(found[0]).toHaveTextContent('GitHub')
+    expect(field()).toHaveAttribute('aria-activedescendant', found[0].id)
+  })
+
+  it('copies the focused item’s secret on ⏎, says so, and goes', async () => {
+    listing(rows)
+    mockCommand('reveal_entry', () => loginEntry({ id: 'g', password: 'hunter2' }))
+    render(<Quick />)
+    await screen.findAllByTestId('quick-item')
+
+    // Bank (the one favorite) leads; the next row down is GitHub.
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+
+    await waitFor(() => expect(calls('copy_to_clipboard')[0]).toMatchObject({ value: 'hunter2' }))
+    expect(calls('reveal_entry')).toEqual([{ id: 'g' }])
+    expect(await screen.findByTestId('quick-note')).toHaveTextContent('Copied')
+    await waitFor(() => expect(calls('quick_hide')).toHaveLength(1))
+  })
+
+  it('stays up when there is nothing to copy', async () => {
+    listing(rows)
+    mockCommand('reveal_entry', () => loginEntry({ id: 'b', password: '' }))
+    render(<Quick />)
+    await screen.findAllByTestId('quick-item')
+
+    await userEvent.keyboard('{Enter}')
+
+    expect(await screen.findByTestId('quick-note')).toHaveTextContent('Nothing to copy')
+    expect(calls('quick_hide')).toEqual([])
+  })
+
+  it('opens the item’s actions on →, steps back on Esc, and goes on the next Esc', async () => {
+    listing(rows)
+    render(<Quick />)
+    await screen.findAllByTestId('quick-item')
+
+    await userEvent.keyboard('{ArrowRight}')
+    const actions = screen.getAllByTestId('quick-action')
+    expect(actions.map(row => row.textContent)).toEqual([
+      'Copy password',
+      'Copy username',
+      'Copy one-time code',
+      'Copy password and one-time code',
+      'Open website',
+      'Open in Rowel'
+    ])
+
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByTestId('quick-actions')).not.toBeInTheDocument()
+    expect(calls('quick_hide')).toEqual([])
+
+    await userEvent.keyboard('{Escape}')
+    expect(calls('quick_hide')).toHaveLength(1)
+  })
+
+  it('hands "Open in Rowel" to the main window', async () => {
+    listing(rows)
+    render(<Quick />)
+    await screen.findAllByTestId('quick-item')
+
+    await userEvent.keyboard('{Tab}{ArrowUp}{Enter}')
+
+    await waitFor(() => expect(calls('quick_open_item')).toEqual([{ id: 'b' }]))
+  })
+
+  it('goes when focus does', async () => {
+    listing(rows)
+    render(<Quick />)
+    await screen.findAllByTestId('quick-item')
+
+    fireEvent.blur(window)
+
+    expect(calls('quick_hide')).toHaveLength(1)
+  })
+
+  it('starts over, on a fresh read, each time it is put up', async () => {
+    listing(rows)
+    render(<Quick />)
+    await screen.findAllByTestId('quick-item')
+    await userEvent.type(field(), 'bank')
+    const reads = calls('list_entries').length
+
+    act(() => emitEvent(EVENTS.quickShown, undefined))
+
+    await waitFor(() => expect(field()).toHaveValue(''))
+    expect(calls('list_entries').length).toBe(reads + 1)
+  })
+
+  it('empties on a lock', async () => {
+    listing(rows)
+    render(<Quick />)
+    await screen.findAllByTestId('quick-item')
+
+    act(() => emitEvent(EVENTS.vaultLocked, { epoch: 9 }))
+
+    expect(screen.getByTestId('quick-unlock')).toBeInTheDocument()
+    expect(screen.queryByTestId('quick-item')).not.toBeInTheDocument()
+  })
+})

@@ -1107,5 +1107,14 @@
   "I’ve written it down": "Jag har skrivit ner den",
   "This code opens your vault if you forget your master password.": "Koden öppnar valvet om du glömmer huvudlösenordet.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Förvara den inte på dina enheter: på papper, eller där bara du kommer åt den.",
-  "Anyone with this code and a copy of your vault can open it.": "Den som har koden och en kopia av valvet kan öppna det."
+  "Anyone with this code and a copy of your vault can open it.": "Den som har koden och en kopia av valvet kan öppna det.",
+  "Quick search": "Snabbsök",
+  "Items": "Objekt",
+  "Open in {{appName}}": "Öppna i {{appName}}",
+  "Nothing to copy": "Inget att kopiera",
+  "Shortcut": "Kortkommando",
+  "Search your vault from any app.": "Sök i valvet från vilken app som helst.",
+  "Add a modifier, such as {{key}}": "Lägg till en modifierartangent, till exempel {{key}}",
+  "Another app is using this shortcut. Choose another.": "En annan app använder det här kortkommandot. Välj ett annat.",
+  "This desktop may not pass shortcuts on to apps. Quick search is also in the tray menu.": "Den här skrivbordsmiljön kanske inte skickar kortkommandon vidare till appar. Snabbsök finns också i menyn för ikonen i systemfältet."
 }

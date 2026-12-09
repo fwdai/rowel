@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, DragDropEvent, Manager, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 
-const MAIN: &str = "main";
+pub const MAIN: &str = "main";
 
 // How long to wait for the frontend to say it is up before showing the window
 // anyway, so a bundle that never runs (dev server down, a throwing script)
@@ -121,33 +121,33 @@ fn cover_safe_area(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     })
 }
 
-/// Whether the main window is kept out of screen capture: unless the user
-/// allows screenshots, and never in a debug build, which is screenshotted
-/// while it is developed. macOS (the window's sharing type) and Windows (its
-/// display affinity) are the platforms that have a way; tao does nothing
-/// elsewhere, and Android flags its activity secure on its own.
-fn content_protected(allow_screenshots: bool) -> bool {
+/// Whether a window is kept out of screen capture: unless the user allows
+/// screenshots, and never in a debug build, which is screenshotted while it is
+/// developed. macOS (the window's sharing type) and Windows (its display
+/// affinity) are the platforms that have a way; tao does nothing elsewhere,
+/// and Android flags its activity secure on its own.
+pub(crate) fn content_protected(allow_screenshots: bool) -> bool {
     !allow_screenshots && !cfg!(debug_assertions)
 }
 
-/// Put "Allow screenshots" in force on the main window, as the settings hold
-/// it now. Read here, one caller at a time, rather than handed in: two
-/// changes close together are stored in one order, and each applying the
-/// value it wrote could reach the window in the other and leave it on the
-/// earlier one.
+/// Put "Allow screenshots" in force on every window (the main one, and the
+/// quick window on desktop), as the settings hold it now. Read here, one
+/// caller at a time, rather than handed in: two changes close together are
+/// stored in one order, and each applying the value it wrote could reach the
+/// windows in the other and leave them on the earlier one.
 pub fn apply_screenshot_setting(app: &AppHandle) {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let allow = crate::settings::current(app).allow_screenshots;
-    if let Some(window) = app.get_webview_window(MAIN) {
+    for (label, window) in app.webview_windows() {
         if let Err(e) = window.set_content_protected(content_protected(allow)) {
-            log::warn!("the window's capture exclusion was not changed: {e}");
+            log::warn!("the {label} window's capture exclusion was not changed: {e}");
         }
     }
 }
 
 // Block in-app navigation to external sites; open them in the OS browser instead.
-fn navigate(app: &AppHandle, url: &tauri::Url) -> bool {
+pub(crate) fn navigate(app: &AppHandle, url: &tauri::Url) -> bool {
     let external = matches!(url.scheme(), "http" | "https")
         && !matches!(url.host_str(), Some(h) if h == "localhost" || h.ends_with(".localhost"));
     if external {

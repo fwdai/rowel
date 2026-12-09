@@ -65,6 +65,8 @@ mod org;
 // Android: a picked document copied into the app's cache, to be read as a
 // path, and the removal of that copy and of the camera's photos.
 mod picked;
+#[cfg(desktop)]
+mod quick;
 mod recovery;
 mod retired;
 mod save;
@@ -126,7 +128,9 @@ pub fn run() {
                 );
             }))
             .plugin(tauri_plugin_updater::Builder::new().build())
-            .plugin(tauri_plugin_process::init());
+            .plugin(tauri_plugin_process::init())
+            .plugin(quick::plugin())
+            .manage(quick::QuickState::default());
     }
 
     // Mobile-only plugins.
@@ -284,6 +288,17 @@ pub fn run() {
 
             window::create(app.handle())?;
             #[cfg(desktop)]
+            {
+                // Neither may keep the app from starting: a window that will
+                // not build leaves the tray's entry and the shortcut with
+                // nothing to show, and a shortcut the OS refuses is said in
+                // Settings › Keyboard.
+                if let Err(e) = quick::create(app.handle()) {
+                    log::warn!("the quick window was not built: {e}");
+                }
+                quick::apply_shortcut(app.handle());
+            }
+            #[cfg(desktop)]
             tray::create(app.handle())?;
             // Launched *for* a document (Windows/Linux file associations put
             // it on the command line; macOS sends `RunEvent::Opened` instead,
@@ -334,6 +349,7 @@ pub fn run() {
             commands::app::os_lock_status,
             commands::app::set_settings,
             commands::vault::reveal_entry,
+            commands::vault::list_entries,
             commands::vault::save_entry,
             commands::vault::delete_entry,
             commands::vault::list_deleted,
@@ -459,6 +475,12 @@ pub fn run() {
             #[cfg(desktop)]
             commands::activity::audit_verify,
             // The command line tool beside the app, for Settings › General.
+            #[cfg(desktop)]
+            commands::quick::quick_hide,
+            #[cfg(desktop)]
+            commands::quick::quick_open_item,
+            #[cfg(desktop)]
+            commands::quick::quick_shortcut_status,
             #[cfg(desktop)]
             commands::cli::cli_status,
             #[cfg(desktop)]

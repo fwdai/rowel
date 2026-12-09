@@ -138,6 +138,9 @@ tauri-plugin-single-instance = "2"
 # plugin is built.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["system-proxy", "zip"] }
 tauri-plugin-process = "2"
+# The quick window's shortcut, heard while another app is in front (`quick`).
+# Registered from Rust alone: no capability grants the webview its commands.
+tauri-plugin-global-shortcut = "2"
 # Only the legacy-Electron vault migration needs it, and that only ever ran on
 # desktop (see `storage::ensure_migrated`).
 dirs = "7"
@@ -263,9 +266,14 @@ tauri-plugin-fs = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 # NSWindow, NSAnimationContext and its block-based completion: the zoom the
 # webview can follow (see `zoom`). NSWorkspace: sleep and wake (`oslock`).
+# NSButton and its superclasses: the quick window's hidden title-bar buttons.
 objc2-app-kit = { version = "0.3", features = [
   "NSPasteboard",
   "NSWindow",
+  "NSButton",
+  "NSControl",
+  "NSView",
+  "NSResponder",
   "NSAnimationContext",
   "NSEvent",
   "NSWorkspace",

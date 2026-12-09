@@ -1107,5 +1107,14 @@
   "I’ve written it down": "Ich habe ihn notiert",
   "This code opens your vault if you forget your master password.": "Dieser Code öffnet Ihren Tresor, falls Sie Ihr Hauptpasswort vergessen.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Bewahren Sie ihn nicht auf Ihren Geräten auf, sondern auf Papier oder an einem Ort, den nur Sie erreichen.",
-  "Anyone with this code and a copy of your vault can open it.": "Wer diesen Code und eine Kopie Ihres Tresors hat, kann ihn öffnen."
+  "Anyone with this code and a copy of your vault can open it.": "Wer diesen Code und eine Kopie Ihres Tresors hat, kann ihn öffnen.",
+  "Quick search": "Schnellsuche",
+  "Items": "Einträge",
+  "Open in {{appName}}": "In {{appName}} öffnen",
+  "Nothing to copy": "Nichts zu kopieren",
+  "Shortcut": "Tastenkürzel",
+  "Search your vault from any app.": "Durchsuchen Sie Ihren Tresor aus jeder App heraus.",
+  "Add a modifier, such as {{key}}": "Nehmen Sie eine Sondertaste hinzu, etwa {{key}}",
+  "Another app is using this shortcut. Choose another.": "Eine andere App verwendet dieses Tastenkürzel. Wählen Sie ein anderes.",
+  "This desktop may not pass shortcuts on to apps. Quick search is also in the tray menu.": "Diese Desktopumgebung gibt Tastenkürzel womöglich nicht an Apps weiter. Die Schnellsuche gibt es auch im Menü des Symbols in der Systemleiste."
 }

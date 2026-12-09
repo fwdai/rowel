@@ -10,6 +10,15 @@ export const saveEntry = (entry: Entry): Promise<EntryMeta> => call('save_entry'
 // Tombstone one entry.
 export const deleteEntry = (id: string): Promise<void> => call('delete_entry', { id })
 
+export interface Listed {
+  entries: EntryMeta[]
+  /** The session epoch the list was read in (see `vault:locked`). */
+  session: number
+}
+
+// The open vault's live entries' metadata. Rejects with `locked` when nothing is open.
+export const listEntries = (): Promise<Listed> => call('list_entries')
+
 // The Archive: tombstoned entries' metadata, newest deletion first.
 export const listDeleted = (): Promise<EntryMeta[]> => call('list_deleted')
 

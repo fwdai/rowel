@@ -540,6 +540,59 @@ describe('vault:locked', () => {
   })
 })
 
+// An unlock in the quick window opens the vault for this lock screen too.
+describe('vault:unlocked', () => {
+  const unlocked = (window: string, session = 1) => ({
+    window,
+    entries: [meta('a')],
+    syncConfigured: false,
+    session
+  })
+
+  it('enters the session the quick window opened', async () => {
+    handlerFor(EVENTS.vaultUnlocked)(unlocked('quick'))
+
+    await vi.waitFor(() => expect(useApp.getState().flow).toBe('main'))
+    expect(useVault.getState().items.map(e => e.id)).toEqual(['a'])
+  })
+
+  // That one enters through its own answer, after the mascot's hold.
+  it('leaves an unlock this window asked for to its lock screen', async () => {
+    handlerFor(EVENTS.vaultUnlocked)(unlocked('main'))
+    await Promise.resolve()
+
+    expect(useApp.getState().flow).toBe('auth')
+    expect(useVault.getState().items).toEqual([])
+  })
+
+  it('turns away a session a lock has since ended', async () => {
+    handlerFor(EVENTS.vaultLocked)({ epoch: 4 })
+    handlerFor(EVENTS.vaultUnlocked)(unlocked('quick', 3))
+    await Promise.resolve()
+
+    expect(useApp.getState().flow).toBe('auth')
+  })
+})
+
+describe('quick:open', () => {
+  it('shows the item in All Items', () => {
+    flowMain()
+    setEntries([meta('a'), meta('b')])
+    setView('favorites')
+
+    handlerFor(EVENTS.quickOpen)({ id: 'b' })
+
+    expect(useUi.getState().view).toBe('items')
+    expect(current()?.id).toBe('b')
+  })
+
+  it('does nothing behind a lock screen', () => {
+    handlerFor(EVENTS.quickOpen)({ id: 'b' })
+
+    expect(useVault.getState().currentId).toBeNull()
+  })
+})
+
 // Every lock — this command, the autolock, the tray, a workspace switch — ends
 // in `session::lock` on the Rust side and is announced as `vault:locked`. The
 // event is what the frontend acts on, so asking and reacting are no longer two

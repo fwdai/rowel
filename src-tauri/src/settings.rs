@@ -121,6 +121,29 @@ impl Default for BrowserSettings {
     }
 }
 
+/// The accelerator a fresh install raises the quick window with: ⌘⇧Space on a
+/// Mac, Ctrl+Shift+Space elsewhere.
+pub const DEFAULT_QUICK_SHORTCUT: &str = "CmdOrCtrl+Shift+Space";
+
+/// Desktop: the global shortcut that raises the quick window (`quick`), and
+/// whether there is one at all. The accelerator is kept as written; whether
+/// the OS took it is not a preference (`quick::ShortcutStatus`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct QuickAccessSettings {
+    pub enabled: bool,
+    pub shortcut: String,
+}
+
+impl Default for QuickAccessSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            shortcut: DEFAULT_QUICK_SHORTCUT.into(),
+        }
+    }
+}
+
 /// Every preference the app has, with the defaults a fresh install starts from.
 ///
 /// The enum-ish fields are plain strings: the frontend's union types narrow
@@ -165,6 +188,7 @@ pub struct Settings {
     /// actions and their defaults (`lib/shortcuts.ts`) and drops what it does
     /// not recognise on the way in.
     pub shortcuts: BTreeMap<String, String>,
+    pub quick_access: QuickAccessSettings,
     /// Days after the master password was last typed that biometric unlock
     /// refuses and asks for it instead (`auth::password_due`). When it was
     /// last typed is not a preference and is not kept here
@@ -190,6 +214,7 @@ impl Default for Settings {
             generator: GeneratorDefaults::default(),
             browser: BrowserSettings::default(),
             shortcuts: BTreeMap::new(),
+            quick_access: QuickAccessSettings::default(),
             password_reentry_days: DEFAULT_REENTRY_DAYS,
         }
     }
@@ -336,6 +361,12 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
     if written.screenshots_changed {
         crate::window::apply_screenshot_setting(app);
     }
+    // Registering a global shortcut runs on the main thread too, and reads
+    // the setting when its turn comes for the same reason.
+    #[cfg(desktop)]
+    if written.quick_changed {
+        crate::quick::apply_shortcut(app);
+    }
     Ok(written.settings)
 }
 
@@ -349,6 +380,8 @@ struct Written {
     #[cfg_attr(not(desktop), allow(dead_code))]
     agents_changed: bool,
     screenshots_changed: bool,
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    quick_changed: bool,
 }
 
 /// `set`'s transaction under the settings lock: merge, write, remember.
@@ -365,6 +398,7 @@ fn write(app: &AppHandle, patch: &Value) -> Result<Written> {
     let locale_changed = merged.locale != guard.locale;
     let agents_changed = merged.browser.agents.enabled != guard.browser.agents.enabled;
     let screenshots_changed = merged.allow_screenshots != guard.allow_screenshots;
+    let quick_changed = merged.quick_access != guard.quick_access;
     *guard = merged.clone();
     Ok(Written {
         settings: merged,
@@ -372,6 +406,7 @@ fn write(app: &AppHandle, patch: &Value) -> Result<Written> {
         locale_changed,
         agents_changed,
         screenshots_changed,
+        quick_changed,
     })
 }
 
@@ -417,6 +452,8 @@ mod tests {
         assert_eq!(settings.generator.length, 20);
         assert!(!settings.browser.enabled);
         assert!(settings.browser.keepassxc_compat);
+        assert!(settings.quick_access.enabled);
+        assert_eq!(settings.quick_access.shortcut, "CmdOrCtrl+Shift+Space");
         assert_eq!(settings.password_reentry_days, 14);
     }
 
@@ -593,6 +630,28 @@ mod tests {
         // empty one.
         let reset = merge(&moved, &serde_json::json!({ "shortcuts": {} })).unwrap();
         assert!(reset.shortcuts.is_empty());
+    }
+
+    // A file from before the quick window has its shortcut on, on the default
+    // key; a rebind or turning it off is kept through a later, unrelated patch.
+    #[test]
+    fn the_quick_access_shortcut_persists() {
+        let older: Settings = serde_json::from_str(r#"{"breachCheck":true}"#).unwrap();
+        assert!(older.quick_access.enabled);
+        assert_eq!(older.quick_access.shortcut, DEFAULT_QUICK_SHORTCUT);
+
+        let moved = merge(
+            &older,
+            &serde_json::json!({ "quickAccess": { "enabled": false, "shortcut": "Alt+Space" } }),
+        )
+        .unwrap();
+        let later = merge(&moved, &serde_json::json!({ "theme": "dark" })).unwrap();
+        assert!(!later.quick_access.enabled);
+        assert_eq!(later.quick_access.shortcut, "Alt+Space");
+
+        let json = serde_json::to_string(&later).unwrap();
+        assert!(json.contains("\"quickAccess\":{\"enabled\":false,\"shortcut\":\"Alt+Space\"}"));
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), later);
     }
 
     #[test]
