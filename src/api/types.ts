@@ -7,6 +7,8 @@
 
 import type { Provider } from './provider'
 
+// The kinds this build knows. A row may name another — one a newer build wrote
+// (`custom`, …) — which is why `EntryMeta.type` is a string (see `isKnownKind`).
 export type EntryType = 'login' | 'note' | 'card' | 'identity' | 'ssh' | 'env' | 'apikey'
 
 // One free-form field on an entry: a label the user wrote and its value.
@@ -15,6 +17,20 @@ export interface ExtraField {
   value: string
   // Concealed: masked until revealed. Absent when not, as Rust omits it.
   secret?: boolean
+  // What the value is past text or a secret: `multiline`, `date`, `url`,
+  // `email` or `phone`, or a name a newer build wrote. Absent for text, and
+  // for a secret, which `secret` says.
+  type?: string
+  // A template's machine name for the field (`street`), whatever its label says.
+  key?: string
+}
+
+// One website of a login, and which pages it is offered on: `site` (the host
+// and its subdomains), `exact` (the host alone), `never`, or a rule a newer
+// build wrote.
+export interface Website {
+  url: string
+  match: string
 }
 
 interface BaseEntry {
@@ -64,6 +80,11 @@ export interface LoginEntry extends BaseEntry {
   email: string
   note: string
   otp: string // base32 TOTP secret, or an otpauth:// URI when the parameters are not the defaults
+  // Every website, first one first; absent for one website under `site`,
+  // which `website` says alone. Nothing here edits it: the core keeps its
+  // first URL equal to `website` on save, so a draft carries it through as
+  // revealed and an edit of `website` alone keeps the others.
+  websites?: Website[]
   // Both written by the core on save, never by the webview: whatever a save
   // sends for them is replaced with the stored row's (see
   // `Entry::record_password_change`).
@@ -176,7 +197,8 @@ export type Entry =
 // and arrive only via revealEntry, one entry at a time.
 export interface EntryMeta {
   id: string
-  type: EntryType
+  // One of `EntryType`, or a kind this build does not know (see `isKnownKind`).
+  type: string
   title: string
   tags: string[]
   urlHost: string
@@ -205,6 +227,9 @@ export interface EntryMeta {
   // yet stamped.
   docType?: string
   docCountry?: string
+  // The template a custom item was made from (`wifi`), derived at save time
+  // like cardBrand. Absent on every other kind and on one made from none.
+  template?: string
   createdAt?: string
   updatedAt?: string
   // Present only on the tombstones listDeleted returns.
