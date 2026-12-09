@@ -19,6 +19,7 @@ import {
 import { subscribeToEvents } from '@/store/events'
 import { appStatusDefault, calls, mockCommand } from './ipc'
 import { emitEvent } from './events'
+import { setLayout } from './layout'
 import { deferred, loginMeta, seedApp, withEntries } from './utils'
 
 const LOCKBOXES: Workspace[] = [
@@ -296,5 +297,28 @@ describe('moving and copying to another lockbox', () => {
     expect([...(copied.ids as string[])].sort()).toEqual(['l1', 'l2'])
     expect(useVault.getState().items).toHaveLength(2)
     expect(screen.getByText('Copied to Home.')).toBeInTheDocument()
+  })
+})
+
+describe('on the phone', () => {
+  beforeEach(() => setLayout('compact'))
+
+  it('moves an item from its screen’s menu', async () => {
+    render(<Main />)
+    await userEvent.click(await screen.findByText('Mailbox'))
+    await userEvent.click(await screen.findByTestId('more-actions-button'))
+    await userEvent.click(screen.getByTestId('move-entry-button'))
+
+    await userEvent.click(await screen.findByTestId('transfer-target-work'))
+
+    await waitFor(() => expect(calls('entries_move')).toEqual([{ ids: ['l2'], workspaceId: 'work' }]))
+    await waitFor(() => expect(screen.queryByTestId('compact-back')).not.toBeInTheDocument())
+  })
+
+  it('lists the other lockboxes’ matches under the search', async () => {
+    render(<Main />)
+    await search('bank')
+
+    expect(await screen.findByTestId('other-lockbox-work')).toHaveTextContent('Bank of Work')
   })
 })
