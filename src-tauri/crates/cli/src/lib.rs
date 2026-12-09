@@ -62,6 +62,13 @@ pub fn run(program: &str, args: impl Iterator<Item = String>) -> i32 {
     let parsed = args::parse(args);
     let (name, level) = logging(&parsed);
     logger::install(name, level);
+    // Every command (`rowel_core::harden`): `serve` holds a lockbox's key,
+    // `admin` and `approve` the master password they ask for, `run`,
+    // `proxy`, `redact` and `hook` the values they release or look for, and
+    // `mcp` and `status` the key this machine is let in under. `native-host`
+    // relays frames sealed between the extension and the broker; it costs
+    // that nothing either.
+    rowel_core::harden::process(rowel_core::harden::Program::CommandLine);
     match parsed {
         Ok(args::Command::Help) => {
             println!("{}", args::USAGE);

@@ -6,6 +6,7 @@ import ReentryRow from './ReentryRow'
 import SessionGroup from './SessionGroup'
 import GeneratorGroup from './GeneratorGroup'
 import RecoveryKit from './RecoveryKit'
+import ScreenCaptureGroup from './ScreenCaptureGroup'
 
 export default function Security() {
   const { t } = useTranslation()
@@ -19,6 +20,7 @@ export default function Security() {
       </SettingsGroup>
       <RecoveryKit />
       <SessionGroup />
+      <ScreenCaptureGroup />
       <GeneratorGroup />
     </>
   )

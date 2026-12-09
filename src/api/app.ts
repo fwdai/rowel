@@ -54,6 +54,11 @@ export interface Settings {
    * asking. Off, it is only announced (`api/autoUpdate`).
    */
   autoUpdate: boolean
+  /**
+   * macOS and Windows, off by default: off, Rust asks the system to leave the
+   * window out of screen captures (never in a debug build).
+   */
+  allowScreenshots: boolean
   dateFormat: DateFormat
   /** An explicit language choice; null means "follow the OS". */
   locale: string | null

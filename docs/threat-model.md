@@ -49,11 +49,15 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
 
 ### What is not protected
 
-- **A compromised operating system.** Code running as the user can read
-  process memory while the vault is unlocked, alter the binary or inject into
-  the webview.
+- **A compromised operating system.** Code running as root or an
+  administrator can read process memory while the vault is unlocked. Code
+  running as the user can alter the binary or inject into the webview, and
+  can read that memory where the
+  [process hardening](#process-hardening) does not hold.
 - **Keyloggers and screen capture.** A typed master password and a displayed
-  secret can be recorded.
+  secret can be recorded. On macOS and Windows the window asks to be left
+  out of screen captures. Windows honours that for its capture APIs; recent
+  macOS often does not ([Screen capture](#screen-capture)).
 - **A coerced or observed unlock.** With biometric unlock on, whoever passes
   the OS biometric gate on that device opens the vault.
 - **A known or weak master password.** Without a recovery kit the password
@@ -71,7 +75,9 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   is cleared. On iOS a lock does not clear it: a copied secret stays until
   the expiry set when it was copied, which is the chosen timeout, or 24
   hours when the timeout is "Never".
-- **Physical memory attacks** (cold boot, DMA) against an unlocked session.
+- **Physical memory attacks** (cold boot, DMA) against an unlocked session,
+  and key material the OS wrote to swap or a hibernation file while it was
+  unlocked ([In memory](#in-memory)).
 - **An org lockbox, from the company's Rowel Server.** A company that runs a
   Rowel Server can hand its members org lockboxes. The server stores them
   and holds their keys, so it can read them, and a breach of it exposes
@@ -123,11 +129,13 @@ Each of these is described in the section named.
   its icon or redirects to, and a passport item fetches its cover emblem
   from `rowel.app` by issuing country.
   ([Outside hosts](#outside-hosts))
-- **Platform gaps.** On Windows the database file has no access-control list
-  of its own. On Linux a copied secret carries no concealment marker and
-  there is no biometric unlock. On iOS a lock does not clear a copied
-  secret. ([What sits on disk](#what-sits-on-disk),
-  [Lock](#lock))
+- **Platform gaps.** On macOS 15.4 and later a screen capture can include
+  the window despite its request to be left out. On Windows a program
+  running as the user can open the app's process and read its memory. On Linux a copied secret carries no
+  concealment marker, there is no biometric unlock, and nothing keeps the
+  window out of a screen capture. On iOS a lock does not clear a copied
+  secret. ([Lock](#lock), [Process hardening](#process-hardening),
+  [Screen capture](#screen-capture))
 
 ### Outside hosts
 
@@ -171,6 +179,9 @@ the options page and set to "never".
   - [One master password for every lockbox](#one-master-password-for-every-lockbox)
   - [A master-password change on a synced lockbox](#a-master-password-change-on-a-synced-lockbox)
   - [The recovery slot](#the-recovery-slot)
+- [The running app](#the-running-app)
+  - [Process hardening](#process-hardening)
+  - [Screen capture](#screen-capture)
 - [Starting and importing](#starting-and-importing)
 - [Cloud sync](#cloud-sync)
 - [Other network requests](#other-network-requests)
@@ -374,9 +385,16 @@ the row kept) so that sync can propagate it.
 - On Unix the database file is created `0600` before SQLite opens it, in a
   `0700` directory, so it and the `-wal` and `-shm` files SQLite creates with
   the same mode never exist under the umask's default.
-- On Windows the database file gets no access-control list of its own
-  (`restrict` is a no-op off Unix in `store/sqlite.rs`). It has the
-  permissions it inherits from the app-data directory.
+- On Windows the database file is created with a protected DACL granting
+  the current user and SYSTEM alone (`owner_only.rs`), so nothing is
+  inherited from the app-data directory. A database an older build left
+  under the directory's permissions is narrowed to the same DACL each time
+  it is opened. SQLite creates the `-wal` and `-shm` beside it with the
+  directory's permissions, and each open narrows them once it has made
+  them, so for the moment of an open they are as readable as the directory
+  lets them be. The `-wal` holds pages encrypted like the database's, and
+  the `-shm` an index of where they are. Other administrators of the machine
+  are not granted access, but one can still take ownership of the files.
 - Plaintext exports, saved `.env` files and the sealed sync-account files are
   written through `storage::atomic_write_private`: `0600` on Unix, and on
   Windows a protected DACL granting the current user and SYSTEM alone
@@ -395,7 +413,10 @@ the row kept) so that sync can propagate it.
   the drive reads every file on it, and what protects the vault is its
   encryption alone. The plaintext state files (settings, the lockout
   counter, the last-backup date, the master-password proof record) are
-  readable to them as they are.
+  readable to them as they are. On a drive that does store them (NTFS), the
+  database of a portable copy is still left under the folder's permissions:
+  the DACL above names one machine's account, and under it the vault would
+  not open on the next machine the drive is carried to.
 
 ### Key derivation
 
@@ -626,6 +647,32 @@ is scrubbed when the task ends.
 The key is in the Rust session (`Session::key` in `session.rs`, a `VaultKey`
 that zeroizes on drop), beside the open encrypted store handle. A decrypted
 copy of the vault is never held. The key does not cross to the webview.
+What keeps other processes out of that memory is in
+[Process hardening](#process-hardening).
+
+What can reach the disk while the vault is unlocked:
+
+- **SQLCipher and SQLite.** SQLCipher overwrites its copies of the database
+  key when it frees them. On desktop, with `cipher_memory_security` on
+  (`store/sqlite.rs`), it does the same for every allocation SQLite makes,
+  the page cache included, which holds decrypted pages and so the plaintext
+  metadata columns: a lock closes the store, and what it freed is
+  overwritten. SQLCipher also asks the system to lock that memory against
+  swap, and that is not to be relied on. A lock is held on whole pages and
+  is not counted, so freeing one allocation unlocks whatever else shares
+  its page, a key included, and the system's limit on locked memory (about
+  200 KiB by default on Windows, 8 MiB on current Linux kernels and 64 KiB
+  on older ones) is soon passed. iOS and Android leave the setting off, and
+  with it the overwriting of SQLite's own memory: its cost has not been
+  measured on a device.
+- **The Rust copies of the key** (`appkey::Keyring`, `VaultKey` and the
+  subkeys derived from them) are `Zeroizing` buffers, scrubbed when dropped
+  but not locked, so the OS may write them to swap. Locking them would take
+  allocations of their own, page-aligned so that unlocking one cannot
+  unlock another on the same page, in every place a key is built or copied.
+  A revealed secret on its way to the webview, and the webview's own
+  memory, are not locked either.
+- **A hibernation file** holds all of memory, locked pages included.
 
 ### Lock
 
@@ -1043,6 +1090,85 @@ What a slot means for the rest of this document:
   this build cannot read in full are refused the same way: a device writes
   the account back from what it holds, so reading around them would drop
   them.
+
+## The running app
+
+### Process hardening
+
+The desktop app and the command line take these measures when they start
+(`harden.rs`): the app before any vault is opened, the command line in every
+command. Each is best effort. A measure the system refuses is written to the
+log and the process starts anyway. None of them holds against a process
+running as root or as an administrator, against the kernel, or against a
+program that can replace Rowel's binary. iOS and Android take none of them:
+there the system already keeps one app out of another's memory.
+
+- **No core dumps** (macOS and Linux, every build). The soft core-file limit
+  is zero, so a crash writes no core file. A program Rowel starts, such as
+  the one `rowel run` runs, inherits the limit and may raise it again. On
+  Linux a core handler the kernel pipes crashes to (`systemd-coredump`,
+  apport) is still handed the crash; `systemd-coredump` honours the limit
+  and keeps no core.
+- **Linux, release builds: not dumpable** (`PR_SET_DUMPABLE`). The kernel
+  hands a crash to no core handler at all. Another process running as the
+  user cannot attach with `ptrace` or read `/proc/<pid>/mem`, whatever the
+  system's ptrace policy. A program Rowel starts is dumpable again from its
+  `exec`. The webview's processes (WebKitGTK) are programs of their own and
+  are not covered, and neither is a `rowel` that was started under `ptrace`
+  to begin with.
+- **Windows, release builds, the command line only: a restricted process
+  DACL**, the approach KeePassXC takes. A program running as the user may
+  wait on the process, query it and end it. It may not open it to read or
+  write its memory, start a thread in it or duplicate its handles, and an
+  Owner Rights entry stops it granting itself those rights back. This does
+  not hold against an administrator, whose debug privilege passes over any
+  DACL, nor against the program that started `rowel`, which keeps the
+  handle it was given with every right. The process's threads keep their
+  own default permissions.
+- **Windows, the app: no restriction.** Another program running as the user
+  can open the app's process and read its memory. The app's window is drawn
+  by WebView2, a browser process of its own that works with handles into
+  the app, and whether it still can under the DACL above has not been
+  established on a Windows machine. The DACL would also not hold there
+  against a program that asks for the process behind one of the app's
+  windows (`GetProcessHandleFromHwnd`), which Windows 10, and Windows 11
+  before 24H2, opens without checking it, nor against a global window hook.
+- **macOS: nothing of Rowel's own.** The signed release build runs under the
+  hardened runtime without the `get-task-allow` entitlement, so macOS
+  refuses a debugger, or any other program, the task port it would read the
+  app's memory through. `PT_DENY_ATTACH` is not used: it refuses `ptrace`
+  attach alone, which on macOS reads no memory. A build signed otherwise
+  (`tauri dev`, a local `tauri build`) has none of this.
+
+A debug build takes the core-file limit alone, so it can still be debugged.
+
+### Screen capture
+
+On macOS and Windows a release build asks the system to leave the main
+window out of screen captures, unless "Allow screenshots" is on in Settings ›
+Security (off by default, `window::content_protected`). A change applies at
+once. A debug build never asks.
+
+- **Windows** (`SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE`).
+  Screenshots, recordings and screen sharing made through the system's
+  capture APIs leave the window out. Before Windows 10 version 2004 they
+  show it black instead. Microsoft documents this as not a security
+  feature: a program that reads the screen some other way, a photo of the
+  screen or a capture device still gets the window.
+- **macOS** (the window's sharing type set to none). Captures through the
+  older window-list APIs leave the window out. On macOS 15.4 and later a
+  capture through ScreenCaptureKit, which recording and screen-sharing apps
+  use, can still include it, and a full-screen screenshot taken with macOS's
+  own tool has been seen to show it. Apple says no public API prevents
+  screen capture. Read it as keeping the window out of some captures, not
+  all of them.
+- **Linux and iOS** have no such call, and Settings shows no switch there.
+  Android flags the window secure whatever the setting
+  ([Android](#android)).
+
+The system's own windows that Rowel opens (a file dialog, the Touch ID or
+Windows Hello prompt) and the tray menu are not covered. Nothing here stops
+a keylogger.
 
 ## Starting and importing
 
@@ -2493,14 +2619,19 @@ lockbox it does not hold the key to.
 
 ## What Rowel does not defend against
 
-- **A compromised operating system.** Code running as the user (malware, a
-  malicious app with the same privileges, an attacker with local root) can
-  read process memory while the vault is unlocked, tamper with the binary,
-  or inject into the webview. Rowel cannot protect secrets from the platform
-  it runs on. Every "same-user process" residual in this document is this
-  case.
+- **A compromised operating system.** An attacker with local root or
+  administrator rights can read process memory while the vault is unlocked.
+  Code running as the user (malware, a malicious app with the same
+  privileges) can tamper with the binary or inject into the webview, and
+  can read that memory wherever the
+  [process hardening](#process-hardening) does not hold. Rowel cannot
+  protect secrets from the platform it runs on. Every "same-user process"
+  residual in this document is this case.
 - **Keyloggers and screen capture.** The master password as typed and any
-  revealed secret as displayed can be captured.
+  revealed secret as displayed can be captured. Keeping the window out of
+  screen captures is a request to the system, which Windows honours for its
+  capture APIs and recent macOS often does not; Linux has no such request
+  ([Screen capture](#screen-capture)).
 - **A coerced or observed unlock.** If the user is compelled to unlock, the
   vault opens. Biometric unlock trades some resistance here for convenience:
   anyone who can pass the OS biometric gate on that device can unlock.
@@ -2514,7 +2645,9 @@ lockbox it does not hold the key to.
   timeout is "Never". On Linux there is no marker, so a clipboard manager
   may keep a copy that no clear reaches.
 - **Physical memory attacks.** Cold-boot or DMA attacks against an unlocked
-  session are out of scope.
+  session are out of scope, and so is key material the OS wrote to swap or
+  a hibernation file while the vault was unlocked: Rowel does not lock its
+  own copies of the key into RAM ([In memory](#in-memory)).
 
 ### Offline guessing
 
