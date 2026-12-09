@@ -1,4 +1,6 @@
-//! Passkeys through the extension: `passkeys-register` and `passkeys-get`.
+//! Passkeys through the extension: `passkeys-register` and `passkeys-get`,
+//! and Rowel's `has-passkey`, which asks only whether the vault holds one
+//! for a site, so the extension can offer it in a field's dropdown.
 //!
 //! The extension overrides `navigator.credentials` on every page and hands the
 //! page's options to the host. The host plays the WebAuthn *client* — checks
@@ -425,21 +427,33 @@ fn unknown(why: String) -> Code {
     Code::PasskeyUnknownError
 }
 
-// `publicKey`, and the page's origin if it is one a passkey may be used from:
-// HTTPS, or plain HTTP on localhost — the one insecure origin browsers
-// themselves treat as secure.
+/// `has-passkey`'s message: the rpId the page at `origin` may use, checked
+/// as a sign-in checks it — the origin by [`page_origin`], the rpId it claims
+/// (`rpId`, the host when it claims none) by [`rp_id`].
+pub fn relying_party(message: &Map<String, Value>) -> Result<String, Code> {
+    rp_id(&page_origin(message)?, message.get("rpId"))
+}
+
+// `publicKey`, and the page's origin.
 fn options_and_origin(message: &Map<String, Value>) -> Result<(&Map<String, Value>, Url), Code> {
     let options = message
         .get("publicKey")
         .and_then(Value::as_object)
         .filter(|options| !options.is_empty())
         .ok_or(Code::PasskeyEmptyPublicKey)?;
+    Ok((options, page_origin(message)?))
+}
+
+// The page's `origin`, if it is one a passkey may be used from: HTTPS, or
+// plain HTTP on localhost — the one insecure origin browsers themselves treat
+// as secure.
+fn page_origin(message: &Map<String, Value>) -> Result<Url, Code> {
     let origin = Url::parse(str_of(message, "origin")).map_err(|_| Code::PasskeyInvalidUrl)?;
     let local = matches!(origin.host(), Some(Host::Domain(host))
         if host == "localhost" || host.ends_with(".localhost"));
     match origin.scheme() {
-        "https" => Ok((options, origin)),
-        "http" if local => Ok((options, origin)),
+        "https" => Ok(origin),
+        "http" if local => Ok(origin),
         _ => Err(Code::PasskeyInvalidUrl),
     }
 }

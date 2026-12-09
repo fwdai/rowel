@@ -137,6 +137,16 @@ pub fn browser_passkey_respond(id: String, allow: bool, account: Option<usize>) 
     Ok(())
 }
 
+/// How the lock screen's biometric unlock for the extension's Unlock button,
+/// asked under `id` (`browser:unlock`), ended: `unlocked`, `cancelled` or
+/// `failed`. Anything but `unlocked` brings the window forward, and
+/// `cancelled` keeps the prompt off for a while; an answer to an ask that is
+/// not the one standing does nothing (`browser::unlock`).
+#[tauri::command]
+pub fn browser_unlock_finished(id: String, outcome: browser::UnlockOutcome, app: AppHandle) {
+    browser::unlock_finished(&app, &id, outcome);
+}
+
 /// The user's answer to the grant ask up under `id`: the item the agent may
 /// use and how long — for "allow for N days", how many; for "allow for this
 /// run", `forRun` — or `null` to refuse. For a

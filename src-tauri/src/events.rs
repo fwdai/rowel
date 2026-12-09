@@ -33,6 +33,8 @@ pub const BROWSER_ASSOCIATE: &str = "browser:associate";
 pub const BROWSER_PASSKEY: &str = "browser:passkey";
 #[cfg(desktop)]
 pub const BROWSER_CLIENTS: &str = "browser:clients";
+#[cfg(desktop)]
+pub const BROWSER_UNLOCK: &str = "browser:unlock";
 // Desktop only, like the agent grants the extension host issues (`crate::agents`).
 #[cfg(desktop)]
 pub const AGENT_GRANT: &str = "agent:grant";
@@ -326,6 +328,20 @@ pub fn browser_passkey(
 #[cfg(desktop)]
 pub fn browser_clients(app: &AppHandle) {
     let _ = app.emit(BROWSER_CLIENTS, ());
+}
+
+#[cfg(desktop)]
+#[derive(Serialize, Clone)]
+struct UnlockAsk<'a> {
+    id: &'a str,
+}
+
+/// A person clicked Unlock in the extension's popup (`browser::unlock`): the
+/// lock screen runs its biometric unlock with the window where it is, and
+/// answers through `commands::browser::browser_unlock_finished`, naming `id`.
+#[cfg(desktop)]
+pub fn browser_unlock(app: &AppHandle, id: &str) {
+    let _ = app.emit(BROWSER_UNLOCK, UnlockAsk { id });
 }
 
 /// Where a grant ask would let the item be used, as the dialog names it: the

@@ -1,0 +1,227 @@
+'use strict';
+
+// Rowel: a page's conditional passkey request offered in the field's dropdown
+// (content/passkeys-conditional.js, and the Rowel lines in
+// content/passkeys.js), on tests/passkeys-conditional.html. The page makes
+// the request, the stub answers `passkeys_has`, and the person's part —
+// focusing the field, picking a row — is done with real input, since the
+// dropdown takes nothing a script dispatches.
+import { test, expect, Page } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ORIGIN = 'https://rowel.test';
+const ROOT = path.resolve('rowel');
+const PASSKEY_ROW = 'rowel-passkey';
+
+const ENTRY = {
+    uuid: 'login-1',
+    name: 'Example',
+    login: 'alice',
+    password: 'S3cret!pass-7Q',
+    group: '',
+    stringFields: []
+};
+
+const REPLIES = {
+    banner_get_position: 1,
+    get_connected_database: { identifier: 'test' },
+    page_get_autosubmit_performed: false,
+    page_get_manual_fill: 0,
+    password_get_filled: false
+};
+
+const SETTINGS = {
+    agentMode: false,
+    autoCompleteUsernames: true,
+    autoFillSingleEntry: false,
+    autoSubmit: false,
+    colorTheme: 'light',
+    credentialSorting: 'sortByGroupAndTitle',
+    showGroupNameInAutocomplete: false,
+    showLoginFormIcon: false,
+    showLoginNotifications: false,
+    showNotifications: false,
+    showOTPIcon: false,
+    sitePreferences: [],
+    useCompactMode: false,
+    usePasswordGeneratorIcons: false
+};
+
+// The fixture with Rowel unlocked, `held` the host's answer to has-passkey,
+// and, with `logins`, the page's login detected and offered as upstream
+// offers it.
+async function open(page: Page, held: boolean, logins = false) {
+    await page.route(`${ORIGIN}/**`, (route) => {
+        const file = path.join(ROOT, decodeURIComponent(new URL(route.request().url()).pathname));
+        return fs.existsSync(file) ? route.fulfill({ path: file }) : route.fulfill({ status: 404 });
+    });
+    await page.goto(`${ORIGIN}/tests/passkeys-conditional.html`);
+    await page.waitForFunction(() => typeof kpxcUserAutocomplete === 'object' && typeof kpxc === 'object');
+    await page.evaluate(async ({ replies, settings, entry, held, logins }) => {
+        browserStub.reset({ ...replies, passkeys_has: held });
+        kpxc.settings = settings;
+        kpxc.databaseState = DatabaseState.UNLOCKED;
+        if (logins) {
+            await kpxc.initCredentialFields();
+            kpxc.credentials = [ entry ];
+            await kpxc.prepareCredentials();
+        }
+    }, { replies: REPLIES, settings: SETTINGS, entry: ENTRY, held, logins });
+}
+
+// The page's conditional request; its outcome lands in window.outcome.
+async function request(page: Page) {
+    await page.evaluate(() => {
+        Object.assign(window, { outcome: 'pending', controller: new AbortController() });
+        navigator.credentials.get({
+            mediation: 'conditional',
+            signal: (window as any).controller.signal,
+            publicKey: { challenge: new Uint8Array(32), rpId: 'rowel.test' }
+        }).then(
+            (credential) => Object.assign(window, { outcome: `credential ${credential.id}` }),
+            (err) => Object.assign(window, { outcome: err.name })
+        );
+    });
+    await expect.poll(() => page.evaluate(() => browserStub.sentFor('passkeys_has').length)).toBe(1);
+}
+
+const outcome = (page: Page) => page.evaluate(() => (window as any).outcome);
+const rows = (page: Page) => page.evaluate(() => kpxcUserAutocomplete.input
+    ? Array.from(kpxcUserAutocomplete.list.children).map(item => item.getAttribute('uuid'))
+    : []);
+
+// A real click on the dropdown's row `uuid`, which sits in a closed shadow
+// root, once the dropdown has stopped moving into place.
+async function pickRow(page: Page, uuid: string) {
+    const centre = () => page.evaluate((uuid) => {
+        const item = Array.from(kpxcUserAutocomplete.list.children).find(i => i.getAttribute('uuid') === uuid);
+        const rect = item.getBoundingClientRect();
+        return `${rect.x + rect.width / 2},${rect.y + rect.height / 2}`;
+    }, uuid);
+    let last = '';
+    await expect.poll(async () => {
+        const [ before, now ] = [ last, await centre() ];
+        last = now;
+        return before === now;
+    }, { intervals: [ 100 ] }).toBe(true);
+    const [ x, y ] = last.split(',').map(Number);
+    await page.mouse.click(x, y);
+}
+
+test.describe('Passkeys in the field\'s dropdown', () => {
+    test('The page is told conditional mediation is available', async ({ page }) => {
+        await open(page, false);
+        expect(await page.evaluate(() => PublicKeyCredential.isConditionalMediationAvailable())).toBe(true);
+    });
+
+    test('Rowel\'s passkey: a row on the webauthn field, and picking it is the sign-in', async ({ page }) => {
+        await open(page, true);
+        await request(page);
+        expect(await page.evaluate(() => browserStub.sentFor('passkeys_has')[0].args)).toEqual([ 'rowel.test' ]);
+
+        await page.click('#other');
+        expect(await rows(page)).toEqual([]);
+
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW ]);
+        await pickRow(page, PASSKEY_ROW);
+
+        await expect.poll(() => outcome(page)).toBe('credential cm93ZWwtY3JlZA');
+        expect(await page.evaluate(() => (window as any).signIns)).toEqual([ 'rowel.test' ]);
+        expect(await page.evaluate(() => (window as any).browserGets)).toEqual([]);
+        expect(await rows(page)).toEqual([]);
+    });
+
+    test('Above the page\'s logins; a login picked instead fills and the request waits on', async ({ page }) => {
+        await open(page, true, true);
+        await request(page);
+
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
+        await pickRow(page, 'login-1');
+
+        await expect.poll(() => page.inputValue('#password')).toBe(ENTRY.password);
+        expect(await outcome(page)).toBe('pending');
+        expect(await page.evaluate(() => (window as any).signIns)).toEqual([]);
+
+        // Offered again the next time the field is focused.
+        await page.click('#password');
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
+    });
+
+    test('No passkey in Rowel: the browser takes the request and no row is drawn', async ({ page }) => {
+        await open(page, false);
+        await request(page);
+
+        await expect.poll(() => page.evaluate(() => (window as any).browserGets)).toEqual([ 'conditional' ]);
+        await page.click('#username');
+        expect(await rows(page)).toEqual([]);
+        expect(await outcome(page)).toBe('pending');
+    });
+
+    test('The page\'s abort ends the request and takes the row away', async ({ page }) => {
+        await open(page, true);
+        await request(page);
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW ]);
+
+        await page.evaluate(() => (window as any).controller.abort());
+        await expect.poll(() => outcome(page)).toBe('AbortError');
+        expect(await rows(page)).toEqual([]);
+
+        await page.click('#password');
+        await page.click('#username');
+        expect(await rows(page)).toEqual([]);
+        expect(await page.evaluate(() => (window as any).browserGets)).toEqual([]);
+    });
+
+    test('A lock hands the request to the browser', async ({ page }) => {
+        await open(page, true);
+        await request(page);
+
+        await page.evaluate(() => browserStub.deliver({
+            action: 'check_database_hash',
+            hash: { old: 'abc123', new: '' },
+            connected: true
+        }));
+
+        await expect.poll(() => page.evaluate(() => (window as any).browserGets)).toEqual([ 'conditional' ]);
+        await page.click('#username');
+        expect(await rows(page)).toEqual([]);
+        expect(await outcome(page)).toBe('pending');
+    });
+
+    test('Agent mode draws no row', async ({ page }) => {
+        await open(page, true);
+        await request(page);
+        await page.evaluate(() => {
+            kpxc.settings = { ...kpxc.settings, agentMode: true };
+        });
+
+        await page.click('#username');
+        expect(await rows(page)).toEqual([]);
+        expect(await outcome(page)).toBe('pending');
+    });
+
+    test('A script\'s focus or click is not the person\'s: nothing is picked for them', async ({ page }) => {
+        await open(page, true);
+        await request(page);
+        await page.evaluate(() => {
+            const field = document.getElementById('username');
+            field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+            field.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        });
+        expect(await rows(page)).toEqual([]);
+
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW ]);
+        await page.evaluate((uuid) => {
+            const item = Array.from(kpxcUserAutocomplete.list.children).find(i => i.getAttribute('uuid') === uuid);
+            item.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        }, PASSKEY_ROW);
+        expect(await outcome(page)).toBe('pending');
+        expect(await page.evaluate(() => (window as any).signIns)).toEqual([]);
+    });
+});

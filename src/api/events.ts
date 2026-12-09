@@ -111,6 +111,13 @@ export interface EventPayloads {
    */
   'browser:clients': void
   /**
+   * A person clicked Unlock in the browser extension's popup and Rust found
+   * biometric unlock offered: the lock screen runs it with the window where
+   * it is, and answers through `browser_unlock_finished` under `id`. Rust
+   * brings the window forward for any answer but `unlocked`. Desktop only.
+   */
+  'browser:unlock': { id: string }
+  /**
    * A client asks, through the extension in agent mode, to use a login. Rust
    * holds the request open until `agent_grant_respond`, or a minute. Desktop
    * only.
@@ -174,6 +181,7 @@ export const EVENTS: { [K in EventName as Camel<K>]: K } = {
   browserAssociate: 'browser:associate',
   browserPasskey: 'browser:passkey',
   browserClients: 'browser:clients',
+  browserUnlock: 'browser:unlock',
   agentGrant: 'agent:grant',
   agentGrantClosed: 'agent:grant:closed',
   agentsChanged: 'agents:changed',
