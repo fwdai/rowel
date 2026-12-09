@@ -4,17 +4,25 @@ import Masterpass from '@/components/elements/Masterpass'
 import Button from '@/components/elements/Button'
 import FoundFileCard from '@/components/elements/FoundFileCard'
 import type { UnlockResult } from '@/api/types'
-import { setupRestoreFromFile, setupRestoreFromLegacy } from '@/api/setup'
+import {
+  setupRestoreFromFile,
+  setupRestoreFromFileWithCode,
+  setupRestoreFromLegacy
+} from '@/api/setup'
+import RecoveryForm from '@/components/elements/RecoveryForm'
 import { isLegacyBackupFile } from '@/lib/backup'
 import StepHeader from '../shared/StepHeader'
 import DropZone from '../shared/DropZone'
 import TextLink from '../shared/TextLink'
 import { COLUMN, FOOTNOTE } from '../shared/layout'
 import { unsealError } from '../shared/errors'
+import { recovered } from '../shared/recovered'
 import { fileNameOf } from '../shared/describe'
 
 interface Props {
   onRestored: (result: UnlockResult) => Promise<void>
+  /** Restored with a recovery code onto a new master password. */
+  onRecovered: (result: UnlockResult) => Promise<void>
   /** A backup already chosen — the one the OS opened the app with. */
   initialPath?: string | null
 }
@@ -25,7 +33,7 @@ interface Props {
 // it under its password and builds this device's vault out of it, under that
 // same password. Desktop only — a phone has nowhere to drag a file from, and
 // the backup it would need was saved on a machine that does.
-export default function File({ onRestored, initialPath = null }: Props) {
+export default function File({ onRestored, onRecovered, initialPath = null }: Props) {
   const { t } = useTranslation()
   const [path, setPath] = useState<string | null>(initialPath)
   // Also adopted when it changes while this screen is already up: the OS can
@@ -37,6 +45,7 @@ export default function File({ onRestored, initialPath = null }: Props) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [byCode, setByCode] = useState(false)
 
   const change = (event: ChangeEvent<HTMLInputElement>) => {
     setError(null)
@@ -92,28 +101,53 @@ export default function File({ onRestored, initialPath = null }: Props) {
           encrypted
         />
 
-        <div className="mt-6">
-          <Masterpass
-            placeholder={t('Master password')}
-            testid="restore-password-input"
-            error={error}
-            disabled={busy}
-            onEnter={restore}
-            onChange={change}
-          />
-        </div>
+        {byCode && !legacy ? (
+          <div className="mt-6">
+            <RecoveryForm
+              onRecover={(code, newPassword) =>
+                recovered(
+                  setupRestoreFromFileWithCode(path, code, newPassword),
+                  onRecovered,
+                  t(
+                    'Your vault is restored, but its new master password was not set. Choose “Forgot password?” and enter the same code to finish.'
+                  )
+                )
+              }
+              submitLabel={t('Restore')}
+              testid="restore-recovery"
+            />
+          </div>
+        ) : (
+          <>
+            <div className="mt-6">
+              <Masterpass
+                placeholder={t('Master password')}
+                testid="restore-password-input"
+                error={error}
+                disabled={busy}
+                onEnter={restore}
+                onChange={change}
+              />
+            </div>
 
-        <div className="mt-8">
-          <Button block testid="restore-confirm-button" loading={busy} onClick={restore}>
-            {t('Restore')}
-          </Button>
-        </div>
+            <div className="mt-8">
+              <Button block testid="restore-confirm-button" loading={busy} onClick={restore}>
+                {t('Restore')}
+              </Button>
+            </div>
+          </>
+        )}
       </div>
 
-      <div className={`${FOOTNOTE} flex justify-center`}>
+      <div className={`${FOOTNOTE} flex items-center justify-center gap-4`}>
         <TextLink testid="restore-change-file" onClick={() => setPath(null)}>
           {t('Pick another file')}
         </TextLink>
+        {!legacy && (
+          <TextLink testid="restore-by-code" onClick={() => setByCode(!byCode)}>
+            {byCode ? t('Use the master password instead') : t('Use recovery code instead')}
+          </TextLink>
+        )}
       </div>
     </>
   )

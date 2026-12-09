@@ -58,7 +58,7 @@ The portable zip runs from wherever you unpack it, a USB drive included, and kee
 ## Get started
 
 1. **Open Rowel** and choose **Start fresh**. If you already use Rowel on another device, pick **Continue with a cloud account** instead. On desktop you can also choose **Restore from a backup file** (`.rowel`).
-2. **Choose a master password** and type it a second time. On supported devices you can then turn on Touch ID, Face ID or Windows Hello.
+2. **Choose a master password** and type it a second time. Then make a recovery kit, a code you write down that opens your vault if you ever forget the password. On supported devices you can then turn on Touch ID, Face ID or Windows Hello.
 3. **Bring your items in:** go to Settings → Import and drop in an export from your old password manager or browser. Or add your first login, card or SSH key by hand.
 4. **Optional:** connect Google Drive or Dropbox in Settings to keep your devices in sync. iCloud is offered too on iPhone, and on Mac builds whose signature carries Apple's iCloud entitlement.
 
@@ -98,6 +98,7 @@ Down the road there may be a paid option for professional teams that need extra 
 - Locks itself when you're inactive and clears copied secrets from the clipboard
 - Export to CSV, FIDO CXF, or Bitwarden-compatible JSON, plus encrypted backups
 - Move to a new device by signing in to your cloud account, or on desktop by restoring a backup file
+- A recovery kit: a code you keep on paper that opens your vault if you forget your master password, and stops working when you replace it or change the password
 - Master-password changes are crash-safe, and an interrupted one rolls back
 - Auto-updates on desktop, 10 languages, command palette
 

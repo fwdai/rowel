@@ -2,7 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BiometryType, UnlockResult } from '@/api/types'
 import { setupCreate } from '@/api/setup'
 import type { Provider } from '@/api/provider'
-import { claimOpenedFile, connectAccount, enterMain, forgetAccount, useApp } from '@/store'
+import {
+  claimOpenedFile,
+  connectAccount,
+  enterMain,
+  forgetAccount,
+  setEntries,
+  useApp,
+  useVault
+} from '@/store'
 import { isRestorableFile } from '@/lib/backup'
 import AuthShell from '@/components/elements/AuthShell'
 import Mascot, { type MascotState } from '@/components/elements/Mascot'
@@ -15,6 +23,7 @@ import Conflict from './Conflict'
 import Account from './Account'
 import File from './File'
 import Biometric from './Biometric'
+import Kit from './Kit'
 
 type Screen =
   | 'welcome'
@@ -25,6 +34,7 @@ type Screen =
   | 'account'
   | 'file'
   | 'biometric'
+  | 'kit'
 
 // How far along each screen is, as the mascot's smile tells it: neutral on
 // the welcome, brightening through the middle, all the way once the vault is
@@ -38,8 +48,22 @@ const JOY: Record<Screen, number> = {
   conflict: 0.5,
   account: 0.5,
   file: 0.5,
-  biometric: 1
+  biometric: 1,
+  kit: 0.75
 }
+
+/**
+ * A session just opened, with questions still to ask before its screens are
+ * shown. Its list goes into the store now, where a sync that merges meanwhile
+ * replaces it, and `enter` shows what the store holds by then: a list kept in
+ * this component and replayed at the end would put the older one back.
+ */
+const hold = (unlocked: UnlockResult) => {
+  setEntries(unlocked.entries)
+  return unlocked
+}
+const enter = (unlocked: UnlockResult) =>
+  enterMain({ ...unlocked, entries: useVault.getState().items })
 
 /**
  * The first run, end to end.
@@ -93,6 +117,7 @@ export function Start() {
   // flow adopts those tokens instead of asking for an account a second time.
   const [accountLinked, setAccountLinked] = useState(false)
   const [result, setResult] = useState<UnlockResult | null>(null)
+  const [kitFor, setKitFor] = useState<UnlockResult | null>(null)
   const [biometry, setBiometry] = useState<BiometryType>('touch')
 
   // The account probe's state colours the mascot on the screens that are
@@ -145,7 +170,7 @@ export function Start() {
     // about the device that do not change during setup.
     const biometric = useApp.getState().status?.biometric
     if (!biometric?.canEnroll) {
-      await enterMain(unlocked)
+      await enter(unlocked)
       return
     }
     setResult(unlocked)
@@ -155,9 +180,21 @@ export function Start() {
     setStack(['biometric'])
   }, [])
 
+  /**
+   * A vault whose master password was just set here — made, or restored with
+   * a recovery code onto a new one — is offered a recovery kit before the rest:
+   * the session may make one without the password typed again.
+   */
+  const offerKit = useCallback((unlocked: UnlockResult) => {
+    setKitFor(hold(unlocked))
+    setDirection('forward')
+    setStack(['kit'])
+    return Promise.resolve()
+  }, [])
+
   const create = useCallback(
-    (value: string) => setupCreate(value).then(finish),
-    [finish]
+    (value: string) => setupCreate(value).then(offerKit),
+    [offerKit]
   )
 
   const createWithPassword = useCallback(() => create(password), [create, password])
@@ -209,17 +246,32 @@ export function Start() {
               setAccountLinked(false)
               go('file')
             }}
-            onRestored={finish}
+            onRestored={unlocked => finish(hold(unlocked))}
+            onRecovered={offerKit}
           />
         )
       case 'file':
-        return <File onRestored={finish} initialPath={restoreFrom} />
+        return (
+          <File
+            onRestored={unlocked => finish(hold(unlocked))}
+            onRecovered={offerKit}
+            initialPath={restoreFrom}
+          />
+        )
+      case 'kit':
+        return (
+          <Kit
+            onDone={() => {
+              if (kitFor) void finish(kitFor)
+            }}
+          />
+        )
       case 'biometric':
         return (
           <Biometric
             biometry={biometry}
             onDone={() => {
-              if (result) void enterMain(result)
+              if (result) void enter(result)
             }}
           />
         )

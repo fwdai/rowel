@@ -179,6 +179,31 @@ pub enum Error {
     #[error("this lockbox has a different password; enter the vault password to move it over")]
     VaultPasswordRequired { workspace_id: String },
 
+    /// Typed text that is not a recovery code at all: the wrong length, or a
+    /// character the code's alphabet does not have.
+    #[error("a recovery code is 30 letters and digits")]
+    RecoveryCodeMalformed,
+
+    /// A recovery code whose checksum does not match the rest of it: a typo,
+    /// caught before the code is tried against anything.
+    #[error("this recovery code has a typo in it")]
+    RecoveryCodeTypo,
+
+    /// A well-formed recovery code that does not open the vault's kit: one
+    /// from another vault, or from a kit since replaced or removed.
+    #[error("this recovery code does not open this vault")]
+    RecoveryCodeWrong,
+
+    /// The vault holds no recovery kit on this device to open with a code:
+    /// none was made, or it was removed.
+    #[error("this vault has no recovery kit on this device")]
+    NoRecoveryKit,
+
+    /// The group of a new recovery code typed back to confirm it was written
+    /// down is not that group.
+    #[error("that is not the group of the code shown")]
+    RecoveryGroupMismatch,
+
     /// Biometric unlock refused because the master password is due again: it
     /// was last typed on this device `days` or more ago (the app's
     /// `auth::reentry_due`). The lock screen asks for it instead, and `days`
@@ -273,6 +298,11 @@ impl Error {
             Error::VaultUnderRetiredPassword => "vaultUnderRetiredPassword",
             Error::ClockSkew { .. } => "clockSkew",
             Error::VaultPasswordRequired { .. } => "vaultPasswordRequired",
+            Error::RecoveryCodeMalformed => "recoveryCodeMalformed",
+            Error::RecoveryCodeTypo => "recoveryCodeTypo",
+            Error::RecoveryCodeWrong => "recoveryCodeWrong",
+            Error::NoRecoveryKit => "noRecoveryKit",
+            Error::RecoveryGroupMismatch => "recoveryGroupMismatch",
             Error::PasswordReentryDue { .. } => "passwordReentryDue",
             Error::PasswordTooShort { .. } => "passwordTooShort",
             Error::FileTooLarge => "fileTooLarge",

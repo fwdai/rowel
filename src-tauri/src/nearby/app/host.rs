@@ -170,6 +170,9 @@ impl Host for AppHost {
         if absorbed.renamed {
             crate::sync::mirror_name(&self.app, &held.workspace_id, local);
         }
+        if absorbed.recovered {
+            crate::events::recovery_changed(&self.app);
+        }
         if held.is_open && absorbed.merged > 0 {
             crate::commands::sync::announce_merged(&self.app);
         }

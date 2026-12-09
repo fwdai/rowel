@@ -67,6 +67,14 @@ export interface EventPayloads {
    */
   'workspaces:renamed': void
   /**
+   * A lockbox's recovery slot changed without the user's doing it here: a
+   * sync or a nearby exchange brought in a newer one (a kit made or replaced
+   * on another device), or adopting a password changed elsewhere ended it. No
+   * payload: the kit's status lives on `app_status`, which the frontend
+   * re-reads.
+   */
+  'recovery:changed': void
+  /**
    * The OS opened a backup with the app — a double-clicked `.rowel` or
    * `.swftx`. Rust also parks the path for a shell that was not yet listening
    * (`takeOpenedFile` in `api/app`), so a launch by double-click and an open
@@ -160,6 +168,7 @@ export const EVENTS: { [K in EventName as Camel<K>]: K } = {
   workspacesRemote: 'workspaces:remote',
   workspacesAdded: 'workspaces:added',
   workspacesRenamed: 'workspaces:renamed',
+  recoveryChanged: 'recovery:changed',
   fileOpened: 'file:opened',
   exchangeHeld: 'exchange:held',
   browserAssociate: 'browser:associate',

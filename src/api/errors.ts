@@ -42,6 +42,11 @@ export type BackendErrorKind =
   | 'vaultUnderRetiredPassword'
   | 'clockSkew'
   | 'vaultPasswordRequired'
+  | 'recoveryCodeMalformed'
+  | 'recoveryCodeTypo'
+  | 'recoveryCodeWrong'
+  | 'noRecoveryKit'
+  | 'recoveryGroupMismatch'
   | 'passwordReentryDue'
   | 'passwordTooShort'
   | 'fileTooLarge'
@@ -172,6 +177,16 @@ export const describeError = (error: unknown): string => {
       )
     case 'vaultPasswordRequired':
       return t('This lockbox has a different password. Enter the vault password to move it over.')
+    case 'recoveryCodeMalformed':
+      return t('A recovery code is 30 letters and digits')
+    case 'recoveryCodeTypo':
+      return t('This code has a typo in it. Check it against your recovery kit.')
+    case 'recoveryCodeWrong':
+      return t('This recovery code does not open this vault')
+    case 'noRecoveryKit':
+      return t('This vault has no recovery kit on this device')
+    case 'recoveryGroupMismatch':
+      return t("That doesn't match the group shown. Check what you wrote down.")
     case 'passwordReentryDue': {
       const days = reentryDueDays(error)
       return days === null ? messageOf(error) : reentryReason(days)

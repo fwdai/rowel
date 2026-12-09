@@ -87,6 +87,14 @@ impl Keyring {
         }
     }
 
+    /// Every workspace the ring holds, the primary included, with its material.
+    pub fn all(&self) -> Vec<(String, Zeroizing<Vec<u8>>)> {
+        self.keys
+            .iter()
+            .map(|(id, material)| (id.clone(), material.clone()))
+            .collect()
+    }
+
     /// Every workspace but the primary, with its material.
     fn others(&self) -> Vec<(String, Zeroizing<Vec<u8>>)> {
         self.keys
@@ -247,6 +255,12 @@ fn open_all_in(state: &AppState, root: &Path, app_key: &[u8]) {
     // one checked above — the only writes that replace it wait on the sidecar
     // lock this holds — so the check is repeated only as the last word against
     // a writer added later.
+    //
+    // A lockbox opened here from its sidecar is not given the vault's kit
+    // (`fill_kit_gap`): it may be on a password this device's primary has not
+    // caught up with, an adopt of a change made elsewhere having re-keyed it
+    // alone, and the primary's code would then reach a key it was never meant
+    // to open.
     let session = state.session.lock().unwrap();
     if !session.is_live() {
         return;
@@ -377,6 +391,7 @@ fn adopt_in(state: &AppState, root: &Path, id: &str, material: &[u8]) -> Result<
     match app_key {
         Some(app_key) => {
             wrap(root, id, &app_key, material)?;
+            fill_kit_gap(root, &app_key, id, material);
             Ok(Adoption::Sealed)
         }
         None => Ok(Adoption::Unsealed),
@@ -514,7 +529,28 @@ fn seal_under_in(
         }
         return Err(e);
     }
+    fill_kit_gap(root, app_key, id, material);
     Ok(())
+}
+
+/// The vault's recovery kit, given to lockbox `id` under `material` when it
+/// has no slot of its own (`recovery::fill_gap`), so that every lockbox the
+/// vault password opens answers to one code. Only where the caller has just
+/// had `material` from the password `app_key` came from: a lockbox created,
+/// joined or moved onto the vault password, or opened with it. Best effort; a
+/// lockbox it cannot be written for keeps what it had.
+fn fill_kit_gap(root: &Path, app_key: &[u8], id: &str, material: &[u8]) {
+    if id == PRIMARY_ID {
+        return;
+    }
+    let Some((code, at_ms)) = crate::recovery::primary_kit(root, app_key) else {
+        return;
+    };
+    match crate::recovery::fill_gap(&workspace::dir_of(root, id), material, &code, at_ms) {
+        Ok(true) => log::info!("lockbox {id} was given the vault's recovery kit"),
+        Ok(false) => {}
+        Err(e) => log::warn!("lockbox {id} could not be given the vault's recovery kit: {e}"),
+    }
 }
 
 /// Workspace `id` was deleted: its key leaves the ring. When another workspace
@@ -764,6 +800,67 @@ mod tests {
         assert_eq!(&**ring.get("y").unwrap(), Y_KEY, "opened from its sidecar");
         drop(ring);
         assert_eq!(sealed_under(&root, "x", OLD_KEY), X_KEY, "sealed now");
+    }
+
+    // The vault's kit reaches a lockbox that joins the ring with the vault
+    // password and no slot of its own: one added beside the open one, and one
+    // moved onto the vault password. One with a slot of its own keeps it. One
+    // a primary unlock opens from its sidecar is left as it is: an adopt may
+    // have put it on a password the primary here has not caught up with.
+    #[test]
+    fn a_lockbox_joining_with_the_vault_password_is_given_the_vaults_kit_unless_it_has_one() {
+        use crate::crypto::recovery::RecoveryCode;
+        use crate::recovery;
+        const V_KEY: &[u8] = &[0x56; 32];
+        const W_KEY: &[u8] = &[0x57; 32];
+
+        let root = tmp_root();
+        let state = live_state(&root);
+        for id in ["v", "w"] {
+            fs::create_dir_all(workspace::dir_of(&root, id)).unwrap();
+        }
+        let kdf = crate::crypto::KdfParams::argon2id(&[7; 32], 256, 1, 1)
+            .to_json()
+            .unwrap();
+        for id in [PRIMARY_ID, "v", "w", "x", "y"] {
+            fs::write(
+                workspace::dir_of(&root, id).join(storage::KDF_SIDECAR_FILE),
+                &kdf,
+            )
+            .unwrap();
+        }
+        let dir = |id: &str| workspace::dir_of(&root, id);
+        let key =
+            |material: &[u8]| VaultKey::from_material(Zeroizing::new(material.to_vec()), true);
+        let code = RecoveryCode::generate();
+        recovery::create_kit(&recovery::path_in(&root), &kdf, &key(OLD_KEY), &code, 9).unwrap();
+        let own = RecoveryCode::generate();
+        recovery::create_kit(&recovery::path_in(&dir("x")), &kdf, &key(X_KEY), &own, 1).unwrap();
+        wrap(&root, "y", OLD_KEY, Y_KEY).unwrap();
+
+        open_all_in(&state, &root, OLD_KEY);
+        assert_eq!(&**state.keyring.lock().unwrap().get("y").unwrap(), Y_KEY);
+        assert!(
+            !recovery::path_in(&dir("y")).exists(),
+            "opened from its sidecar"
+        );
+
+        for (id, material) in [("v", V_KEY), ("x", X_KEY)] {
+            assert_eq!(
+                adopt_in(&state, &root, id, material).unwrap(),
+                Adoption::Sealed
+            );
+        }
+        seal_under_in(&state, &root, "w", OLD_KEY, W_KEY).unwrap();
+
+        for (id, material) in [("v", V_KEY), ("w", W_KEY)] {
+            assert_eq!(
+                &*recovery::open_with_code(&dir(id), &code).unwrap(),
+                material
+            );
+        }
+        assert_eq!(&*recovery::open_with_code(&dir("x"), &own).unwrap(), X_KEY);
+        assert!(recovery::open_with_code(&dir("x"), &code).is_err());
     }
 
     // The server connections and the enrollment key are sealed under the app

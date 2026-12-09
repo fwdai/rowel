@@ -335,13 +335,102 @@ pub async fn setup_restore_from_file(
     let (key, store) = super::blocking(move || {
         let bytes =
             storage::read_regular_file_capped(Path::new(&path), sync::pack::MAX_PACK_BYTES as u64)?;
-        restore::restore_from_pack(&handle, &bytes, &password)
+        restore::restore_from_pack(&handle, &bytes, restore::Secret::Password(&password))
     })
     .await?;
     // The step guard keeps any other restore out while this one ran, so the
     // grant checked above is still here to spend.
     grants.take(&chosen, Purpose::Backup);
     adopt(&app, &state, ticket, key, store, None, None)
+}
+
+/// [`setup_restore_from_account`] for a user who has lost the master password
+/// the pack was made under: `code` opens the recovery kit its header carries,
+/// and the vault is put on `new_password` in the same step, as a recovery on
+/// the lock screen is (`commands::recovery`). The account's other vaults are
+/// under the lost password, so none of them is joined here.
+///
+/// The vault is restored before it is re-keyed. A re-key that fails leaves it
+/// on disk as the pack had it, on the lost password with its kit, and locked;
+/// this errors, and the first run hands over to the lock screen
+/// (`Start/shared/recovered.ts`), where the same code recovers it. A second
+/// restore here would be refused: there is a vault now.
+#[tauri::command]
+pub async fn setup_restore_from_account_with_code(
+    code: Zeroizing<String>,
+    new_password: Zeroizing<String>,
+    file_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<UnlockResult> {
+    super::auth::require_new_password(&new_password)?;
+    let code = crate::crypto::recovery::RecoveryCode::parse(&code)?;
+    guard_no_vault(&app)?;
+    let step = begin_step(&state)?;
+    let ticket = state.session.lock().unwrap().ticket();
+    let mut tokens = peek_pending(&state)?;
+    let (bytes, vault_id) = download(&app, &mut tokens, &file_id, |_| Ok(())).await?;
+    replace_pending_tokens(&state, tokens.clone())?;
+
+    let handle = app.clone();
+    let opening = code.clone();
+    let (key, store) = super::blocking(move || {
+        restore::restore_from_pack(&handle, &bytes, restore::Secret::Code(&opening))
+    })
+    .await?;
+    let material = Zeroizing::new(key.biometric_material().to_vec());
+    adopt(
+        &app,
+        &state,
+        ticket,
+        key,
+        store,
+        Some(&tokens),
+        Some(&vault_id),
+    )?;
+    let (unlocked, _) =
+        super::recovery::onto_new_password(&app, &state, &step, material, code, new_password)
+            .await?;
+    Ok(unlocked)
+}
+
+/// [`setup_restore_from_file`] opened by the recovery code of the kit the
+/// backup carries, and put on `new_password`, as
+/// [`setup_restore_from_account_with_code`] is.
+#[tauri::command]
+pub async fn setup_restore_from_file_with_code(
+    path: String,
+    code: Zeroizing<String>,
+    new_password: Zeroizing<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    grants: State<'_, PathGrants>,
+) -> Result<UnlockResult> {
+    super::auth::require_new_password(&new_password)?;
+    let code = crate::crypto::recovery::RecoveryCode::parse(&code)?;
+    guard_no_vault(&app)?;
+    let step = begin_step(&state)?;
+    let ticket = state.session.lock().unwrap().ticket();
+    let chosen = PathBuf::from(&path);
+    if !grants.holds(&chosen, Purpose::Backup) {
+        return Err(grants::not_chosen());
+    }
+
+    let handle = app.clone();
+    let opening = code.clone();
+    let (key, store) = super::blocking(move || {
+        let bytes =
+            storage::read_regular_file_capped(Path::new(&path), sync::pack::MAX_PACK_BYTES as u64)?;
+        restore::restore_from_pack(&handle, &bytes, restore::Secret::Code(&opening))
+    })
+    .await?;
+    grants.take(&chosen, Purpose::Backup);
+    let material = Zeroizing::new(key.biometric_material().to_vec());
+    adopt(&app, &state, ticket, key, store, None, None)?;
+    let (unlocked, _) =
+        super::recovery::onto_new_password(&app, &state, &step, material, code, new_password)
+            .await?;
+    Ok(unlocked)
 }
 
 /// Restore from a legacy `.swftx` vault on disk. Onboarding only.
@@ -450,7 +539,10 @@ async fn restore_off_thread(
     password: Zeroizing<String>,
 ) -> Result<(VaultKey, SqliteStore)> {
     let app = app.clone();
-    super::blocking(move || restore::restore_from_pack(&app, &bytes, &password)).await
+    super::blocking(move || {
+        restore::restore_from_pack(&app, &bytes, restore::Secret::Password(&password))
+    })
+    .await
 }
 
 // --- create ----------------------------------------------------------------
@@ -485,7 +577,13 @@ pub async fn setup_create(
     let tokens = peek_pending(&state).ok();
 
     let (key, store) = create_off_thread(&app, password).await?;
-    adopt(&app, &state, ticket, key, store, tokens.as_ref(), None)
+    let created = adopt(&app, &state, ticket, key, store, tokens.as_ref(), None)?;
+    // The password was typed a moment ago: the recovery kit setup offers next
+    // is made without it typed again (`commands::recovery`).
+    if let Ok(epoch) = super::unlocked_epoch(&state) {
+        state.recovery_kit.lock().unwrap().grant(epoch);
+    }
+    Ok(created)
 }
 
 // Argon2id + creating the encrypted DB: CPU-bound, same as the restore path.

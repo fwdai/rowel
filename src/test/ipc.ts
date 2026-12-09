@@ -114,7 +114,9 @@ export const appStatusDefault = (): AppStatus => ({
   // One workspace: the ordinary install, where nothing about workspaces is on
   // screen. A suite about them seeds a second entry.
   workspaces: [{ id: 'default', name: null }],
-  activeWorkspace: 'default'
+  activeWorkspace: 'default',
+  // A vault that could have a recovery kit and has none: what a fresh one is.
+  recoveryKit: { state: 'none', createdAt: null }
 })
 
 /** `nearby_status` on a build without nearby sync. */
@@ -157,6 +159,26 @@ const DEFAULTS: Record<string, Handler> = {
   confirm_master_password: () => undefined,
   change_master_password: () => undefined,
 
+  // The recovery kit. A begun code is this fixed one, asking for its third
+  // group; a spec about another answer mocks the command.
+  recovery_kit_begin: () => ({
+    code: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567',
+    group: 3,
+    createdAt: Date.UTC(2026, 11, 8)
+  }),
+  recovery_kit_confirm: ({ group }) =>
+    String(group).trim().toUpperCase() === 'MNPQR'
+      ? undefined
+      : Promise.reject({ kind: 'recoveryGroupMismatch', message: 'that is not the group' }),
+  recovery_kit_cancel: () => undefined,
+  recovery_kit_replace: () => ({
+    unchanged: [],
+    kit: { code: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567', group: 3, createdAt: 0 }
+  }),
+  recovery_kit_remove: () => ({ unchanged: [], kit: null }),
+  recovery_code_check: () => undefined,
+  recover_with_code: () => ({ unlock: opened(), unchanged: [] }),
+
   // A new workspace arrives active and unlocked, so it answers like an unlock.
   workspace_create: opened,
   // Onboarding's connect, reached from Settings: the probe's answer comes back
@@ -190,6 +212,8 @@ const DEFAULTS: Record<string, Handler> = {
   setup_restore_from_account: () => ({ entries: [], syncConfigured: true }),
   setup_restore_from_file: opened,
   setup_restore_from_legacy: opened,
+  setup_restore_from_account_with_code: () => ({ entries: [], syncConfigured: true, session: ++epoch }),
+  setup_restore_from_file_with_code: opened,
 
   reveal_entry: ({ id }) => ({ id, type: 'login', title: '' }),
   save_entry: ({ entry }) => {

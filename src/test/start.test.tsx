@@ -3,10 +3,19 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Start from '@/components/Start'
 import type { RemotePack } from '@/api/setup'
-import { fileOpened, setupAccountProbed, setupAccountFailed, useApp } from '@/store'
+import {
+  fileOpened,
+  setupAccountProbed,
+  setupAccountFailed,
+  useApp,
+  useUi,
+  useVault
+} from '@/store'
+import { subscribeToEvents } from '@/store/events'
 import { evaluate, MIN_LENGTH, type Strength } from '@/services/strength'
 import { appStatusDefault, calls, mockCommand, mockCommandOnce } from './ipc'
-import { deferred, seedApp } from './utils'
+import { deferred, loginMeta, seedApp } from './utils'
+import { emitEvent } from './events'
 
 // The real `evaluate` awaits an 848 kB zxcvbn chunk. The specs below have to
 // hold that await open, and in one case fail it, so the scoring itself is stood
@@ -66,6 +75,11 @@ const choosePassword = async (password = STRONG, confirmation = password) => {
   await userEvent.type(screen.getByTestId('setup-password-input'), password)
   await userEvent.type(screen.getByTestId('setup-confirm-password-input'), confirmation)
   await userEvent.click(screen.getByTestId('setup-continue-button'))
+}
+
+// The recovery kit offered once the password is set, declined.
+const skipKit = async () => {
+  await userEvent.click(await screen.findByTestId('recovery-kit-skip'))
 }
 
 // Welcome -> the cloud picker, where the providers are.
@@ -355,6 +369,7 @@ describe('the backup step', () => {
     await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
 
     expect(calls('setup_create')).toContainEqual({ password: STRONG })
+    await skipKit()
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
@@ -369,6 +384,7 @@ describe('the backup step', () => {
     await act(async () => setupAccountProbed([]))
 
     expect(calls('setup_create')).toContainEqual({ password: STRONG })
+    await skipKit()
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
@@ -401,6 +417,7 @@ describe('the backup step', () => {
     expect(calls('setup_connect')).toHaveLength(0)
 
     await act(async () => finish({ entries: [], syncConfigured: false }))
+    await skipKit()
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
@@ -585,6 +602,7 @@ describe('restoring from Google Drive', () => {
     await userEvent.click(screen.getByTestId('setup-continue-button'))
 
     expect(calls('setup_create')).toContainEqual({ password: STRONG })
+    await skipKit()
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
@@ -851,12 +869,177 @@ describe('restoring from a backup file', () => {
   })
 })
 
+describe('the recovery kit step', () => {
+  // The vault is open behind the step, and a sync can merge into it while the
+  // code is being written down: what the app opens on is the list as it
+  // stands then, not the one the session began with.
+  it('opens on what a sync merged while the kit was offered', async () => {
+    const unsubscribe = subscribeToEvents()
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await screen.findByTestId('recovery-kit-offer')
+
+    const merged = [loginMeta({ id: 'from-another-device', title: 'Merged' })]
+    act(() => emitEvent('vault:merged', { entries: merged }))
+    await skipKit()
+
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+    expect(useVault.getState().items).toEqual(merged)
+    unsubscribe()
+  })
+
+  // Open behind the step, the vault would lock on the idle clock and take the
+  // code being written down with it: the step feeds the clock as Main does.
+  it('tells Rust the user is still here', async () => {
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await screen.findByTestId('recovery-kit-offer')
+
+    expect(calls('touch_activity').length).toBeGreaterThan(0)
+  })
+
+  // The password was typed a moment ago: the kit is begun without it, shown,
+  // and confirmed by one group typed back before the app opens.
+  it('makes a kit right after the password is set, without asking for it again', async () => {
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await userEvent.click(await screen.findByTestId('recovery-kit-make'))
+
+    expect(calls('recovery_kit_begin')).toEqual([{ password: null }])
+    await userEvent.click(await screen.findByTestId('recovery-kit-written'))
+    await userEvent.type(screen.getByTestId('recovery-kit-confirm-input'), 'MNPQR')
+    await userEvent.click(screen.getByTestId('recovery-kit-confirm'))
+
+    expect(calls('recovery_kit_confirm')).toEqual([{ group: 'MNPQR' }])
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+  })
+
+  it('restores a backup with its recovery code onto a new password, then offers a kit', async () => {
+    fileOpened('/tmp/vault.rowel')
+    render(<Start />)
+    await userEvent.click(await screen.findByTestId('restore-by-code'))
+    await userEvent.type(screen.getByTestId('restore-recovery-code'), 'ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567')
+    await userEvent.type(screen.getByTestId('restore-recovery-password'), STRONG)
+    await userEvent.type(screen.getByTestId('restore-recovery-confirm'), STRONG)
+    await userEvent.click(screen.getByTestId('restore-recovery-submit'))
+
+    await waitFor(() =>
+      expect(calls('setup_restore_from_file_with_code')).toEqual([
+        { path: '/tmp/vault.rowel', code: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567', newPassword: STRONG }
+      ])
+    )
+    expect(await screen.findByTestId('recovery-kit-offer')).toBeInTheDocument()
+  })
+
+  // The code is on screen and nothing is written yet: the first run has no
+  // Close, so "Skip for now" stays until the group is typed back.
+  it('can still be skipped once the code is shown, which drops it unwritten', async () => {
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await userEvent.click(await screen.findByTestId('recovery-kit-make'))
+    await screen.findByTestId('recovery-kit-sheet')
+
+    await userEvent.click(screen.getByTestId('recovery-kit-skip'))
+
+    expect(calls('recovery_kit_cancel')).toHaveLength(1)
+    expect(calls('recovery_kit_confirm')).toHaveLength(0)
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+  })
+
+  // Once the group is with Rust the kit may be being written, and a skip
+  // could no longer mean "nothing written": it waits for the answer.
+  it('cannot be skipped while the typed group is being confirmed', async () => {
+    const confirming = deferred<null>()
+    mockCommand('recovery_kit_confirm', () => confirming.promise)
+    render(<Start />)
+    await choosePassword()
+    await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await userEvent.click(await screen.findByTestId('recovery-kit-make'))
+    await userEvent.click(await screen.findByTestId('recovery-kit-written'))
+    await userEvent.type(screen.getByTestId('recovery-kit-confirm-input'), 'MNPQR')
+    expect(screen.getByTestId('recovery-kit-skip')).toBeEnabled()
+
+    await userEvent.click(screen.getByTestId('recovery-kit-confirm'))
+
+    expect(screen.getByTestId('recovery-kit-skip')).toBeDisabled()
+    await userEvent.click(screen.getByTestId('recovery-kit-skip'))
+    expect(calls('recovery_kit_cancel')).toHaveLength(0)
+
+    await act(async () => {
+      confirming.resolve(null)
+      await confirming.promise
+    })
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+  })
+
+  // The vault was restored and the re-key onto the new password then failed:
+  // it is on disk, locked, and a second restore would be refused. The first
+  // run hands over to the lock screen, where the same code finishes it.
+  it('hands over to the lock screen when a restore by code leaves a vault behind', async () => {
+    fileOpened('/tmp/vault.rowel')
+    render(<Start />)
+    await userEvent.click(await screen.findByTestId('restore-by-code'))
+    await userEvent.type(screen.getByTestId('restore-recovery-code'), 'ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567')
+    await userEvent.type(screen.getByTestId('restore-recovery-password'), STRONG)
+    await userEvent.type(screen.getByTestId('restore-recovery-confirm'), STRONG)
+    mockCommandOnce('setup_restore_from_file_with_code', () => {
+      throw { kind: 'io', message: 'no space left on device' }
+    })
+    mockCommand('app_status', () => ({ ...appStatusDefault(), initialized: true }))
+    await userEvent.click(screen.getByTestId('restore-recovery-submit'))
+
+    await waitFor(() => expect(useApp.getState().flow).toBe('auth'))
+    expect(useUi.getState().notice).toMatch(/Forgot password/)
+  })
+
+  // Nothing was restored: the failure is the form's to show, and the first
+  // run stays where it is.
+  it('keeps a failed restore by code on its form when no vault was made', async () => {
+    useApp.setState({ flow: 'setup' })
+    fileOpened('/tmp/vault.rowel')
+    render(<Start />)
+    await userEvent.click(await screen.findByTestId('restore-by-code'))
+    await userEvent.type(screen.getByTestId('restore-recovery-code'), 'ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567')
+    await userEvent.type(screen.getByTestId('restore-recovery-password'), STRONG)
+    await userEvent.type(screen.getByTestId('restore-recovery-confirm'), STRONG)
+    mockCommandOnce('setup_restore_from_file_with_code', () => {
+      throw { kind: 'recoveryCodeWrong', message: 'This recovery code does not open this vault' }
+    })
+    mockCommand('app_status', () => ({ ...appStatusDefault(), initialized: false }))
+    await userEvent.click(screen.getByTestId('restore-recovery-submit'))
+
+    await waitFor(() => expect(calls('setup_restore_from_file_with_code')).toHaveLength(1))
+    expect(await screen.findByTestId('restore-recovery')).toBeInTheDocument()
+    expect(useApp.getState().flow).toBe('setup')
+    expect(useUi.getState().notice).toBeNull()
+  })
+
+  // A legacy vault is not a pack and carries no kit: picking one after the
+  // code form was opened puts the password form back.
+  it('asks a legacy backup for its password even after the code form was chosen', async () => {
+    fileOpened('/tmp/vault.rowel')
+    render(<Start />)
+    await userEvent.click(await screen.findByTestId('restore-by-code'))
+    expect(screen.getByTestId('restore-recovery-code')).toBeInTheDocument()
+
+    act(() => fileOpened('/tmp/old-vault.swftx'))
+
+    expect(await screen.findByTestId('restore-password-input')).toBeInTheDocument()
+    expect(screen.queryByTestId('restore-recovery-code')).not.toBeInTheDocument()
+  })
+})
+
 describe('the biometric step', () => {
   const reachBiometric = async () => {
     biometricStatus(true)
     render(<Start />)
     await choosePassword()
     await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await skipKit()
     await screen.findByTestId('setup-enable-biometric-button')
   }
 
@@ -865,6 +1048,7 @@ describe('the biometric step', () => {
     render(<Start />)
     await choosePassword()
     await userEvent.click(await screen.findByTestId('setup-skip-drive-button'))
+    await skipKit()
 
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
     expect(screen.queryByTestId('setup-enable-biometric-button')).not.toBeInTheDocument()

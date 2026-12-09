@@ -2,6 +2,7 @@ import { call } from './client'
 import type { SyncStatus } from './sync'
 import type { GeneratorOptions } from './tools'
 import type { Provider } from './provider'
+import type { RecoveryKitStatus } from './recovery'
 import type { BiometricMode, BiometryType, Workspace } from './types'
 import type { Accent, ThemePreference } from '@/theme'
 import type { ShortcutOverrides } from '@/lib/shortcuts'
@@ -153,6 +154,8 @@ export interface AppStatus {
   workspaces: Workspace[]
   /** Which of them the fields above describe. */
   activeWorkspace: string
+  /** The vault's recovery kit, read off the main lockbox (see `api/recovery`). */
+  recoveryKit: RecoveryKitStatus
 }
 
 export const appStatus = (): Promise<AppStatus> => call('app_status')

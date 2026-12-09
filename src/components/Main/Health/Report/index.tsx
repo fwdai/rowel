@@ -8,6 +8,7 @@ import Header from './Header'
 import ScoreCard from './ScoreCard'
 import IssueCard from './IssueCard'
 import BreachCard from './BreachCard'
+import RecoveryKitCard from './RecoveryKitCard'
 
 interface Props {
   /**
@@ -38,6 +39,7 @@ export default function Report({ header = <Header />, children }: Props) {
     >
       {header}
       <ScoreCard />
+      <RecoveryKitCard />
       <div data-testid="health-issues" className={cx(CARD, 'mt-6 max-md:mt-5')}>
         {children}
         {ISSUES.map(issue => {

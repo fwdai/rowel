@@ -5,6 +5,7 @@ import BiometricRow from './BiometricRow'
 import ReentryRow from './ReentryRow'
 import SessionGroup from './SessionGroup'
 import GeneratorGroup from './GeneratorGroup'
+import RecoveryKit from './RecoveryKit'
 import ScreenCaptureGroup from './ScreenCaptureGroup'
 
 export default function Security() {
@@ -17,6 +18,7 @@ export default function Security() {
         <BiometricRow />
         <ReentryRow />
       </SettingsGroup>
+      <RecoveryKit />
       <SessionGroup />
       <ScreenCaptureGroup />
       <GeneratorGroup />
