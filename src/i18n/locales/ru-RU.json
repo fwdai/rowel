@@ -1290,5 +1290,13 @@
   "{{count}} codes added to existing logins_one": "{{count}} код добавлен к существующему логину",
   "{{count}} codes added to existing logins_few": "{{count}} кода добавлены к существующим логинам",
   "{{count}} codes added to existing logins_many": "{{count}} кодов добавлено к существующим логинам",
-  "{{count}} codes added to existing logins_other": "{{count}} кода добавлено к существующим логинам"
+  "{{count}} codes added to existing logins_other": "{{count}} кода добавлено к существующим логинам",
+  "Back up automatically": "Создавать копии автоматически",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Раз в день, пока ячейка меняется, в папку на этом компьютере. Хранятся десять последних копий каждой ячейки.",
+  "Backup folder": "Папка для копий",
+  "The last automatic backup failed: the folder is missing.": "Последняя автоматическая копия не создана: папка не найдена.",
+  "The last automatic backup failed: the folder cannot be written to.": "Последняя автоматическая копия не создана: в папку нельзя записать.",
+  "The last automatic backup failed.": "Последняя автоматическая копия не создана.",
+  "Last automatic backup {{when}}": "Последняя автоматическая копия: {{when}}",
+  "No automatic backup yet": "Автоматических копий пока нет"
 }

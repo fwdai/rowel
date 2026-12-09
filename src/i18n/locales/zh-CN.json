@@ -1182,5 +1182,13 @@
   ".2fas backup, no password": ".2fas 备份，无密码",
   "No QR code with one-time codes in these pictures": "这些图片中没有包含一次性验证码的二维码",
   "{{count}} codes to add to existing logins_other": "{{count}} 个验证码将添加到现有登录项",
-  "{{count}} codes added to existing logins_other": "已将 {{count}} 个验证码添加到现有登录项"
+  "{{count}} codes added to existing logins_other": "已将 {{count}} 个验证码添加到现有登录项",
+  "Back up automatically": "自动备份",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "保管箱有变化时每天一次，备份到这台电脑上的文件夹。每个保管箱保留最新的十份。",
+  "Backup folder": "备份文件夹",
+  "The last automatic backup failed: the folder is missing.": "上次自动备份失败：文件夹不存在。",
+  "The last automatic backup failed: the folder cannot be written to.": "上次自动备份失败：无法写入文件夹。",
+  "The last automatic backup failed.": "上次自动备份失败。",
+  "Last automatic backup {{when}}": "上次自动备份：{{when}}",
+  "No automatic backup yet": "还没有自动备份"
 }
