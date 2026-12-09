@@ -19,9 +19,11 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   random salt) turns the master password into the master key. The key is
   held in the Rust process while the vault is unlocked and zeroized on lock.
   The app sends neither the key nor the password anywhere and stores neither
-  in the clear. Two opt-in features store the key: biometric unlock keeps it
-  in the OS keychain behind the OS biometric gate, and the headless broker
-  (`rowel serve`) can read it from a key file its operator creates.
+  in the clear. Three opt-in features store the key: biometric unlock keeps it
+  in the OS keychain behind the OS biometric gate, the headless broker
+  (`rowel serve`) can read it from a key file its operator creates, and a
+  recovery kit keeps it sealed under a random 128-bit code the user writes
+  down ([The recovery slot](#the-recovery-slot)).
 - **The interface.** The UI is a webview that never holds the key. It gets
   non-secret metadata for the list and one decrypted item when the user opens
   it. Its CSP allows no remote origin, so it makes no network request.
@@ -54,9 +56,17 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   secret can be recorded.
 - **A coerced or observed unlock.** With biometric unlock on, whoever passes
   the OS biometric gate on that device opens the vault.
-- **A known or weak master password.** The password is the only root of
-  trust. There is no second factor on the encryption. Against a stolen
-  database, the only bound on guessing is Argon2id's cost per guess.
+- **A known or weak master password.** Without a recovery kit the password
+  is the only root of trust. There is no second factor on the encryption.
+  Against a stolen database, the only bound on guessing is Argon2id's cost
+  per guess.
+- **A found recovery code.** With a kit, its code is a second root of trust:
+  it opens the vault without the password. Someone holding the sheet needs a
+  copy of the vault too (the device, a backup, or access to the cloud
+  account), and nothing else. There is nothing to guess: the code is 128
+  random bits. Replacing or removing the kit, or changing the master
+  password, ends it for every copy made from then on; a copy taken before
+  stays open to that code ([The recovery slot](#the-recovery-slot)).
 - **The clipboard while a secret is on it.** Other apps can read it until it
   is cleared. On iOS a lock does not clear it: a copied secret stays until
   the expiry set when it was copied, which is the chosen timeout, or 24
@@ -584,6 +594,13 @@ The user types the master password in the webview. It is passed once to the
 Rust core, which derives the key and opens SQLCipher on a blocking thread
 (`spawn_blocking` in `commands/auth.rs`). The password is not stored.
 
+A vault with a recovery kit has a second way in from the lock screen: the
+code, which opens the primary's kit to the app key and must set a new master
+password in the same step, ending the kit it used
+([The recovery slot](#the-recovery-slot)). It is not a faster way to guess:
+there is nothing to guess in 128 random bits, so it bypasses the unlock
+backoff, and a successful recovery resets that backoff as an unlock does.
+
 When the vault syncs, one copy outlives the unlock for a bounded time. A
 second `Zeroizing` copy of the password is moved into a blocking-pool task
 that tries it against the packs in the connected account that this device
@@ -752,7 +769,10 @@ files, with its sync-account file resealed under its new key. No lockbox
 stays restorable on another device only under the replaced password. A
 lockbox the password does not open is logged as an error and left untouched.
 One whose rekey fails stays on the password it had. Both are reported so the
-UI can say the new password does not open everything on the device.
+UI can say the new password does not open everything on the device. The
+change ends the recovery kit of every lockbox it rekeys, as every rekey ends
+a slot, and when the vault had a kit a new one is offered at once
+([The recovery slot](#the-recovery-slot)).
 
 ### A master-password change on a synced lockbox
 
@@ -840,7 +860,10 @@ written with.
 
 A lockbox can hold a *recovery slot* beside its KDF descriptor
 (`crypto/recovery.rs` in the core, `recovery.rs` in the app): what lets a
-random recovery code open the lockbox in place of a lost master password.
+random recovery code open the lockbox in place of a lost master password. A
+*recovery kit* is such a code made for the whole vault and written down by
+the user (`commands/recovery.rs`): every lockbox the key ring holds gets a
+slot opened by the same code.
 
 - **What it is.** Two blobs. The lockbox's master key, sealed with
   AES-256-GCM under a key the code derives (HKDF-SHA256 under the slot's own
@@ -879,10 +902,40 @@ random recovery code open the lockbox in place of a lost master password.
 - **Restore** (from an account, a backup file, auto-join): the header's slot
   is kept once the password has opened the pack and the slot verifies under
   the key it derived.
+- **Making a kit** (Settings › Security, or offered at setup, after a
+  password change and after a recovery). The master password is proved
+  under the unlock backoff; where it was typed moments before (the session
+  setup made, a change, a replace, a recovery) the session may begin one kit
+  without it. The code is generated in Rust and held there, zeroized, until
+  the user types one of its six groups back; only then is anything written.
+  A flow left half way, a lock and a lockbox switch all drop the code with
+  nothing written. The kit is then sealed into every lockbox the ring holds
+  and each is synced.
+- **Gaps.** A lockbox that joins the ring with no slot that verifies under
+  its key (created, restored, auto-joined, moved onto the vault password, or
+  opened by a primary unlock) is given the primary's code, stamped with the
+  primary kit's time. One with a slot of its own is left alone even when its
+  code differs, so two devices cannot trade slots back and forth.
+- **Replacing or removing a kit** is a rekey of every lockbox under the same
+  password: a fresh salt and the next generation for each, so the kit ends
+  as every slot does, and the user's other devices ask for the password
+  once. A replace then makes a new kit. A password change and a recovery end
+  the kit the same way, and a new one is offered after either.
+- **Recovery** (the lock screen's "Forgot password?"). The code, checked
+  for a typo first, opens the primary's slot to the app key; the open of the
+  database is the proof. The vault then opens as a biometric unlock opens
+  it, every lockbox is rekeyed under a new master password typed in the
+  same step (12 characters at least, enforced in Rust), and a lockbox the
+  ring does not hold is opened with its own slot. One the code does not open
+  is left as it was and reported. A wrong code is an AEAD failure on a
+  128-bit key and costs no backoff. A first-run restore from an account or
+  a backup file takes the code too, against the slot in the pack's header,
+  and sets a new password the same way.
 - **Nearby sync.** A pack another device hands over carries the slot as the
   account's does, and the state two devices compare includes it. The empty
   pack a device on a retired key is given carries none.
-- **Org lockboxes** never have one: their key is the server's.
+- **Org lockboxes** never have one: their key is the server's. A vault whose
+  primary is on the legacy key scheme is not offered one.
 
 What a slot means for the rest of this document:
 
@@ -905,6 +958,13 @@ What a slot means for the rest of this document:
   the lockbox for as long as the lockbox stays on that master. They could
   read the lockbox with the password already; what the slot adds ends with
   the next rekey.
+- **Before unlock the app reads only whether there is a slot.** The kit's
+  status and the lock screen's "Forgot password?" offer are read off the
+  primary's sidecar; nothing in it is opened until a code is typed.
+- **The webview sees the code while it is shown.** The code reaches the UI to
+  be displayed, copied (through the clipboard path that clears itself) and
+  saved as a text file (owner-only, desktop). It leaves Rust once per kit
+  and is not kept by the UI after the dialog closes.
 - **Time is the writing device's clock.** A device whose clock runs ahead wins
   a race between two slots made close together.
 - **A build that cannot read a header refuses the pack.** A pack with a slot
