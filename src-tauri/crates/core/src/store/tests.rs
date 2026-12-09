@@ -76,6 +76,8 @@ fn rec(id: &str, payload: &[u8]) -> Record {
         username: None,
         doc_type: None,
         doc_country: None,
+        url_hosts: None,
+        template: None,
     }
 }
 

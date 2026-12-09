@@ -93,6 +93,16 @@ pub struct Record {
     /// a code. Both `None` on every other kind.
     pub doc_type: Option<String>,
     pub doc_country: Option<String>,
+    /// The hosts of every website of a login, first website first, as a JSON
+    /// array of strings, each cut from its URL as `url_host` is (and the
+    /// passkey's rpId when the login has no website, as there). Derived at
+    /// save time for a candidate pass over the rows that need not unseal
+    /// them. `Some` for every stamped login, `None` otherwise.
+    pub url_hosts: Option<String>,
+    /// A `custom` item's template id, derived at save time so the list can
+    /// draw its icon. `Some` for every custom item (`""` when it has none),
+    /// `None` on every other kind.
+    pub template: Option<String>,
 }
 
 /// A row's metadata without its payload (what listings need).
@@ -114,6 +124,8 @@ pub struct EntryMeta {
     pub username: Option<String>,
     pub doc_type: Option<String>,
     pub doc_country: Option<String>,
+    pub url_hosts: Option<String>,
+    pub template: Option<String>,
 }
 
 /// A file attached to an entry, without the file: what the entry's list of

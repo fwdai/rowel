@@ -251,6 +251,7 @@ impl ImportedEntry {
                 label: export::ENVIRONMENT_LABEL.to_owned(),
                 value,
                 secret: false,
+                ..Default::default()
             });
         }
     }

@@ -243,6 +243,7 @@ impl Field {
             secret: self.is_secret(),
             value: self.text()?,
             label: self.label(),
+            ..Default::default()
         })
     }
 
@@ -258,6 +259,7 @@ impl Field {
             label: format!("{} provider", self.label()),
             value: provider,
             secret: false,
+            ..Default::default()
         })
     }
 }
@@ -581,6 +583,7 @@ fn websites(primary: Option<&str>, urls: Vec<Url>) -> Vec<ExtraField> {
             label: label.unwrap_or_else(|| "website".to_owned()),
             value,
             secret: false,
+            ..Default::default()
         });
     }
     out
@@ -630,6 +633,7 @@ fn login(mut entry: ImportedEntry, fields: Vec<Field>, site: Site) -> ImportedEn
                     secret: form.field_type.as_deref() == Some("P"),
                     label: form.name.unwrap_or_default(),
                     value,
+                    ..Default::default()
                 });
                 continue;
             }
@@ -641,6 +645,7 @@ fn login(mut entry: ImportedEntry, fields: Vec<Field>, site: Site) -> ImportedEn
                 secret: form.designation.as_deref() == Some("password"),
                 label: form.name.unwrap_or_default(),
                 value,
+                ..Default::default()
             });
         }
     }
@@ -805,6 +810,7 @@ fn ssh(mut entry: ImportedEntry, fields: Vec<Field>) -> ImportedEntry {
                     label: "Key type".to_owned(),
                     value: key_type,
                     secret: false,
+                    ..Default::default()
                 });
             }
             continue;

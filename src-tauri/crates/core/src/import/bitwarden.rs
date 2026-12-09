@@ -129,6 +129,7 @@ fn extras(fields: Vec<Field>) -> Vec<ExtraField> {
                 label: f.name.unwrap_or_default(),
                 value: f.value.unwrap_or_default(),
                 secret,
+                ..Default::default()
             })
         })
         .filter(|f| !f.label.is_empty() || !f.value.is_empty())

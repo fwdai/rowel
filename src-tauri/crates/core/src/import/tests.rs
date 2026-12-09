@@ -13,6 +13,7 @@ fn field(label: &str, value: &str) -> ExtraField {
         label: label.into(),
         value: value.into(),
         secret: false,
+        ..Default::default()
     }
 }
 

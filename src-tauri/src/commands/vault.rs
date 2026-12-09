@@ -85,6 +85,11 @@ fn now() -> String {
 // redacts, so there is no path by which the webview came to hold one: a key
 // here is one it invented, and honouring it would let it overwrite the key the
 // core holds for that credential with something it can sign with itself.
+//
+// The payload keys this build does not know come off the stored row too (see
+// `Entry::keep_unknown`): the reveal never sent them. And the editor writes a
+// login's first website alone, so the list is brought in line with it (see
+// `Entry::settle_websites`).
 fn merge_stored(
     entry: &mut Entry,
     store: &SqliteStore,
@@ -108,6 +113,8 @@ fn merge_stored(
         .map_err(store_err)?
         .map(|record| cipher.unseal(&record.id, &record.payload))
         .transpose()?;
+    entry.keep_unknown(stored.as_mut());
+    entry.settle_websites();
     entry.record_password_change(stored.as_mut(), now);
     entry.reconcile_ssh_public(stored.as_ref());
     entry.restore_passkey_keys(stored)

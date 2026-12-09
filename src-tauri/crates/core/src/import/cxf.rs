@@ -362,6 +362,7 @@ fn custom_field(f: &Value) -> Option<ExtraField> {
         label: text("label"),
         value: text("value"),
         secret: f.get("fieldType").and_then(Value::as_str) == Some("concealed-string"),
+        ..Default::default()
     };
     (!field.label.is_empty() || !field.value.is_empty()).then_some(field)
 }

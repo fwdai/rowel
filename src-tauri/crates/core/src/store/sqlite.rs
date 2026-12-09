@@ -316,6 +316,14 @@ fn migration_list() -> Vec<&'static str> {
         // own cap (`audit_recent`), so a rare event is found by its own
         // entries rather than by walking every row of the window.
         "CREATE INDEX audit_event_ts ON audit(event, ts_ms);",
+        // The hosts of every website of a login (a JSON array, `url_host`
+        // being the first's) and a custom item's template id, derived from
+        // the payload at save time: the first for a candidate pass over the
+        // rows that unseals none, the second so the list can draw a custom
+        // item's icon. NULL = not yet derived (backfilled on unlock), as for
+        // `username`.
+        "ALTER TABLE entries ADD COLUMN url_hosts TEXT;
+             ALTER TABLE entries ADD COLUMN template TEXT;",
     ]
 }
 
@@ -345,8 +353,8 @@ impl ImageCache {
 }
 
 // New columns are appended last so pre-existing column indexes stay put.
-const COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, payload, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country";
-const META_COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country";
+const COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, payload, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country, url_hosts, template";
+const META_COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country, url_hosts, template";
 
 const ATT_META_COLS: &str = "id, entry_id, name, mime, size, created_at, updated_at, deleted_at";
 const ATT_COLS: &str = "id, entry_id, name, mime, size, created_at, updated_at, deleted_at, blob";
@@ -757,6 +765,16 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Stamp a login row's derived website hosts without touching
+    /// `updated_at`.
+    pub fn set_url_hosts(&self, id: &str, url_hosts: &str) -> Result<()> {
+        self.lock()?.execute(
+            "UPDATE entries SET url_hosts = ?1 WHERE id = ?2",
+            params![url_hosts, id],
+        )?;
+        Ok(())
+    }
+
     /// Merge foreign records into the vault, last-writer-wins per id, in one
     /// transaction. Returns how many rows were written.
     ///
@@ -1144,9 +1162,11 @@ impl SqliteStore {
     /// existing vault. Keep in step with `migration_list`.
     #[cfg(test)]
     pub(crate) fn drop_favicons_for_test(&self) -> Result<()> {
-        let previous = schema_version() - 9;
+        let previous = schema_version() - 10;
         self.lock()?.execute_batch(&format!(
-            "DROP TABLE audit;
+            "ALTER TABLE entries DROP COLUMN url_hosts;
+             ALTER TABLE entries DROP COLUMN template;
+             DROP TABLE audit;
              DROP TABLE emblems;
              ALTER TABLE entries DROP COLUMN doc_type;
              ALTER TABLE entries DROP COLUMN doc_country;
@@ -1234,7 +1254,7 @@ fn upsert_on(conn: &Connection, rec: &Record) -> Result<()> {
     // written, so a save that drops the last passkey has to clear it.
     conn.execute(
         &format!(
-            "INSERT INTO entries ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+            "INSERT INTO entries ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
              ON CONFLICT(id) DO UPDATE SET
                kind=excluded.kind, title=excluded.title, tags=excluded.tags,
                url_host=excluded.url_host, updated_at=excluded.updated_at,
@@ -1242,7 +1262,8 @@ fn upsert_on(conn: &Connection, rec: &Record) -> Result<()> {
                card_brand=excluded.card_brand, has_passkey=excluded.has_passkey,
                file_name=excluded.file_name, var_count=excluded.var_count,
                username=excluded.username, doc_type=excluded.doc_type,
-               doc_country=excluded.doc_country"
+               doc_country=excluded.doc_country, url_hosts=excluded.url_hosts,
+               template=excluded.template"
         ),
         params![
             rec.id,
@@ -1266,6 +1287,8 @@ fn upsert_on(conn: &Connection, rec: &Record) -> Result<()> {
             rec.username,
             rec.doc_type,
             rec.doc_country,
+            rec.url_hosts,
+            rec.template,
         ],
     )?;
     Ok(())
@@ -1418,8 +1441,8 @@ impl VaultStore for SqliteStore {
              SET payload = x'', title = '', tags = '[]', url_host = '',
                  card_brand = NULL, favorite = 0, has_passkey = 0,
                  file_name = NULL, var_count = NULL, username = NULL,
-                 doc_type = NULL, doc_country = NULL,
-                 updated_at = ?1
+                 doc_type = NULL, doc_country = NULL, url_hosts = NULL,
+                 template = NULL, updated_at = ?1
              WHERE id = ?2 AND deleted_at IS NOT NULL",
             params![now, id],
         )?;
@@ -1788,7 +1811,7 @@ fn row_to_attachment(row: &Row) -> rusqlite::Result<Attachment> {
 // sync-in paths (import, merge_records) need.
 fn verbatim_upsert() -> String {
     format!(
-        "INSERT INTO entries ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+        "INSERT INTO entries ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
          ON CONFLICT(id) DO UPDATE SET
            kind=excluded.kind, title=excluded.title, tags=excluded.tags,
            url_host=excluded.url_host, created_at=excluded.created_at,
@@ -1797,7 +1820,8 @@ fn verbatim_upsert() -> String {
            favorite=excluded.favorite, has_passkey=excluded.has_passkey,
            file_name=excluded.file_name, var_count=excluded.var_count,
            username=excluded.username, doc_type=excluded.doc_type,
-           doc_country=excluded.doc_country"
+           doc_country=excluded.doc_country, url_hosts=excluded.url_hosts,
+           template=excluded.template"
     )
 }
 
@@ -1832,6 +1856,8 @@ fn exec_record(stmt: &mut Statement, r: &Record) -> rusqlite::Result<usize> {
         r.username,
         r.doc_type,
         r.doc_country,
+        r.url_hosts,
+        r.template,
     ])
 }
 
@@ -1854,6 +1880,8 @@ fn row_to_record(row: &Row) -> rusqlite::Result<Record> {
         username: row.get(14)?,
         doc_type: row.get(15)?,
         doc_country: row.get(16)?,
+        url_hosts: row.get(17)?,
+        template: row.get(18)?,
     })
 }
 
@@ -1929,6 +1957,8 @@ fn row_to_meta(row: &Row) -> rusqlite::Result<EntryMeta> {
         username: row.get(13)?,
         doc_type: row.get(14)?,
         doc_country: row.get(15)?,
+        url_hosts: row.get(16)?,
+        template: row.get(17)?,
     })
 }
 

@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fmt;
 use zeroize::Zeroize;
@@ -20,8 +21,17 @@ pub struct Entry {
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// A login's first website: always the first URL of `websites` when there
+    /// is a list (see [`Entry::settle_websites`]), and the one website, under
+    /// the `site` rule, when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website: Option<String>,
+    /// Every website a login is used on, in order, each with its match rule.
+    /// `None` for a login with one website under the `site` rule, which
+    /// `website` says alone, so a login saved before the list existed
+    /// serializes byte-identically. Read through [`Entry::all_websites`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub websites: Option<Vec<Website>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,6 +156,12 @@ pub struct Entry {
     /// any other — the flag says how it is shown (masked) and exported (hidden).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<Vec<ExtraField>>,
+    /// Which template a `custom` item was made from (`bank_account`, `wifi`):
+    /// free text, an id the frontend's template list knows or does not. The
+    /// item's data is its title, its `extra` fields and its note. `None` on
+    /// every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     /// The user's star. Stored as a column rather than in the payload, so it
     /// rides along here only to survive a `.swftx` export/import round-trip —
     /// the editor never sends it, which is what keeps an ordinary save from
@@ -175,6 +191,48 @@ pub struct Entry {
         skip_serializing_if = "Option::is_none"
     )]
     pub password_history: Option<Vec<PasswordHistoryItem>>,
+    /// Every payload key this build does not know, with its value as it was:
+    /// what a newer build wrote. Read and written back with the rest of the
+    /// payload, so an edit in Rust keeps it; never sent to the webview (see
+    /// [`Entry::redacted`]), and put back from the stored row by a save that
+    /// comes from there (see [`Entry::keep_unknown`]).
+    #[serde(flatten)]
+    pub unknown: Map<String, Value>,
+}
+
+/// One website of a login, and the rule a page has to meet to be offered it.
+/// `match` is [`MATCH_SITE`] when absent. Keys this build does not know are
+/// kept in `unknown` and written back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Website {
+    pub url: String,
+    /// One of [`MATCH_SITE`], [`MATCH_EXACT`], [`MATCH_NEVER`]; any other
+    /// value is a newer build's and is kept as written.
+    #[serde(rename = "match", default = "site_rule")]
+    pub rule: String,
+    #[serde(flatten)]
+    pub unknown: Map<String, Value>,
+}
+
+/// The website's host and its subdomains, as `host::host_matches` has it.
+pub const MATCH_SITE: &str = "site";
+/// The website's host and no other.
+pub const MATCH_EXACT: &str = "exact";
+/// Never offered for autofill.
+pub const MATCH_NEVER: &str = "never";
+
+fn site_rule() -> String {
+    MATCH_SITE.to_string()
+}
+
+impl Website {
+    pub fn new(url: impl Into<String>, rule: &str) -> Self {
+        Self {
+            url: url.into(),
+            rule: rule.to_string(),
+            unknown: Map::new(),
+        }
+    }
 }
 
 /// How many replaced passwords a login keeps.
@@ -245,21 +303,78 @@ impl Entry {
     }
 
     /// The entry as the webview may see it: the same row with every passkey's
-    /// private key blanked.
+    /// private key blanked, and without the payload keys this build does not
+    /// know.
     ///
     /// A passkey's private key is the one secret on an entry that nothing in
     /// the UI renders, edits or needs — it is used only by the authenticator,
     /// which lives in the core. So it never crosses the IPC boundary: a reveal
     /// hands out the credential's identity (who it is for, when it was made)
     /// and nothing that could sign with it. [`Entry::restore_passkey_keys`] is
-    /// the other half — how a save puts back what was never sent.
+    /// the other half — how a save puts back what was never sent. The unknown
+    /// keys are the same case: nothing in this build's UI can show them, and
+    /// [`Entry::keep_unknown`] puts them back.
     ///
     /// It consumes the entry and scrubs the keys where they lie: a copy that
     /// was cloned and then cleared would leave the key bytes on the heap for
     /// whatever reads freed memory next.
     pub fn redacted(mut self) -> Entry {
         self.zeroize_passkey_keys();
+        self.unknown.clear();
         self
+    }
+
+    /// Take the payload keys this build does not know from `stored`, the row
+    /// this save replaces, in place of whatever came in: they are a newer
+    /// build's, and only the stored row can say what they were. A new entry
+    /// has none.
+    pub fn keep_unknown(&mut self, stored: Option<&mut Entry>) {
+        self.unknown = stored
+            .map(|s| std::mem::take(&mut s.unknown))
+            .unwrap_or_default();
+    }
+
+    /// Hold `website` and `websites` to each other, as a save that comes from
+    /// an editor of `website` alone needs: the list's first URL becomes
+    /// `website`, and a cleared `website` takes the first website off the
+    /// list, leaving the next one first. An empty list is no list. A writer
+    /// that edits the list writes its first URL to `website` too: where the
+    /// two disagree, `website` is what is kept.
+    pub fn settle_websites(&mut self) {
+        let Some(list) = self.websites.as_mut() else {
+            return;
+        };
+        match self.website.as_deref().filter(|w| !w.trim().is_empty()) {
+            Some(primary) => {
+                if let Some(first) = list.first_mut() {
+                    first.url = primary.to_string();
+                }
+            }
+            None if !list.is_empty() => {
+                list.remove(0);
+                if let Some(next) = list.first() {
+                    self.website = Some(next.url.clone());
+                }
+            }
+            None => {}
+        }
+        if list.is_empty() {
+            self.websites = None;
+        }
+    }
+
+    /// Every website of a login, first one first: the list when there is one,
+    /// else `website` under the `site` rule, else none.
+    pub fn all_websites(&self) -> Vec<Website> {
+        match &self.websites {
+            Some(list) if !list.is_empty() => list.clone(),
+            _ => self
+                .website
+                .iter()
+                .filter(|w| !w.trim().is_empty())
+                .map(|w| Website::new(w.as_str(), MATCH_SITE))
+                .collect(),
+        }
     }
 
     /// Fill an `ssh` entry's fingerprint, and its public line when it has
@@ -521,6 +636,11 @@ impl fmt::Debug for Passkey {
 }
 
 /// One free-form field on an entry: a label the user wrote and its value.
+///
+/// Its type is the `secret` flag and the optional `type` together: no `type`
+/// is [`FIELD_TEXT`], or [`FIELD_SECRET`] when `secret` is set, which is how
+/// every field written before types existed reads; `type` names the others.
+/// See [`ExtraField::field_type`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExtraField {
     pub label: String,
@@ -530,6 +650,51 @@ pub struct ExtraField {
     /// byte-identically.
     #[serde(default, skip_serializing_if = "is_unset")]
     pub secret: bool,
+    /// What the value is, past text or a secret: `multiline`, `date` (ISO
+    /// `YYYY-MM-DD`), `url`, `email` or `phone`. Absent for text and for a
+    /// secret, which `secret` says; a name this build does not know is kept
+    /// as written.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub field_type: Option<String>,
+    /// A stable machine name a template gives the field (`street`), so it can
+    /// be found whatever its label says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(flatten)]
+    pub unknown: Map<String, Value>,
+}
+
+pub const FIELD_TEXT: &str = "text";
+pub const FIELD_SECRET: &str = "secret";
+pub const FIELD_MULTILINE: &str = "multiline";
+pub const FIELD_DATE: &str = "date";
+pub const FIELD_URL: &str = "url";
+pub const FIELD_EMAIL: &str = "email";
+pub const FIELD_PHONE: &str = "phone";
+
+impl ExtraField {
+    /// A field of type `field_type`, written the way the type is stored: a
+    /// secret as the flag, text as nothing, any other as `type`.
+    pub fn typed(label: impl Into<String>, value: impl Into<String>, field_type: &str) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            secret: field_type == FIELD_SECRET,
+            field_type: (field_type != FIELD_TEXT && field_type != FIELD_SECRET)
+                .then(|| field_type.to_string()),
+            ..Self::default()
+        }
+    }
+
+    /// The field's type: `type` when it is set, else [`FIELD_SECRET`] or
+    /// [`FIELD_TEXT`] by the flag.
+    pub fn field_type(&self) -> &str {
+        match self.field_type.as_deref() {
+            Some(t) if !t.is_empty() => t,
+            _ if self.secret => FIELD_SECRET,
+            _ => FIELD_TEXT,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -568,6 +733,11 @@ pub struct EntryMetaDto {
     pub doc_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_country: Option<String>,
+    // A custom item's template id, derived at save time like `card_brand` so
+    // the list can draw the template's icon; absent on every other kind and
+    // on a custom item made from no template.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     // Set only on the tombstones the Trash lists; absent for live entries.
@@ -596,6 +766,7 @@ impl From<&crate::store::EntryMeta> for EntryMetaDto {
             username: m.username.clone().filter(|u| !u.is_empty()),
             doc_type: m.doc_type.clone().filter(|t| !t.is_empty()),
             doc_country: m.doc_country.clone(),
+            template: m.template.clone().filter(|t| !t.is_empty()),
             created_at: iso(m.created_at),
             updated_at: iso(m.updated_at),
             deleted_at: m.deleted_at.and_then(iso),
@@ -1268,6 +1439,8 @@ mod tests {
             username: None,
             doc_type: None,
             doc_country: None,
+            url_hosts: None,
+            template: None,
         }
     }
 

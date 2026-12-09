@@ -1190,6 +1190,8 @@ mod tests {
             username: None,
             doc_type: None,
             doc_country: None,
+            url_hosts: None,
+            template: None,
         }
     }
 

@@ -589,8 +589,9 @@ pub fn open_snapshot_source(app: &AppHandle, key: &[u8]) -> Result<SqliteStore> 
 // An env row's `file_name` and `var_count` follow the `card_brand` shape: the
 // count is `Some` for every stamped env entry, so a NULL count is the marker,
 // and a file that simply has no name stays NULL there without re-running.
-// A login's `username` follows the same shape, and so does an identity's
-// `doc_type` and `doc_country`, with the type as the marker.
+// A login's `username` and `url_hosts` follow the same shape, and so does an
+// identity's `doc_type` and `doc_country`, with the type as the marker. A
+// custom item's `template` needs none: no row of that kind predates the column.
 pub(crate) fn backfill_derived_columns(store: &SqliteStore, key: &VaultKey) {
     let Ok(metas) = store.list() else { return };
     let cipher = key.payload_cipher();
@@ -599,11 +600,13 @@ pub(crate) fn backfill_derived_columns(store: &SqliteStore, key: &VaultKey) {
         let passkey_unflagged = meta.kind == "login" && !meta.has_passkey;
         let env_unstamped = meta.kind == "env" && meta.var_count.is_none();
         let username_unstamped = meta.kind == "login" && meta.username.is_none();
+        let hosts_unstamped = meta.kind == "login" && meta.url_hosts.is_none();
         let doc_unstamped = meta.kind == "identity" && meta.doc_type.is_none();
         if !brand_missing
             && !passkey_unflagged
             && !env_unstamped
             && !username_unstamped
+            && !hosts_unstamped
             && !doc_unstamped
         {
             continue;
@@ -633,6 +636,11 @@ pub(crate) fn backfill_derived_columns(store: &SqliteStore, key: &VaultKey) {
         if username_unstamped {
             if let Some(username) = crate::store::migrate::derived_username(&entry) {
                 let _ = store.set_username(&meta.id, &username);
+            }
+        }
+        if hosts_unstamped {
+            if let Some(hosts) = crate::store::migrate::derived_url_hosts(&entry) {
+                let _ = store.set_url_hosts(&meta.id, &hosts);
             }
         }
         if doc_unstamped {

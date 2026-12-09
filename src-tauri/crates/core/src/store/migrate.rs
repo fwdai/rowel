@@ -41,6 +41,8 @@ pub fn build_record(entry: &Entry, payload: Vec<u8>) -> Result<Record> {
         username: derived_username(entry),
         doc_type: derived_doc_type(entry),
         doc_country: derived_doc_country(entry),
+        url_hosts: derived_url_hosts(entry),
+        template: derived_template(entry),
     })
 }
 
@@ -150,6 +152,37 @@ pub fn derived_doc_country(entry: &Entry) -> Option<String> {
     let code = entry.country.as_deref()?.trim().to_ascii_uppercase();
     (entry.kind == "identity" && code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()))
         .then_some(code)
+}
+
+/// The stored hosts of a login's websites: a JSON array, the first being
+/// `url_host` (passkey fallback included) and then each other website's host
+/// cut the same way, without blanks or repeats. `Some` for every login (so a
+/// stamped row is distinguishable from a pre-column NULL), `None` for every
+/// other kind.
+pub fn derived_url_hosts(entry: &Entry) -> Option<String> {
+    (entry.kind == "login").then(|| {
+        let others = entry.all_websites().into_iter().map(|w| host_of(&w.url));
+        let mut hosts: Vec<String> = Vec::new();
+        for host in std::iter::once(derived_url_host(entry)).chain(others) {
+            if !host.is_empty() && !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        serde_json::Value::from(hosts).to_string()
+    })
+}
+
+/// The stored template of a custom item: `Some` for every custom item (`""`
+/// when it was made from none), `None` for every other kind.
+pub fn derived_template(entry: &Entry) -> Option<String> {
+    (entry.kind == "custom").then(|| {
+        entry
+            .template
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    })
 }
 
 /// Whether the entry holds any passkey — the plaintext flag a listing reads

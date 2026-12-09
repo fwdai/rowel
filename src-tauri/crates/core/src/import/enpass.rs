@@ -131,6 +131,7 @@ impl Field {
             secret: self.is_secret(),
             label: self.label.unwrap_or_default(),
             value: self.value.unwrap_or_default(),
+            ..Default::default()
         }
     }
 }
