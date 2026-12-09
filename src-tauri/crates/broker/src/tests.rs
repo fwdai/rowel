@@ -22,10 +22,10 @@ use crate::signal::{Signal, ROWEL_SIGNAL};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::socket::{root_dir, socket_name, IDENTIFIER};
 use crate::testing::{
-    error_code, login, nonce, raw, ready, seed, stored, vault, Extension, GrantAnswer, Mock,
-    GRANT_EXPIRES_AT_MS, GRANT_ID, LOCKBOX,
+    error_code, login, nonce, raw, ready, seed, stored, vault, Extension, FillAnswer, GrantAnswer,
+    Mock, GRANT_EXPIRES_AT_MS, GRANT_ID, LOCKBOX,
 };
-use rowel_core::models::{Entry, PasswordHistoryItem};
+use rowel_core::models::{Entry, ExtraField, PasswordHistoryItem};
 use rowel_core::store::VaultStore;
 
 // Passkeys through the extension, end to end.
@@ -335,7 +335,13 @@ fn associate_asks_the_user_and_remembers_the_answer() {
     // can do beyond it — and no `clientId`, which is the agent protocol's.
     assert_eq!(
         response["brokerCapabilities"],
-        json!(["grants", "signals", "resolve", "has-passkey"])
+        json!([
+            "grants",
+            "signals",
+            "resolve",
+            "has-passkey",
+            "request-autofill"
+        ])
     );
     assert_eq!(
         sorted_keys(&response),
@@ -523,7 +529,13 @@ fn associate_with_a_hello_stores_the_kind_and_platform_and_names_the_client() {
     assert_eq!(response["hash"], "abc123");
     assert_eq!(
         response["brokerCapabilities"],
-        json!(["grants", "signals", "resolve", "has-passkey"])
+        json!([
+            "grants",
+            "signals",
+            "resolve",
+            "has-passkey",
+            "request-autofill"
+        ])
     );
     assert_eq!(response["clientId"], "agent-key");
     assert_eq!(
@@ -832,7 +844,13 @@ fn test_associate_tells_the_host_the_client_was_seen() {
     assert_eq!(right["clientId"], "agent-key");
     assert_eq!(
         right["brokerCapabilities"],
-        json!(["grants", "signals", "resolve", "has-passkey"])
+        json!([
+            "grants",
+            "signals",
+            "resolve",
+            "has-passkey",
+            "request-autofill"
+        ])
     );
     assert_eq!(connection.host().seen.borrow().as_slice(), ["agent-key"]);
 
@@ -2662,6 +2680,323 @@ fn has_passkey_is_refused_outside_a_persons_extension() {
     assert_eq!(
         refused(&extension, &mut connection, message("id-key")),
         Code::DatabaseNotOpened as u8
+    );
+}
+
+// --- request-autofill: a card or an address a person picks in Rowel -------------
+
+const CARD_NUMBER: &str = "4242424242424242";
+
+fn visa() -> Entry {
+    Entry {
+        id: "visa".into(),
+        kind: "card".into(),
+        title: "Visa".into(),
+        name: Some("Ada Lovelace".into()),
+        number: Some("4242 4242 4242 4242".into()),
+        month: Some("04".into()),
+        year: Some("2027".into()),
+        cvc: Some("123".into()),
+        pin: Some("9999".into()),
+        ..Default::default()
+    }
+}
+
+fn home() -> Entry {
+    let field = |key: &str, value: &str| ExtraField {
+        label: key.into(),
+        value: value.into(),
+        key: Some(key.into()),
+        ..Default::default()
+    };
+    Entry {
+        id: "home".into(),
+        kind: "custom".into(),
+        title: "Home".into(),
+        template: Some("address".into()),
+        extra: Some(vec![
+            field("given_name", "Ada"),
+            field("family_name", "Lovelace"),
+            field("street", "12 St James's Square"),
+            field("city", "London"),
+            field("postal_code", "SW1Y 4JH"),
+            field("country", "GB"),
+            field("phone", "+44 20 7946 0000"),
+            field("email", "ada@example.com"),
+        ]),
+        ..Default::default()
+    }
+}
+
+/// Chrome, let into a lockbox with a card and an address, the person
+/// scripted to `answer`.
+fn fill_connection(answer: FillAnswer) -> (Extension, Connection<Mock>) {
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(Mock {
+        fill_items: vec![visa(), home()],
+        fill_answer: answer,
+        ..Mock::unlocked().known("Chrome", "id-key")
+    });
+    extension.exchange(&mut connection);
+    (extension, connection)
+}
+
+/// `request-autofill` from the page at `origin` for `kind`, with the form's
+/// `fields`, sent under `key`.
+fn request_autofill(
+    extension: &Extension,
+    connection: &mut Connection<Mock>,
+    key: &str,
+    origin: &str,
+    kind: &str,
+    fields: &[&str],
+) -> Value {
+    extension.send(
+        connection,
+        "request-autofill",
+        json!({ "origin": origin, "kind": kind, "fields": fields, "keys": [{ "key": key }] }),
+    )
+}
+
+fn card_fill(extension: &Extension, connection: &mut Connection<Mock>, fields: &[&str]) -> Value {
+    request_autofill(
+        extension,
+        connection,
+        "id-key",
+        "https://shop.example/checkout",
+        "card",
+        fields,
+    )
+}
+
+// The reply carries the picked item's values for the form's fields and no
+// others: no security code unless the form has a field for it, no PIN ever,
+// and an address by its template's keys.
+#[test]
+fn request_autofill_replies_with_the_fields_the_form_has_from_the_item_picked() {
+    let (extension, mut connection) = fill_connection(FillAnswer::Pick("visa".into()));
+    let reply = card_fill(
+        &extension,
+        &mut connection,
+        &["cc-name", "cc-number", "cc-exp-month", "cc-exp-year"],
+    );
+    assert_eq!(reply["kind"], "card");
+    assert_eq!(
+        reply["values"],
+        json!({ "cardholder": "Ada Lovelace", "number": CARD_NUMBER, "expMonth": "04", "expYear": "2027" })
+    );
+    let wire = serde_json::to_string(&reply).unwrap();
+    for absent in ["123", "9999"] {
+        assert!(!wire.contains(absent), "{absent} in {wire}");
+    }
+
+    let with_code = card_fill(&extension, &mut connection, &["cc-number", "cc-csc"]);
+    assert_eq!(
+        with_code["values"],
+        json!({ "number": CARD_NUMBER, "code": "123" })
+    );
+
+    let asks = connection.host().fill_asks.borrow().clone();
+    assert_eq!(asks.len(), 2, "each fill asked the person");
+    assert_eq!(asks[0].0, "id-key");
+    assert_eq!(asks[0].1.origin, "https://shop.example");
+
+    let (extension, mut connection) = fill_connection(FillAnswer::Pick("home".into()));
+    let address = request_autofill(
+        &extension,
+        &mut connection,
+        "id-key",
+        "https://shop.example",
+        "address",
+        &["name", "street-address", "postal-code", "country"],
+    );
+    assert_eq!(address["kind"], "address");
+    assert_eq!(
+        address["values"],
+        json!({
+            "given_name": "Ada",
+            "family_name": "Lovelace",
+            "street": "12 St James's Square",
+            "postal_code": "SW1Y 4JH",
+            "country": "GB",
+        })
+    );
+    let wire = serde_json::to_string(&address).unwrap();
+    for absent in ["ada@example.com", "7946", "London"] {
+        assert!(!wire.contains(absent), "{absent} in {wire}");
+    }
+}
+
+// An item picked that is not of the kind asked for releases nothing: the
+// sealed payload decides, whatever was listed.
+#[test]
+fn request_autofill_releases_nothing_from_an_item_of_another_kind() {
+    let (extension, mut connection) = fill_connection(FillAnswer::Pick("home".into()));
+    let reply = card_fill(&extension, &mut connection, &["cc-number"]);
+    assert_eq!(error_code(&reply), Code::ActionCancelledOrDenied as u8);
+}
+
+// A no, no answer, a lock while the person decides and another ask in the
+// dialog all release nothing: a refusal in the clear, with no value in it.
+#[test]
+fn request_autofill_releases_nothing_unless_a_person_picked_an_item() {
+    for answer in [
+        FillAnswer::Deny,
+        FillAnswer::Unanswered,
+        FillAnswer::PickThenLock("visa".into()),
+        FillAnswer::Busy,
+    ] {
+        let (extension, mut connection) = fill_connection(answer.clone());
+        let reply = card_fill(&extension, &mut connection, &["cc-number", "cc-csc"]);
+        assert_eq!(
+            error_code(&reply),
+            Code::ActionCancelledOrDenied as u8,
+            "{answer:?}"
+        );
+        let wire = serde_json::to_string(&reply).unwrap();
+        assert!(
+            !wire.contains(CARD_NUMBER) && !wire.contains("values"),
+            "{wire}"
+        );
+        if answer == FillAnswer::Busy {
+            assert_eq!(reply["retryAfterMs"], 1500, "asked again shortly");
+            assert!(
+                connection.host().fill_asks.borrow().is_empty(),
+                "nobody asked"
+            );
+        } else {
+            assert!(reply.get("retryAfterMs").is_none(), "{answer:?}");
+        }
+    }
+}
+
+// A no, or no answer, holds that client off for a while: its next request is
+// refused before anyone is asked, with how long it has left, while another
+// client may ask. A busy dialog and a fill that went through hold no one off.
+#[test]
+fn request_autofill_holds_a_client_off_after_a_no() {
+    for answer in [FillAnswer::Deny, FillAnswer::Unanswered] {
+        let (extension, mut connection) = fill_connection(answer.clone());
+        let first = card_fill(&extension, &mut connection, &["cc-number"]);
+        assert_eq!(error_code(&first), Code::ActionCancelledOrDenied as u8);
+        let again = card_fill(&extension, &mut connection, &["cc-number"]);
+        assert_eq!(error_code(&again), Code::RateLimited as u8, "{answer:?}");
+        let wait = again["retryAfterMs"].as_u64().unwrap();
+        assert!(wait > 0 && wait <= 10_000, "{wait}");
+        assert_eq!(connection.host().fill_asks.borrow().len(), 1, "asked once");
+        // Another client's own count is `CoolDowns`' to keep (`autofill`).
+        assert!(connection
+            .host()
+            .cool_downs
+            .lock()
+            .unwrap()
+            .check("other-key", std::time::Instant::now())
+            .is_ok());
+    }
+
+    for answer in [FillAnswer::Busy, FillAnswer::Pick("visa".into())] {
+        let (extension, mut connection) = fill_connection(answer.clone());
+        card_fill(&extension, &mut connection, &["cc-number"]);
+        let next = card_fill(&extension, &mut connection, &["cc-number"]);
+        assert_ne!(next["errorCode"], "45", "{answer:?}");
+    }
+}
+
+// Refused before anyone is asked: to an agent and a sidecar by their kind, to
+// an extension in agent mode — said in the request or marked in Rowel — to a
+// client that was never let in, while locked, for a page that is not https
+// (this machine aside), and for a request that does not read.
+#[test]
+fn request_autofill_is_refused_before_asking_outside_a_persons_extension_on_a_secure_page() {
+    let refused = |extension: &Extension, connection: &mut Connection<Mock>, message: Value| {
+        let response = extension.send(connection, "request-autofill", message);
+        assert_eq!(sorted_keys(&response), ["action", "error", "errorCode"]);
+        assert!(connection.host().fill_asks.borrow().is_empty());
+        error_code(&response)
+    };
+    let message = |key: &str| {
+        json!({
+            "origin": "https://shop.example",
+            "kind": "card",
+            "fields": ["cc-number"],
+            "keys": [{ "key": key }],
+        })
+    };
+
+    let (extension, mut connection) = agent_associated(GrantAnswer::Disabled);
+    assert_eq!(
+        refused(&extension, &mut connection, message(AGENT_KEY)),
+        Code::NotPermittedForKind as u8
+    );
+    let (extension, mut connection) = sidecar_associated(Mock::unlocked(), GrantAnswer::Disabled);
+    assert_eq!(
+        refused(&extension, &mut connection, message(SIDECAR_KEY)),
+        Code::NotPermittedForKind as u8
+    );
+    let (extension, mut connection) = driven_connection(GrantAnswer::Disabled);
+    assert_eq!(
+        refused(&extension, &mut connection, message("id-key")),
+        Code::NotPermittedForKind as u8
+    );
+
+    let (extension, mut connection) = fill_connection(FillAnswer::Pick("visa".into()));
+    assert_eq!(
+        refused(&extension, &mut connection, message("someone-else")),
+        Code::AssociationFailed as u8
+    );
+    let mut said = message("id-key");
+    said["agentMode"] = "true".into();
+    assert_eq!(
+        refused(&extension, &mut connection, said),
+        Code::NotPermittedForKind as u8
+    );
+    for origin in [
+        "http://shop.example",
+        "http://192.168.1.10",
+        "file:///tmp/checkout.html",
+        "",
+    ] {
+        let mut page = message("id-key");
+        page["origin"] = origin.into();
+        assert_eq!(
+            refused(&extension, &mut connection, page),
+            Code::NoUrlProvided as u8,
+            "{origin}"
+        );
+    }
+    for (kind, fields) in [
+        ("identity", json!(["cc-number"])),
+        ("card", json!([])),
+        ("card", json!(["cc-number", "email"])),
+    ] {
+        let mut odd = message("id-key");
+        odd["kind"] = kind.into();
+        odd["fields"] = fields;
+        assert_eq!(
+            refused(&extension, &mut connection, odd),
+            Code::EmptyMessageReceived as u8
+        );
+    }
+    connection.host().locked.set(true);
+    assert_eq!(
+        refused(&extension, &mut connection, message("id-key")),
+        Code::DatabaseNotOpened as u8
+    );
+
+    // This machine's own pages are served over plain http.
+    let (extension, mut connection) = fill_connection(FillAnswer::Pick("visa".into()));
+    let local = request_autofill(
+        &extension,
+        &mut connection,
+        "id-key",
+        "http://localhost:3000/checkout",
+        "card",
+        &["cc-number"],
+    );
+    assert_eq!(local["values"]["number"], CARD_NUMBER);
+    assert_eq!(
+        connection.host().fill_asks.borrow()[0].1.origin,
+        "http://localhost:3000"
     );
 }
 

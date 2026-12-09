@@ -3,7 +3,8 @@
 //! channel of the KeePassXC-Browser protocol (`protocol`), the native
 //! messaging framing (`frame`), what the extension may ask for and the
 //! [`actions::Host`] a vault answers it through (`actions`), the passkey
-//! ceremonies (`passkeys`), where the socket is (`socket`), how a browser
+//! ceremonies (`passkeys`), the card and address fills a person picks in the
+//! host's window (`autofill`), where the socket is (`socket`), how a browser
 //! finds it (`manifest`) and the relay it launches to reach it (`relay`),
 //! the lockbox-side
 //! functions every host shares (`lockbox`), and what agents get: grants
@@ -22,6 +23,7 @@
 pub mod actions;
 pub mod agents;
 pub mod audit;
+pub mod autofill;
 pub mod client;
 pub mod frame;
 pub mod grant;
