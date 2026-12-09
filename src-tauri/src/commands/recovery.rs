@@ -137,6 +137,15 @@ pub async fn recovery_kit_confirm(
 ) -> Result<()> {
     let _step = begin_step(&state)?;
     let epoch = super::unlocked_epoch(&state)?;
+    // The run claim, until the kit is written: a sync run, with the account or
+    // with a device nearby, is the other writer of a slot, and must not bring
+    // one in between the check below and the write. Taken before the draft, so
+    // a run that will not let go leaves the code waiting for another try.
+    let claim = {
+        let app = app.clone();
+        blocking(move || Ok(super::sync::wait_for_claim(&app.state::<AppState>()))).await?
+    }
+    .ok_or(Error::SyncBusy)?;
     let pending = state
         .recovery_kit
         .lock()
@@ -175,6 +184,7 @@ pub async fn recovery_kit_confirm(
             "the recovery kit could not be written for the main lockbox".into(),
         ));
     }
+    drop(claim);
     sync_everywhere(&app, &state, &root, ring);
     Ok(())
 }
