@@ -28,6 +28,8 @@ use crate::{storage, sync};
 pub(crate) struct Held {
     pub id: String,
     /// Its registry name: `None` for the main lockbox the user never named.
+    /// Read where a fill is labelled with it, which is the browser's.
+    #[cfg_attr(not(desktop), allow(dead_code))]
     pub name: Option<String>,
     pub dir: PathBuf,
     pub material: Zeroizing<Vec<u8>>,
@@ -49,18 +51,24 @@ pub(crate) fn held_others(app: &AppHandle, epoch: Epoch) -> Result<Vec<Held>> {
 /// key for and that fills beside it (`Workspace::fills_beside_open`: its
 /// switch on, and not an org lockbox), in registry order. With the ring's
 /// generation, which moves whenever the keys it holds change.
+///
+/// For what fills: the browser extension's host on desktop, and the
+/// identities iOS is given. Android has neither.
+#[cfg(any(desktop, target_os = "ios"))]
 pub(crate) fn answering(app: &AppHandle, epoch: Epoch) -> Result<(u64, Vec<Held>)> {
     let root = storage::root_dir(app)?;
     let (generation, keyed) = keyed_others(app, &root, epoch, switched_on)?;
     Ok((generation, answering_among(&root, keyed)))
 }
 
+#[cfg(any(desktop, target_os = "ios", test))]
 fn switched_on(workspace: &Workspace) -> bool {
     workspace.fill_when_not_open
 }
 
 /// Of `keyed`, the lockboxes that fill beside the open one. Read off their
 /// sidecars, so with no lock held.
+#[cfg(any(desktop, target_os = "ios", test))]
 fn answering_among(root: &Path, keyed: Keyed) -> Vec<Held> {
     keyed
         .into_iter()
