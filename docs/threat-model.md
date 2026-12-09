@@ -95,6 +95,10 @@ Each of these is described in the section named.
   login and a custom item's template are plaintext columns inside the
   SQLCipher database. Whoever holds the database key reads them without the
   second layer. ([What sits on disk](#what-sits-on-disk))
+- **A replaced secret stays on the device for a while.** An item keeps the
+  content its last ten edits replaced, sealed like the item, on the device
+  that held it. A changed password stays recoverable there until it ages out
+  or the item is deleted for good. ([Past versions](#past-versions))
 - **The unlock throttle is local.** The failed-attempt counter is a plaintext
   file beside the database. It limits guessing through the app only, and each
   lockbox has its own counter. ([Unlock throttling](#unlock-throttling))
@@ -172,6 +176,7 @@ the options page and set to "never".
   - [Passkeys](#passkeys)
   - [Attachments](#attachments)
   - [Password history](#password-history)
+  - [Past versions](#past-versions)
 - [Key lifecycle](#key-lifecycle)
   - [Unlock](#unlock)
   - [In memory](#in-memory)
@@ -185,6 +190,7 @@ the options page and set to "never".
   - [Screen capture](#screen-capture)
 - [Starting and importing](#starting-and-importing)
 - [Cloud sync](#cloud-sync)
+- [Automatic backups](#automatic-backups)
 - [Other network requests](#other-network-requests)
 - [What Rowel defends against](#what-rowel-defends-against)
 - [Sharing a secret](#sharing-a-secret)
@@ -386,7 +392,13 @@ Inside the decrypted database:
   session epoch the command captured when it started
   (`Session::store_at(epoch)`), so a lock or a lockbox switch during a lookup
   discards the result. A loose `icons/` directory left by an older build is
-  removed at startup.
+  removed at startup. The caches are this device's: no other device reads
+  them out of a pack. A pack is a page-by-page copy of the database, though,
+  so they ride along in every pack and backup, encrypted with the rest.
+- **Past versions.** An `entry_versions` table keeps, for each item, the
+  sealed payloads its last ten edits replaced (see
+  [Past versions](#past-versions)). It is this device's alone and is emptied
+  from every pack.
 
 Metadata confidentiality rests on SQLCipher alone. The second layer keeps
 secret fields sealed until reveal. It does not hide metadata from someone who
@@ -623,10 +635,58 @@ can change a password (`save_entry`, the browser extension's `save_login`)
 unseals the row it replaces and runs `Entry::record_password_change`, which
 keeps the stored list and stamp and ignores what the caller sent. The
 webview cannot plant a previous password or backdate a rotation.
-`clear_password_history` rewrites the stored row in the core. A share strips
-the history before sealing and again on receipt, and the audit does not read
-it. It leaves the app only in an explicit export (a `.rowel` backup, or
-Bitwarden JSON's `passwordHistory`, which is plaintext).
+`clear_password_history` rewrites the stored row in the core, and deletes
+the item's past versions on this device in the same transaction: each still
+holds the passwords being forgotten. A share strips the history before
+sealing and again on receipt, and the audit does not read it. It leaves the
+app only in an explicit export (a `.rowel` backup, or Bitwarden JSON's
+`passwordHistory`, which is plaintext).
+
+### Past versions
+
+Last writer wins in a sync merge, so an edit made on one device can be
+replaced by a later one from another. Each device therefore keeps what an
+item held before a write replaced it with something else, ten per item.
+
+- **What is kept.** The payload exactly as it was stored: sealed with the
+  item's AES-256-GCM under the lockbox key, bound to the item's id, with
+  every field the item had then, secrets and its password history included.
+  Beside it, the item id and when it was replaced. Nothing is unsealed to
+  keep it (`entry_versions`, `store/sqlite.rs`).
+- **When.** At the one place every write of an item's row goes through
+  (`keep_replaced`): a save from the app, a save or update from the browser
+  extension, a passkey written back after a sign-in, an import over an item,
+  a restore of a version, and a sync merge whose winner replaces this
+  device's row. A write that holds the same item, only re-sealed under a
+  fresh nonce or re-stamped, keeps nothing: a writer that holds the key
+  unseals both and compares them, the save stamp aside
+  (`migrate::same_item`), and a row written under the stamp it already had (a
+  re-key, a pack carried off a retired key) is the same edit. A change to
+  the star alone does not touch the payload.
+- **How long.** The eleventh version of an item drops the oldest, zeroed by
+  `secure_delete`. Deleting an item for good deletes its versions, here and
+  when the purge arrives through sync, and a reclaimed tombstone takes them
+  with it. Archiving keeps them. Clearing a login's password history deletes
+  them. Until one of those, a secret the user changed stays recoverable on
+  that device, as a replaced password already does in the password history.
+- **Device-local.** Sync never merges the table and no other device reads
+  it. A pack, and so a backup, is made from a copy of the database that is
+  emptied of it and compacted (`SqliteStore::snapshot_for_pack`), so no past
+  version reaches the account, another device or a backup file. A restore
+  from a pack or a backup starts with no history.
+- **Re-key.** The master-password change saga, the adopt on another device, a
+  recovery-kit reset and a lockbox moved onto the vault password all re-seal
+  every version in place with the payloads and the attachments, before the
+  `PRAGMA rekey` and inside the snapshot that rolls a failed change back. A
+  version that does not open fails the change, as an item does.
+- **Opening one.** The list sent to the webview holds when each version was
+  replaced and nothing else (`list_entry_versions`). A version is unsealed
+  only when the user opens it (`reveal_entry_version`), under a reveal's
+  rules: the vault must be unlocked, the item redacted as a reveal is, and
+  the webview drops it with the page that shows it, as it drops everything
+  on a lock. Restoring one (`restore_entry_version`) is a save in the core:
+  the version's own payload, passkey keys included, becomes the item, and
+  what the item held becomes a past version.
 
 ## Key lifecycle
 
@@ -1247,7 +1307,8 @@ request is made by the Rust core, not the webview.
 - **One pack per lockbox**, `<vault-id>.rowel`: the plaintext KDF descriptor
   (algorithm, costs, salt, generation), the lockbox's recovery slot when it
   has one (ciphertext, see [The recovery slot](#the-recovery-slot)), then a
-  SQLCipher snapshot of the lockbox.
+  SQLCipher snapshot of the lockbox, emptied of items' past versions
+  ([Past versions](#past-versions)).
 - **Possibly a deletion marker**, `<vault-id>.deleted` (below).
 - **On Google Drive, share files** (see
   [Sharing a secret](#sharing-a-secret)).
@@ -1314,7 +1375,9 @@ the result (`sync/engine.rs`).
 - **Every push is the whole state**, and the merge is idempotent,
   commutative and associative. Devices converge on the same state whatever
   order runs happen in. When two devices changed the same item, the newer
-  edit wins.
+  edit wins, and the device whose edit lost keeps it as a past version of
+  the item. History is per device: it is not synced, so each device holds
+  the versions its own writes and merges replaced.
 - **Deletions are tombstones**, reclaimed after 90 days.
 - **Reads are not cached.** The pack is located again on every call, and
   listings follow pagination to the last page (`sync/store.rs`).
@@ -1342,6 +1405,41 @@ with AES-256-GCM under a subkey of the lockbox's key
 - A forged or replayed marker can therefore stop sync and nothing more. The
   UI then offers to re-upload the device's copy, which clears the marker, or
   to delete it locally.
+
+## Automatic backups
+
+On the desktop, with Settings › Sync & backup › Back up automatically on,
+the open lockbox is written as a `.rowel` backup into a folder at most once
+a calendar day while it changes (`backup.rs`). Off by default.
+
+- **A backup is a pack.** The same file a manual backup and a sync push
+  write: the plaintext KDF descriptor, the recovery slot if the lockbox has
+  one, and the SQLCipher snapshot, without items' past versions. It opens
+  with the master password the lockbox had when it was written, and whoever
+  has the file can guess that password offline at Argon2id's cost per guess,
+  as with any pack. After a password change, the backups already written
+  stay under the old password, and open to a recovery code the lockbox had
+  then.
+- **As private as the folder.** Each file is written owner-only and by
+  atomic rename (`storage::atomic_write_private`). The default folder is
+  "Rowel Backups" in the user's Documents, which the OS may itself sync to a
+  cloud (iCloud Drive's Desktop & Documents, OneDrive's folder backup); a
+  portable copy uses its data folder, on the drive it travels with. The folder
+  is chosen with the OS dialog opened from Rust and kept in `settings.json`
+  in plaintext; the webview cannot set it.
+- **What is kept.** The ten newest automatic backups of each lockbox. Older
+  ones are deleted by exact name (the manual backup's name with " automatic"
+  before the extension, for that lockbox); no other file in the folder is
+  touched. A lockbox renamed since leaves its older backups where they are.
+- **Bookkeeping beside the vault.** `vault.auto-backup.json` holds when the
+  last one was written, a SHA-256 digest over the lockbox's rows as it held
+  them (what tells a changed lockbox from one that has not), and why the last
+  try failed. Plaintext, like the last-backup date: a time, a hash over
+  sealed rows, and a reason. A missing or unwritable folder is reported on
+  the Settings row only.
+- **Under the session.** A backup is packed only while the vault is
+  unlocked, from a connection keyed as the session is, and is not written if
+  the vault's key changed while it was being made.
 
 ## Other network requests
 

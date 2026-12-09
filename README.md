@@ -96,7 +96,8 @@ Down the road there may be a paid option for professional teams that need extra 
 - Agents: Claude Code, Codex, Cursor and agentic browsers use your logins and API keys through grants you approve, with a readable audit log in Settings › Health ([details](docs/agents.md)). The agent itself never receives the value; a command you approve to run with a key does, so approve only command lines you would run yourself
 - Touch ID, Face ID or Windows Hello unlock
 - Locks itself when you're inactive and clears copied secrets from the clipboard
-- Export to CSV, FIDO CXF, or Bitwarden-compatible JSON, plus encrypted backups
+- Item history: each item keeps its last ten versions on your device, the edit a sync replaced included, and any of them can be opened and restored
+- Export to CSV, FIDO CXF, or Bitwarden-compatible JSON, plus encrypted backups, which on desktop can be made automatically once a day into a folder you choose
 - Move to a new device by signing in to your cloud account, or on desktop by restoring a backup file
 - A recovery kit: a code you keep on paper that opens your vault if you forget your master password, and stops working when you replace it or change the password
 - Master-password changes are crash-safe, and an interrupted one rolls back
