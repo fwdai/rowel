@@ -39,7 +39,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .clone();
 
     let handle = app.clone();
+    let allow_screenshots = crate::settings::current(app).allow_screenshots;
     let mut builder = WebviewWindowBuilder::from_config(app, &config)?
+        .content_protected(content_protected(allow_screenshots))
         .on_navigation(move |url| navigate(&handle, url))
         // The theme and the language, before any script of ours runs, so the
         // first frame is themed and the catalogue starts loading without a round
@@ -119,6 +121,31 @@ fn cover_safe_area(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     })
 }
 
+/// Whether the main window is kept out of screen capture: unless the user
+/// allows screenshots, and never in a debug build, which is screenshotted
+/// while it is developed. macOS (the window's sharing type) and Windows (its
+/// display affinity) are the platforms that have a way; tao does nothing
+/// elsewhere, and Android flags its activity secure on its own.
+fn content_protected(allow_screenshots: bool) -> bool {
+    !allow_screenshots && !cfg!(debug_assertions)
+}
+
+/// Put "Allow screenshots" in force on the main window, as the settings hold
+/// it now. Read here, one caller at a time, rather than handed in: two
+/// changes close together are stored in one order, and each applying the
+/// value it wrote could reach the window in the other and leave it on the
+/// earlier one.
+pub fn apply_screenshot_setting(app: &AppHandle) {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let allow = crate::settings::current(app).allow_screenshots;
+    if let Some(window) = app.get_webview_window(MAIN) {
+        if let Err(e) = window.set_content_protected(content_protected(allow)) {
+            log::warn!("the window's capture exclusion was not changed: {e}");
+        }
+    }
+}
+
 // Block in-app navigation to external sites; open them in the OS browser instead.
 fn navigate(app: &AppHandle, url: &tauri::Url) -> bool {
     let external = matches!(url.scheme(), "http" | "https")
@@ -176,5 +203,16 @@ pub fn hide(app: &AppHandle) {
     #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.minimize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_is_kept_out_of_captures_unless_allowed_and_never_in_a_dev_build() {
+        assert!(!content_protected(true));
+        assert_eq!(content_protected(false), !cfg!(debug_assertions));
     }
 }

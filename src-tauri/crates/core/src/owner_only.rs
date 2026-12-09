@@ -10,6 +10,11 @@
 //! backup, indexing and antivirus services run as) and nobody else, handed to
 //! `CreateFile` in the security attributes so the file is born with it.
 //!
+//! A file someone else made, or that was made before, is narrowed to the same
+//! DACL afterwards (`restrict`, Windows): the database an older build left
+//! under the folder's permissions, and the `-wal` and `-shm` SQLite creates
+//! beside it with no security attributes of its own.
+//!
 //! The same descriptor is what the broker creates its named pipe under
 //! ([`current_user_sddl`]), and a client of that pipe checks the owner it
 //! names before it sends anything ([`owned_by_current_user`]).
@@ -48,7 +53,7 @@ pub fn create_new(path: &Path) -> io::Result<File> {
         CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE,
     };
 
-    let descriptor = OwnerOnlyDescriptor::for_current_user()?;
+    let descriptor = Descriptor::from_sddl(&current_user_sddl()?)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.as_ptr(),
@@ -68,6 +73,37 @@ pub fn create_new(path: &Path) -> io::Result<File> {
     }
     .map_err(win)?;
     Ok(unsafe { File::from_raw_handle(handle.0) })
+}
+
+/// Narrow the file at `path`, made before, to the DACL [`create_new`]
+/// creates one under: protected, the current user and SYSTEM. Its owner is
+/// left as it is. A handle opened before keeps the access it was opened
+/// with.
+#[cfg(windows)]
+pub fn restrict(path: &Path) -> io::Result<()> {
+    use windows::core::HSTRING;
+    use windows::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows::Win32::Security::{
+        DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let descriptor = Descriptor::from_sddl(&current_user_sddl()?)?;
+    let name = HSTRING::from(path.as_os_str());
+    // Safety: `name` and the DACL, which lives in `descriptor`, outlive the
+    // call.
+    unsafe {
+        SetNamedSecurityInfoW(
+            &name,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(descriptor.dacl()?),
+            None,
+        )
+    }
+    .ok()
+    .map_err(win)
 }
 
 // The SDDL for "owned by this user; this user and SYSTEM, full access, nothing
@@ -132,7 +168,7 @@ pub fn owned_by_current_user(handle: std::os::windows::io::BorrowedHandle<'_>) -
 // `HRESULT_FROM_WIN32` (facility 7, code in the low 16 bits); anything else is
 // passed on as text.
 #[cfg(windows)]
-fn win(e: windows::core::Error) -> io::Error {
+pub(crate) fn win(e: windows::core::Error) -> io::Error {
     let hresult = e.code().0 as u32;
     if hresult & 0xFFFF_0000 == 0x8007_0000 {
         io::Error::from_raw_os_error((hresult & 0xFFFF) as i32)
@@ -141,22 +177,24 @@ fn win(e: windows::core::Error) -> io::Error {
     }
 }
 
-/// A self-relative security descriptor built from [`owner_only_sddl`], freed
-/// with the `LocalFree` its builder requires.
+/// A self-relative security descriptor built from SDDL, freed with the
+/// `LocalFree` its builder requires.
 #[cfg(windows)]
-struct OwnerOnlyDescriptor(windows::Win32::Security::PSECURITY_DESCRIPTOR);
+pub(crate) struct Descriptor(windows::Win32::Security::PSECURITY_DESCRIPTOR);
 
 #[cfg(windows)]
-impl OwnerOnlyDescriptor {
-    fn for_current_user() -> io::Result<Self> {
+impl Descriptor {
+    pub(crate) fn from_sddl(sddl: &str) -> io::Result<Self> {
         use windows::core::HSTRING;
         use windows::Win32::Security::Authorization::{
             ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
         };
         use windows::Win32::Security::PSECURITY_DESCRIPTOR;
 
-        let sddl = HSTRING::from(current_user_sddl()?);
+        let sddl = HSTRING::from(sddl);
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // Safety: `sddl` outlives the call, and `descriptor` is a local the
+        // call fills with an allocation `Drop` frees.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 &sddl,
@@ -172,10 +210,29 @@ impl OwnerOnlyDescriptor {
     fn as_ptr(&self) -> *mut core::ffi::c_void {
         self.0 .0
     }
+
+    /// The DACL inside, valid while the descriptor is. A descriptor without
+    /// one is an error, never a null DACL: handed to an object, null means
+    /// everyone may do anything.
+    pub(crate) fn dacl(&self) -> io::Result<*const windows::Win32::Security::ACL> {
+        use windows::core::BOOL;
+        use windows::Win32::Security::{GetSecurityDescriptorDacl, ACL};
+
+        let (mut present, mut defaulted) = (BOOL(0), BOOL(0));
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        // Safety: `self.0` is a valid descriptor, and the out-pointers are
+        // to locals that live through the call.
+        unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted) }
+            .map_err(win)?;
+        if !present.as_bool() || dacl.is_null() {
+            return Err(io::Error::other("the security descriptor has no DACL"));
+        }
+        Ok(dacl.cast_const())
+    }
 }
 
 #[cfg(windows)]
-impl Drop for OwnerOnlyDescriptor {
+impl Drop for Descriptor {
     fn drop(&mut self) {
         use windows::Win32::Foundation::{LocalFree, HLOCAL};
         unsafe {
@@ -186,7 +243,7 @@ impl Drop for OwnerOnlyDescriptor {
 
 // The current user's SID, as the text SDDL wants.
 #[cfg(windows)]
-fn current_user_sid() -> io::Result<String> {
+pub(crate) fn current_user_sid() -> io::Result<String> {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -296,5 +353,127 @@ mod windows_tests {
         let path = Path::new(&root).join("System32").join("kernel32.dll");
         let file = File::open(path).unwrap();
         assert!(!owned_by_current_user(file.as_handle()).unwrap());
+    }
+
+    // Born and narrowed alike: the folder's inherited entries are gone and
+    // the user can still read and write it.
+    #[test]
+    fn a_file_made_before_is_narrowed_to_the_user_and_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let born = dir.path().join("born");
+        drop(create_new(&born).unwrap());
+        dacl::assert_owner_only(&born);
+
+        let made = dir.path().join("made");
+        std::fs::write(&made, b"s").unwrap();
+        restrict(&made).unwrap();
+        dacl::assert_owner_only(&made);
+        std::fs::write(&made, b"t").unwrap();
+        assert_eq!(std::fs::read(&made).unwrap(), b"t");
+    }
+}
+
+/// DACLs read back as SDDL, for the tests that check what was set.
+#[cfg(all(test, windows))]
+pub(crate) mod dacl {
+    use super::*;
+    use windows::core::{HSTRING, PWSTR};
+    use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+        GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
+    };
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+    /// That the file at `path` has the owner-only DACL: protected, so
+    /// nothing is inherited from the folder, and the user and SYSTEM alone.
+    pub fn assert_owner_only(path: &Path) {
+        let name = HSTRING::from(path.as_os_str());
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // Safety: `name` outlives the call, and `descriptor` is a local the
+        // call fills with an allocation freed below.
+        unsafe {
+            GetNamedSecurityInfoW(
+                &name,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                None,
+                None,
+                &mut descriptor,
+            )
+        }
+        .ok()
+        .unwrap();
+        let set = render_and_free(descriptor);
+        let expected = parsed(&current_user_sddl().unwrap());
+        // `D:P`, or `D:PAI` where the system marks the DACL auto-inherited.
+        assert!(set.starts_with("D:P"), "{}: {set}", path.display());
+        assert_eq!(aces(&set), aces(&expected), "{}", path.display());
+    }
+
+    /// The DACL of the kernel object `handle` is open on.
+    pub fn of_handle(handle: HANDLE) -> String {
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // Safety: `handle` is open with READ_CONTROL, and `descriptor` is a
+        // local the call fills with an allocation freed below.
+        unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                None,
+                None,
+                Some(&mut descriptor),
+            )
+        }
+        .ok()
+        .unwrap();
+        render_and_free(descriptor)
+    }
+
+    /// The DACL `sddl` describes, written back the way [`of_handle`] writes
+    /// one, so the two compare whatever spelling the system prefers.
+    pub fn parsed(sddl: &str) -> String {
+        render(Descriptor::from_sddl(sddl).unwrap().0)
+    }
+
+    /// The entries alone, without the `D:` and the flags before them.
+    pub fn aces(sddl: &str) -> &str {
+        &sddl[sddl.find('(').unwrap_or(sddl.len())..]
+    }
+
+    fn render_and_free(descriptor: PSECURITY_DESCRIPTOR) -> String {
+        let text = render(descriptor);
+        // Safety: the system allocated `descriptor` for the caller to free,
+        // and it is not used again.
+        unsafe {
+            LocalFree(Some(HLOCAL(descriptor.0)));
+        }
+        text
+    }
+
+    fn render(descriptor: PSECURITY_DESCRIPTOR) -> String {
+        let mut text = PWSTR::null();
+        // Safety: `descriptor` is valid, and `text` is a local the call
+        // fills with an allocation freed below, after it is copied out.
+        unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                None,
+            )
+        }
+        .unwrap();
+        let string = unsafe { text.to_string() }.unwrap();
+        unsafe {
+            LocalFree(Some(HLOCAL(text.0.cast())));
+        }
+        string
     }
 }

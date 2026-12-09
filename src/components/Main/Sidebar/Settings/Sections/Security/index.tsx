@@ -5,6 +5,7 @@ import BiometricRow from './BiometricRow'
 import ReentryRow from './ReentryRow'
 import SessionGroup from './SessionGroup'
 import GeneratorGroup from './GeneratorGroup'
+import ScreenCaptureGroup from './ScreenCaptureGroup'
 
 export default function Security() {
   const { t } = useTranslation()
@@ -17,6 +18,7 @@ export default function Security() {
         <ReentryRow />
       </SettingsGroup>
       <SessionGroup />
+      <ScreenCaptureGroup />
       <GeneratorGroup />
     </>
   )

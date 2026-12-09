@@ -95,10 +95,16 @@ crypto_box = { version = "0.9", features = ["seal"] }
 # encapsulation's randomness from the OS.
 hpke = { version = "0.15.2", default-features = false, features = ["mlkem", "hkdfsha2", "aes", "alloc", "getrandom"] }
 
+# `setrlimit` and `prctl`, which keep core dumps and a debugger out of the
+# process (`harden.rs`). Every Unix target already links it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 # `Win32_Security*` + `Win32_System_Threading` build the owner-only DACL for
-# plaintext exports, and `Win32_Storage_FileSystem` is the `CreateFileW` that
-# takes it at creation (`owner_only.rs`).
+# plaintext exports and the database, and the process's own DACL
+# (`harden.rs`); `Win32_Storage_FileSystem` is the `CreateFileW` that takes
+# the file's at creation (`owner_only.rs`).
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [dev-dependencies]

@@ -464,10 +464,13 @@ impl SqliteStore {
         if let Some(parent) = path.parent() {
             create_private_dir(parent)?;
         }
-        // Before SQLite touches the path, so the file — and the `-wal`/`-shm`
-        // it will create beside it — is never on disk under the umask's mode.
+        // Before SQLite touches the path, so the file — and on Unix the
+        // `-wal`/`-shm` it will create beside it — is never on disk under the
+        // umask's mode.
         restrict(path)?;
         let conn = connect(path, key, opened)?;
+        #[cfg(windows)]
+        restrict_siblings(path);
         Ok(Self {
             path: path.to_path_buf(),
             opened,
@@ -539,6 +542,16 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     // Raw-key pragma: the hex bytes are the key, not a passphrase. Must run
     // before any other pragma that touches the (encrypted) file.
     conn.execute_batch(&key_pragma("key", key))?;
+    // On desktop, cipher_memory_security has SQLCipher overwrite every
+    // allocation SQLite makes when it is freed, so the decrypted pages the
+    // cache held (plaintext metadata) do not linger in freed memory after a
+    // lock closes the store. It also asks the system to lock that memory
+    // against swap, which is not to be relied on: a lock is held on whole
+    // pages and is not counted, so a free unlocks whatever shares its page.
+    // The setting is process-wide and cannot be turned off again. A phone
+    // leaves it off: its cost has not been measured there.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    conn.execute_batch("PRAGMA cipher_memory_security = ON;")?;
     // Connection hygiene: WAL for crash-safe per-row writes; NORMAL is the
     // durable/fast pairing for WAL; temp_store=MEMORY keeps sort/temp data
     // (plaintext metadata) off disk; busy_timeout absorbs the brief lock a
@@ -1952,22 +1965,70 @@ fn key_pragma(pragma: &str, key: &[u8]) -> Zeroizing<String> {
 
 // Make the database file owner-only *before* SQLite opens it. A path with
 // nothing at it is created empty — which SQLite reads as a new database — with
-// the mode already in force; a file that exists is tightened in place. The
-// `-wal` and `-shm` siblings need nothing of their own: SQLite creates them
-// with the main file's permissions, so they inherit these.
+// the mode, or on Windows the owner-only DACL, already in force; a file that
+// exists is tightened in place. On Unix the `-wal` and `-shm` siblings need
+// nothing of their own: SQLite creates them with the main file's
+// permissions. On Windows it creates them under the folder's, and
+// `restrict_siblings` narrows them once the open has made them.
+//
+// A portable copy on Windows is left under its folder's permissions
+// (`portable`), and SQLite creates the file itself.
 //
 // This replaces a `chmod` that used to run after the open and the migrations,
 // by which point the file (and, in WAL mode, its log) had already spent the
 // whole open under the umask's mode.
-#[cfg(unix)]
 fn restrict(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    if portable() {
+        return Ok(());
+    }
     match crate::owner_only::create_new(path) {
         Ok(_created) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            set_mode(path, 0o600);
+            tighten(path);
             Ok(())
         }
         Err(e) => Err(e.into()),
+    }
+}
+
+// An existing file, best effort: a vault that cannot be narrowed still opens.
+#[cfg(unix)]
+fn tighten(path: &Path) {
+    set_mode(path, 0o600);
+}
+
+#[cfg(windows)]
+fn tighten(path: &Path) {
+    if let Err(e) = crate::owner_only::restrict(path) {
+        log::warn!("{} keeps the folder's permissions: {e}", path.display());
+    }
+}
+
+// Whether this is a portable copy, whose drive is carried from one machine
+// to the next. The DACL names the account that made the file, which another
+// machine does not have: a database under it would open nowhere else. What
+// protects a portable vault is its encryption.
+#[cfg(windows)]
+fn portable() -> bool {
+    crate::layout::portable_root().is_some()
+}
+
+// The `-wal` and `-shm` beside the database at `path`, as SQLite left them
+// after an open: there while a connection is, and gone after the last one
+// closes, so each open narrows its own.
+#[cfg(windows)]
+fn restrict_siblings(path: &Path) {
+    if portable() {
+        return;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let sibling = Path::new(&name);
+        if sibling.exists() {
+            tighten(sibling);
+        }
     }
 }
 
@@ -1983,15 +2044,6 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
 fn set_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
-}
-
-// TODO: tighten Windows ACLs to the current user. `owner_only.rs` already
-// builds the owner-only security descriptor for plaintext exports; handing the
-// vault to SQLite born with it (the way `restrict` does on Unix) wants a
-// Windows machine to verify the user keeps access before it ships.
-#[cfg(not(unix))]
-fn restrict(_path: &Path) -> Result<()> {
-    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -2280,6 +2332,66 @@ mod park_tests {
             Some(StoreError::WrongKey)
         ));
         let reopened = SqliteStore::open(&path, new_key).unwrap();
+        assert_eq!(reopened.meta_get("k").unwrap().as_deref(), Some("v"));
+    }
+}
+
+// On desktop, SQLite's memory is locked and wiped from the first open on.
+#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn an_open_store_has_sqlcipher_lock_and_wipe_sqlites_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("vault.db"), &[0x66; 32]).unwrap();
+        let on: String = store
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA cipher_memory_security", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(on, "1");
+    }
+}
+
+// The database's DACL on Windows, where SQLite's own files are made without
+// one.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::owner_only::dacl::assert_owner_only;
+
+    const KEY: &[u8] = &[0x55; 32];
+
+    #[test]
+    fn a_new_database_and_the_files_beside_it_are_the_users_and_systems_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("vault.db"), KEY).unwrap();
+        store.meta_set("k", "v").unwrap();
+        for file in ["vault.db", "vault.db-wal", "vault.db-shm"] {
+            assert_owner_only(&dir.path().join(file));
+        }
+    }
+
+    // One an older build left under the folder's permissions is narrowed
+    // when it is opened, and opens as before.
+    #[test]
+    fn an_existing_database_is_narrowed_when_it_is_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(&key_pragma("key", KEY)).unwrap();
+            conn.execute_batch("CREATE TABLE t (x);").unwrap();
+        }
+
+        let store = SqliteStore::open(&path, KEY).unwrap();
+        store.meta_set("k", "v").unwrap();
+        for file in ["vault.db", "vault.db-wal", "vault.db-shm"] {
+            assert_owner_only(&dir.path().join(file));
+        }
+        drop(store);
+        let reopened = SqliteStore::open(&path, KEY).unwrap();
         assert_eq!(reopened.meta_get("k").unwrap().as_deref(), Some("v"));
     }
 }

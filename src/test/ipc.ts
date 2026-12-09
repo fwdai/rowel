@@ -51,6 +51,7 @@ const DEFAULT_SETTINGS: Settings = {
   clipboardTimeoutMs: 30000,
   hideOnCopy: false,
   autoUpdate: true,
+  allowScreenshots: false,
   dateFormat: 'MM/DD/YYYY',
   sort: 'recent',
   theme: 'light',
