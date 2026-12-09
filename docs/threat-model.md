@@ -107,9 +107,11 @@ Each of these is described in the section named.
 - **Google Drive writes are not conditional.** Two devices pushing at once
   can cross, and the later write replaces the earlier until the next sync
   merges them. Dropbox and iCloud writes are compare-and-swap. A folder's
-  write is checked against the file's hash just before it lands, which a
-  file-sync tool carrying the folder can still cross: it keeps one write as
-  the pack and the other as a conflict copy until the next sync merges them.
+  write is checked against the file's hash just before it lands. That is a
+  check and then a rename, so two devices writing one shared folder in the
+  same instant can cross as two Drive uploads can, and a file-sync tool
+  carrying the folder keeps one write as the pack and the other as a conflict
+  copy. Either way the next sync merges them.
   ([Cloud sync](#cloud-sync))
 - **Provider revision history.** Whoever controls the cloud account can put
   back an old copy of a lockbox. A copy older than 90 days brings back items
@@ -1261,7 +1263,7 @@ the header gives nothing to guess against: its code is 128 random bits.
 | Where packs are | `Rowel/Vaults/` | `Apps/Rowel/Vaults/` | Records of type `VaultEntry`; no folder the user can open | `<folder>/Rowel/Vaults/` |
 | Sign-in | OAuth 2 with PKCE | OAuth 2 with PKCE; public client, no secret | None: the device's iCloud account | None: the folder picked in the OS dialog |
 | Stored credential | Access and refresh tokens | Access and refresh tokens | No token; the account's CloudKit user record name | No token; the folder's path |
-| Overwriting a pack | By file id; the revision is not checked | Compare-and-swap on `rev` | Conditional on `recordChangeTag` (`ifServerRecordUnchanged`) | Written beside, then renamed over it if the file's SHA-256 is still the one the run pulled |
+| Overwriting a pack | By file id; the revision is not checked | Compare-and-swap on `rev` | Conditional on `recordChangeTag` (`ifServerRecordUnchanged`) | Written beside, then renamed over it if the file's SHA-256 is still the one the run pulled; a check and then a rename, not one step |
 | Two files of one name | Possible; the oldest is used | Not possible | Not possible | Not possible |
 | Available on | Every platform | Every platform | Apple devices, in builds signed with the iCloud entitlement | Desktop |
 
@@ -1290,6 +1292,20 @@ owner only; on Windows they take the folder's permissions.
 - **Its revision is the content's.** Every look at the pack hashes the file
   afresh, so another device's write through the folder is seen whatever the
   file's times say.
+- **Its overwrite is two steps.** The hash is checked once the new pack is
+  staged beside the old one, and the rename follows. Two devices that write
+  one shared folder (a network share, say) in the same instant can both pass
+  the check, and the later rename replaces the earlier with no conflict copy.
+  As with Drive's unconditional write, the replaced device has lost nothing
+  locally: its next look finds a revision it did not leave, and that run
+  pulls, merges and pushes the union.
+- **Links are not followed.** A peer that can write the folder can put a link
+  where `Rowel/` or its packs folder belongs, and a file-sync tool carries one
+  to the other devices. Followed, reads, writes and "Delete everywhere" would
+  act on whatever directory it leads to. Each call asks what is there without
+  following it and fails on anything but a real directory. The folder the user
+  picked may itself be a link. The check and the file operation after it are
+  separate calls, so a link swapped in between the two is still followed.
 - **A missing folder is an error, never an empty account.** Picking a folder
   makes `Rowel/` in it, and every later call requires it. An unmounted share,
   an unplugged disk or an empty mount point is reported as a sync failure

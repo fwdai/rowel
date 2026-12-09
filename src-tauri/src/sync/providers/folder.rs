@@ -20,7 +20,17 @@
 //! - **Writes are atomic** (a temp sibling, synced, then renamed into place).
 //!   `create` never replaces a file already there, and `update` hashes the file
 //!   again once the new bytes are staged and refuses if it is not the revision
-//!   the run pulled, as Dropbox's compare-and-swap does.
+//!   the run pulled. The check and the rename are two steps, not Dropbox's one
+//!   compare-and-swap: two devices writing one shared folder in the same
+//!   instant can both pass it, and the later rename replaces the earlier, as
+//!   two Drive uploads can cross. The replaced device still holds what it
+//!   wrote, and its next look sees a revision it did not leave and merges.
+//! - **`Rowel/` and the packs folder are followed only as directories.** What
+//!   is under the picked folder is a peer's to change, and a sync tool carries
+//!   links as readily as files: a link standing where either folder should be
+//!   would take every read, write and delete out of the folder the user chose,
+//!   so one is refused ([`own_dir`]). The picked folder itself may be a link;
+//!   that is the user's.
 //! - **`Rowel/` has to be there.** Picking the folder makes it, so a folder
 //!   without it later is not the folder it was — a share that is not mounted,
 //!   a disk that is not plugged in, a mount point left empty — and every call
@@ -136,7 +146,7 @@ pub fn pick(app: &tauri::AppHandle) -> Result<Tokens> {
     })
 }
 
-/// Make `<root>/Rowel`, unless it is already there.
+/// Make `<root>/Rowel`, unless it is already there as a folder of its own.
 #[cfg(any(desktop, test))]
 fn claim(root: &Path) -> Result<()> {
     if !is_dir(root) {
@@ -144,7 +154,7 @@ fn claim(root: &Path) -> Result<()> {
     }
     match fs::create_dir(root.join(layout::ROOT_FOLDER)) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => rowel(root).map(drop),
         Err(e) => Err(Error::Other(format!(
             "{} cannot write in {}: {e}",
             layout::ROOT_FOLDER,
@@ -157,11 +167,27 @@ fn is_dir(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
+/// Whether a directory is at `path` itself, asked without following a link
+/// there: `false` when nothing is, and an error for anything else. A link
+/// above all, which would lead out of the picked folder.
+fn own_dir(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(Error::Other(format!(
+            "{} in the sync folder is a link or a file where a folder belongs; remove it, or \
+             disconnect and choose the folder again",
+            path.display()
+        ))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// `<root>/Rowel`, when it is there; the folder is unavailable otherwise,
 /// never empty.
 fn rowel(root: &Path) -> Result<PathBuf> {
     let rowel = root.join(layout::ROOT_FOLDER);
-    if is_dir(&rowel) {
+    if is_dir(root) && own_dir(&rowel)? {
         Ok(rowel)
     } else {
         Err(unavailable(root))
@@ -172,11 +198,12 @@ fn rowel(root: &Path) -> Result<PathBuf> {
 /// it has none yet.
 fn packs(root: &Path) -> Result<Option<PathBuf>> {
     let rowel = rowel(root)?;
-    let found = layout::PACKS_FOLDERS
-        .into_iter()
-        .filter(|name| is_dir(&rowel.join(name)))
-        .map(|name| (name, name.to_string()))
-        .collect();
+    let mut found = Vec::new();
+    for name in layout::PACKS_FOLDERS {
+        if own_dir(&rowel.join(name))? {
+            found.push((name, name.to_string()));
+        }
+    }
     Ok(pick_packs_folder(Provider::Folder, found)?.map(|name| rowel.join(name)))
 }
 
@@ -746,5 +773,58 @@ mod tests {
             Err(Error::Other(why)) => assert_eq!(why, NOT_BOUND),
             other => panic!("{other:?}"),
         }
+    }
+
+    // A peer that can write the folder can put a link where `Rowel/` or its
+    // packs folder belongs, and a sync tool carries one over. Followed, every
+    // call would act on the directory it leads to: here, one holding another
+    // copy of this lockbox's pack under the same name. Each call refuses, and
+    // that copy is as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_a_folder_belongs_is_refused_not_followed() {
+        use std::os::unix::fs::symlink;
+
+        let is_link = |err: &Error| matches!(err, Error::Other(why) if why.contains("is a link"));
+        let outside = tempfile::tempdir().unwrap();
+        let kept = outside.path().join(layout::vault_file_name(ID));
+        fs::write(&kept, b"another copy").unwrap();
+
+        // The packs folder is the link.
+        let dir = picked();
+        symlink(outside.path(), vaults(dir.path())).unwrap();
+        let remote_linked = remote(dir.path());
+        let store = Store::at(dir.path());
+        let name = layout::vault_file_name(ID);
+        assert!(is_link(&remote_linked.fetch().err().unwrap()));
+        assert!(is_link(&remote_linked.head_revision().unwrap_err()));
+        assert!(is_link(&remote_linked.upload(b"pack", None).unwrap_err()));
+        assert!(is_link(&block_on(store.list_vaults()).unwrap_err()));
+        assert!(is_link(&block_on(store.delete(&name)).unwrap_err()));
+        assert_eq!(fs::read(&kept).unwrap(), b"another copy");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+
+        // `Rowel/` itself is: the folder cannot be picked, nor used.
+        let dir = tempfile::tempdir().unwrap();
+        symlink(outside.path(), dir.path().join(layout::ROOT_FOLDER)).unwrap();
+        assert!(is_link(&claim(dir.path()).unwrap_err()));
+        assert!(is_link(&remote(dir.path()).fetch().err().unwrap()));
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    // The folder the user picked may itself be a link (`~/Sync` onto a
+    // mounted disk): that one is theirs, and is followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_folder_that_is_a_link_is_followed() {
+        let real = tempfile::tempdir().unwrap();
+        let holder = tempfile::tempdir().unwrap();
+        let link = holder.path().join("Sync");
+        std::os::unix::fs::symlink(real.path(), &link).unwrap();
+
+        claim(&link).unwrap();
+        let pushed = remote(&link).upload(b"pack", None).unwrap();
+        assert_eq!(fs::read(pack_path(real.path())).unwrap(), b"pack");
+        assert_eq!(remote(&link).head_revision().unwrap(), Some(pushed));
     }
 }
