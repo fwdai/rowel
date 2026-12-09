@@ -545,6 +545,13 @@ impl SqliteStore {
 /// The whole of an open past the directory and file modes, and what a parked
 /// store does for each use.
 fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
+    connect_as(path, key, opened, &migration_list())
+}
+
+// `connect` by the build whose migrations are `list`: this build's, except in
+// a test that opens a database as an older build would.
+fn connect_as(path: &Path, key: &[u8], opened: Opened, list: &[&str]) -> Result<Connection> {
+    let schema = list.len() as i64;
     let existed = path.metadata().map(|m| m.len() > 0).unwrap_or(false);
     let mut conn = Connection::open(path)?;
     // Raw-key pragma: the hex bytes are the key, not a passphrase. Must run
@@ -592,7 +599,7 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     // never as a key failure — for a password manager, a fake "wrong
     // password" is the worst possible misdiagnosis.
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > schema_version() {
+    if version > schema {
         // A snapshot is only read out, so what it needs of this build is the
         // tables sync carries, as this build knows them. One with no floor is
         // from a build that kept none, and is held to its version.
@@ -600,7 +607,7 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
             Opened::Vault => None,
             Opened::Snapshot => stamped_floor(&conn, version)?,
         };
-        if !floor.is_some_and(|floor| floor <= schema_version()) {
+        if !floor.is_some_and(|floor| floor <= schema) {
             return Err(StoreError::SchemaNewer);
         }
     }
@@ -608,7 +615,7 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     // Apply pending schema migrations on the decrypted DB (tracked via
     // `user_version`; idempotent — a no-op once the DB is at the latest, or
     // past it).
-    migrate(&mut conn, version, &migration_list()).map_err(|e| StoreError::Other(e.to_string()))?;
+    migrate(&mut conn, version, list).map_err(|e| StoreError::Other(e.to_string()))?;
     // A snapshot keeps the floor of the build that packed it: it is that
     // build's schema the floor speaks for, and the copy is thrown away.
     if opened == Opened::Vault {
@@ -2151,12 +2158,12 @@ mod migrate_tests {
     }
 
     // The real list replays, so the floor is worked out rather than fallen
-    // back on, and a fresh vault carries it. It never goes down: the audit
-    // log's last rebuild was migration 13.
+    // back on, and a fresh vault carries it. It never goes down: the columns
+    // for a login's websites and a custom item's template were migration 15.
     #[test]
     fn a_vault_carries_the_floor_its_migrations_work_out_to() {
         let floor = floor_of(&migration_list()).unwrap();
-        assert!((13..=schema_version()).contains(&floor), "floor {floor}");
+        assert!((15..=schema_version()).contains(&floor), "floor {floor}");
         assert_eq!(reader_floor(), floor);
 
         let dir = std::env::temp_dir().join(format!("rowel-floor-{}", std::process::id()));
@@ -2191,6 +2198,45 @@ mod migrate_tests {
                 Some(reader_floor())
             );
         }
+    }
+
+    // The columns for a login's websites and a custom item's template are
+    // something sync carries, so the migration adding them is the floor:
+    // nothing older reads a vault from here on.
+    #[test]
+    fn the_website_hosts_and_template_columns_raise_the_floor_to_their_migration() {
+        let list = migration_list();
+        let at = list
+            .iter()
+            .position(|sql| sql.contains("ADD COLUMN url_hosts"))
+            .expect("the migration that adds url_hosts")
+            + 1;
+        assert_eq!(floor_of(&list[..at]).unwrap(), at as i64);
+        assert!(floor_of(&list[..at - 1]).unwrap() < at as i64);
+        assert!(reader_floor() >= at as i64);
+    }
+
+    // A build one migration behind this one, handed a snapshot this build
+    // packed, is told the vault needs a newer version — the same refusal an
+    // older phone gets from any newer build that changed what sync carries —
+    // rather than reading the rows without the columns it does not have.
+    #[test]
+    fn a_build_one_migration_older_refuses_this_builds_snapshot() {
+        let dir = std::env::temp_dir().join(format!("rowel-older-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let key = [0x11; 32];
+        let store = SqliteStore::open(&dir.join("vault.db"), &key).unwrap();
+        let snapshot = dir.join("snapshot.db");
+        store.snapshot_to(&snapshot, &key).unwrap();
+
+        let list = migration_list();
+        let older = &list[..list.len() - 1];
+        assert!(matches!(
+            connect_as(&snapshot, &key, Opened::Snapshot, older),
+            Err(StoreError::SchemaNewer)
+        ));
+        assert!(SqliteStore::open_snapshot(&snapshot, &key).is_ok());
     }
 
     // A read of one event's recent rows goes by the index that leads with

@@ -1293,3 +1293,43 @@ mod epoch_tests {
         assert!(opened_after > lock, "a result opened since is newer");
     }
 }
+
+#[cfg(test)]
+mod backfill_tests {
+    use super::*;
+    use crate::models::Entry;
+    use crate::store::{migrate, Record};
+
+    // A login written before the hosts column existed is stamped from its
+    // payload on the next unlock, every website's host, without its
+    // `updated_at` moving: a backfill is not an edit.
+    #[test]
+    fn an_unstamped_login_gets_its_website_hosts_on_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = VaultKey::legacy_from_password("pw");
+        let store = SqliteStore::open(&dir.path().join("vault.db"), &*key.sqlcipher_key()).unwrap();
+        let entry: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test", "match": "site"},
+                {"url": "https://b.test", "match": "exact"}
+            ],
+            "updatedAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        let payload = key.payload_cipher().seal(&entry).unwrap();
+        let record = Record {
+            url_hosts: None,
+            ..migrate::build_record(&entry, payload).unwrap()
+        };
+        store.import(&[record]).unwrap();
+        let before = store.get("l1").unwrap().unwrap().updated_at;
+
+        backfill_derived_columns(&store, &key);
+
+        let row = store.get("l1").unwrap().unwrap();
+        assert_eq!(row.url_hosts.as_deref(), Some(r#"["a.test","b.test"]"#));
+        assert_eq!(row.updated_at, before);
+    }
+}
