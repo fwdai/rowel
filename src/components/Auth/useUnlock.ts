@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type ChangeEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { UnlockResult } from '@/api/types'
 import { unlock, unlockBiometric } from '@/api/auth'
+import { browserUnlockFinished, type BrowserUnlockOutcome } from '@/api/browser'
+import { on, EVENTS } from '@/api/events'
 import { workspaceAdoptVaultPassword } from '@/api/workspace'
 import {
   errorKind,
@@ -243,15 +245,20 @@ export function useUnlock(): Unlock {
       })
   }
 
-  const handleTouchId = () => {
+  // One biometric attempt, from the screen's own button or the browser
+  // extension's: how it ended.
+  const attemptBiometric = (): Promise<BrowserUnlockOutcome> => {
     // Biometric unlock is never subject to the password backoff (the OS gate
     // already rate-limits it), so it stays available even while locked out.
-    if (phase !== 'idle' || switching) return
+    if (phase !== 'idle' || switching) return Promise.resolve('failed')
     setError(null)
     setPhase('verifying')
-    unlockBiometric()
-      .then(holdThenEnter)
-      .catch((err: unknown) => {
+    return unlockBiometric().then(
+      result => {
+        holdThenEnter(result)
+        return 'unlocked'
+      },
+      (err: unknown) => {
         setPhase('idle')
         // A prompt the user dismissed is their choice, not a failure to
         // report in red: the screen goes back to waiting, passphrase at hand.
@@ -260,8 +267,23 @@ export function useUnlock(): Unlock {
         const days = reentryDueDays(err)
         if (days !== null) setRefusedDays(days)
         else if (kind !== 'cancelled' && kind !== 'locked') setError(biometricError(t, err))
-      })
+        return kind === 'cancelled' ? 'cancelled' : 'failed'
+      }
+    )
   }
+
+  // The extension's Unlock button, clicked in its popup: the same attempt,
+  // the window left where it is. Rust brings it forward for any answer but
+  // `unlocked`.
+  const unlockForBrowser = useEffectEvent((id: string) => {
+    void attemptBiometric()
+      .then(outcome => browserUnlockFinished(id, outcome))
+      .catch(() => {})
+  })
+  useEffect(() => {
+    const listening = on(EVENTS.browserUnlock, ({ id }) => unlockForBrowser(id))
+    return () => void listening.then(unlisten => unlisten()).catch(() => {})
+  }, [])
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     setCount(event.currentTarget.value.length)
@@ -315,7 +337,7 @@ export function useUnlock(): Unlock {
     },
     submit: handleEnter,
     retry: moving?.moved && phase === 'idle' ? () => handleEnter(moving.vaultPassword) : undefined,
-    biometric: handleTouchId,
+    biometric: () => void attemptBiometric(),
     reentry: dueDays !== null,
     change: handleChange
   }

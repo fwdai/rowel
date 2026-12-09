@@ -205,6 +205,10 @@ impl Host for AppHost {
         window::raise(&self.0);
     }
 
+    fn biometric_unlock_requested(&self) {
+        super::unlock::requested(&self.0);
+    }
+
     // A fill in agent mode, as `associate` is asked: policy and the store
     // under the session lock, the lock let go for the minute the user may
     // take, and the lockbox's epoch checked again before anything the answer
