@@ -1,6 +1,7 @@
-// Rowel: the popup's Unlock and the conditional passkey lookup in
-// background/rowel-actions.js, against fake keepass, keepassClient and
-// browser globals: what goes to the native host, and when nothing does.
+// Rowel: the popup's Unlock, the conditional passkey lookup and the card and
+// address fill in background/rowel-actions.js, against fake keepass,
+// keepassClient and browser globals: what goes to the native host, and when
+// nothing does.
 import { test, expect } from '@playwright/test';
 import { rowelActions } from '../rowel/background/rowel-actions.js';
 
@@ -146,6 +147,62 @@ test.describe('Whether Rowel holds a passkey for the page', () => {
 
         associated = false;
         expect(await rowelActions.hasPasskey(TAB, [ 'example.com' ], PAGE)).toBe(false);
+
+        expect(sent).toEqual([]);
+    });
+});
+
+test.describe('A card or an address for the page\'s form', () => {
+    const CHECKOUT = { url: 'https://shop.example.com/checkout?cart=7' };
+    const FIELDS = [ 'cc-name', 'cc-number', 'cc-exp', 'cc-csc' ];
+
+    test('Asked for the asking frame\'s origin, the kind and the form\'s fields; the values are handed back', async () => {
+        const values = { cardholder: 'Ada Lovelace', number: '4242424242424242', expMonth: '04', expYear: '2027', code: '123' };
+        reply = () => ({ message: JSON.stringify({ kind: 'card', values }), nonce: 'nonce+1' });
+
+        expect(await rowelActions.autofill(TAB, [ 'card', FIELDS ], CHECKOUT)).toEqual({ values });
+        expect(sent).toHaveLength(1);
+        expect(sent[0].action).toBe('request-autofill');
+        expect(sent[0].triggerUnlock).toBeUndefined();
+        expect(JSON.parse(sent[0].message)).toEqual({
+            action: 'request-autofill',
+            origin: 'https://shop.example.com',
+            kind: 'card',
+            fields: FIELDS,
+            keys: [ { id: 'Chrome', key: 'id-key' } ]
+        });
+
+        await rowelActions.autofill(TAB, [ 'address', [ 'name' ] ], { url: 'http://localhost:3000/form' });
+        expect(JSON.parse(sent[1].message)).toMatchObject({ origin: 'http://localhost:3000', kind: 'address' });
+    });
+
+    test('A refusal in the clear comes back as its code, with when to ask again for a busy dialog', async () => {
+        reply = (request) => ({ action: request.action, errorCode: '6', error: 'Action cancelled or denied', retryAfterMs: 1500 });
+        expect(await rowelActions.autofill(TAB, [ 'card', FIELDS ], CHECKOUT)).toEqual({ errorCode: 6, retryAfterMs: 1500 });
+
+        reply = (request) => ({ action: request.action, errorCode: '6', error: 'Action cancelled or denied' });
+        expect(await rowelActions.autofill(TAB, [ 'card', FIELDS ], CHECKOUT)).toEqual({ errorCode: 6, retryAfterMs: undefined });
+
+        reply = (request) => ({ action: request.action, errorCode: '12', error: 'Incorrect action' });
+        expect(await rowelActions.autofill(TAB, [ 'card', FIELDS ], CHECKOUT)).toMatchObject({ errorCode: 12 });
+    });
+
+    test('Nothing asked in agent mode, for a page that is not https, for a request that does not read, or without an association', async () => {
+        agentMode = true;
+        expect(await rowelActions.autofill(TAB, [ 'card', FIELDS ], CHECKOUT)).toEqual({});
+        agentMode = false;
+
+        for (const url of [ 'http://shop.example.com/checkout', 'http://192.168.1.10/', 'file:///tmp/form.html', 'about:blank' ]) {
+            expect(await rowelActions.autofill(TAB, [ 'card', FIELDS ], { url })).toEqual({});
+        }
+        expect(await rowelActions.autofill(TAB, [ 'card', FIELDS ], {})).toEqual({});
+        expect(await rowelActions.autofill(TAB, [ 'identity', FIELDS ], CHECKOUT)).toEqual({});
+        expect(await rowelActions.autofill(TAB, [ 'card', [] ], CHECKOUT)).toEqual({});
+        expect(await rowelActions.autofill(TAB, [ 'card', 'cc-number' ], CHECKOUT)).toEqual({});
+        expect(await rowelActions.autofill(TAB, [ 'card', [ 'cc-number', 4 ] ], CHECKOUT)).toEqual({});
+
+        associated = false;
+        expect(await rowelActions.autofill(TAB, [ 'card', FIELDS ], CHECKOUT)).toEqual({});
 
         expect(sent).toEqual([]);
     });

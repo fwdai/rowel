@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Card and address fill tests</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <!-- Rowel: checkout forms for the card and address fill
+         (content/autofill.js). The content scripts run in this one page
+         behind the stub WebExtension API; tests/autofill.spec.ts drives it
+         with real clicks and answers autofill_request as the background
+         would pass on Rowel's reply. -->
+    <script src="browser-stub.js"></script>
+    <script>
+      globalThis.chrome = globalThis.browser;
+    </script>
+    <script src="../common/browser-polyfill.min.js"></script>
+    <script defer src="../common/global.js"></script>
+    <script defer src="../common/sites.js"></script>
+    <script defer src="../content/ui.js"></script>
+    <script defer src="../content/icon.js"></script>
+    <script defer src="../content/pwgen.js"></script>
+    <script defer src="../content/autocomplete.js"></script>
+    <script defer src="../content/banner.js"></script>
+    <script defer src="../content/credential-autocomplete.js"></script>
+    <script defer src="../content/custom-fields-banner.js"></script>
+    <script defer src="../content/fields.js"></script>
+    <script defer src="../content/form.js"></script>
+    <script defer src="../content/fill.js"></script>
+    <script defer src="../content/agent-mode.js"></script>
+    <script defer src="../content/icon-handler.js"></script>
+    <script defer src="../content/rowel.js"></script>
+    <script defer src="../content/observer-helper.js"></script>
+    <script defer src="../content/totp-autocomplete.js"></script>
+    <script defer src="../content/totp-field.js"></script>
+    <script defer src="../content/username-field.js"></script>
+    <script defer src="../content/autofill.js"></script>
+    <style>
+      form { display: grid; grid-template-columns: repeat(3, 220px); gap: 8px; margin-bottom: 32px; }
+      input, select, textarea { width: 200px; height: 28px; }
+      textarea { height: 48px; }
+    </style>
+  </head>
+  <body>
+    <!-- A checkout that marks its fields with the standard tokens. -->
+    <form action="#" id="tokens">
+      <input id="t-name" autocomplete="cc-name" placeholder="Name on card">
+      <input id="t-number" autocomplete="cc-number" inputmode="numeric" placeholder="Card number">
+      <input id="t-exp" autocomplete="cc-exp" placeholder="MM / YY">
+      <input id="t-csc" autocomplete="cc-csc" placeholder="CVC">
+    </form>
+
+    <!-- One that leaves them out, as many do: the number, expiry and code
+         are told by name or id, and nothing else is. -->
+    <form action="#" id="names">
+      <input id="n-number" name="cardNumber" autocomplete="off" placeholder="Card number">
+      <input id="n-exp" name="card_expiry" placeholder="MM/YYYY">
+      <input id="n-csc" name="cvv" type="password" placeholder="CVV">
+      <input id="n-holder" name="holder" placeholder="Name on card">
+      <input id="n-promo" name="promo" placeholder="Promo code">
+    </form>
+
+    <!-- Expiry as two selects, the year told by its name. -->
+    <form action="#" id="selects">
+      <input id="s-number" autocomplete="cc-number" placeholder="Card number">
+      <select id="s-month" autocomplete="cc-exp-month">
+        <option value="">Month</option>
+        <option value="1">01 - January</option>
+        <option value="2">02 - February</option>
+        <option value="3">03 - March</option>
+        <option value="4">04 - April</option>
+        <option value="5">05 - May</option>
+      </select>
+      <select id="s-year" name="exp_year">
+        <option value="">Year</option>
+        <option value="26">2026</option>
+        <option value="27">2027</option>
+        <option value="28">2028</option>
+      </select>
+      <input id="s-csc" autocomplete="cc-csc" placeholder="CVC">
+    </form>
+
+    <!-- A shipping address, with a field the person cannot see. -->
+    <form action="#" id="address">
+      <input id="a-name" autocomplete="shipping name" placeholder="Full name">
+      <textarea id="a-street" autocomplete="shipping street-address" placeholder="Address"></textarea>
+      <input id="a-city" autocomplete="shipping address-level2" placeholder="City">
+      <input id="a-postal" autocomplete="shipping postal-code" placeholder="Postcode">
+      <select id="a-country" autocomplete="shipping country">
+        <option value="">Country</option>
+        <option value="FR">France</option>
+        <option value="GB">United Kingdom</option>
+      </select>
+      <input id="a-tel" autocomplete="shipping tel" placeholder="Phone">
+      <input id="a-email" autocomplete="shipping email" style="display: none">
+    </form>
+  </body>
+</html>

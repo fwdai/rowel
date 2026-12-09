@@ -147,6 +147,30 @@ const ROWEL_MESSAGES = {
     'Sign in with a passkey',
     "Rowel: the first row of a sign-in field's list of logins, which signs in with the site's passkey from Rowel. The site's domain is shown under it."
   ],
+  rowelAutofillCard: [
+    'Fill a card from Rowel…',
+    "Rowel: the row in a payment card field's dropdown. Picking it asks Rowel, which shows its own dialog to choose the card. The site's domain is shown under it."
+  ],
+  rowelAutofillAddress: [
+    'Fill an address from Rowel…',
+    "Rowel: the row in an address field's dropdown. Picking it asks Rowel, which shows its own dialog to choose the address. The site's domain is shown under it."
+  ],
+  rowelAutofillUnlockCard: [
+    'Unlock Rowel to fill a card',
+    "Rowel: the row in a payment card field's dropdown while Rowel is locked. Picking it brings Rowel forward to be unlocked."
+  ],
+  rowelAutofillUnlockAddress: [
+    'Unlock Rowel to fill an address',
+    "Rowel: the row in an address field's dropdown while Rowel is locked. Picking it brings Rowel forward to be unlocked."
+  ],
+  rowelAutofillBusy: [
+    'Rowel is busy with another request. Try again in a moment.',
+    "Rowel: notification when a card or address fill could not be asked about: Rowel's dialog was taken, or a fill was just declined."
+  ],
+  rowelAutofillUnsupported: [
+    'Update Rowel to fill cards and addresses.',
+    'Rowel: notification when the Rowel app is too old to fill a card or an address.'
+  ],
   errorMessageGrantDenied: ['Grant denied', 'Rowel: error code 40.'],
   errorMessageGrantPending: ['Grant pending approval', 'Rowel: error code 41.'],
   errorMessageGrantExpired: ['Grant expired', 'Rowel: error code 42.'],

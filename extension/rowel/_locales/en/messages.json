@@ -1609,5 +1609,29 @@
     "rowelPasskeyRow": {
         "message": "Sign in with a passkey",
         "description": "Rowel: the first row of a sign-in field's list of logins, which signs in with the site's passkey from Rowel. The site's domain is shown under it."
+    },
+    "rowelAutofillCard": {
+        "message": "Fill a card from Rowel…",
+        "description": "Rowel: the row in a payment card field's dropdown. Picking it asks Rowel, which shows its own dialog to choose the card. The site's domain is shown under it."
+    },
+    "rowelAutofillAddress": {
+        "message": "Fill an address from Rowel…",
+        "description": "Rowel: the row in an address field's dropdown. Picking it asks Rowel, which shows its own dialog to choose the address. The site's domain is shown under it."
+    },
+    "rowelAutofillUnlockCard": {
+        "message": "Unlock Rowel to fill a card",
+        "description": "Rowel: the row in a payment card field's dropdown while Rowel is locked. Picking it brings Rowel forward to be unlocked."
+    },
+    "rowelAutofillUnlockAddress": {
+        "message": "Unlock Rowel to fill an address",
+        "description": "Rowel: the row in an address field's dropdown while Rowel is locked. Picking it brings Rowel forward to be unlocked."
+    },
+    "rowelAutofillBusy": {
+        "message": "Rowel is busy with another request. Try again in a moment.",
+        "description": "Rowel: notification when a card or address fill could not be asked about: Rowel's dialog was taken, or a fill was just declined."
+    },
+    "rowelAutofillUnsupported": {
+        "message": "Update Rowel to fill cards and addresses.",
+        "description": "Rowel: notification when the Rowel app is too old to fill a card or an address."
     }
 }
