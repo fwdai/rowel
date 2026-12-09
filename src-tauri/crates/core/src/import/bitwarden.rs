@@ -8,7 +8,10 @@ use super::export::{CATEGORIES_LABEL, PASSPHRASE_LABEL};
 use super::{
     non_empty, take_labelled, EntryKind, ImportResult, ImportedEntry, ImportedPasskey, Importer,
 };
-use crate::models::{ExtraField, PasswordHistoryItem, PASSWORD_HISTORY_CAP};
+use crate::models::{
+    ExtraField, PasswordHistoryItem, Website, MATCH_EXACT, MATCH_NEVER, MATCH_SITE,
+    PASSWORD_HISTORY_CAP,
+};
 
 pub struct Bitwarden;
 
@@ -226,10 +229,32 @@ impl From<Fido2Credential> for ImportedPasskey {
     }
 }
 
+/// One of a login's URIs, and how a page has to match it to be offered the
+/// login: `match` is 0 = base domain, 1 = host, 2 = starts with, 3 = exact,
+/// 4 = regular expression, 5 = never, and `null` for the account's default.
 #[derive(Deserialize)]
 struct Uri {
     #[serde(default)]
     uri: Option<String>,
+    #[serde(default, rename = "match", deserialize_with = "super::lenient_u8")]
+    rule: Option<u8>,
+}
+
+pub const URI_HOST: u8 = 1;
+pub const URI_NEVER: u8 = 5;
+
+/// The app's rule for a Bitwarden `match`, and the name of a match the rule
+/// cannot say: a prefix or a pattern becomes the website's host alone, its URL
+/// kept as written. The base domain, the default and a code we do not know are
+/// the `site` rule.
+fn rule(code: Option<u8>) -> (&'static str, Option<&'static str>) {
+    match code {
+        Some(URI_HOST | 3) => (MATCH_EXACT, None),
+        Some(2) => (MATCH_EXACT, Some("starts with")),
+        Some(4) => (MATCH_EXACT, Some("regular expression")),
+        Some(URI_NEVER) => (MATCH_NEVER, None),
+        _ => (MATCH_SITE, None),
+    }
 }
 
 #[derive(Deserialize)]
@@ -331,19 +356,39 @@ impl Importer for Bitwarden {
                             result.push_warn(row, "unsupported or incomplete passkey");
                         }
                     }
-                    result.entries.push(ImportedEntry {
+                    // Every URI is one of the login's websites. One matched by
+                    // a prefix or a pattern is kept, matched on its host alone,
+                    // and the row says so.
+                    let mut websites = Vec::new();
+                    for uri in login.uris {
+                        let Some(url) = non_empty(uri.uri) else {
+                            continue;
+                        };
+                        let (rule, unsaid) = rule(uri.rule);
+                        if let Some(name) = unsaid {
+                            result.push_warn(
+                                row,
+                                format!(
+                                    "a website's \"{name}\" match was imported as its host only"
+                                ),
+                            );
+                        }
+                        websites.push(Website::new(url, rule));
+                    }
+                    let mut entry = ImportedEntry {
                         kind: EntryKind::Login,
                         title,
                         username: non_empty(login.username),
                         password: non_empty(login.password),
-                        url: login.uris.into_iter().find_map(|u| non_empty(u.uri)),
                         notes: non_empty(item.notes),
                         otp: non_empty(login.totp),
                         passkeys,
                         password_history: password_history(item.password_history),
                         extra,
                         ..base
-                    });
+                    };
+                    entry.set_websites(websites);
+                    result.entries.push(entry);
                 }
                 Some(2) => result.entries.push(ImportedEntry {
                     kind: EntryKind::Note,

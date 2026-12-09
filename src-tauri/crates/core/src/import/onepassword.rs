@@ -8,9 +8,11 @@
 //! captured (each designated `username` or `password`) and `sections` of typed
 //! fields. The app's slots are filled by a field's `id`, which 1Password fixes
 //! in English whatever the UI language, never by its `title`. Whatever has no
-//! slot travels as a labelled extra, concealed when 1Password conceals it.
-//! Tags come across as tags; in an export of more than one vault, the vault's
-//! name is a tag too, so the items keep their homes apart.
+//! slot travels as a labelled extra, concealed when 1Password conceals it and
+//! otherwise of the type its kind says (a date, an email, a phone number…).
+//! A login's sites are its websites. Tags come across as tags; in an export of
+//! more than one vault, the vault's name is a tag too, so the items keep their
+//! homes apart.
 //!
 //! Attachments are not read: an item that has any still imports, and the row
 //! carries a warning, so the user knows to keep the export file for them. Nor
@@ -24,7 +26,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{lenient_string, non_empty, rfc3339, EntryKind, ImportResult, ImportedEntry, Importer};
-use crate::models::{ExtraField, PasswordHistoryItem, PASSWORD_HISTORY_CAP};
+use crate::models::{
+    ExtraField, PasswordHistoryItem, Website, FIELD_DATE, FIELD_EMAIL, FIELD_MULTILINE,
+    FIELD_PHONE, FIELD_SECRET, FIELD_TEXT, FIELD_URL, MATCH_SITE, PASSWORD_HISTORY_CAP,
+};
 
 /// The `.1pux` archive — or its `export.data` alone, when a caller has
 /// already taken it out with [`unpack`].
@@ -171,6 +176,10 @@ struct Field {
     /// `{"<kind>": payload}` — the kind says how the payload reads.
     #[serde(default)]
     value: Option<Value>,
+    /// A text field 1Password shows over several lines. A flag beside the
+    /// value rather than a kind of its own: the value is a `string`.
+    #[serde(default, deserialize_with = "super::lenient_bool")]
+    multiline: bool,
 }
 
 #[derive(Deserialize)]
@@ -238,13 +247,26 @@ impl Field {
         non_empty(Some(text))
     }
 
+    /// The type the field's kind says its value is; a date is the day
+    /// [`Field::text`] reads it as.
+    fn field_type(&self) -> &'static str {
+        match self.kind() {
+            _ if self.is_secret() => FIELD_SECRET,
+            "date" => FIELD_DATE,
+            "email" => FIELD_EMAIL,
+            "url" => FIELD_URL,
+            "phone" => FIELD_PHONE,
+            "string" if self.multiline => FIELD_MULTILINE,
+            _ => FIELD_TEXT,
+        }
+    }
+
     fn into_extra(self) -> Option<ExtraField> {
-        Some(ExtraField {
-            secret: self.is_secret(),
-            value: self.text()?,
-            label: self.label(),
-            ..Default::default()
-        })
+        Some(ExtraField::typed(
+            self.label(),
+            self.text()?,
+            self.field_type(),
+        ))
     }
 
     /// The provider 1Password notes beside an address (`gmail`, say), which
@@ -458,9 +480,6 @@ impl Importer for Onepux {
                 let urls = item.overview.urls;
                 let url = non_empty(item.overview.url)
                     .or_else(|| urls.iter().find_map(|u| non_empty(u.url.clone())));
-                // Every site the item names, for the kinds that have no slot
-                // for one and for the sites beyond the one that fills it.
-                let websites = websites(url.as_deref(), urls);
                 let details = item.details;
                 let attachments = usize::from(details.document.is_some())
                     + details
@@ -506,7 +525,7 @@ impl Importer for Onepux {
                     })
                     || fields.iter().any(|f| is_password(f) && f.text().is_some());
                 let site = Site {
-                    url,
+                    url: url.clone(),
                     login_fields,
                     password: details.password,
                     history: details.password_history,
@@ -527,12 +546,20 @@ impl Importer for Onepux {
                     _ if has_password => login(base, fields, site),
                     _ => note(base, fields),
                 };
-                let kept = entry.url.clone();
-                entry.extra.extend(
-                    websites
-                        .into_iter()
-                        .filter(|site| kept.as_deref() != Some(site.value.as_str())),
-                );
+                // Every site the item names: a login's websites, the one that
+                // fills its slot first; on any other kind, labelled extras for
+                // the sites beyond the one a slot holds, if any.
+                if entry.kind == EntryKind::Login {
+                    let primary = entry.url.take();
+                    entry.set_websites(login_websites(primary, urls));
+                } else {
+                    let kept = entry.url.clone();
+                    entry.extra.extend(
+                        websites(url.as_deref(), urls)
+                            .into_iter()
+                            .filter(|site| kept.as_deref() != Some(site.value.as_str())),
+                    );
+                }
                 entry.extra.extend(providers);
                 if entry.title.is_empty() {
                     result.push_err(row, "item has no title");
@@ -565,6 +592,21 @@ impl Importer for Onepux {
         }
         result
     }
+}
+
+/// A login's websites, each once: the one that fills `url` first, then every
+/// other the item lists. A website has no label, so a site's is left behind;
+/// and `overview.urls` says nothing of how a page is matched to a site, so
+/// each is the `site` rule.
+fn login_websites(primary: Option<String>, urls: Vec<Url>) -> Vec<Website> {
+    let mut out: Vec<Website> = Vec::new();
+    let listed = urls.into_iter().filter_map(|u| non_empty(u.url));
+    for url in primary.into_iter().chain(listed) {
+        if !out.iter().any(|site| site.url == url) {
+            out.push(Website::new(url, MATCH_SITE));
+        }
+    }
+    out
 }
 
 /// The item's sites as labelled extras, each once: the listed ones under
@@ -605,8 +647,9 @@ fn is_password(field: &Field) -> bool {
 
 // The designated form fields sign in; a Password item keeps its secret on the
 // item itself. The first field of each kind fills the slot; a second one (a
-// recovery address) stays an extra, as do the item's other sites (see
-// [`websites`]). A field 1Password left blank is not carried anywhere.
+// recovery address) stays an extra, and the item's other sites join the one in
+// `url` as its websites (see [`login_websites`]). A field 1Password left blank
+// is not carried anywhere.
 fn login(mut entry: ImportedEntry, fields: Vec<Field>, site: Site) -> ImportedEntry {
     entry.kind = EntryKind::Login;
     entry.url = site.url.clone();

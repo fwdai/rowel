@@ -2,10 +2,21 @@ use super::export::{
     sanitize_cell, to_bitwarden_json, to_cxf_json, to_generic_csv, unsanitize_cell, CSV_VERSION,
 };
 use super::{detect, EntryKind, Format, ImportedEntry, ImportedPasskey, Importer};
-use crate::models::ExtraField;
+use crate::models::{
+    ExtraField, Website, FIELD_DATE, FIELD_EMAIL, FIELD_MULTILINE, FIELD_PHONE, FIELD_SECRET,
+    FIELD_TEXT, FIELD_URL, MATCH_EXACT, MATCH_NEVER, MATCH_SITE,
+};
 
 fn parse(fmt: Format, bytes: &[u8]) -> super::ImportResult {
     fmt.importer().parse(bytes)
+}
+
+fn typed(label: &str, value: &str, field_type: &str) -> ExtraField {
+    ExtraField::typed(label, value, field_type)
+}
+
+fn site(url: &str) -> Website {
+    Website::new(url, MATCH_SITE)
 }
 
 fn field(label: &str, value: &str) -> ExtraField {
@@ -1071,13 +1082,14 @@ fn enpass_maps_a_login_by_field_type() {
         "2022-04-15T05:20:00+00:00"
     );
     assert_eq!(e.password_history[1].password, "older");
+    // Every website is the login's, the first one first.
+    assert_eq!(
+        e.websites,
+        vec![site("https://github.com"), site("https://gist.github.com")]
+    );
     assert_eq!(
         e.extra,
-        vec![
-            field("Autre site", "https://gist.github.com"),
-            field("Question", "First pet?"),
-            concealed("Réponse", "rex"),
-        ]
+        vec![field("Question", "First pet?"), concealed("Réponse", "rex")]
     );
 }
 
@@ -2483,6 +2495,11 @@ fn onepux_maps_a_login_by_designation_and_field_kind() {
     assert_eq!(e.tags, vec!["dev".to_string(), "work/oss".to_string()]);
     assert_eq!(e.created_at.as_deref(), Some("2022-04-15T05:20:00+00:00"));
     assert_eq!(e.updated_at.as_deref(), Some("2022-08-08T23:06:40+00:00"));
+    // The listed sites are the login's websites, the one in `url` once.
+    assert_eq!(
+        e.websites,
+        vec![site("https://github.com"), site("https://api.github.com")]
+    );
     assert_eq!(
         e.extra,
         vec![
@@ -2490,7 +2507,6 @@ fn onepux_maps_a_login_by_designation_and_field_kind() {
             field("tenant", "42"),
             field("terms", "false"),
             concealed("security question", "blue"),
-            field("API", "https://api.github.com"),
             field("E-Mail provider", "gmail"),
         ]
     );
@@ -2685,7 +2701,7 @@ fn onepux_maps_cards_documents_keys_and_notes() {
         vec![
             field("username", "octo"),
             field("type", "bearer"),
-            field("valid from", "2020-06-01"),
+            typed("valid from", "2020-06-01", FIELD_DATE),
         ]
     );
 
@@ -2698,7 +2714,11 @@ fn onepux_maps_cards_documents_keys_and_notes() {
     assert_eq!(server.url.as_deref(), Some("ssh://box"));
     assert_eq!(server.username.as_deref(), Some("root"));
     assert_eq!(server.password.as_deref(), Some("toor"));
-    assert_eq!(server.extra, vec![field("URL", "https://box.example")]);
+    assert!(server.websites.is_empty());
+    assert_eq!(
+        server.extra,
+        vec![typed("URL", "https://box.example", FIELD_URL)]
+    );
 
     let person = &r.entries[8];
     assert_eq!(person.kind, EntryKind::Note);
@@ -2707,7 +2727,7 @@ fn onepux_maps_cards_documents_keys_and_notes() {
         person.extra,
         vec![
             field("first name", "Octo"),
-            field("birth date", "1987-06-25"),
+            typed("birth date", "1987-06-25", FIELD_DATE),
             field("blog", "https://blog.octo.example"),
             field("website", "https://octo.example"),
         ]
@@ -2775,4 +2795,482 @@ fn onepux_reads_several_vaults_the_archive_and_the_files_left_behind() {
         )),
     );
     assert!(r.entries[0].tags.is_empty());
+}
+
+// A login's sites are its websites, the one in `url` first and each once, all
+// under the `site` rule: `overview.urls` has no member for a rule. A section's
+// fields take the type their kind says — concealed is a secret; a date, an
+// email address, a URL and a phone number are those — and a string 1Password
+// shows over several lines is multi-line text. Anything else is text.
+#[test]
+fn onepux_keeps_every_site_of_a_login_and_types_its_fields() {
+    let file = onepux(&one_vault(
+        r#"{"categoryUuid":"001","overview":{"title":"Acme","url":"https://b.example",
+            "urls":[{"label":"","url":"https://a.example"},{"label":"login","url":"https://b.example"},
+                    {"label":"","url":""},{"label":"old","url":"https://c.example"}]},
+          "details":{"loginFields":[{"value":"neo","name":"user","designation":"username"}],
+            "sections":[{"fields":[
+              {"title":"pin","id":"p","value":{"concealed":"0000"}},
+              {"title":"renewal","id":"r","value":{"date":1906588800}},
+              {"title":"e-mail","id":"m","value":{"email":{"email_address":"neo@a.example"}}},
+              {"title":"billing","id":"b","value":{"email":{"email_address":"billing@a.example"}}},
+              {"title":"portal","id":"u","value":{"url":"https://portal.a.example"}},
+              {"title":"support","id":"s","value":{"phone":"+1 555 0100"}},
+              {"title":"address","id":"a","value":{"string":"1 Main St\nSpringfield"},"multiline":true},
+              {"title":"code","id":"c","value":{"string":"A1"},"multiline":false},
+              {"title":"expiry","id":"x","value":{"monthYear":203005}}]}]}}"#,
+    ));
+    let r = parse(Format::Onepux, &file);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let e = &r.entries[0];
+    assert_eq!(e.kind, EntryKind::Login);
+    assert_eq!(e.url.as_deref(), Some("https://b.example"));
+    assert_eq!(
+        e.websites,
+        vec![
+            site("https://b.example"),
+            site("https://a.example"),
+            site("https://c.example"),
+        ]
+    );
+    // The first address fills the slot; the second is an email field.
+    assert_eq!(e.email.as_deref(), Some("neo@a.example"));
+    assert_eq!(
+        e.extra,
+        vec![
+            typed("pin", "0000", FIELD_SECRET),
+            typed("renewal", "2030-06-02", FIELD_DATE),
+            typed("billing", "billing@a.example", FIELD_EMAIL),
+            typed("portal", "https://portal.a.example", FIELD_URL),
+            typed("support", "+1 555 0100", FIELD_PHONE),
+            typed("address", "1 Main St\nSpringfield", FIELD_MULTILINE),
+            typed("code", "A1", FIELD_TEXT),
+            typed("expiry", "2030-05", FIELD_TEXT),
+        ]
+    );
+}
+
+// --- websites, field types and custom items ----------------------------------
+
+// The one form a login's websites are kept in: blank URLs dropped, the first
+// as `url`, and the list only when it says more than `url` alone — so a login
+// on one site reads the same however it was built.
+#[test]
+fn set_websites_keeps_a_list_only_when_it_says_more_than_url() {
+    let mut e = ImportedEntry::default();
+    e.set_websites(vec![site(""), site("https://a.example"), site("  ")]);
+    assert_eq!(e.url.as_deref(), Some("https://a.example"));
+    assert!(e.websites.is_empty());
+    assert_eq!(e.all_websites(), vec![site("https://a.example")]);
+
+    let exact = Website::new("https://a.example", MATCH_EXACT);
+    e.set_websites(vec![exact.clone()]);
+    assert_eq!(e.url.as_deref(), Some("https://a.example"));
+    assert_eq!(e.websites, vec![exact]);
+
+    e.set_websites(vec![site("https://a.example"), site("https://b.example")]);
+    assert_eq!(e.websites.len(), 2);
+    assert_eq!(e.all_websites(), e.websites);
+
+    e.set_websites(Vec::new());
+    assert_eq!(e.url, None);
+    assert!(e.websites.is_empty());
+    assert!(e.all_websites().is_empty());
+}
+
+// Every URI is one of the login's websites, its `match` read as the rule the
+// app has for it: the base domain, the default and a code we do not know are
+// the `site` rule, host and exact are `exact`, never is `never`. A prefix or a
+// pattern says more than a rule can: it is kept as written, matched on its
+// host alone, and the row says so once for each. A login on one site is `url`
+// alone.
+#[test]
+fn bitwarden_reads_every_uri_with_its_match() {
+    let json = br#"{"items":[
+      {"type":1,"name":"Acme","login":{"username":"neo","uris":[
+        {"uri":"https://acme.test","match":null},
+        {"uri":"https://base.acme.test","match":0},
+        {"uri":"https://host.acme.test","match":1},
+        {"uri":"https://acme.test/login","match":2},
+        {"uri":"https://exact.acme.test/","match":3},
+        {"uri":"^https://.*\\.acme\\.test$","match":4},
+        {"uri":"https://never.acme.test","match":5},
+        {"uri":"https://odd.acme.test","match":9},
+        {"uri":"https://text.acme.test","match":"1"},
+        {"uri":"","match":2},
+        {"uri":"https://bare.acme.test"}]}},
+      {"type":1,"name":"Plain","login":{"uris":[{"uri":"https://plain.test","match":null}]}}
+    ]}"#;
+    let r = parse(Format::Bitwarden, json);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let acme = &r.entries[0];
+    assert_eq!(acme.url.as_deref(), Some("https://acme.test"));
+    assert_eq!(
+        acme.websites,
+        vec![
+            site("https://acme.test"),
+            site("https://base.acme.test"),
+            Website::new("https://host.acme.test", MATCH_EXACT),
+            Website::new("https://acme.test/login", MATCH_EXACT),
+            Website::new("https://exact.acme.test/", MATCH_EXACT),
+            Website::new("^https://.*\\.acme\\.test$", MATCH_EXACT),
+            Website::new("https://never.acme.test", MATCH_NEVER),
+            site("https://odd.acme.test"),
+            Website::new("https://text.acme.test", MATCH_EXACT),
+            site("https://bare.acme.test"),
+        ]
+    );
+    let warnings: Vec<(usize, &str)> = r
+        .warnings
+        .iter()
+        .map(|w| (w.row, w.message.as_str()))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            (
+                1,
+                "a website's \"starts with\" match was imported as its host only"
+            ),
+            (
+                1,
+                "a website's \"regular expression\" match was imported as its host only"
+            ),
+        ]
+    );
+
+    let plain = &r.entries[1];
+    assert_eq!(plain.url.as_deref(), Some("https://plain.test"));
+    assert!(plain.websites.is_empty());
+}
+
+// A login on three websites, one under each rule, with a field of each type.
+fn websites_and_fields() -> ImportedEntry {
+    let mut login = ImportedEntry {
+        kind: EntryKind::Login,
+        title: "Acme".into(),
+        username: Some("neo".into()),
+        password: Some("trinity".into()),
+        extra: vec![
+            typed("Account ID", "42", FIELD_TEXT),
+            typed("Recovery PIN", "0000", FIELD_SECRET),
+            typed("Address", "1 Main St\nSpringfield", FIELD_MULTILINE),
+            typed("Renewal", "2027-01-31", FIELD_DATE),
+            typed("Portal", "https://portal.acme.test", FIELD_URL),
+            typed("Billing", "billing@acme.test", FIELD_EMAIL),
+            typed("Support", "+1 555 0100", FIELD_PHONE),
+        ],
+        ..Default::default()
+    };
+    login.set_websites(vec![
+        site("https://acme.test"),
+        Website::new("https://login.acme.test", MATCH_EXACT),
+        Website::new("https://old.acme.test", MATCH_NEVER),
+    ]);
+    login
+}
+
+// The fields as a format that keeps only the types in `kept` brings them back:
+// every other type as the text it holds.
+fn as_text_unless(extra: &[ExtraField], kept: &[&str]) -> Vec<ExtraField> {
+    extra
+        .iter()
+        .map(|f| {
+            if kept.contains(&f.field_type()) {
+                f.clone()
+            } else {
+                typed(&f.label, &f.value, FIELD_TEXT)
+            }
+        })
+        .collect()
+}
+
+// Bitwarden's `uris` carry every website and its rule — host for `exact`,
+// never for `never`, and no `match` at all for `site`, Bitwarden's default.
+// Its fields are hidden for a secret and text for every other type, which is
+// all it has for a value a person typed, so only those two types come back.
+#[test]
+fn round_trip_bitwarden_websites_and_field_types() {
+    let login = websites_and_fields();
+    let bytes = to_bitwarden_json(std::slice::from_ref(&login)).unwrap();
+    let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let item = &out["items"][0];
+    assert_eq!(
+        item["login"]["uris"],
+        serde_json::json!([
+            { "uri": "https://acme.test" },
+            { "uri": "https://login.acme.test", "match": 1 },
+            { "uri": "https://old.acme.test", "match": 5 },
+        ])
+    );
+    let types: Vec<u64> = item["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["type"].as_u64().unwrap())
+        .collect();
+    assert_eq!(types, [0, 1, 0, 0, 0, 0, 0]);
+
+    let back = parse(Format::Bitwarden, &bytes);
+    assert!(back.errors.is_empty(), "{:?}", back.errors);
+    assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+    let expected = ImportedEntry {
+        extra: as_text_unless(&login.extra, &[FIELD_TEXT, FIELD_SECRET]),
+        ..login
+    };
+    assert_eq!(back.entries, vec![expected]);
+}
+
+// CXF's `scope.urls` carries every website's URL but has no member for a rule,
+// so each comes back under `site`. A secret, an email address and a date have
+// a `fieldType` of their own there and come back as themselves; every other
+// type is a string, and comes back as text.
+#[test]
+fn round_trip_cxf_websites_and_field_types() {
+    let login = websites_and_fields();
+    let bytes = to_cxf_json(std::slice::from_ref(&login)).unwrap();
+    let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let item = &out["accounts"][0]["items"][0];
+    assert_eq!(
+        item["scope"]["urls"],
+        serde_json::json!([
+            "https://acme.test",
+            "https://login.acme.test",
+            "https://old.acme.test"
+        ])
+    );
+    let theirs = item["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["label"] == super::export::EXTRA_LABEL)
+        .unwrap();
+    let types: Vec<&str> = theirs["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["fieldType"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "string",
+            "concealed-string",
+            "string",
+            "date",
+            "string",
+            "email",
+            "string"
+        ]
+    );
+
+    let back = parse(Format::Cxf, &bytes);
+    assert!(back.errors.is_empty(), "{:?}", back.errors);
+    let mut expected = ImportedEntry {
+        extra: as_text_unless(
+            &login.extra,
+            &[FIELD_TEXT, FIELD_SECRET, FIELD_EMAIL, FIELD_DATE],
+        ),
+        ..login.clone()
+    };
+    expected.set_websites(login.websites.iter().map(|w| site(&w.url)));
+    assert_eq!(back.entries, vec![expected]);
+}
+
+// A login on one website under the `site` rule is written exactly as it always
+// was — one `uri` with no `match`, one scope URL — and reads back as `url`
+// alone, with no list.
+#[test]
+fn a_login_on_one_website_exports_and_imports_as_before() {
+    let login = ImportedEntry {
+        kind: EntryKind::Login,
+        title: "Acme".into(),
+        username: Some("neo".into()),
+        url: Some("https://acme.test".into()),
+        ..Default::default()
+    };
+    let entries = vec![login];
+
+    let bytes = to_bitwarden_json(&entries).unwrap();
+    let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        out["items"][0]["login"]["uris"],
+        serde_json::json!([{ "uri": "https://acme.test" }])
+    );
+    assert_eq!(parse(Format::Bitwarden, &bytes).entries, entries);
+
+    let bytes = to_cxf_json(&entries).unwrap();
+    let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        out["accounts"][0]["items"][0]["scope"],
+        serde_json::json!({ "urls": ["https://acme.test"], "androidApps": [] })
+    );
+    assert_eq!(parse(Format::Cxf, &bytes).entries, entries);
+
+    let bytes = to_generic_csv(&entries).unwrap();
+    assert_eq!(super::csv::GenericCsv.parse(&bytes).entries, entries);
+}
+
+// Another exporter's login on several sites keeps every one, in order, each
+// under the `site` rule; its custom fields keep the types CXF names — a
+// secret, an email address, a date — and any other is text.
+#[test]
+fn cxf_reads_every_scope_url_and_typed_custom_fields() {
+    let json =
+        br#"{"version":{"major":1,"minor":0},"exporterRpId":"example.com","accounts":[{"items":[
+      {"id":"aQ","title":"Acme",
+       "scope":{"urls":["https://a.example","","https://b.example"],"androidApps":[]},
+       "credentials":[
+        {"type":"basic-auth","username":{"fieldType":"string","value":"neo"}},
+        {"type":"custom-fields","label":"More","fields":[
+          {"fieldType":"concealed-string","label":"PIN","value":"0000"},
+          {"fieldType":"email","label":"Billing","value":"billing@a.example"},
+          {"fieldType":"date","label":"Renewal","value":"2027-01-31"},
+          {"fieldType":"number","label":"Seats","value":"3"},
+          {"fieldType":"string","label":"Plan","value":"Pro"}
+        ]}
+      ]}
+    ]}]}"#;
+    let r = parse(Format::Cxf, json);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let e = &r.entries[0];
+    assert_eq!(e.url.as_deref(), Some("https://a.example"));
+    assert_eq!(
+        e.websites,
+        vec![site("https://a.example"), site("https://b.example")]
+    );
+    assert_eq!(
+        e.extra,
+        vec![
+            typed("PIN", "0000", FIELD_SECRET),
+            typed("Billing", "billing@a.example", FIELD_EMAIL),
+            typed("Renewal", "2027-01-31", FIELD_DATE),
+            typed("Seats", "3", FIELD_TEXT),
+            typed("Plan", "Pro", FIELD_TEXT),
+        ]
+    );
+}
+
+// Every URL field of a login is one of its websites, the first one first. An
+// extra takes the type Enpass gave its field: sensitive is a secret, and an
+// email, a URL, a phone number and multi-line text are those; a date is a
+// date once it reads as a day (see `iso_date`) and the text it was otherwise.
+#[test]
+fn enpass_keeps_every_website_and_types_its_extras() {
+    let json = br#"{"items":[
+      {"category":"login","title":"Acme","fields":[
+        {"label":"Username","type":"username","value":"neo"},
+        {"label":"E-mail","type":"email","value":"neo@a.example"},
+        {"label":"Password","type":"password","value":"pw"},
+        {"label":"Website","type":"url","value":"https://a.example"},
+        {"label":"Other","type":"url","value":"https://b.example"},
+        {"label":"Blank","type":"url","value":""},
+        {"label":"Old","type":"url","value":"https://c.example"},
+        {"label":"Recovery","type":"email","value":"backup@a.example"},
+        {"label":"Phone","type":"phone","value":"+1 555 0100"},
+        {"label":"Address","type":"multiline","value":"1 Main St\nSpringfield"},
+        {"label":"Renewal","type":"date","value":"31/01/2027"},
+        {"label":"Joined","type":"date","value":"01/06/2020"},
+        {"label":"Secret","type":"text","value":"s3","sensitive":1},
+        {"label":"Seats","type":"numeric","value":"3"}]},
+      {"category":"note","title":"Router","fields":[
+        {"label":"Admin","type":"url","value":"http://192.168.0.1"}]}
+    ]}"#;
+    let r = parse(Format::Enpass, json);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let login = &r.entries[0];
+    assert_eq!(login.url.as_deref(), Some("https://a.example"));
+    assert_eq!(
+        login.websites,
+        vec![
+            site("https://a.example"),
+            site("https://b.example"),
+            site("https://c.example"),
+        ]
+    );
+    assert_eq!(login.email.as_deref(), Some("neo@a.example"));
+    assert_eq!(
+        login.extra,
+        vec![
+            typed("Recovery", "backup@a.example", FIELD_EMAIL),
+            typed("Phone", "+1 555 0100", FIELD_PHONE),
+            typed("Address", "1 Main St\nSpringfield", FIELD_MULTILINE),
+            typed("Renewal", "2027-01-31", FIELD_DATE),
+            typed("Joined", "01/06/2020", FIELD_TEXT),
+            typed("Secret", "s3", FIELD_SECRET),
+            typed("Seats", "3", FIELD_TEXT),
+        ]
+    );
+    // A note has no websites: its URL is a URL field.
+    assert_eq!(
+        r.entries[1].extra,
+        vec![typed("Admin", "http://192.168.0.1", FIELD_URL)]
+    );
+}
+
+fn custom_item() -> ImportedEntry {
+    ImportedEntry {
+        kind: EntryKind::Custom,
+        title: "Bank".into(),
+        notes: Some("joint account".into()),
+        template: Some("bank_account".into()),
+        extra: vec![
+            typed("IBAN", "GB33BUKB20201555555555", FIELD_TEXT),
+            typed("Online PIN", "4321", FIELD_SECRET),
+        ],
+        ..Default::default()
+    }
+}
+
+// A custom item is its title, its note and its fields. Bitwarden has no item
+// for one, so it goes out as a secure note carrying all three, and CXF writes
+// the three as it would a note's. One-way in both: it comes back as a note —
+// with or without a note of its own — and the template it was made from stays
+// behind. Our CSV has no column for the fields, so it writes no row for one.
+#[test]
+fn a_custom_item_exports_as_a_note_and_not_at_all_to_csv() {
+    let item = custom_item();
+    let as_note = ImportedEntry {
+        kind: EntryKind::Note,
+        template: None,
+        ..item.clone()
+    };
+
+    let bytes = to_bitwarden_json(std::slice::from_ref(&item)).unwrap();
+    let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(out["items"][0]["type"], 2);
+    assert_eq!(out["items"][0]["notes"], "joint account");
+    assert!(!String::from_utf8_lossy(&bytes).contains("bank_account"));
+    let back = parse(Format::Bitwarden, &bytes);
+    assert!(back.errors.is_empty(), "{:?}", back.errors);
+    assert_eq!(back.entries, vec![as_note.clone()]);
+
+    let bytes = to_cxf_json(std::slice::from_ref(&item)).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("bank_account"));
+    let back = parse(Format::Cxf, &bytes);
+    assert!(back.errors.is_empty(), "{:?}", back.errors);
+    assert_eq!(back.entries, vec![as_note.clone()]);
+
+    let bare = ImportedEntry {
+        notes: None,
+        ..item.clone()
+    };
+    let back = parse(Format::Cxf, &to_cxf_json(&[bare]).unwrap());
+    assert!(back.errors.is_empty(), "{:?}", back.errors);
+    assert_eq!(
+        back.entries,
+        vec![ImportedEntry {
+            notes: None,
+            ..as_note
+        }]
+    );
+
+    let login = ImportedEntry {
+        kind: EntryKind::Login,
+        title: "Acme".into(),
+        ..Default::default()
+    };
+    let bytes = to_generic_csv(&[item, login.clone()]).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("Bank"));
+    assert_eq!(super::csv::GenericCsv.parse(&bytes).entries, vec![login]);
 }

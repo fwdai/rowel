@@ -18,7 +18,9 @@ use super::{
     non_empty, rfc3339, take_labelled, EntryKind, ImportResult, ImportedEntry, ImportedPasskey,
     Importer,
 };
-use crate::models::ExtraField;
+use crate::models::{
+    ExtraField, Website, FIELD_DATE, FIELD_EMAIL, FIELD_SECRET, FIELD_TEXT, MATCH_SITE,
+};
 use crate::otp::{self, OtpAlgorithm, OtpParams};
 use serde::Deserialize;
 use serde_json::Value;
@@ -177,11 +179,13 @@ fn map_item(item: Item, row: usize, rowel: bool, result: &mut ImportResult) {
         credentials,
     } = item;
     // `scope.urls` is where 1.0 keeps them; the loose `urls` is the old draft.
-    let url = scope
+    let urls: Vec<String> = scope
         .into_iter()
         .flat_map(|s| s.urls)
         .chain(urls)
-        .find(|u| !u.is_empty());
+        .filter(|u| !u.is_empty())
+        .collect();
+    let url = urls.first().cloned();
     // CXF dates the item, not the credential, so every passkey on it shares one.
     let created_at = creation_at.and_then(rfc3339);
     let title = title.unwrap_or_default();
@@ -243,7 +247,7 @@ fn map_item(item: Item, row: usize, rowel: bool, result: &mut ImportResult) {
             Some(c) => (text(&c.username), text(&c.password)),
             None => (None, None),
         };
-        ImportedEntry {
+        let mut entry = ImportedEntry {
             kind: EntryKind::Login,
             title,
             // A passkey-only item has no basic-auth to name it; the
@@ -254,13 +258,16 @@ fn map_item(item: Item, row: usize, rowel: bool, result: &mut ImportResult) {
                     .and_then(|p| non_empty(Some(p.user_name.clone())))
             }),
             password,
-            url,
             notes,
             otp,
             tags,
             passkeys,
             ..Default::default()
-        }
+        };
+        // Every URL is one of the login's websites. CXF has no member for
+        // how a page is matched to one, so each is the `site` rule.
+        entry.set_websites(urls.into_iter().map(|u| Website::new(u, MATCH_SITE)));
+        entry
     } else if let Some(c) = ssh {
         ImportedEntry {
             kind: EntryKind::Ssh,
@@ -303,7 +310,9 @@ fn map_item(item: Item, row: usize, rowel: bool, result: &mut ImportResult) {
             cardholder: text(&c.full_name),
             ..Default::default()
         }
-    } else if note.is_some() {
+    } else if note.is_some() || !ours.is_empty() || !theirs.is_empty() {
+        // A note, or fields with nothing else beside them — a custom item of
+        // ours among them — which a note keeps as its extras.
         ImportedEntry {
             kind: EntryKind::Note,
             title,
@@ -349,8 +358,9 @@ fn passkey(c: &Credential, created_at: Option<String>) -> Option<ImportedPasskey
 }
 
 /// One field of a `custom-fields` credential as an extra: a `concealed-string`
-/// is concealed, any other type is shown as the text it holds. A field with
-/// neither a label nor a value says nothing, so it is not carried.
+/// is a secret, an `email` and a `date` are those types, and any other type is
+/// shown as the text it holds. A field with neither a label nor a value says
+/// nothing, so it is not carried.
 fn custom_field(f: &Value) -> Option<ExtraField> {
     let text = |key| {
         f.get(key)
@@ -358,12 +368,13 @@ fn custom_field(f: &Value) -> Option<ExtraField> {
             .unwrap_or_default()
             .to_owned()
     };
-    let field = ExtraField {
-        label: text("label"),
-        value: text("value"),
-        secret: f.get("fieldType").and_then(Value::as_str) == Some("concealed-string"),
-        ..Default::default()
+    let field_type = match f.get("fieldType").and_then(Value::as_str) {
+        Some("concealed-string") => FIELD_SECRET,
+        Some("email") => FIELD_EMAIL,
+        Some("date") => FIELD_DATE,
+        _ => FIELD_TEXT,
     };
+    let field = ExtraField::typed(text("label"), text("value"), field_type);
     (!field.label.is_empty() || !field.value.is_empty()).then_some(field)
 }
 

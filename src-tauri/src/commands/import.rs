@@ -372,12 +372,11 @@ fn duplicate_flags(
             continue;
         }
         if let Some(record) = store.get(&meta.id).map_err(store_err)? {
+            let stored = entry_to_imported(&cipher.unseal(&record.id, &record.payload)?);
             candidates
                 .entry(key)
                 .or_default()
-                .push(without_bookkeeping(entry_to_imported(
-                    &cipher.unseal(&record.id, &record.payload)?,
-                )));
+                .extend(stored.map(without_bookkeeping));
         }
     }
     Ok(entries
@@ -422,6 +421,16 @@ fn e2e_enabled() -> bool {
     )
 }
 
+// What an export did: where the file went (`None` when the dialog was
+// dismissed), and how many entries it left out — a kind this build does not
+// know, or a custom item in a CSV (see `exported`).
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportReport {
+    pub path: Option<String>,
+    pub skipped: usize,
+}
+
 // Export the open vault to a third-party format. `path` is honoured only in an
 // E2E build (see below); otherwise a save dialog is shown. `format` is
 // "bitwarden", "cxf" or "csv".
@@ -437,7 +446,7 @@ pub async fn export_entries(
     password: Zeroizing<String>,
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<Option<String>> {
+) -> Result<ExportReport> {
     // Proved before the lock is taken, as in `export_vault`, and compared
     // again under it.
     let candidate = {
@@ -454,6 +463,7 @@ pub async fn export_entries(
         super::vault::prove_password(&session, &candidate)?;
         (session.payload_cipher()?, live_records(session.store()?)?)
     };
+    let (records, skipped) = exported(records, &format);
 
     let (bytes, ext) = super::blocking(move || {
         let entries = to_imported(&records, &cipher)?;
@@ -488,11 +498,28 @@ pub async fn export_entries(
         }
         None => save::save_export(&app, &format!("rowel-export.{ext}"), "Export", bytes).await?,
     };
-    Ok(dest.map(|p| p.to_string_lossy().into_owned()))
+    Ok(ExportReport {
+        path: dest.map(|p| p.to_string_lossy().into_owned()),
+        skipped,
+    })
+}
+
+// The records `format` writes, and how many it leaves out: one of a kind this
+// build does not know, whose fields no exporter here can name, and a custom
+// item in a CSV, which has no column for the fields that are all it holds.
+// Told by the plaintext kind column, so a row that is not written is never
+// unsealed.
+fn exported(records: Vec<Record>, format: &str) -> (Vec<Record>, usize) {
+    let csv = format.eq_ignore_ascii_case("csv");
+    let (kept, left): (Vec<Record>, Vec<Record>) = records.into_iter().partition(|r| {
+        EntryKind::parse(&r.kind).is_some_and(|kind| !csv || import::export::csv_carries(kind))
+    });
+    (kept, left.len())
 }
 
 // Stored records -> the plaintext rows an export is written from. Split out of
 // the command so the unseal path can be tested without a Tauri app around it.
+// A payload of a kind this build does not know has no row (see `exported`).
 fn to_imported(records: &[Record], cipher: &PayloadCipher) -> Result<Vec<ImportedEntry>> {
     records
         .iter()
@@ -504,6 +531,7 @@ fn to_imported(records: &[Record], cipher: &PayloadCipher) -> Result<Vec<Importe
             entry.favorite = r.favorite;
             Ok(entry_to_imported(&entry))
         })
+        .filter_map(Result::transpose)
         .collect()
 }
 
@@ -536,7 +564,10 @@ fn imported_to_entry(imp: &ImportedEntry) -> Entry {
         EntryKind::Login => {
             e.username = imp.username.clone();
             e.password = imp.password.clone();
+            // The first website, and the list only when it says more (see
+            // `ImportedEntry::set_websites`).
             e.website = imp.url.clone();
+            e.websites = (!imp.websites.is_empty()).then(|| imp.websites.clone());
             e.email = imp.email.clone();
             e.otp = imp.otp.clone();
             e.passkeys = (!imp.passkeys.is_empty()).then(|| imp.passkeys.clone());
@@ -589,6 +620,7 @@ fn imported_to_entry(imp: &ImportedEntry) -> Entry {
             e.scopes = imp.api_scopes.clone();
             e.expiry_date = imp.api_expires.clone();
         }
+        EntryKind::Custom => e.template = imp.template.clone(),
         EntryKind::Note => {}
     }
     e
@@ -607,16 +639,16 @@ fn no_later_than(stamp: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Str
     }
 }
 
-// A plaintext (exposed) models::Entry -> ImportedEntry for export.
-fn entry_to_imported(e: &Entry) -> ImportedEntry {
-    // A kind the app does not know is exported as the login it most resembles,
-    // rather than refused — the same fallback the editor makes.
-    let kind = EntryKind::parse(&e.kind).unwrap_or(EntryKind::Login);
+// A plaintext (exposed) models::Entry -> ImportedEntry for export. `None` for a
+// kind this build does not know: nothing here can say which of its fields a
+// format has room for, so it is not written as something it is not.
+fn entry_to_imported(e: &Entry) -> Option<ImportedEntry> {
+    let kind = EntryKind::parse(&e.kind)?;
     // `number` and `name` are shared slots, so they are only read into the
     // identity columns for an identity — a card must not export as one.
     let identity = kind == EntryKind::Identity;
     let api_key = kind == EntryKind::ApiKey;
-    ImportedEntry {
+    let mut imported = ImportedEntry {
         kind,
         title: e.title.clone(),
         username: e.username.clone(),
@@ -667,11 +699,19 @@ fn entry_to_imported(e: &Entry) -> ImportedEntry {
         passkeys: e.passkeys.clone().unwrap_or_default(),
         password_history: e.password_history.clone().unwrap_or_default(),
         extra: e.extra.clone().unwrap_or_default(),
+        template: e.template.clone(),
         favorite: e.favorite,
         created_at: e.created_at.clone(),
         updated_at: e.updated_at.clone(),
         password_updated_at: e.password_updated_at.clone(),
+        ..Default::default()
+    };
+    // A login's websites in the one form an importer writes them in, so the
+    // duplicate check's `==` holds between the two.
+    if kind == EntryKind::Login {
+        imported.set_websites(e.all_websites());
     }
+    Some(imported)
 }
 
 #[cfg(test)]
@@ -855,7 +895,8 @@ mod tests {
             ..Entry::default()
         };
 
-        let json = import::export::to_bitwarden_json(&[entry_to_imported(&entry)]).unwrap();
+        let json =
+            import::export::to_bitwarden_json(&[entry_to_imported(&entry).unwrap()]).unwrap();
         let written: serde_json::Value = serde_json::from_slice(&json).unwrap();
         let item = &written["items"][0];
         assert_eq!(item["passwordHistory"][0]["password"], "old-0");
@@ -881,7 +922,7 @@ mod tests {
             password_history: None,
             ..entry
         };
-        let json = import::export::to_bitwarden_json(&[entry_to_imported(&bare)]).unwrap();
+        let json = import::export::to_bitwarden_json(&[entry_to_imported(&bare).unwrap()]).unwrap();
         assert!(!String::from_utf8_lossy(&json).contains("passwordHistory"));
         let parsed = Format::from_name("bitwarden")
             .unwrap()
@@ -1037,6 +1078,148 @@ mod tests {
         assert_eq!(
             duplicate_flags(&store, &cipher, &[login("rotated")]).unwrap(),
             [false]
+        );
+    }
+
+    // A login on two websites is stored with its list — and one on a single
+    // website with `website` alone, as before the list existed — and a second
+    // import of the same Bitwarden file reads as the rows already there: the
+    // entry rebuilt from the vault puts its websites in the parser's form.
+    #[test]
+    fn a_login_on_two_websites_is_still_a_duplicate() {
+        use crate::models::{Website, MATCH_EXACT, MATCH_SITE};
+        let dir = tempfile::tempdir().unwrap();
+        let (key, store) = argon2_vault(&dir.path().join("vault.db"));
+        let cipher = key.payload_cipher();
+        let json = serde_json::json!({ "items": [{
+            "type": 1, "name": "Site",
+            "login": { "username": "alice", "password": "pw", "uris": [
+                { "uri": "https://ex.com", "match": null },
+                { "uri": "https://login.ex.com", "match": 1 }
+            ] }
+        }, {
+            "type": 1, "name": "One",
+            "login": { "username": "bob", "uris": [{ "uri": "https://one.example" }] }
+        }] })
+        .to_string();
+        let parse = || Format::Bitwarden.importer().parse(json.as_bytes()).entries;
+
+        let rows = parse();
+        let two = imported_to_entry(&rows[0]);
+        assert_eq!(two.website.as_deref(), Some("https://ex.com"));
+        assert_eq!(
+            two.websites,
+            Some(vec![
+                Website::new("https://ex.com", MATCH_SITE),
+                Website::new("https://login.ex.com", MATCH_EXACT),
+            ])
+        );
+        let one = imported_to_entry(&rows[1]);
+        assert_eq!(one.website.as_deref(), Some("https://one.example"));
+        assert_eq!(one.websites, None);
+
+        assert_eq!(
+            duplicate_flags(&store, &cipher, &rows).unwrap(),
+            [false, false]
+        );
+        let records: Vec<Record> = [two, one]
+            .iter()
+            .map(|entry| migrate::build_record(entry, cipher.seal(entry).unwrap()).unwrap())
+            .collect();
+        store.import(&records).unwrap();
+
+        assert_eq!(
+            duplicate_flags(&store, &cipher, &parse()).unwrap(),
+            [true, true]
+        );
+    }
+
+    // An export writes what its format can hold and counts the rest: an entry
+    // of a kind this build does not know is left out of every format, and a
+    // custom item out of a CSV, which has no column for its fields — a
+    // Bitwarden file takes it as a note. Should a payload name a kind its
+    // column does not, it is still not written.
+    #[test]
+    fn an_export_leaves_out_what_its_format_cannot_hold_and_counts_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, store) = argon2_vault(&dir.path().join("vault.db"));
+        let cipher = key.payload_cipher();
+        let entries: Vec<Entry> = [
+            serde_json::json!({ "id": "1", "type": "login", "title": "Site",
+                "website": "https://ex.com", "password": "pw" }),
+            serde_json::json!({ "id": "2", "type": "widget", "title": "From a newer build",
+                "gizmo": "x" }),
+            serde_json::json!({ "id": "3", "type": "custom", "title": "Bank",
+                "template": "bank_account", "extra": [{ "label": "IBAN", "value": "GB33" }] }),
+        ]
+        .into_iter()
+        .map(|v| serde_json::from_value(v).unwrap())
+        .collect();
+        for entry in &entries {
+            store
+                .upsert(&migrate::build_record(entry, cipher.seal(entry).unwrap()).unwrap())
+                .unwrap();
+        }
+        let records = live_records(&store).unwrap();
+        let titles = |rows: &[ImportedEntry]| {
+            let mut titles: Vec<(String, &str)> = rows
+                .iter()
+                .map(|e| (e.title.clone(), e.kind.as_str()))
+                .collect();
+            titles.sort();
+            titles
+        };
+
+        let (kept, skipped) = exported(records.clone(), "bitwarden");
+        assert_eq!(skipped, 1);
+        let rows = to_imported(&kept, &cipher).unwrap();
+        assert_eq!(
+            titles(&rows),
+            [
+                ("Bank".to_string(), "custom"),
+                ("Site".to_string(), "login")
+            ]
+        );
+        let json: serde_json::Value =
+            serde_json::from_slice(&import::export::to_bitwarden_json(&rows).unwrap()).unwrap();
+        let bank = json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "Bank")
+            .unwrap();
+        assert_eq!(bank["type"], 2);
+
+        let (kept, skipped) = exported(records.clone(), "CSV");
+        assert_eq!(skipped, 2);
+        let rows = to_imported(&kept, &cipher).unwrap();
+        assert_eq!(titles(&rows), [("Site".to_string(), "login")]);
+
+        let mut odd = records.into_iter().find(|r| r.kind == "login").unwrap();
+        odd.payload = cipher.seal(&entries[1]).unwrap();
+        odd.id = entries[1].id.clone();
+        assert!(to_imported(&[odd], &cipher).unwrap().is_empty());
+    }
+
+    // The webview reads the report by these two names, a dismissed dialog as a
+    // `null` path.
+    #[test]
+    fn an_export_report_is_a_path_or_null_and_a_count() {
+        assert_eq!(
+            serde_json::to_value(ExportReport {
+                path: None,
+                skipped: 2
+            })
+            .unwrap(),
+            serde_json::json!({ "path": null, "skipped": 2 })
+        );
+        assert_eq!(
+            serde_json::to_value(ExportReport {
+                path: Some("/tmp/rowel-export.csv".into()),
+                skipped: 0
+            })
+            .unwrap(),
+            serde_json::json!({ "path": "/tmp/rowel-export.csv", "skipped": 0 })
         );
     }
 }
