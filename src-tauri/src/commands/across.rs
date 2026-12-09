@@ -204,7 +204,7 @@ async fn transfer(
 ) -> Result<TransferReport> {
     let step = super::setup::begin_step(state)?;
     let epoch = super::unlocked_epoch(state)?;
-    let (report, claim, target, key) = {
+    let (report, stopped, claim, target, key) = {
         let app = app.clone();
         super::blocking(move || {
             let claim = wait_aside(&app)?;
@@ -217,18 +217,26 @@ async fn transfer(
             let (key, store) = open_lockbox(&target.dir, target.material.clone())?;
             let mut to = Destination::new(&store, &key)?;
             let state = app.state::<AppState>();
-            let report = transfer_all(&state, epoch, &ids, &from, &mut to, mode, |moved| {
-                remove_moved(&state, epoch, moved)
-            })?;
+            let (report, stopped) =
+                transfer_all(&state, epoch, &ids, &from, &mut to, mode, |moved| {
+                    remove_moved(&state, epoch, moved)
+                });
             if let Ok(count) = store.count_live() {
                 workspace::record_item_count(&app, &target.id, count);
             }
-            Ok((report, claim, target, key))
+            Ok((report, stopped, claim, target, key))
         })
         .await?
     };
     drop(step);
+    // Whatever stopped the batch, the items that crossed before it are in the
+    // other lockbox, which is not the open one and has no unlock to sync it:
+    // its sync starts here either way. The open one's waits for the session
+    // that follows, whose unlock runs one.
     sync_after(&app, target, key, claim);
+    if stopped {
+        return Err(Error::Locked);
+    }
     Ok(report)
 }
 
@@ -326,7 +334,8 @@ struct Stored {
 /// Each of `ids` into `to`, a moved one then taken out of the open lockbox by
 /// `remove` ([`remove_moved`]). A refusal or a failure is that item's and the
 /// rest go on; only the session ending stops it, since what is left was asked
-/// for by a session that is gone.
+/// for by a session that is gone. Returned with whether it was stopped: the
+/// items before the stop crossed, and are in the report.
 fn transfer_all(
     state: &AppState,
     epoch: Epoch,
@@ -335,7 +344,7 @@ fn transfer_all(
     to: &mut Destination,
     mode: Mode,
     remove: impl Fn(&Stored) -> Result<()>,
-) -> Result<TransferReport> {
+) -> (TransferReport, bool) {
     let mut report = TransferReport::default();
     for id in ids {
         let failed = |error, in_both| TransferFailure {
@@ -345,7 +354,7 @@ fn transfer_all(
         };
         let stored = match read_stored(state, epoch, id) {
             Ok(stored) => stored,
-            Err(Error::Locked | Error::StaleSession) => return Err(Error::Locked),
+            Err(Error::Locked | Error::StaleSession) => return (report, true),
             Err(e) => {
                 report.failed.push(failed(e, false));
                 continue;
@@ -364,7 +373,7 @@ fn transfer_all(
         }
         report.done.push(id.clone());
     }
-    Ok(report)
+    (report, false)
 }
 
 fn read_stored(state: &AppState, epoch: Epoch, id: &str) -> Result<Stored> {
@@ -514,7 +523,14 @@ fn remove_moved(state: &AppState, epoch: Epoch, moved: &Stored) -> Result<()> {
         ));
     }
     store.delete(id).map_err(store_err)?;
-    store.purge(id).map_err(store_err)
+    // The archive is what takes the item out of the lockbox, and it is
+    // written. An emptying that then fails leaves it in the Archive, to be
+    // deleted there or reclaimed with the tombstone: the item has moved, and
+    // is told as moved, so the list lets go of it and the lockbox syncs.
+    if let Err(e) = store.purge(id) {
+        log::warn!("item {id} was moved and archived here, but not emptied: {e}");
+    }
+    Ok(())
 }
 
 /// The other lockbox changed. If it syncs, it runs at once on the key it was

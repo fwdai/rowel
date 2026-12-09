@@ -66,12 +66,15 @@ export const transferEntries = async (
   const session = useApp.getState().locks
   const report = await (mode === 'move' ? entriesMove : entriesCopy)(ids, workspaceId)
   if (useApp.getState().locks !== session) return null
-  if (report.done.length > 0) {
-    if (mode === 'move') {
-      const gone = new Set(report.done)
-      setEntries(useVault.getState().items.filter(entry => !gone.has(entry.id)))
-      scheduleSync()
-    }
+  const crossed = report.done.length > 0
+  if (crossed && mode === 'move') {
+    const gone = new Set(report.done)
+    setEntries(useVault.getState().items.filter(entry => !gone.has(entry.id)))
+    scheduleSync()
+  }
+  // An item now in both lockboxes was written to the other one too: only its
+  // removal here failed.
+  if (crossed || report.failed.some(failure => failure.inBoth)) {
     dropOtherLockboxes()
     // The other lockbox's item count, as its tile in the pickers says it.
     void refreshApp()

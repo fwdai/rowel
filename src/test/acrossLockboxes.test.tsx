@@ -233,6 +233,8 @@ describe('moving and copying to another lockbox', () => {
     mockCommand('entries_move', () =>
       report([], [{ id: 'l2', inBoth: true, error: { kind: 'other', message: 'disk' } }])
     )
+    // The other lockboxes' rows as a search before the move read them.
+    useAcross.setState({ entries: [] })
     await openMenu()
     await userEvent.click(screen.getByTestId('move-entry-button'))
 
@@ -244,6 +246,8 @@ describe('moving and copying to another lockbox', () => {
       )
     ).toBeInTheDocument()
     expect(useVault.getState().items.map(entry => entry.id)).toEqual(['l1', 'l2'])
+    // The item was written to the other lockbox: what was read of it is stale.
+    expect(useAcross.getState().entries).toBeNull()
   })
 
   it('says why an item was refused, the attachment limit in words', async () => {
