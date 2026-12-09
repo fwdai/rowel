@@ -92,6 +92,11 @@ pub struct SyncRun {
     /// RFC 3339 time of the last run of *this workspace* that succeeded in this
     /// process.
     pub last_synced_at: Option<String>,
+    /// The account pack's revision as that run left it, for a check to compare
+    /// the account's against before it asks for a whole run
+    /// (`commands::sync::sync_check`); `None` when the provider gave none.
+    /// Never sent to the frontend.
+    pub seen_revision: Option<String>,
     /// Where this workspace's last transition fell in the process-wide order
     /// ([`SYNC_SEQ`]). Every snapshot carries it, so two of them can be put in
     /// order by whoever holds them.

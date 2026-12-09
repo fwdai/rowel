@@ -104,6 +104,15 @@ export const syncDisconnect = (): Promise<void> => call('sync_disconnect')
 export const syncNow = (): Promise<void> => call('sync_now')
 
 /**
+ * Ask whether the account moved since the last run here, and sync only if it
+ * did: one look at the pack's revision, no download. For the checks made
+ * without a local change to carry (a timer, the window coming back); a no-op
+ * on a locked or unconnected vault, and the same `sync:status` as any run when
+ * one follows.
+ */
+export const syncCheck = (): Promise<void> => call('sync_check')
+
+/**
  * Keep a vault the account says was deleted: the backend takes the deletion
  * marker out of the account and starts a run, which syncs with the pack if it
  * is still there and uploads this copy if it is not. Reports through

@@ -239,7 +239,7 @@ pub struct Snapshot {
 }
 
 /// What one run did, for the caller's events and logs.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SyncOutcome {
     /// Rows the merge wrote locally. Non-zero means the entry list changed and
     /// the frontend has to be told.
@@ -255,6 +255,10 @@ pub struct SyncOutcome {
     /// Whether the pull carried a recovery slot newer than this vault's, and
     /// it was taken in: the caller tells the frontend the kit changed.
     pub recovered: bool,
+    /// The account pack's revision as the run left the two sides level: the
+    /// one it pushed, or the one it pulled when it had nothing to push. Empty
+    /// when the provider gave none.
+    pub revision: String,
 }
 
 /// A pulled pack, taken in by [`merge_pack`].
@@ -393,6 +397,7 @@ pub fn sync<R: Remote, L: LocalVault>(
                 )
                 && local.recovery()? == snapshot.recovery
             {
+                outcome.revision = pulled.map(|file| file.revision).unwrap_or_default();
                 return Ok(outcome);
             }
         }
@@ -429,6 +434,7 @@ pub fn sync<R: Remote, L: LocalVault>(
         local.note_push(&revision, now_ms)?;
         outcome.pushed = true;
         outcome.rekeyed_remote = rekeys_remote;
+        outcome.revision = revision;
         return Ok(outcome);
     }
 
@@ -1493,8 +1499,10 @@ mod tests {
                 renamed: false,
                 rekeyed_remote: false,
                 recovered: false,
+                revision: "1".into(),
             }
         );
+        assert_eq!(remote.head_revision().unwrap().unwrap(), outcome.revision);
         assert_eq!(remote_records(&remote), a.store.export_for_sync().unwrap());
     }
 
@@ -1544,6 +1552,8 @@ mod tests {
                 renamed: false,
                 rekeyed_remote: false,
                 recovered: false,
+                // The revision it pulled, which is still the account's head.
+                revision: "1".into(),
             }
         );
         assert_eq!(remote.uploads(), 1);
