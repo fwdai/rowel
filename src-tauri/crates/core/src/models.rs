@@ -1222,6 +1222,256 @@ mod tests {
         assert_eq!(serde_json::to_string(&field).unwrap(), concealed);
     }
 
+    // A field stored before types existed is text, or a secret by its flag;
+    // a typed one says its type, and one a newer build named is kept as it
+    // was written.
+    #[test]
+    fn a_field_type_is_its_flag_or_its_type() {
+        let read = |json: &str| serde_json::from_str::<ExtraField>(json).unwrap();
+        assert_eq!(
+            read(r#"{"label":"a","value":"b"}"#).field_type(),
+            FIELD_TEXT
+        );
+        assert_eq!(
+            read(r#"{"label":"a","value":"b","secret":true}"#).field_type(),
+            FIELD_SECRET
+        );
+        assert_eq!(
+            read(r#"{"label":"a","value":"2030-01-31","type":"date"}"#).field_type(),
+            FIELD_DATE
+        );
+        let future = r#"{"label":"a","value":"b","type":"colour"}"#;
+        assert_eq!(read(future).field_type(), "colour");
+        assert_eq!(serde_json::to_string(&read(future)).unwrap(), future);
+    }
+
+    // Written in the one form each type is stored in: text as nothing, a
+    // secret as the flag an older build masks by, every other as `type`.
+    #[test]
+    fn a_typed_field_is_written_the_way_its_type_is_stored() {
+        let json = |t: &str| serde_json::to_value(ExtraField::typed("L", "v", t)).unwrap();
+        assert_eq!(
+            json(FIELD_TEXT),
+            serde_json::json!({"label":"L","value":"v"})
+        );
+        assert_eq!(
+            json(FIELD_SECRET),
+            serde_json::json!({"label":"L","value":"v","secret":true})
+        );
+        for t in [
+            FIELD_MULTILINE,
+            FIELD_DATE,
+            FIELD_URL,
+            FIELD_EMAIL,
+            FIELD_PHONE,
+        ] {
+            assert_eq!(
+                json(t),
+                serde_json::json!({"label":"L","value":"v","type":t})
+            );
+            assert_eq!(ExtraField::typed("L", "v", t).field_type(), t);
+        }
+    }
+
+    // A template's machine name rides with the field, and so does a key no
+    // build this one knows wrote.
+    #[test]
+    fn a_fields_key_and_its_unknown_keys_round_trip() {
+        let json = serde_json::json!({
+            "label": "Street", "value": "1 Main St", "key": "street",
+            "future": {"nested": [1, 2]}
+        });
+        let field: ExtraField = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(field.key.as_deref(), Some("street"));
+        assert_eq!(
+            field.unknown["future"],
+            serde_json::json!({"nested": [1, 2]})
+        );
+        assert_eq!(serde_json::to_value(&field).unwrap(), json);
+    }
+
+    fn two_sites() -> Entry {
+        serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test/login",
+            "websites": [
+                {"url": "https://a.test/login", "match": "site"},
+                {"url": "https://b.test", "match": "exact", "since": 3}
+            ]
+        }))
+        .unwrap()
+    }
+
+    // The shape of a login with several websites on the wire, the rule of
+    // one written without it being `site`, and a login with none carries no
+    // `websites` key at all.
+    #[test]
+    fn websites_round_trip_and_stay_absent_when_unset() {
+        let entry = two_sites();
+        let list = entry.websites.clone().unwrap();
+        assert_eq!(list[1].rule, MATCH_EXACT);
+        assert_eq!(list[1].unknown["since"], 3);
+        assert_eq!(
+            serde_json::to_value(&entry).unwrap()["websites"][1],
+            serde_json::json!({"url": "https://b.test", "match": "exact", "since": 3})
+        );
+
+        let bare: Website = serde_json::from_str(r#"{"url":"https://c.test"}"#).unwrap();
+        assert_eq!(bare.rule, MATCH_SITE);
+
+        let legacy: Entry = serde_json::from_str(
+            r#"{"id":"1","type":"login","title":"Site","website":"https://a.test"}"#,
+        )
+        .unwrap();
+        assert!(legacy.websites.is_none());
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("websites"));
+    }
+
+    // Every website a login is used on: the list, or its one website under
+    // the site rule, or none.
+    #[test]
+    fn all_websites_is_the_list_or_the_one_website() {
+        let urls = |e: &Entry| -> Vec<(String, String)> {
+            e.all_websites()
+                .into_iter()
+                .map(|w| (w.url, w.rule))
+                .collect()
+        };
+        assert_eq!(
+            urls(&two_sites()),
+            [
+                ("https://a.test/login".to_string(), "site".to_string()),
+                ("https://b.test".to_string(), "exact".to_string())
+            ]
+        );
+        let one = Entry {
+            website: Some("https://a.test".into()),
+            ..Entry::default()
+        };
+        assert_eq!(urls(&one), [("https://a.test".into(), "site".into())]);
+        let blank = Entry {
+            website: Some("  ".into()),
+            websites: Some(vec![]),
+            ..Entry::default()
+        };
+        assert!(urls(&blank).is_empty());
+    }
+
+    // What today's editor sends: `website` edited, the list as revealed. A
+    // title edit leaves every website as it was; an edit of the website
+    // moves the first one and keeps the rest, rule and unknown keys alike.
+    #[test]
+    fn settling_keeps_the_other_websites_and_follows_the_first() {
+        let mut renamed = Entry {
+            title: "Renamed".into(),
+            ..two_sites()
+        };
+        renamed.settle_websites();
+        assert_eq!(renamed.websites, two_sites().websites);
+        assert_eq!(renamed.website.as_deref(), Some("https://a.test/login"));
+
+        let mut moved = Entry {
+            website: Some("https://a2.test".into()),
+            ..two_sites()
+        };
+        moved.settle_websites();
+        let list = moved.websites.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].url, "https://a2.test");
+        assert_eq!(list[0].rule, MATCH_SITE);
+        assert_eq!(list[1], two_sites().websites.unwrap()[1]);
+    }
+
+    // Clearing the website takes the first one off and the next one becomes
+    // the login's website; the last one gone, there is no list.
+    #[test]
+    fn a_cleared_website_gives_way_to_the_next() {
+        let mut cleared = Entry {
+            website: Some(String::new()),
+            ..two_sites()
+        };
+        cleared.settle_websites();
+        assert_eq!(cleared.website.as_deref(), Some("https://b.test"));
+        let list = cleared.websites.clone().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].rule, MATCH_EXACT);
+
+        cleared.website = Some(String::new());
+        cleared.settle_websites();
+        assert_eq!(cleared.websites, None);
+        assert_eq!(cleared.website.as_deref(), Some(""));
+
+        let mut empty = Entry {
+            website: Some("https://a.test".into()),
+            websites: Some(vec![]),
+            ..Entry::default()
+        };
+        empty.settle_websites();
+        assert_eq!(empty.websites, None);
+        assert_eq!(empty.website.as_deref(), Some("https://a.test"));
+    }
+
+    // A custom item is its title, fields and note, and names its template.
+    #[test]
+    fn a_custom_item_round_trips_with_its_template() {
+        let json = serde_json::json!({
+            "id": "c1", "type": "custom", "title": "Main account",
+            "template": "bank_account",
+            "extra": [
+                {"label": "IBAN", "value": "DE89 3704", "key": "iban"},
+                {"label": "PIN", "value": "1234", "secret": true, "key": "pin"}
+            ],
+            "note": "Joint"
+        });
+        let entry: Entry = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(entry.template.as_deref(), Some("bank_account"));
+        assert_eq!(serde_json::to_value(&entry).unwrap(), json);
+    }
+
+    // A payload key this build does not know is kept and written back as it
+    // was, nested values and all — and never handed to the webview.
+    #[test]
+    fn unknown_payload_keys_round_trip_and_are_redacted() {
+        let json = serde_json::json!({
+            "id": "1", "type": "login", "title": "Site", "password": "pw",
+            "recoveryCodes": ["a", "b"], "risk": {"score": 3}
+        });
+        let entry: Entry = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(entry.unknown.len(), 2);
+        assert_eq!(serde_json::to_value(&entry).unwrap(), json);
+
+        let out = serde_json::to_value(entry.redacted()).unwrap();
+        assert!(out.get("recoveryCodes").is_none());
+        assert!(out.get("risk").is_none());
+        assert_eq!(out["password"], "pw");
+    }
+
+    // A save takes the unknown keys from the row it replaces, whatever came
+    // in with it; a new entry has none to take.
+    #[test]
+    fn a_save_keeps_the_stored_rows_unknown_keys() {
+        let mut stored: Entry = serde_json::from_value(serde_json::json!({
+            "id": "1", "type": "login", "title": "Site", "risk": 3
+        }))
+        .unwrap();
+        let mut incoming: Entry = serde_json::from_value(serde_json::json!({
+            "id": "1", "type": "login", "title": "Renamed", "planted": true
+        }))
+        .unwrap();
+        incoming.keep_unknown(Some(&mut stored));
+        assert_eq!(
+            serde_json::to_value(&incoming).unwrap(),
+            serde_json::json!({"id": "1", "type": "login", "title": "Renamed", "risk": 3})
+        );
+
+        let mut fresh: Entry = serde_json::from_value(serde_json::json!({
+            "id": "2", "type": "login", "title": "New", "planted": true
+        }))
+        .unwrap();
+        fresh.keep_unknown(None);
+        assert!(fresh.unknown.is_empty());
+    }
+
     const THEN: &str = "2026-01-01T00:00:00.000Z";
     const NOW: &str = "2026-09-26T12:00:00.000Z";
 
@@ -1520,5 +1770,29 @@ mod tests {
         let out = serde_json::to_value(EntryMetaDto::from(&untyped)).unwrap();
         assert!(out.get("docType").is_none());
         assert!(out.get("docCountry").is_none());
+    }
+
+    // The list draws a custom item by its template, so the id reaches it;
+    // a custom item made from none, and every other kind, carry no key. The
+    // website hosts are for the autofill pass and stay in Rust.
+    #[test]
+    fn meta_dto_carries_the_template_only_when_there_is_one() {
+        let wifi = crate::store::EntryMeta {
+            kind: "custom".into(),
+            template: Some("wifi".into()),
+            url_hosts: Some(r#"["a.test"]"#.into()),
+            ..meta(false)
+        };
+        let out = serde_json::to_value(EntryMetaDto::from(&wifi)).unwrap();
+        assert_eq!(out["template"], "wifi");
+        assert!(out.get("urlHosts").is_none());
+
+        let blank = crate::store::EntryMeta {
+            kind: "custom".into(),
+            template: Some(String::new()),
+            ..meta(false)
+        };
+        let out = serde_json::to_value(EntryMetaDto::from(&blank)).unwrap();
+        assert!(out.get("template").is_none());
     }
 }
