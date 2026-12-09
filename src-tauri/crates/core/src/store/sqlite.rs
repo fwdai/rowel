@@ -1972,14 +1972,14 @@ fn key_pragma(pragma: &str, key: &[u8]) -> Zeroizing<String> {
 // `restrict_siblings` narrows them once the open has made them.
 //
 // A portable copy on Windows is left under its folder's permissions
-// (`carried`), and SQLite creates the file itself.
+// (`portable`), and SQLite creates the file itself.
 //
 // This replaces a `chmod` that used to run after the open and the migrations,
 // by which point the file (and, in WAL mode, its log) had already spent the
 // whole open under the umask's mode.
 fn restrict(path: &Path) -> Result<()> {
     #[cfg(windows)]
-    if carried() {
+    if portable() {
         return Ok(());
     }
     match crate::owner_only::create_new(path) {
@@ -2010,7 +2010,7 @@ fn tighten(path: &Path) {
 // machine does not have: a database under it would open nowhere else. What
 // protects a portable vault is its encryption.
 #[cfg(windows)]
-fn carried() -> bool {
+fn portable() -> bool {
     crate::layout::portable_root().is_some()
 }
 
@@ -2019,7 +2019,7 @@ fn carried() -> bool {
 // closes, so each open narrows its own.
 #[cfg(windows)]
 fn restrict_siblings(path: &Path) {
-    if carried() {
+    if portable() {
         return;
     }
     for suffix in ["-wal", "-shm"] {
