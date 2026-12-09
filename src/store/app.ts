@@ -11,6 +11,7 @@ import { checkForUpdate, type UpdateCheckResult } from '@/api/autoUpdate'
 import { resetEmblems } from '@/hooks/useEmblem'
 import { resetFavicons } from '@/hooks/useFavicon'
 import { setEntries, resetVault } from './vault'
+import { dropOtherLockboxes } from './across'
 import { isMobile } from '@/lib/platform'
 import { focusSearch, openPasswordConfirm, openSettings, resetUi } from './ui'
 import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs } from './prefs'
@@ -217,10 +218,15 @@ export const useApp = create<AppState>()(() => initialApp)
  * boot path passes none, since nothing can have been written before it.
  */
 export const setApp = (status: AppStatus, mark?: number) => {
+  const before = useApp.getState().status?.workspaces
   useApp.setState(state => ({ status, ...adoptSync(state, newer(state.sync, status.sync)) }))
+  // A lockbox came or went: what search holds of the others is not all of them.
+  if (before && lockboxIds(before) !== lockboxIds(status.workspaces)) dropOtherLockboxes()
   if (mark === undefined) hydratePrefs(status.settings)
   else hydrateFromProbe(status.settings, mark)
 }
+
+const lockboxIds = (workspaces: AppStatus['workspaces']) => workspaces.map(w => w.id).join('\n')
 
 /**
  * Of two snapshots, the one the backend produced later. The probe and the
@@ -342,6 +348,7 @@ export const setSwitching = (switching: boolean) => useApp.setState({ switching 
 export const clearSession = () => {
   resetVault()
   resetUi()
+  dropOtherLockboxes()
   resetFavicons()
   resetEmblems()
   cancelScheduledSync()

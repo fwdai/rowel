@@ -2,12 +2,11 @@
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use crate::commands::sync::{claim_or_busy, RunClaim};
+use crate::commands::sync::{claim_aside, AsideClaim};
 use crate::crypto::VaultKey;
 use crate::error::{Error, Result};
 use crate::nearby::exchange::Absorbed;
@@ -78,12 +77,8 @@ impl AppHost {
     }
 
     // The caller holds `workspace_lock`.
-    fn claim(&self) -> Result<Claim> {
-        let state = self.app.state::<AppState>();
-        Ok(Claim {
-            _held: claim_or_busy(&state)?,
-            _then: Rerun(self.app.clone()),
-        })
+    fn claim(&self) -> Result<AsideClaim> {
+        claim_aside(&self.app)
     }
 }
 
@@ -123,24 +118,6 @@ impl Held {
 
 fn find(held: Vec<Held>, id: &str) -> Option<Held> {
     held.into_iter().find(|h| Keys::of(&h.key()).id == id)
-}
-
-// Its release answers a cloud run asked for meanwhile (`AppState::sync_rerun`),
-// which takes `workspace_lock`: never dropped under it.
-struct Claim {
-    _held: RunClaim,
-    _then: Rerun,
-}
-
-struct Rerun(AppHandle);
-
-impl Drop for Rerun {
-    fn drop(&mut self) {
-        let state = self.0.state::<AppState>();
-        if state.sync_rerun.load(Ordering::SeqCst) {
-            crate::commands::sync::request_run_if_ready(&self.0, &state);
-        }
-    }
 }
 
 impl Host for AppHost {

@@ -12,6 +12,7 @@ import Compact from './Compact'
 import Palette from './Palette'
 import AddSecret from './AddSecret'
 import Share from './Share'
+import Transfer from './Transfer'
 import Scan from './Scan'
 import EnvDrop from './EnvDrop'
 import PasswordChanged from './PasswordChanged'
@@ -45,6 +46,7 @@ export function Main() {
         {!compact && <Palette />}
         <AddSecret />
         <Share />
+        <Transfer />
         <Scan />
         <EnvDrop />
         <PasswordChanged />

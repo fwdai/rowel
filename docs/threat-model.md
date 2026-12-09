@@ -220,8 +220,10 @@ The same list for contributors is in
 Rowel is a Tauri 2 app: a Rust core and a system-webview frontend
 (React/TypeScript). All cryptography and key handling are in Rust. The webview
 reaches the core through a fixed, enumerated list of commands (`lib.rs`). It
-receives non-secret item metadata for the list and, on reveal, one decrypted
-item.
+receives non-secret item metadata for the list (the open lockbox's, and for a
+search the other lockboxes' too: see
+[One master password for every lockbox](#one-master-password-for-every-lockbox))
+and, on reveal, one decrypted item of the open lockbox.
 
 The vault is a set of encrypted SQLite databases under the OS app-data
 directory, one per lockbox. On iOS they are in the App Group container (see
@@ -670,6 +672,15 @@ copy of the vault is never held. The key does not cross to the webview.
 What keeps other processes out of that memory is in
 [Process hardening](#process-hardening).
 
+Another lockbox's database is opened beside the session, with its key from
+the ring, only for a search across lockboxes and for moving or copying items
+into it (`commands/across.rs`). It is opened under the run claim and closed
+before the claim is let go. A search reads the plaintext metadata columns and
+unseals nothing. A move or a copy unseals one item at a time with the open
+lockbox's key and seals it with the other's. The unsealed file bytes are
+`Zeroizing`. Of the unsealed `Entry`, as on a reveal, only the passkeys'
+private keys are scrubbed; the rest is freed without being overwritten.
+
 What can reach the disk while the vault is unlocked:
 
 - **SQLCipher and SQLite.** SQLCipher overwrites its copies of the database
@@ -860,6 +871,40 @@ password-derived key, so another device restores it with the master
 password. A lockbox never opened with the password on a device has no
 sidecar there. Its first switch shows its lock screen, and that unlock writes
 one.
+
+**Items across lockboxes** (`commands/across.rs`). The ring is also how the
+open lockbox reaches the others while the app is unlocked:
+
+- **Search.** The first search of a session lists the live rows of every
+  other lockbox the ring holds a key for, org lockboxes included. The webview
+  then holds their list metadata (kind, title, site host, username, tags,
+  star, times) beside the open lockbox's, until a lock, a lockbox switch, a
+  lockbox added or removed, a sync of the open lockbox or a move or copy
+  drops it. It never gets another lockbox's secrets or a reveal of its items:
+  choosing such a row switches lockbox the ordinary way and opens it there. A
+  lockbox the ring has no key for, or one that does not open with it, is left
+  out.
+- **Move and copy.** An item of the open lockbox is unsealed with its key and
+  sealed with the other lockbox's, with its custom fields, password history,
+  passkeys, tags, star and files, and written there in one transaction. A
+  copy gets a new id. A moved item keeps its id unless the other lockbox
+  already has a row under it. Files that would take the other lockbox past
+  its 128 MiB attachment budget refuse that item. A moved item is then
+  deleted and purged from the open lockbox, as Delete forever does: it is not
+  in the Archive, and the emptied row is what reaches the lockbox's other
+  devices and is final there. If that removal fails, the item is in both
+  lockboxes and the user is told. The other lockbox syncs at once on the key
+  it was written with, still under the run claim.
+- **Org lockboxes** are refused as the source or the target of a move or a
+  copy: their items and key are their server's.
+- **Agent rules and grants stay with their lockbox.** Rules are kept in a
+  lockbox and match its items by id, tag, kind or the whole lockbox. A moved
+  item leaves the reach of the open lockbox's rules (one that named its id
+  matches nothing until it is removed or runs out), and comes within the
+  reach of the other lockbox's: one there that takes a tag, a kind or the
+  whole lockbox covers it as it covers any item there, if that lockbox lets
+  agents in. A copy is in the reach of both. A grant in flight for a moved
+  item fails at its next use.
 
 **The rule: one master password opens every lockbox.** The master password is
 the one the primary opens with, and no lockbox is sealed under the app key on
