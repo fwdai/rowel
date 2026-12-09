@@ -33,9 +33,11 @@ type Note = 'copied' | 'empty'
 /**
  * The unlocked quick window: one field over the open lockbox's items, and the
  * focused item's actions on → or Tab. Mounted afresh each time the window is
- * put up, so it always starts on an empty search.
+ * put up, so it always starts on an empty search. While the rows of this
+ * showing are still being read (`loading`) it has none: the field takes what
+ * is typed, and there is nothing yet for Enter to act on.
  */
-export default function Search({ entries }: { entries: EntryMeta[] }) {
+export default function Search({ entries, loading }: { entries: EntryMeta[]; loading?: boolean }) {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const [focus, setFocus] = useState(0)
@@ -157,7 +159,7 @@ export default function Search({ entries }: { entries: EntryMeta[] }) {
           listId={LIST_ID}
           sections={sections}
           focused={focused}
-          empty={entries.length === 0}
+          empty={!loading && entries.length === 0}
           optionId={itemId}
           onRun={run}
           onHover={setFocus}

@@ -23,8 +23,11 @@ const rows = [
 const field = () => screen.getByTestId('quick-search-input')
 
 beforeEach(() => {
-  useQuick.setState({ entries: null, shown: 0, unlocking: false })
+  useQuick.setState({ entries: null, shown: 0, up: false, fresh: false, unlocking: false })
 })
+
+// The shortcut or the tray put the window up.
+const putUp = () => act(() => emitEvent(EVENTS.quickShown, undefined))
 
 describe('the quick window over a locked vault', () => {
   it('asks for biometrics the moment it is up, and searches once they open it', async () => {
@@ -32,9 +35,32 @@ describe('the quick window over a locked vault', () => {
     seedApp({ biometric: { available: true, canEnroll: true, type: 'touch', mode: null } })
     mockCommand('unlock_biometric', () => ({ entries: rows, syncConfigured: false, session: 1 }))
     render(<Quick />)
+    putUp()
 
     await waitFor(() => expect(calls('unlock_biometric')).toHaveLength(1))
     await waitFor(() => expect(field()).toBeInTheDocument(), { timeout: 3000 })
+  })
+
+  // The webview is loaded in a hidden window when the app starts, and stays
+  // loaded behind a window that was put away: neither is a press of the
+  // shortcut.
+  it('asks for no biometrics while the window is not up', async () => {
+    mockCommand('list_entries', locked)
+    seedApp({ biometric: { available: true, canEnroll: true, type: 'touch', mode: null } })
+    mockCommand('unlock_biometric', () => new Promise(() => {}))
+    render(<Quick />)
+    await screen.findByTestId('quick-unlock')
+    expect(calls('unlock_biometric')).toEqual([])
+
+    putUp()
+    await waitFor(() => expect(calls('unlock_biometric')).toHaveLength(1))
+
+    // Put away, then the vault locks behind it: still no prompt.
+    fireEvent.keyDown(window, { key: 'Escape' })
+    act(() => useQuick.setState({ entries: rows, fresh: true }))
+    act(() => emitEvent(EVENTS.vaultLocked, { epoch: 5 }))
+    await screen.findByTestId('quick-unlock')
+    expect(calls('unlock_biometric')).toHaveLength(1)
   })
 
   it('takes the master password where biometrics are not set up', async () => {
@@ -80,6 +106,26 @@ describe('the quick window over a locked vault', () => {
 })
 
 describe('the quick window over an open vault', () => {
+  // The rows of the last showing may be ones the main window has since
+  // changed: until this showing's are read there are none to see or to act on.
+  it('offers nothing of the last showing until this one is read', async () => {
+    listing(rows)
+    render(<Quick />)
+    await screen.findAllByTestId('quick-item')
+
+    let answer: (value: unknown) => void = () => {}
+    mockCommand('list_entries', () => new Promise(resolve => (answer = resolve)))
+    mockCommand('reveal_entry', () => loginEntry({ id: 'b', password: 'old' }))
+    putUp()
+
+    expect(screen.queryAllByTestId('quick-item')).toEqual([])
+    await userEvent.type(field(), '{Enter}')
+    expect(calls('reveal_entry')).toEqual([])
+
+    await act(async () => answer({ entries: [rows[0]], session: 0 }))
+    expect(screen.getAllByTestId('quick-item')).toHaveLength(1)
+  })
+
   it('opens on the favorites, then what changed last', async () => {
     listing(rows)
     render(<Quick />)

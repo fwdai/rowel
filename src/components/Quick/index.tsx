@@ -1,8 +1,12 @@
 import { useTranslation } from 'react-i18next'
+import type { EntryMeta } from '@/api/types'
 import Search from './Search'
 import Unlock from './Unlock'
 import { useQuick } from './store'
 import { useQuickWindow } from './useQuickWindow'
+
+// What the search is given until the rows of this showing are read.
+const NONE: EntryMeta[] = []
 
 /**
  * The quick window: a small search over the open lockbox, put up over any app
@@ -14,6 +18,7 @@ import { useQuickWindow } from './useQuickWindow'
 export default function Quick() {
   const { t } = useTranslation()
   const entries = useQuick(state => state.entries)
+  const fresh = useQuick(state => state.fresh)
   const shown = useQuick(state => state.shown)
   useQuickWindow()
 
@@ -23,7 +28,11 @@ export default function Quick() {
       data-testid="quick-window"
       className="flex h-full flex-col overflow-hidden bg-detail text-text"
     >
-      {entries ? <Search key={shown} entries={entries} /> : <Unlock key={shown} />}
+      {entries ? (
+        <Search key={shown} entries={fresh ? entries : NONE} loading={!fresh} />
+      ) : (
+        <Unlock key={shown} />
+      )}
     </main>
   )
 }

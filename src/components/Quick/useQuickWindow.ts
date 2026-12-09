@@ -3,9 +3,20 @@ import type { UnlistenFn } from '@tauri-apps/api/event'
 import { on, EVENTS } from '@/api/events'
 import { quickHide } from '@/api/quick'
 import { QUICK_WINDOW } from '@/lib/windows'
-import { enterQuick, quickLocked, quickMerged, quickShown, readList, useQuick } from './store'
+import {
+  enterQuick,
+  quickAway,
+  quickLocked,
+  quickMerged,
+  quickShown,
+  readList,
+  useQuick
+} from './store'
 
-const hide = () => void quickHide().catch(() => {})
+const hide = () => {
+  quickAway()
+  void quickHide().catch(() => {})
+}
 
 /**
  * What the quick window hears and how it goes away. Its own events and the
