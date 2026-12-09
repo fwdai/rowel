@@ -181,8 +181,9 @@ pub async fn recovery_kit_confirm(
 // was written for. The main lockbox first: a recovery opens the vault through
 // its kit, so when it cannot be given one, none is written anywhere and
 // nothing comes back. Another lockbox that cannot be written is logged and
-// left out; it is given the kit when the ring next opens
-// (`appkey::fill_kit_gaps`).
+// left out: a recovery on this device still reaches it through the ring, and
+// it is given the kit the next time it joins under the vault password
+// (`appkey::fill_kit_gap`) or the kit is replaced.
 fn seal_everywhere(
     root: &std::path::Path,
     ring: &[(String, Zeroizing<Vec<u8>>)],
