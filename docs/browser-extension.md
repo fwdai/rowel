@@ -285,6 +285,63 @@ it. Tests: `tests/passkeys-conditional.html` with
 `tests/passkeys-conditional.spec.ts`, which drives the fixture with real
 clicks, and `tests/rowel-actions.spec.ts` for the background's side.
 
+## Cards and addresses
+
+A checkout's card fields and an address form's fields get a row in the
+field's dropdown that fills them from Rowel, asking in Rowel's own window
+every time (`content/autofill.js`, `background/rowel-actions.js`; the host's
+side is `request-autofill`, see the threat model's
+[Cards and addresses in the browser](threat-model.md#cards-and-addresses-in-the-browser)):
+
+- **Which fields.** An `autocomplete` token, after any `section-*`,
+  `shipping`/`billing` and `home`/`work`/… words: `cc-name`, `cc-number`,
+  `cc-exp`, `cc-exp-month`, `cc-exp-year`, `cc-csc` for a card;
+  `given-name`, `family-name`, `name`, `organization`, `street-address`,
+  `address-line1`, `address-line2`, `address-level2`, `address-level1`,
+  `postal-code`, `country`, `country-name`, `tel`, `email` for an address.
+  A field with no token, or `on`/`off`, is a card's number, expiry or
+  security code when its `name` or `id`, split into words, says so (`cc` or
+  `card` and `number`/`num`/`no`; an expiry month, year or date; `cvc`,
+  `cvv`, `csc`, `cvn`, "security code"). Nothing else is guessed: no labels,
+  placeholders, field order or neighbouring text, no cardholder name or
+  address field without its token, and no `cc-given-name`,
+  `cc-family-name`, `cc-type`, `bday` or `additional-name`.
+- **The row.** Focusing such a field, by the person's own focus or click,
+  shows upstream's dropdown (`Autocomplete`, themed by `rowel.css`) with
+  "Fill a card from Rowel…" or "Fill an address from Rowel…" and the site
+  under it. Nothing is asked to draw it. With Rowel locked it reads "Unlock
+  Rowel to fill a card" and sends upstream's unlock request, which brings
+  Rowel forward. No row on a plain-`http://` page (`localhost`, `127.x` and
+  `[::1]` aside), in agent mode, while Rowel is not connected, in a frame
+  `isIframeAllowed` refuses, on a field upstream's login dropdown already
+  took, or while an ask is out.
+- **Picking it** (a trusted click, or Enter on it) sends `autofill_request`
+  with the kind and the tokens of the visible fields of that kind in the
+  same form and section. The background sends `request-autofill` for the
+  asking frame's own origin and waits while Rowel asks; the reply's values
+  go back to that frame and nowhere else. They are filled with
+  `kpxcFill.setValueWithChange`, the events a login fill fires: `name` as
+  given and family names, `street-address` as the street lines (on lines of
+  their own in a textarea), a combined expiry as `MM/YY`, `MM/YYYY` where
+  the placeholder says so, or `MMYY` in four characters, a two-character
+  year field as `YY`, and selects (split expiry, country, region) by their
+  options' values or text. Then they are let go.
+- **Refusals.** Deny, Close, a timeout or a lock fill nothing and say
+  nothing. A busy dialog, or a request made within ten seconds of a no,
+  shows "Rowel is busy with another request. Try again in a moment."; a
+  Rowel too old to know the action shows "Update Rowel to fill cards and
+  addresses."
+- **Frames.** As for a login: a same-origin frame, or one on the page's
+  registrable domain, gets the row. A payment processor's cross-origin
+  frame does not, so card fields hosted by Stripe, Adyen or Braintree are
+  typed by hand.
+
+Upstream's files are untouched but for the content script's line in the
+manifests. Tests: `tests/autofill.html` (a checkout with tokens, one without,
+split expiry selects, an address form with a hidden field) with
+`tests/autofill.spec.ts`, which drives it with real clicks behind a stub
+reply, and `tests/rowel-actions.spec.ts` for the background's side.
+
 ## Locked and not running
 
 A locked Rowel and one that isn't running are states, not errors, and the
@@ -411,9 +468,9 @@ surface, and each file has a set way to resolve it:
 
 | Files (under `extension/`) | Resolve by |
 | --- | --- |
-| `rowel/_locales/*/messages.json` | Take upstream's (`git checkout --theirs -- <files>`), then `bun run extension:strings`. If upstream reworded an English string listed in `OVERRIDES` in `scripts/extension-strings.mjs`, review the override. The Rowel-only keys (`agentMode*`, `errorMessageGrant*` and the other codes 40–46, the popup's `rowel*` state screens, `rowelPasskeyRow`) come from `ROWEL_MESSAGES` in the same script and are re-appended to `en` |
+| `rowel/_locales/*/messages.json` | Take upstream's (`git checkout --theirs -- <files>`), then `bun run extension:strings`. If upstream reworded an English string listed in `OVERRIDES` in `scripts/extension-strings.mjs`, review the override. The Rowel-only keys (`agentMode*`, `errorMessageGrant*` and the other codes 40–46, the popup's `rowel*` state screens, `rowelPasskeyRow`, the card and address rows and notices `rowelAutofill*`) come from `ROWEL_MESSAGES` in the same script and are re-appended to `en` |
 | `rowel/icons/**` (PNG + SVG) | Take upstream's, then `bun run extension:icons`. The toolbar state badges come from upstream's SVGs, so new ones are picked up |
-| `rowel/manifest.json`, `dist/manifest_chromium.json`, `dist/manifest_firefox.json` | Take upstream's changes and keep ours for `name`, `version`/`version_name` (in `rowel/manifest.json` only; the `dist/` templates carry no version, so drop upstream's there), `author`, `homepage_url`, `key`, `default_title`, `css/rowel.css` and `css/rowel-tokens.css` in `web_accessible_resources`, `content/agent-mode.js` after `content/fill.js` in `content_scripts`, `content/passkeys-conditional.js` after `content/passkeys-utils.js` in the `document_start` entry, and on Firefox `browser_specific_settings` (add-on ID, `data_collection_permissions`), `background/grants.js` then `background/rowel-actions.js` after `background/event.js` in `background.scripts`, plus the dropped `https://api.github.com/` permission |
+| `rowel/manifest.json`, `dist/manifest_chromium.json`, `dist/manifest_firefox.json` | Take upstream's changes and keep ours for `name`, `version`/`version_name` (in `rowel/manifest.json` only; the `dist/` templates carry no version, so drop upstream's there), `author`, `homepage_url`, `key`, `default_title`, `css/rowel.css` and `css/rowel-tokens.css` in `web_accessible_resources`, `content/agent-mode.js` after `content/fill.js` in `content_scripts`, `content/passkeys-conditional.js` after `content/passkeys-utils.js` in the `document_start` entry, `content/autofill.js` after `content/username-field.js` in the `document_idle` entry, and on Firefox `browser_specific_settings` (add-on ID, `data_collection_permissions`), `background/grants.js` then `background/rowel-actions.js` after `background/event.js` in `background.scripts`, plus the dropped `https://api.github.com/` permission |
 | `rowel/background/background_service.js` | Keep `'grants.js'` then `'rowel-actions.js'` after `'event.js'` in `importScripts` |
 | `rowel/content/passkeys.js` | Keep the Rowel lines: the `rowelConditional` function before `originalCredentials`, `&& !await rowelConditional(options)` in the `mediation === 'conditional'` check of `get` (the request goes on as a sign-in when it resolves true, to the browser otherwise), and `isConditionalMediationAvailable = async() => true`. If upstream starts handling conditional requests itself, review this whole override |
 | `rowel/background/client.js` | Keep `nativeHostName = 'app.rowel.browser'`, the Rowel codes 40–46 (`GRANT_DENIED` … `AGENTS_DISABLED`) in `kpErrors` with their `errorMessages` entries, and in `onNativeMessage` the `if (response.action === kpActions.DATABASE_LOCKED) { grants.onLocked(); }` block before the lock/unlock one and the `if (response.action === kpActions.ROWEL_SIGNAL) { grants.onSignal(); return; }` block after it |
@@ -448,7 +505,9 @@ screens `rowel/popups/app-status.js` and `tests/popup-status.spec.ts`, the
 host actions `rowel/background/rowel-actions.js` and
 `tests/rowel-actions.spec.ts`, the dropdown's passkey
 `rowel/content/passkeys-conditional.js` with `tests/passkeys-conditional.html`
-and `tests/passkeys-conditional.spec.ts`, the
+and `tests/passkeys-conditional.spec.ts`, the card and address fill
+`rowel/content/autofill.js` with `tests/autofill.html` and
+`tests/autofill.spec.ts`, the
 origin tests `tests/credential-origin.spec.ts`, and
 everything outside `extension/`
 (`scripts/extension-sync.mjs`, the other `scripts/extension-*.mjs`,

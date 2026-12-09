@@ -34,7 +34,11 @@ open one. Locking Rowel ends every grant.
 For a browser profile an agent drives, open the Rowel extension's popup and
 turn on **Agent mode**. The popup then shows one screen, "Agent mode is on",
 with a **Turn off** button, and the extension stops drawing its icons and
-menus in pages, so the agent cannot click through the extension itself.
+menus in pages, so the agent cannot click through the extension itself. The
+card and address fill a person uses at a checkout
+([details](./browser-extension.md#cards-and-addresses)) is not offered there,
+and Rowel refuses it to a browser in agent mode or one marked **Used by an AI
+agent**.
 
 While agent mode is on, every fill is a grant. When the agent reaches a login
 page, Rowel comes forward with a dialog that names the site, the login it would
