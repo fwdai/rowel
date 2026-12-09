@@ -29,3 +29,11 @@ export const primarySecret = (entry: Entry): string =>
 export const CARD_MASK = '•••• •••• •••• ••••'
 
 export const listSubtitle = (): string => CARD_MASK
+
+/**
+ * The masked pattern ending in the card's last four digits, where Rust has
+ * handed them over to tell one card from another (the extension's fill
+ * dialog); the plain mask without them.
+ */
+export const lastFourSubtitle = (last4?: string): string =>
+  last4 ? `•••• ${last4}` : CARD_MASK

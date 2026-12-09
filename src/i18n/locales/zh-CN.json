@@ -1146,5 +1146,12 @@
   "{{title}} copy": "{{title}}的副本",
   "{{title}} copy {{number}}": "{{title}}的副本 {{number}}",
   "The copy was made without its attachments: they do not fit in this lockbox.": "副本未包含附件：此保管箱放不下它们。",
-  "Could not duplicate. Please try again.": "复制失败，请重试。"
+  "Could not duplicate. Please try again.": "复制失败，请重试。",
+  "Fill a card on {{site}}?": "要在 {{site}} 上填写卡片吗？",
+  "Fill an address on {{site}}?": "要在 {{site}} 上填写地址吗？",
+  "Pick the card to fill. The page gets only what its form asks for.": "选择要填写的卡片。页面只会收到其表单所要求的内容。",
+  "Pick the address to fill. The page gets only what its form asks for.": "选择要填写的地址。页面只会收到其表单所要求的内容。",
+  "There are no cards in this lockbox.": "此保管箱中没有卡片。",
+  "There are no addresses in this lockbox. An address is a custom item made from the Address template.": "此保管箱中没有地址。地址是用“地址”模板创建的自定义条目。",
+  "This card needs a second check: your master password, before it is filled.": "此卡片需要二次确认：在填写之前，需要输入你的主密码。"
 }

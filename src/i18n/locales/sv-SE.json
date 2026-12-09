@@ -1176,5 +1176,12 @@
   "{{title}} copy": "{{title}} kopia",
   "{{title}} copy {{number}}": "{{title}} kopia {{number}}",
   "The copy was made without its attachments: they do not fit in this lockbox.": "Kopian gjordes utan bilagor: de får inte plats i det här bankfacket.",
-  "Could not duplicate. Please try again.": "Kunde inte duplicera. Försök igen."
+  "Could not duplicate. Please try again.": "Kunde inte duplicera. Försök igen.",
+  "Fill a card on {{site}}?": "Fylla i ett kort på {{site}}?",
+  "Fill an address on {{site}}?": "Fylla i en adress på {{site}}?",
+  "Pick the card to fill. The page gets only what its form asks for.": "Välj kortet att fylla i. Sidan får bara det dess formulär frågar efter.",
+  "Pick the address to fill. The page gets only what its form asks for.": "Välj adressen att fylla i. Sidan får bara det dess formulär frågar efter.",
+  "There are no cards in this lockbox.": "Det finns inga kort i det här bankfacket.",
+  "There are no addresses in this lockbox. An address is a custom item made from the Address template.": "Det finns inga adresser i det här bankfacket. En adress är ett eget objekt skapat från mallen Adress.",
+  "This card needs a second check: your master password, before it is filled.": "Det här kortet kräver en andra kontroll: ditt huvudlösenord, innan det fylls i."
 }

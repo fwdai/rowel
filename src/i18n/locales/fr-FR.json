@@ -1206,5 +1206,12 @@
   "{{title}} copy": "{{title}} copie",
   "{{title}} copy {{number}}": "{{title}} copie {{number}}",
   "The copy was made without its attachments: they do not fit in this lockbox.": "La copie a été faite sans ses pièces jointes : elles ne tiennent pas dans ce coffret.",
-  "Could not duplicate. Please try again.": "Duplication impossible. Veuillez réessayer."
+  "Could not duplicate. Please try again.": "Duplication impossible. Veuillez réessayer.",
+  "Fill a card on {{site}}?": "Remplir une carte sur {{site}} ?",
+  "Fill an address on {{site}}?": "Remplir une adresse sur {{site}} ?",
+  "Pick the card to fill. The page gets only what its form asks for.": "Choisissez la carte à remplir. La page ne reçoit que ce que son formulaire demande.",
+  "Pick the address to fill. The page gets only what its form asks for.": "Choisissez l’adresse à remplir. La page ne reçoit que ce que son formulaire demande.",
+  "There are no cards in this lockbox.": "Il n’y a aucune carte dans ce coffret.",
+  "There are no addresses in this lockbox. An address is a custom item made from the Address template.": "Il n’y a aucune adresse dans ce coffret. Une adresse est un élément personnalisé créé à partir du modèle Adresse.",
+  "This card needs a second check: your master password, before it is filled.": "Cette carte demande une seconde vérification : votre mot de passe principal, avant d’être remplie."
 }

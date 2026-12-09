@@ -367,6 +367,7 @@ const DEFAULTS: Record<string, Handler> = {
   }),
   browser_respond: () => undefined,
   browser_passkey_respond: () => undefined,
+  browser_fill_respond: () => undefined,
   browser_unlock_finished: () => undefined,
   browser_forget_client: () => BROWSER_OFF,
   browser_set_driven_by_agent: () => BROWSER_OFF,

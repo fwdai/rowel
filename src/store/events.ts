@@ -26,6 +26,7 @@ import {
   askBrowser,
   askPasskey,
   askGrant,
+  askFill,
   closeGrantAsk,
   browserClientsChanged,
   agentsChanged
@@ -104,6 +105,8 @@ export const subscribeToEvents = (): (() => void) => {
     on(EVENTS.browserAssociate, askBrowser),
     // A page's passkey ceremony, through that extension; `Main` answers it too.
     on(EVENTS.browserPasskey, askPasskey),
+    // A page's card or address, through that extension; `Main` answers it.
+    on(EVENTS.browserFill, askFill),
     // One let in: Settings › Browser extension re-reads its list.
     on(EVENTS.browserClients, () => browserClientsChanged()),
     // An agent asking to use a login, through that extension; `Main` answers it.

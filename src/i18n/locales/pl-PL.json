@@ -1236,5 +1236,12 @@
   "{{title}} copy": "{{title}} kopia",
   "{{title}} copy {{number}}": "{{title}} kopia {{number}}",
   "The copy was made without its attachments: they do not fit in this lockbox.": "Kopię utworzono bez załączników: nie mieszczą się w tej skrytce.",
-  "Could not duplicate. Please try again.": "Nie udało się zduplikować. Spróbuj ponownie."
+  "Could not duplicate. Please try again.": "Nie udało się zduplikować. Spróbuj ponownie.",
+  "Fill a card on {{site}}?": "Wypełnić kartę na {{site}}?",
+  "Fill an address on {{site}}?": "Wypełnić adres na {{site}}?",
+  "Pick the card to fill. The page gets only what its form asks for.": "Wybierz kartę do wypełnienia. Strona dostanie tylko to, o co pyta jej formularz.",
+  "Pick the address to fill. The page gets only what its form asks for.": "Wybierz adres do wypełnienia. Strona dostanie tylko to, o co pyta jej formularz.",
+  "There are no cards in this lockbox.": "W tej skrytce nie ma kart.",
+  "There are no addresses in this lockbox. An address is a custom item made from the Address template.": "W tej skrytce nie ma adresów. Adres to własna pozycja utworzona z szablonu Adres.",
+  "This card needs a second check: your master password, before it is filled.": "Ta karta wymaga dodatkowego potwierdzenia: hasła głównego, zanim zostanie wypełniona."
 }

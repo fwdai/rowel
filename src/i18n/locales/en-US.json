@@ -1176,5 +1176,12 @@
   "{{title}} copy": "{{title}} copy",
   "{{title}} copy {{number}}": "{{title}} copy {{number}}",
   "The copy was made without its attachments: they do not fit in this lockbox.": "The copy was made without its attachments: they do not fit in this lockbox.",
-  "Could not duplicate. Please try again.": "Could not duplicate. Please try again."
+  "Could not duplicate. Please try again.": "Could not duplicate. Please try again.",
+  "Fill a card on {{site}}?": "Fill a card on {{site}}?",
+  "Fill an address on {{site}}?": "Fill an address on {{site}}?",
+  "Pick the card to fill. The page gets only what its form asks for.": "Pick the card to fill. The page gets only what its form asks for.",
+  "Pick the address to fill. The page gets only what its form asks for.": "Pick the address to fill. The page gets only what its form asks for.",
+  "There are no cards in this lockbox.": "There are no cards in this lockbox.",
+  "There are no addresses in this lockbox. An address is a custom item made from the Address template.": "There are no addresses in this lockbox. An address is a custom item made from the Address template.",
+  "This card needs a second check: your master password, before it is filled.": "This card needs a second check: your master password, before it is filled."
 }

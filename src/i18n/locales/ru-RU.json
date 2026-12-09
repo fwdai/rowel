@@ -1236,5 +1236,12 @@
   "{{title}} copy": "{{title}} копия",
   "{{title}} copy {{number}}": "{{title}} копия {{number}}",
   "The copy was made without its attachments: they do not fit in this lockbox.": "Копия создана без вложений: они не помещаются в эту ячейку.",
-  "Could not duplicate. Please try again.": "Не удалось дублировать. Попробуйте ещё раз."
+  "Could not duplicate. Please try again.": "Не удалось дублировать. Попробуйте ещё раз.",
+  "Fill a card on {{site}}?": "Заполнить карту на {{site}}?",
+  "Fill an address on {{site}}?": "Заполнить адрес на {{site}}?",
+  "Pick the card to fill. The page gets only what its form asks for.": "Выберите карту для заполнения. Странице достанется только то, что запрашивает её форма.",
+  "Pick the address to fill. The page gets only what its form asks for.": "Выберите адрес для заполнения. Странице достанется только то, что запрашивает её форма.",
+  "There are no cards in this lockbox.": "В этой ячейке нет карт.",
+  "There are no addresses in this lockbox. An address is a custom item made from the Address template.": "В этой ячейке нет адресов. Адрес — это своя запись, созданная по шаблону «Адрес».",
+  "This card needs a second check: your master password, before it is filled.": "Этой карте нужна дополнительная проверка: ваш мастер-пароль, прежде чем она будет заполнена."
 }

@@ -39,7 +39,9 @@ function stepUpError(
  * lockbox is open with. A check that does not pass leaves the ask up, and
  * this says why (`error`, Rust's refusal of the last yes): the person may try
  * again, as at the lock screen, and while the lock screen's backoff counts
- * down (`retryAfter`, in seconds) the password cannot be sent.
+ * down (`retryAfter`, in seconds) the password cannot be sent. Shared by the
+ * grant dialog and the card fill dialog, which says whom the password is
+ * for (`passwordNote`) and names its own test ids (`testid`).
  */
 export default function StepUp({
   verify,
@@ -47,7 +49,9 @@ export default function StepUp({
   onPassword,
   error,
   retryAfter,
-  disabled
+  disabled,
+  passwordNote,
+  testid = 'agent-grant'
 }: {
   verify: 'biometric' | 'password'
   password: string
@@ -56,6 +60,10 @@ export default function StepUp({
   retryAfter: number
   /** No password can be typed: a yes is on its way, or the backoff is counting. */
   disabled: boolean
+  /** What the note says the master password is for; an agent's use by default. */
+  passwordNote?: string
+  /** The prefix of every test id in it. */
+  testid?: string
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -66,13 +74,14 @@ export default function StepUp({
       : stepUpError(t, error, verify, biometry)
 
   return (
-    <div className="mt-4 flex flex-col gap-3" data-testid="agent-grant-step-up">
-      <Note testid="agent-grant-step-up-note">
+    <div className="mt-4 flex flex-col gap-3" data-testid={`${testid}-step-up`}>
+      <Note testid={`${testid}-step-up-note`}>
         {verify === 'biometric'
           ? t('This item needs a second check: {{biometry}} will be asked for once you allow.', {
               biometry
             })
-          : t('This item needs a second check: your master password, before the agent can use it.')}
+          : (passwordNote ??
+            t('This item needs a second check: your master password, before the agent can use it.'))}
       </Note>
       {verify === 'password' && (
         <Field id={id} label={t('Master password')}>
@@ -81,7 +90,7 @@ export default function StepUp({
             type="password"
             autoComplete="current-password"
             value={password}
-            data-testid="agent-grant-password"
+            data-testid={`${testid}-password`}
             aria-invalid={!!message}
             disabled={disabled}
             onChange={event => onPassword(event.target.value)}
@@ -90,7 +99,7 @@ export default function StepUp({
         </Field>
       )}
       {message && (
-        <Note tone="bad" testid="agent-grant-step-up-error">
+        <Note tone="bad" testid={`${testid}-step-up-error`}>
           {message}
         </Note>
       )}

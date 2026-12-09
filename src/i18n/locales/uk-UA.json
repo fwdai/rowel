@@ -1236,5 +1236,12 @@
   "{{title}} copy": "{{title}} копія",
   "{{title}} copy {{number}}": "{{title}} копія {{number}}",
   "The copy was made without its attachments: they do not fit in this lockbox.": "Копію створено без вкладень: вони не вміщуються в цю комірку.",
-  "Could not duplicate. Please try again.": "Не вдалося дублювати. Спробуйте ще раз."
+  "Could not duplicate. Please try again.": "Не вдалося дублювати. Спробуйте ще раз.",
+  "Fill a card on {{site}}?": "Заповнити картку на {{site}}?",
+  "Fill an address on {{site}}?": "Заповнити адресу на {{site}}?",
+  "Pick the card to fill. The page gets only what its form asks for.": "Виберіть картку для заповнення. Сторінка отримає лише те, що запитує її форма.",
+  "Pick the address to fill. The page gets only what its form asks for.": "Виберіть адресу для заповнення. Сторінка отримає лише те, що запитує її форма.",
+  "There are no cards in this lockbox.": "У цій комірці немає карток.",
+  "There are no addresses in this lockbox. An address is a custom item made from the Address template.": "У цій комірці немає адрес. Адреса — це власний запис, створений за шаблоном «Адреса».",
+  "This card needs a second check: your master password, before it is filled.": "Цій картці потрібна додаткова перевірка: ваш головний пароль, перш ніж її буде заповнено."
 }

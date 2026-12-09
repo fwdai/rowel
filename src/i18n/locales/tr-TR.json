@@ -1176,5 +1176,12 @@
   "{{title}} copy": "{{title}} kopyası",
   "{{title}} copy {{number}}": "{{title}} kopyası {{number}}",
   "The copy was made without its attachments: they do not fit in this lockbox.": "Kopya ekleri olmadan oluşturuldu: ekler bu kilitli kutuya sığmıyor.",
-  "Could not duplicate. Please try again.": "Çoğaltılamadı. Lütfen tekrar deneyin."
+  "Could not duplicate. Please try again.": "Çoğaltılamadı. Lütfen tekrar deneyin.",
+  "Fill a card on {{site}}?": "{{site}} üzerinde bir kart doldurulsun mu?",
+  "Fill an address on {{site}}?": "{{site}} üzerinde bir adres doldurulsun mu?",
+  "Pick the card to fill. The page gets only what its form asks for.": "Doldurulacak kartı seçin. Sayfa yalnızca formunun istediğini alır.",
+  "Pick the address to fill. The page gets only what its form asks for.": "Doldurulacak adresi seçin. Sayfa yalnızca formunun istediğini alır.",
+  "There are no cards in this lockbox.": "Bu kilitli kutuda kart yok.",
+  "There are no addresses in this lockbox. An address is a custom item made from the Address template.": "Bu kilitli kutuda adres yok. Adres, Adres şablonundan oluşturulan özel bir öğedir.",
+  "This card needs a second check: your master password, before it is filled.": "Bu kart ikinci bir doğrulama gerektirir: doldurulmadan önce ana şifreniz."
 }
