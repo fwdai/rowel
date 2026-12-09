@@ -160,6 +160,7 @@ the options page and set to "never".
   - [Biometric unlock](#biometric-unlock)
   - [One master password for every lockbox](#one-master-password-for-every-lockbox)
   - [A master-password change on a synced lockbox](#a-master-password-change-on-a-synced-lockbox)
+  - [The recovery slot](#the-recovery-slot)
 - [Starting and importing](#starting-and-importing)
 - [Cloud sync](#cloud-sync)
 - [Other network requests](#other-network-requests)
@@ -374,6 +375,9 @@ the row kept) so that sync can propagate it.
   settings, the biometric marker, the master-password proof record, the
   sync-account file) is written by atomic rename, so a crash leaves the
   previous complete file.
+- The retired-keys list and the recovery slot (`vault.recovery.json`, see
+  [The recovery slot](#the-recovery-slot)) are ciphertext, written the same
+  way and owner-only.
 - A portable copy on Windows keeps all of this in the `data` folder beside
   its executable (`layout::portable_root`), usually on a removable drive.
   Such a drive is commonly exFAT or FAT32, which store no access-control
@@ -418,8 +422,8 @@ the key for the snapshot inside.
 - A password change writes fresh parameters with a new salt and the next
   generation, and keeps the old key in the retired-keys list (see
   [A master-password change on a synced lockbox](#a-master-password-change-on-a-synced-lockbox)).
-  An interrupted change rolls the database, the sidecar and the retired-keys
-  list back together.
+  An interrupted change rolls the database, the sidecar, the retired-keys
+  list and the recovery slot the change ended back together.
 
 **Legacy PBKDF2.** `PBKDF2-HMAC-SHA512` at 100,000 iterations over
 `base64(SHA512(password))` is kept to read legacy `.swftx` backups and to
@@ -878,7 +882,10 @@ by someone who knew the password. A wrong password leaks nothing and counts
 against the unlock backoff, which is consulted first. The adopted header
 becomes the sidecar byte for byte, through the procedure a local change
 runs. Lockboxes beside it that the ring holds and that share the password
-follow. The rest are reported.
+follow. The rest are reported. The procedure ends the device's recovery
+slot, which was the replaced key's, and the run that follows the adopt takes
+the one in the account's header if it verifies under the adopted key (see
+[The recovery slot](#the-recovery-slot)).
 
 **Replacing the account's copy** (`sync_replace_remote`). Allowed only while
 the last run failed with one of the two errors above, behind a confirmation
@@ -890,6 +897,84 @@ one place a user can lose edits through this flow.
 Old revisions the provider keeps stay sealed under the password they were
 written with.
 
+### The recovery slot
+
+A lockbox can hold a *recovery slot* beside its KDF descriptor
+(`crypto/recovery.rs` in the core, `recovery.rs` in the app): what lets a
+random recovery code open the lockbox in place of a lost master password.
+
+- **What it is.** Two blobs. The lockbox's master key, sealed with
+  AES-256-GCM under a key the code derives (HKDF-SHA256 under the slot's own
+  random salt; the code is 128 random bits, so there is no guessing for
+  Argon2id to slow down). And the code with the time the slot was made,
+  sealed under a subkey of the master (`VaultKey::recovery_key`). Each blob
+  has associated data of its own. The code is shown as 30 Crockford base32
+  characters, the last four a checksum of the rest, so a typo is caught
+  before anything is tried with it.
+- **Where it is.** In `vault.recovery.json` beside the database, owner-only,
+  and in the header of every pack of the lockbox (`sync/pack.rs`, format 2). A
+  lockbox with no slot packs as format 1, byte for byte as before. A header is
+  plaintext, and anyone who can write the account can write one.
+- **What makes one authentic.** A slot verifies under a key when its
+  code-and-time blob opens under that key's recovery subkey and the master
+  blob opens under the code inside to that key's master exactly. Only a
+  holder of the master writes one that verifies: a forged slot, one copied
+  from another lockbox, and one sealed under a replaced password all fail.
+  Nothing that fails is kept.
+- **Which one is kept.** Of the slot a device holds and the one in a pack that
+  opened under its current key, the later of those that verify, by the time
+  sealed inside. A tie settles the same way on every device. A missing slot
+  removes nothing. A device whose slot is ahead of the account's pushes, even
+  when nothing else differs.
+- **It ends with the key it was sealed under.** Every rekey deletes the slot,
+  inside the procedure that snapshots and rolls back the sidecar: a password
+  change, a move onto the vault password, and the adopt of a change made on
+  another device. It is never sealed again under the new master. Whoever held
+  the old master could read the code out of the slot, and whoever knew the old
+  password and could write the account could have put a slot of their own in
+  the header, which every device would have taken as authentic. Carried onto
+  the new master, either would open the lockbox after the very change meant to
+  lock that person out. So there is no record of a removal either: removing a
+  slot is a rekey. A pack under a retired epoch is merged, never installed,
+  and its slot is not looked at.
+- **Restore** (from an account, a backup file, auto-join): the header's slot
+  is kept once the password has opened the pack and the slot verifies under
+  the key it derived.
+- **Nearby sync.** A pack another device hands over carries the slot as the
+  account's does, and the state two devices compare includes it. The empty
+  pack a device on a retired key is given carries none.
+- **Org lockboxes** never have one: their key is the server's.
+
+What a slot means for the rest of this document:
+
+- **The code is as strong as the master password.** Whoever holds it and a
+  copy of the lockbox sealed under the same master opens that lockbox, with
+  no guessing involved.
+- **A code is ended by a new master, and by nothing else.** Writing a
+  different slot over one does not end the first: its code and any older copy
+  of it (a revision the provider kept, a backup file) still open the master
+  the lockbox is on. A rekey does, for everything written from then on.
+- **Old copies keep old slots.** A revision the provider kept and a backup
+  file hold the slot they were written with, and its code opens that copy, as
+  the password of the time does.
+- **A slot can end without the device that made it being asked.** One made on
+  a device and not yet synced is ended by a password change on another, and
+  the code written down for it opens nothing once the first device adopts the
+  change.
+- **Someone who knows the current password and can write the account can add
+  a slot of their own.** It verifies, so every device takes it, and it opens
+  the lockbox for as long as the lockbox stays on that master. They could
+  read the lockbox with the password already; what the slot adds ends with
+  the next rekey.
+- **Time is the writing device's clock.** A device whose clock runs ahead wins
+  a race between two slots made close together.
+- **A build that cannot read a header refuses the pack.** A pack with a slot
+  is format 2, which builds from before recovery slots refuse as written by a
+  newer version, for cloud sync, nearby sync and restores alike. Extensions
+  this build cannot read in full are refused the same way: a device writes
+  the account back from what it holds, so reading around them would drop
+  them.
+
 ## Starting and importing
 
 A new install starts with no vault. `app_status.initialized` is true only
@@ -899,11 +984,12 @@ data in is an explicit action, by one of four paths.
 
 **Restore a backup as a new vault** (`setup_restore_from_file`,
 `commands/setup.rs`). A `.rowel` backup is the same pack the sync engine
-uploads: the plaintext KDF descriptor followed by the SQLCipher snapshot
-(`sync/pack.rs`), written by `export_vault`. Restoring installs it through
-the same `restore_from_pack` path as a restore from an account. It is allowed
-on fresh installs only, the password is validated by SQLCipher opening the
-snapshot, and the source device's sync bookkeeping is scrubbed.
+uploads: the plaintext KDF descriptor, the lockbox's recovery slot if it has
+one, and the SQLCipher snapshot (`sync/pack.rs`), written by `export_vault`.
+Restoring installs it through the same `restore_from_pack` path as a restore
+from an account. It is allowed on fresh installs only, the password is
+validated by SQLCipher opening the snapshot, and the source device's sync
+bookkeeping is scrubbed.
 
 **Restore a backup as a new lockbox** (`workspace_restore_from_file`,
 `commands/workspace.rs`). The same `.rowel`, restored beside the lockboxes an
@@ -948,17 +1034,20 @@ request is made by the Rust core, not the webview.
 ### What the account holds
 
 - **One pack per lockbox**, `<vault-id>.rowel`: the plaintext KDF descriptor
-  (algorithm, costs, salt, generation) followed by a SQLCipher snapshot of
-  the lockbox.
+  (algorithm, costs, salt, generation), the lockbox's recovery slot when it
+  has one (ciphertext, see [The recovery slot](#the-recovery-slot)), then a
+  SQLCipher snapshot of the lockbox.
 - **Possibly a deletion marker**, `<vault-id>.deleted` (below).
 - **On Google Drive, share files** (see
   [Sharing a secret](#sharing-a-secret)).
 
-The master password and derived keys never leave the device. The provider
-sees file names, sizes and times. A pack written without the key fails
+The master password and derived keys never leave the device, but for the
+master key a recovery slot carries sealed under its code. The provider sees
+file names, sizes and times. A pack written without the key fails
 SQLCipher's page authentication. A pack's header carries its salt and costs,
 so whoever obtains a pack can guess the master password offline at
-Argon2id's cost per guess, as with a stolen database.
+Argon2id's cost per guess, as with a stolen database. A recovery slot in
+the header gives nothing to guess against: its code is 128 random bits.
 
 ### Providers
 

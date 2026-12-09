@@ -383,6 +383,7 @@ mod tests {
             &store,
             &*key.sqlcipher_key(),
             &params().to_json().unwrap(),
+            None,
             &dir.join("scratch"),
         )
         .unwrap()

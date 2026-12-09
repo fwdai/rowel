@@ -598,14 +598,16 @@ fn stamp_vault_id(store: &SqliteStore, vault_id: &str) -> Result<()> {
 /// Undo `create_vault` / `restore_from_pack`: remove the database (with its
 /// WAL siblings) and the KDF sidecar, in that order — a sidecar without a
 /// database is harmless, a database without its sidecar reads as "wrong
-/// password" forever. The token file goes too: the write that failed may have
-/// left part of one behind, sealed under a key that no longer exists, and a
-/// non-empty file there is what `sync_configured` reads as "syncing".
+/// password" forever — and the recovery slot a restore kept. The token file
+/// goes too: the write that failed may have left part of one behind, sealed
+/// under a key that no longer exists, and a non-empty file there is what
+/// `sync_configured` reads as "syncing".
 fn discard_fresh_vault(app: &AppHandle) {
     if let Ok(path) = storage::db_path(app) {
         storage::remove_db_files(&path);
     }
     if let Ok(path) = storage::kdf_sidecar_path(app) {
+        let _ = std::fs::remove_file(path.with_file_name(storage::RECOVERY_SIDECAR_FILE));
         let _ = std::fs::remove_file(path);
     }
     // Best effort, unlike the disconnect path: this is already the cleanup of a

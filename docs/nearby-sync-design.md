@@ -64,7 +64,8 @@ strictly in turns (a pack can be large; each side writes on one thread):
    `sync/state`.
 
 A **revision** is the state digest plus the lockbox name and its stamp, as
-one string. The two are in sync exactly when the last two revisions stated
+one string, with a fingerprint of the lockbox's recovery slot after the
+digest when it has one. The two are in sync exactly when the last two revisions stated
 are equal; otherwise each side shows its own error, or, having none, that the
 sync could not finish. No error crosses the wire: a side whose step fails
 states its last revision in its turn, and an answering side that cannot read

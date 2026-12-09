@@ -21,6 +21,7 @@ pub use kdf::{derive, KdfParams};
 
 pub mod device_box;
 pub mod pq;
+pub mod recovery;
 
 mod vault;
 pub use vault::{AttachmentCipher, PayloadCipher, VaultKey};
@@ -78,15 +79,11 @@ pub fn hash_secret(password: &str) -> String {
 /// per-vault salt. Retained only for sidecar-less interim/dev DBs so they still
 /// open; Argon2id vaults derive their SQLCipher key via [`VaultKey`] instead.
 pub fn sqlcipher_key(secret: &str) -> [u8; KEY_LEN] {
-    const SALT: &[u8] = b"rowel-sqlcipher-v1";
-    const INFO: &[u8] = b"sqlcipher-db-key";
-    let prk = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, SALT).extract(secret.as_bytes());
-    let okm = prk
-        .expand(&[INFO], ring::hkdf::HKDF_SHA256)
-        .expect("hkdf expand");
-    let mut key = [0u8; KEY_LEN];
-    okm.fill(&mut key).expect("hkdf fill");
-    key
+    hkdf(
+        b"rowel-sqlcipher-v1",
+        secret.as_bytes(),
+        b"sqlcipher-db-key",
+    )
 }
 
 /// A device's enrollment public key as a person compares it: SHA-256 of the
@@ -130,8 +127,12 @@ pub const ENROLL_CHALLENGE_CONTEXT: &[u8] = b"rowel enrollment challenge v1\0";
 /// payload key as independent subkeys (distinct `info`), so a single KDF pass
 /// covers both without either revealing the other.
 pub fn hkdf_subkey(ikm: &[u8], info: &[u8]) -> [u8; KEY_LEN] {
-    const SALT: &[u8] = b"rowel-kdf-hkdf-v1";
-    let prk = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, SALT).extract(ikm);
+    hkdf(b"rowel-kdf-hkdf-v1", ikm, info)
+}
+
+/// HKDF-SHA256: extract `ikm` under `salt`, expand for `info` to a 32-byte key.
+fn hkdf(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; KEY_LEN] {
+    let prk = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, salt).extract(ikm);
     let info = [info];
     let okm = prk
         .expand(&info, ring::hkdf::HKDF_SHA256)

@@ -45,10 +45,11 @@ pub fn restore_from_pack(
 /// The path-level core of [`restore_from_pack`].
 ///
 /// Sequence: refuse if a vault is already here, unpack, write the KDF sidecar,
-/// derive, write the snapshot, open. Opening is what validates the password —
-/// SQLCipher cannot read a byte under the wrong key — and what surfaces a
-/// snapshot from a future build as [`Error::VaultTooNew`] rather than as a
-/// wrong password.
+/// derive, write the snapshot, open, and keep the header's recovery slot if it
+/// verifies under the key the open proved. Opening is what validates the
+/// password — SQLCipher cannot read a byte under the wrong key — and what
+/// surfaces a snapshot from a future build as [`Error::VaultTooNew`] rather
+/// than as a wrong password.
 pub fn restore_at(
     db_path: &Path,
     sidecar_path: &Path,
@@ -66,8 +67,9 @@ pub fn restore_at(
 
     // Validated before the first write, so a bad file never touches the disk.
     let unpacked = pack::unpack(bytes)?;
+    let recovery_path = sidecar_path.with_file_name(storage::RECOVERY_SIDECAR_FILE);
 
-    match install(db_path, sidecar_path, &unpacked, password) {
+    match install(db_path, sidecar_path, &recovery_path, &unpacked, password) {
         Ok(restored) => Ok(restored),
         Err(e) => {
             // Everything this function wrote goes away. A half-restored install
@@ -77,6 +79,7 @@ pub fn restore_at(
             // from actually mistyping it.
             storage::remove_db_files(db_path);
             let _ = fs::remove_file(sidecar_path);
+            let _ = fs::remove_file(&recovery_path);
             Err(e)
         }
     }
@@ -86,6 +89,7 @@ pub fn restore_at(
 fn install(
     db_path: &Path,
     sidecar_path: &Path,
+    recovery_path: &Path,
     unpacked: &pack::Unpacked,
     password: &str,
 ) -> Result<(VaultKey, SqliteStore)> {
@@ -119,6 +123,12 @@ fn install(
         .meta_delete_prefix(SYNC_META_PREFIX)
         .map_err(crate::session::store_err)?;
 
+    // Only now that the key is proved can the header's slot be checked under
+    // it; one that does not verify is not kept.
+    if let Some(slot) = &unpacked.recovery {
+        crate::recovery::take(recovery_path, &unpacked.kdf_params_json, &key, slot)?;
+    }
+
     Ok((key, store))
 }
 
@@ -148,6 +158,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::recovery::{RecoveryCode, RecoverySlot};
     use crate::store::{identity, Record, VaultStore};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -200,6 +211,11 @@ mod tests {
 
     // A source vault plus its packed bytes — what the remote drive would hold.
     fn packed_source() -> (SqliteStore, Vec<u8>) {
+        packed_source_with(None)
+    }
+
+    // The same, with a recovery slot in the pack's header.
+    fn packed_source_with(recovery: Option<&RecoverySlot>) -> (SqliteStore, Vec<u8>) {
         let dir = tmp_dir();
         let key = key_for(PASSWORD);
         let store = SqliteStore::open(&dir.join("vault.db"), &*key.sqlcipher_key()).unwrap();
@@ -214,6 +230,7 @@ mod tests {
             &store,
             &*key.sqlcipher_key(),
             &params().to_json().unwrap(),
+            recovery,
             &dir.join("scratch"),
         )
         .unwrap();
@@ -315,6 +332,7 @@ mod tests {
             &store,
             &*key.sqlcipher_key(),
             &params().to_json().unwrap(),
+            None,
             &dir.join("scratch"),
         )
         .unwrap();
@@ -333,6 +351,41 @@ mod tests {
         let (db, sidecar) = fresh_target();
 
         assert!(restore_at(&db, &sidecar, &bytes[..bytes.len() / 2], PASSWORD).is_err());
+        assert!(is_empty(db.parent().unwrap()));
+    }
+
+    // The slot in the header is kept once the password has opened the pack
+    // and the slot verifies under the key it derived; one made for some other
+    // key is not.
+    #[test]
+    fn a_restore_keeps_the_recovery_slot_that_verifies_and_no_other() {
+        let code = RecoveryCode::generate();
+        let kit = RecoverySlot::seal(&key_for(PASSWORD), &code, 1_000).unwrap();
+        let (_, bytes) = packed_source_with(Some(&kit));
+        let (db, sidecar) = fresh_target();
+
+        let (key, _) = restore_at(&db, &sidecar, &bytes, PASSWORD).unwrap();
+
+        let path = crate::recovery::path_in(db.parent().unwrap());
+        let kept = crate::recovery::load(&path).unwrap();
+        assert_eq!(kept, kit);
+        let opened = kept.open_with_code(&code).unwrap();
+        assert_eq!(&**opened, key.biometric_material());
+
+        let foreign = RecoverySlot::seal(&key_for("another"), &code, 2_000).unwrap();
+        let (_, bytes) = packed_source_with(Some(&foreign));
+        let (db, sidecar) = fresh_target();
+        restore_at(&db, &sidecar, &bytes, PASSWORD).unwrap();
+        assert!(!crate::recovery::path_in(db.parent().unwrap()).exists());
+    }
+
+    #[test]
+    fn a_failed_restore_leaves_no_recovery_slot_behind() {
+        let kit = RecoverySlot::seal(&key_for(PASSWORD), &RecoveryCode::generate(), 1_000).unwrap();
+        let (_, bytes) = packed_source_with(Some(&kit));
+        let (db, sidecar) = fresh_target();
+
+        assert!(restore_at(&db, &sidecar, &bytes, "wrong password").is_err());
         assert!(is_empty(db.parent().unwrap()));
     }
 }

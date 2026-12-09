@@ -702,6 +702,7 @@ mod tests {
             (storage::KDF_SIDECAR_FILE, "kdf"),
             (storage::KDF_SIDECAR_REKEY_BACKUP_FILE, "kdf-backup"),
             (storage::RETIRED_KEYS_FILE, "retired"),
+            (storage::RECOVERY_SIDECAR_FILE, "recovery"),
             (storage::LOCKOUT_SIDECAR_FILE, "lockout"),
             (storage::LAST_BACKUP_FILE, "backup"),
             (
@@ -832,6 +833,10 @@ mod tests {
         assert_eq!(read(wal_of(&root.join(storage::DB_FILE))), "work-wal");
         assert_eq!(read(root.join(storage::KDF_SIDECAR_FILE)), "work-kdf");
         assert_eq!(read(root.join(storage::RETIRED_KEYS_FILE)), "work-retired");
+        assert_eq!(
+            read(root.join(storage::RECOVERY_SIDECAR_FILE)),
+            "work-recovery"
+        );
         assert_eq!(
             read(root.join(crate::sync::Provider::GoogleDrive.token_file_name())),
             "work-token"
