@@ -51,6 +51,8 @@ pub struct Mock {
     pub totp: Option<String>,
     pub locks: Cell<u32>,
     pub raises: Cell<u32>,
+    /// How many unlock requests asked for the biometric unlock.
+    pub biometric_unlocks: Cell<u32>,
     /// Every `save_login`: id, url, host, username, password.
     pub saves: RefCell<Vec<Save>>,
     /// Whether a save fails as a write, not as an unknown id.
@@ -274,6 +276,7 @@ impl Mock {
             totp: Some("654321".into()),
             locks: Cell::new(0),
             raises: Cell::new(0),
+            biometric_unlocks: Cell::new(0),
             saves: RefCell::new(Vec::new()),
             read_only: false,
             passkeys: MemoryVault::new(),
@@ -524,6 +527,9 @@ impl Host for Mock {
     }
     fn unlock_requested(&self) {
         self.raises.set(self.raises.get() + 1);
+    }
+    fn biometric_unlock_requested(&self) {
+        self.biometric_unlocks.set(self.biometric_unlocks.get() + 1);
     }
     fn request_grant(&self, client: &Client, req: GrantRequest) -> Result<GrantReply, Code> {
         let mode = req.modes.first().copied().unwrap_or(Mode::Fill);

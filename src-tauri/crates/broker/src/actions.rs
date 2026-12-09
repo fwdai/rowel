@@ -259,6 +259,13 @@ pub trait Host {
     fn lock(&self);
     /// The extension wants the vault open: bring the app forward.
     fn unlock_requested(&self);
+    /// A person clicked Unlock in the extension's own popup: unlock with
+    /// biometrics, the app left where it is, where the host can; otherwise
+    /// as [`Host::unlock_requested`], which is all the default does and all
+    /// a host without biometric unlock needs.
+    fn biometric_unlock_requested(&self) {
+        self.unlock_requested();
+    }
     /// A client asks to use items at targets in modes. Blocks for the user's
     /// answer in Tier 1, like `associate`; `pending` with `retry_after_ms`
     /// when another ask holds the dialog.
@@ -400,7 +407,7 @@ impl<H: Host> Connection<H> {
         // outside of the request for exactly this case.
         let Some(hash) = self.host.database_hash() else {
             if action == "get-databasehash" && str_of(&request, "triggerUnlock") == "true" {
-                self.host.unlock_requested();
+                self.unlock_requested(&request);
             }
             return protocol::error_reply(&action, Code::DatabaseNotOpened);
         };
@@ -763,6 +770,24 @@ impl<H: Host> Connection<H> {
             // has none, and this is the code it takes for "put it at the root".
             "get-database-groups" => Err(Code::NoGroupsFound.into()),
             _ => Err(Code::IncorrectAction.into()),
+        }
+    }
+
+    /// A locked vault asked to open. `biometricUnlock` beside `triggerUnlock`
+    /// is the extension saying a person clicked Unlock in its own popup,
+    /// which may put up the host's biometric prompt. Who asks cannot be
+    /// proved while the vault is locked — the clients are inside it — so a
+    /// connection that last proved itself as anything but an extension no
+    /// agent drives brings the app forward instead, whatever it says.
+    fn unlock_requested(&self, request: &Map<String, Value>) {
+        let person = self
+            .associated
+            .as_ref()
+            .is_none_or(|client| client.kind == ClientKind::Extension && !client.driven_by_agent);
+        if person && flag_of(request, "biometricUnlock") {
+            self.host.biometric_unlock_requested();
+        } else {
+            self.host.unlock_requested();
         }
     }
 

@@ -167,6 +167,121 @@ fn trigger_unlock_on_a_locked_vault_brings_the_app_forward() {
     assert_eq!(connection_mock(&connection).raises.get(), 1);
 }
 
+/// `get-databasehash` with `outer` on the envelope, over `connection`'s
+/// locked vault: how many raises and biometric unlocks it came to.
+fn unlock_asked(
+    extension: &Extension,
+    connection: &mut Connection<Mock>,
+    outer: &[(&str, &str)],
+) -> (u32, u32) {
+    let mock = connection_mock(connection);
+    let before = (mock.raises.get(), mock.biometric_unlocks.get());
+    mock.locked.set(true);
+    let outer = outer
+        .iter()
+        .map(|(key, value)| (key.to_string(), Value::from(*value)))
+        .collect();
+    let response = extension.send_with(connection, "get-databasehash", json!({}), outer);
+    assert_eq!(error_code(&response), Code::DatabaseNotOpened as u8);
+    let mock = connection_mock(connection);
+    (
+        mock.raises.get() - before.0,
+        mock.biometric_unlocks.get() - before.1,
+    )
+}
+
+const TRIGGER: (&str, &str) = ("triggerUnlock", "true");
+const BIOMETRIC: (&str, &str) = ("biometricUnlock", "true");
+
+// The extension's popup says a person clicked Unlock: the host may put its
+// biometric prompt up rather than come forward. One request is one ask; the
+// host does the rest, rate limit included.
+#[test]
+fn a_persons_unlock_asks_for_the_biometric_unlock_and_nothing_else_does() {
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(Mock::unlocked());
+    extension.exchange(&mut connection);
+
+    // Before any association, as after the app started locked.
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER, BIOMETRIC]),
+        (0, 1)
+    );
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER]),
+        (1, 0)
+    );
+    // The flag alone unlocks nothing: it rides on an unlock request.
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[BIOMETRIC]),
+        (0, 0)
+    );
+    assert_eq!(
+        unlock_asked(
+            &extension,
+            &mut connection,
+            &[TRIGGER, ("biometricUnlock", "false")]
+        ),
+        (1, 0)
+    );
+
+    // An open vault has nothing to unlock.
+    connection_mock(&connection).locked.set(false);
+    let mut outer = Map::new();
+    outer.insert("triggerUnlock".into(), "true".into());
+    outer.insert("biometricUnlock".into(), "true".into());
+    let open = extension.send_with(&mut connection, "get-databasehash", json!({}), outer);
+    assert_eq!(open["hash"], "abc123");
+    let mock = connection_mock(&connection);
+    assert_eq!((mock.raises.get(), mock.biometric_unlocks.get()), (2, 1));
+}
+
+// While locked the host cannot tell who asks, but a connection that last
+// proved itself as an agent, a sidecar or an extension an agent drives is
+// still that: it brings the app forward, whatever it says.
+#[test]
+fn a_connection_last_proved_as_an_agents_never_asks_for_the_biometric_unlock() {
+    let (extension, mut connection) = agent_associated(GrantAnswer::Disabled);
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER, BIOMETRIC]),
+        (1, 0)
+    );
+    let (extension, mut connection) = sidecar_associated(Mock::unlocked(), GrantAnswer::Disabled);
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER, BIOMETRIC]),
+        (1, 0)
+    );
+    let (extension, mut connection) = driven_connection(GrantAnswer::Disabled);
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER, BIOMETRIC]),
+        (1, 0)
+    );
+    let (extension, mut connection) = associated();
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER, BIOMETRIC]),
+        (0, 1)
+    );
+}
+
+// A host with no biometric unlock of its own (`rowel serve`) is asked the way
+// it always was: it brings itself forward, or does whatever it does instead.
+#[test]
+fn a_host_without_biometric_unlock_takes_the_request_as_a_plain_one() {
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(Recording {
+        inner: Mock::unlocked(),
+        hellos: RefCell::new(Vec::new()),
+    });
+    extension.exchange(&mut connection);
+    connection.host().inner.locked.set(true);
+    let mut outer = Map::new();
+    outer.insert("triggerUnlock".into(), "true".into());
+    outer.insert("biometricUnlock".into(), "true".into());
+    extension.send_with(&mut connection, "get-databasehash", json!({}), outer);
+    let inner = &connection.host().inner;
+    assert_eq!((inner.raises.get(), inner.biometric_unlocks.get()), (1, 0));
+}
+
 fn connection_mock(connection: &Connection<Mock>) -> &Mock {
     connection.host()
 }
