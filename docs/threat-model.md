@@ -1298,7 +1298,10 @@ owner only; on Windows they take the folder's permissions.
   the check, and the later rename replaces the earlier with no conflict copy.
   As with Drive's unconditional write, the replaced device has lost nothing
   locally: its next look finds a revision it did not leave, and that run
-  pulls, merges and pushes the union.
+  pulls, merges and pushes the union. A lockbox's first pack is made with a
+  hard link, which cannot replace a file; a file system without hard links
+  (FAT, exFAT, some network shares) gets a look and then a rename, with the
+  same window and the same recovery.
 - **Links are not followed.** A peer that can write the folder can put a link
   where `Rowel/` or its packs folder belongs, and a file-sync tool carries one
   to the other devices. Followed, reads, writes and "Delete everywhere" would
