@@ -29,6 +29,13 @@ pub const LOCKOUT_SIDECAR_FILE: &str = "vault.lock.json";
 // lockbox it is about. Plaintext and readable while locked, like the backoff:
 // a date, nothing about what the vault holds.
 pub const LAST_BACKUP_FILE: &str = "vault.last-backup";
+// The lockbox's recovery slot (`crate::recovery`): what lets a recovery code
+// open the lockbox. Ciphertext that only verifies under the lockbox's key,
+// written owner-only all the same. It is sealed under the key the KDF sidecar
+// names, so a re-key ends it, and snapshots and rolls it back with the
+// sidecar.
+pub const RECOVERY_SIDECAR_FILE: &str = "vault.recovery.json";
+pub const RECOVERY_SIDECAR_REKEY_BACKUP_FILE: &str = "vault.recovery.json.rekey-backup";
 // User preferences (theme, locale, auto-lock, …). Plaintext and readable while
 // locked by design: the shell has to know what to draw before the vault opens.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -98,11 +105,13 @@ const SYNC_SCRATCH_DIR: &str = "sync-scratch";
 // whatever `-wal`/`-shm` siblings it has (see `db_files`), a sidecar is the one
 // file.
 const VAULT_DB_FILES: [&str; 2] = [DB_FILE, DB_REKEY_BACKUP_FILE];
-const VAULT_SIDECAR_FILES: [&str; 11] = [
+const VAULT_SIDECAR_FILES: [&str; 13] = [
     KDF_SIDECAR_FILE,
     KDF_SIDECAR_REKEY_BACKUP_FILE,
     RETIRED_KEYS_FILE,
     RETIRED_KEYS_REKEY_BACKUP_FILE,
+    RECOVERY_SIDECAR_FILE,
+    RECOVERY_SIDECAR_REKEY_BACKUP_FILE,
     LOCKOUT_SIDECAR_FILE,
     LAST_BACKUP_FILE,
     GDRIVE_FILE,
@@ -887,7 +896,8 @@ mod tests {
         move_data_dir, move_vault_files, move_workspace_files, read_backup,
         read_regular_file_capped, remove_if_present, settle_data_dir, Error, BIOMETRIC_FILE,
         DB_FILE, DB_REKEY_BACKUP_FILE, DROPBOX_FILE, GDRIVE_FILE, ICLOUD_FILE, KDF_SIDECAR_FILE,
-        KDF_SIDECAR_REKEY_BACKUP_FILE, LAST_BACKUP_FILE, LOCKOUT_SIDECAR_FILE, RETIRED_KEYS_FILE,
+        KDF_SIDECAR_REKEY_BACKUP_FILE, LAST_BACKUP_FILE, LOCKOUT_SIDECAR_FILE,
+        RECOVERY_SIDECAR_FILE, RECOVERY_SIDECAR_REKEY_BACKUP_FILE, RETIRED_KEYS_FILE,
         RETIRED_KEYS_REKEY_BACKUP_FILE, ROWEL_SERVER_FILE, STALE_SUFFIX, SYNC_SCRATCH_DIR,
         WRAPPED_KEY_FILE,
     };
@@ -962,7 +972,7 @@ mod tests {
     }
 
     // Every file of the set, laid out as a workspace holds them.
-    fn seed_vault(dir: &Path) -> [&'static str; 13] {
+    fn seed_vault(dir: &Path) -> [&'static str; 15] {
         let files = [
             DB_FILE,
             DB_REKEY_BACKUP_FILE,
@@ -970,6 +980,8 @@ mod tests {
             KDF_SIDECAR_REKEY_BACKUP_FILE,
             RETIRED_KEYS_FILE,
             RETIRED_KEYS_REKEY_BACKUP_FILE,
+            RECOVERY_SIDECAR_FILE,
+            RECOVERY_SIDECAR_REKEY_BACKUP_FILE,
             LOCKOUT_SIDECAR_FILE,
             LAST_BACKUP_FILE,
             GDRIVE_FILE,

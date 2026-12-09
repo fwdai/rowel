@@ -272,3 +272,18 @@ fn a_workspace_key_opens_only_under_its_app_key_and_its_own_id() {
         Err(crate::error::Error::Crypto(_))
     ));
 }
+
+// Every database key and every subkey of a master is one of these two
+// derivations, so their bytes are pinned: the expected values are RFC 5869
+// HKDF-SHA256 computed outside this crate.
+#[test]
+fn the_hkdf_derivations_give_the_bytes_they_always_have() {
+    assert_eq!(
+        hex::encode(hkdf_subkey(&[0x11; 32], b"sqlcipher-db-key")),
+        "5bf3fb3589ec77cec6680eda55dd7dcd5c4b98fcbd232ea5655f29cb6d1131c0"
+    );
+    assert_eq!(
+        hex::encode(sqlcipher_key("correct horse battery staple")),
+        "235a2e17458ed5772c251293e7278f8f2518eb20def47c45643f39918ce8111d"
+    );
+}

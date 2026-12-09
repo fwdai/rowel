@@ -19,16 +19,17 @@ use zeroize::Zeroizing;
 
 use super::{key_for_pack, key_for_packs};
 use crate::auth::{self, LockoutState, RekeyPaths};
+use crate::crypto::recovery::{RecoveryCode, RecoverySlot};
 use crate::crypto::{self, KdfParams, VaultKey};
 use crate::error::{Error, Result};
 use crate::models::Entry;
-use crate::retired;
 use crate::session::store_err;
 use crate::storage;
 use crate::store::{identity, migrate, Record, SqliteStore, VaultStore};
 use crate::sync::engine::{self, LocalVault, Reclaim, Snapshot, SyncOutcome};
 use crate::sync::store::fake::FakeStore;
 use crate::sync::{layout, pack, restore, PackRemote, Provider};
+use crate::{recovery, retired};
 
 pub(crate) const NOW: i64 = 1_700_000_000_000;
 pub(crate) const OLD: &str = "old password";
@@ -163,6 +164,21 @@ impl Device {
         storage::sync_scratch_dir_in(self.path())
     }
 
+    pub(crate) fn recovery_path(&self) -> PathBuf {
+        recovery::path_in(self.path())
+    }
+
+    /// A recovery slot made on this device at `at_ms`, and the code that
+    /// opens it.
+    pub(crate) fn make_kit(&self, at_ms: i64) -> RecoveryCode {
+        recovery::testing::make_slot(&self.recovery_path(), &self.key, at_ms)
+    }
+
+    /// The slot this device keeps, as written.
+    pub(crate) fn slot(&self) -> Option<RecoverySlot> {
+        recovery::load(&self.recovery_path())
+    }
+
     pub(crate) fn write(&self, id: &str, title: &str) {
         let entry = Entry {
             id: id.into(),
@@ -281,6 +297,7 @@ impl LocalVault for Device {
             self.store(),
             &*self.key.sqlcipher_key(),
             &self.sidecar(),
+            self.recovery()?.as_ref(),
             &self.scratch(),
         )?)
     }
@@ -302,6 +319,16 @@ impl LocalVault for Device {
     }
     fn adopt_name(&self, name: &str, at_ms: i64) -> Result<()> {
         identity::set_vault_name(self.store(), name, at_ms).map_err(store_err)
+    }
+    fn recovery(&self) -> Result<Option<RecoverySlot>> {
+        Ok(recovery::held(
+            &self.recovery_path(),
+            &self.sidecar(),
+            &self.key,
+        ))
+    }
+    fn take_recovery(&self, theirs: &RecoverySlot) -> Result<bool> {
+        recovery::take(&self.recovery_path(), &self.sidecar(), &self.key, theirs)
     }
 }
 
@@ -396,6 +423,7 @@ fn a_password_change_on_one_device_reaches_the_other() {
         c.store(),
         &*c.key.sqlcipher_key(),
         &c.sidecar(),
+        None,
         &c.scratch(),
     )
     .unwrap();
@@ -512,6 +540,7 @@ fn forged(revision: &[u8], password: &str) -> Vec<u8> {
         forger.store(),
         &*forger.key.sqlcipher_key(),
         &forger.sidecar(),
+        None,
         &forger.scratch(),
     )
     .unwrap()
@@ -768,6 +797,83 @@ fn lockboxes_beside_follow_only_on_the_same_password() {
         Err(Error::InvalidPassword)
     ));
     assert_eq!(b3.sidecar(), own0, "left on its own password");
+}
+
+// --- the recovery slot ----------------------------------------------------------
+
+// A slot is the lockbox's on every device while the lockbox is on the key it
+// was sealed under, and ends with that key. It reaches a device that restores
+// from the account. A password change ends it on the device that changes and
+// on the one that adopts, and the code opens nothing either holds afterwards:
+// whoever knew the old password could have read the code, or planted a slot
+// of their own, and neither is carried onto the new key. A slot made under
+// the new key then reaches the adopter like any other.
+#[test]
+fn a_recovery_slot_ends_with_the_key_it_was_sealed_under() {
+    let account = FakeStore::default();
+    let gen0 = params(41, 0);
+    let mut a = Device::create("a", "v1", OLD, &gen0);
+    a.write("1", "first");
+    a.make_kit(NOW);
+    assert!(a.sync(&account).unwrap().pushed);
+
+    let mut b = Device::restore("b", "v1", &account, OLD).unwrap();
+    assert_eq!(b.slot(), a.slot());
+    assert!(!b.sync(&account).unwrap().pushed);
+
+    // Someone who knows the old password seals a slot of their own under the
+    // old key, stamped far ahead, and writes it into the account. Both devices
+    // take it: under the old key it is as authentic as the user's.
+    let planted_code = RecoveryCode::generate();
+    let planted = RecoverySlot::seal(&derive(OLD, &gen0), &planted_code, NOW * 2).unwrap();
+    plant(&account, &planted);
+    for device in [&a, &b] {
+        device.sync(&account).unwrap();
+        assert_eq!(device.slot().as_ref(), Some(&planted));
+    }
+
+    let gen1 = params(42, 1);
+    a.rekey(derive(NEW, &gen1), &gen1);
+    assert_eq!(a.slot(), None, "ended with the old key");
+    assert!(a.sync(&account).unwrap().rekeyed_remote);
+    assert_eq!(account_slot(&account), None);
+
+    // The adopt ends it on the other device too, whatever the account's
+    // header says by then.
+    plant(&account, &planted);
+    let (adopted, key) = b.key_for_account(&account, NEW).unwrap().unwrap();
+    b.rekey(key, &adopted);
+    assert_eq!(b.slot(), None);
+    b.sync(&account).unwrap();
+    a.sync(&account).unwrap();
+    for device in [&a, &b] {
+        assert_eq!(device.slot(), None);
+    }
+    assert_eq!(account_slot(&account), None);
+    assert!(planted.verify(&a.key).is_none());
+
+    // A slot made under the new key is the lockbox's again, on both.
+    let code = a.make_kit(NOW);
+    assert!(a.sync(&account).unwrap().pushed);
+    assert!(!b.sync(&account).unwrap().pushed);
+    assert_eq!(b.slot(), a.slot());
+    let master = b.slot().unwrap().open_with_code(&code).unwrap();
+    assert_eq!(&**master, b.key.biometric_material());
+}
+
+// The account's pack as it is, with `slot` in its header: what anyone who can
+// write the account can do.
+fn plant(account: &FakeStore, slot: &RecoverySlot) {
+    let name = layout::vault_file_name("v1");
+    let current = pack::unpack(&account.bytes(&name).unwrap()).unwrap();
+    let planted = pack::pack(&current.kdf_params_json, Some(slot), &current.snapshot);
+    account.put(&name, &planted);
+}
+
+fn account_slot(account: &FakeStore) -> Option<RecoverySlot> {
+    pack::unpack(&account.bytes(&layout::vault_file_name("v1")).unwrap())
+        .unwrap()
+        .recovery
 }
 
 // --- the audit log ------------------------------------------------------------

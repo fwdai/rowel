@@ -393,15 +393,21 @@ pub async fn export_vault(
             super::vault_password::prove_session_password(&app, &step, password).await?;
         drop(step);
 
-        let (key, source) = {
+        let (key, source, recovery) = {
             let session = state.session.lock().unwrap();
             // Guard: the export key must match the unlocked vault.
             prove_password(&session, &candidate)?;
-            let key = session.key()?.sqlcipher_key();
+            let vault_key = session.key()?;
+            let key = vault_key.sqlcipher_key();
             // A connection of its own, so the whole-database copy below does not
             // borrow the session's for its duration.
             let source = crate::session::open_snapshot_source(&app, &*key)?;
-            (key, source)
+            let recovery = crate::recovery::held(
+                &crate::recovery::path_in(&target.dir),
+                &kdf_params_json,
+                vault_key,
+            );
+            (key, source, recovery)
         };
 
         super::blocking(move || {
@@ -409,6 +415,7 @@ pub async fn export_vault(
                 &source,
                 &*key,
                 &kdf_params_json,
+                recovery.as_ref(),
                 &scratch,
             )?)
         })
