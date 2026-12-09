@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Auth from '@/components/Auth'
-import { useApp, flowSetup } from '@/store'
+import { useApp, useUi, flowSetup } from '@/store'
 import { subscribeToEvents } from '@/store/events'
 import { EVENTS } from '@/api/events'
 import type { Workspace } from '@/api/types'
@@ -258,6 +258,111 @@ describe('Auth', () => {
     expect(calls('unlock_biometric')).toHaveLength(1)
     expect(calls('unlock')).toHaveLength(0)
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+  })
+
+  // Every so often Rust refuses biometrics so the master password is not
+  // forgotten. The screen says why, calmly, and stops offering the gate it
+  // would only refuse again.
+  it('asks for the master password when Rust says it is due', async () => {
+    mockCommand('unlock_biometric', () =>
+      Promise.reject({
+        kind: 'passwordReentryDue',
+        message: 'the master password is asked for every 14 days; enter it to unlock',
+        reentryDays: 14
+      })
+    )
+    render(<Auth biometric />)
+
+    await userEvent.click(screen.getByLabelText('Touch ID'))
+
+    expect(
+      await screen.findByText(
+        "Enter your master password. Rowel asks for it every 14 days so you don't forget it."
+      )
+    ).toHaveAttribute('data-testid', 'unlock-status')
+    expect(screen.queryByLabelText('Touch ID')).not.toBeInTheDocument()
+    expect(screen.getByTestId('lock-mascot')).toHaveAttribute('data-state', 'idle')
+
+    // Nothing typed is no way back to the gate either.
+    await userEvent.type(screen.getByPlaceholderText('Master Password'), '{Enter}')
+    expect(calls('unlock_biometric')).toHaveLength(1)
+  })
+
+  // Until a typed proof is on record biometrics never give way, so Rust has
+  // the unlock ask for one, and the card goes up with the session it opened.
+  it('invites a typed proof when the biometric unlock says to', async () => {
+    mockCommand('unlock_biometric', () => ({
+      entries: [],
+      syncConfigured: false,
+      session: 1,
+      confirmPassword: true
+    }))
+    render(<Auth biometric />)
+
+    await userEvent.click(screen.getByLabelText('Touch ID'))
+    expect(useUi.getState().passwordConfirm).toBe(false)
+
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+    expect(useUi.getState().passwordConfirm).toBe(true)
+  })
+
+  it('invites nothing when the biometric unlock does not say to', async () => {
+    mockCommand('unlock_biometric', () => ({ entries: [], syncConfigured: false, session: 1 }))
+    render(<Auth biometric />)
+
+    await userEvent.click(screen.getByLabelText('Touch ID'))
+
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+    expect(useUi.getState().passwordConfirm).toBe(false)
+  })
+
+  // A lock that lands before the unlock is entered refuses it, and the
+  // invitation goes with it rather than waiting for the next unlock.
+  it('invites nothing for an unlock a lock overtook', async () => {
+    useApp.setState({ lockedAt: 5 })
+    mockCommand('unlock_biometric', () => ({
+      entries: [],
+      syncConfigured: false,
+      session: 4,
+      confirmPassword: true
+    }))
+    render(<Auth biometric />)
+
+    await userEvent.click(screen.getByLabelText('Touch ID'))
+
+    await waitFor(() => expect(screen.getByTestId('unlock-status')).toHaveTextContent('Vault sealed'))
+    expect(useApp.getState().flow).toBe('auth')
+    expect(useUi.getState().passwordConfirm).toBe(false)
+  })
+
+  // The launch probe already says the password is due: the screen starts on
+  // the password with the reason, and does not offer a gate that would refuse.
+  it('starts on the password with the reason when the probe says it is due', async () => {
+    seedApp({ biometric: { available: true, canEnroll: true, type: 'touch', mode: 'protected', passwordDue: 30 } })
+    render(<Auth biometric />)
+
+    expect(screen.getByTestId('unlock-status')).toHaveTextContent(
+      "Enter your master password. Rowel asks for it every 30 days so you don't forget it."
+    )
+    expect(screen.queryByLabelText('Touch ID')).not.toBeInTheDocument()
+
+    await userEvent.type(screen.getByPlaceholderText('Master Password'), '{Enter}')
+    expect(calls('unlock_biometric')).toHaveLength(0)
+  })
+
+  // An org lockbox's screen cannot take the master password; the reason says
+  // where it can be typed.
+  it('sends the master password to the main lockbox from an org lockbox', () => {
+    seedApp({
+      biometric: { available: true, canEnroll: true, type: 'touch', mode: 'protected', passwordDue: 14 },
+      workspaces: [PRIMARY, { id: 'org1', name: 'Acme', server: 'https://rowel.acme.test' }],
+      activeWorkspace: 'org1'
+    })
+    render(<Auth biometric />)
+
+    expect(screen.getByTestId('unlock-status')).toHaveTextContent(
+      "Switch to your main lockbox and enter your master password there. Rowel asks for it every 14 days so you don't forget it."
+    )
   })
 
   it('submits the passphrase on Enter once something is typed, biometrics or not', async () => {

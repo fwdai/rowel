@@ -1018,9 +1018,33 @@ describe('Settings › sync › lockboxes beside the account', () => {
 })
 
 describe('Settings › security', () => {
+  // Passes the first run's rule (>= 12 characters, zxcvbn score >= 2), which a
+  // change keeps too.
+  const STRONG = 'my-strong-vault-passphrase-2026'
+
   it('changes the master password', async () => {
     // Nothing came back: the change reached every workspace on the device.
     mockCommand('change_master_password', () => [])
+    await open()
+    await go('security')
+    await userEvent.click(screen.getByText('Change…'))
+
+    await userEvent.type(document.querySelector('input[name="current_password"]')!, 'old')
+    await userEvent.type(document.querySelector('input[name="new_password"]')!, STRONG)
+    await userEvent.type(
+      document.querySelector('input[name="new_password_repeat"]')!,
+      STRONG
+    )
+    await userEvent.click(screen.getByTestId('change-password-submit'))
+
+    expect(await screen.findByText('Password changed')).toBeInTheDocument()
+    expect(calls('change_master_password')).toContainEqual({ current: 'old', new: STRONG })
+  })
+
+  // The same bar as the first run, said the same way — on the strength line —
+  // and before anything is sent, so a weak one costs no attempt against the
+  // current password's backoff.
+  it('refuses a new master password the first run would refuse', async () => {
     await open()
     await go('security')
     await userEvent.click(screen.getByText('Change…'))
@@ -1033,8 +1057,15 @@ describe('Settings › security', () => {
     )
     await userEvent.click(screen.getByTestId('change-password-submit'))
 
-    expect(calls('change_master_password')).toContainEqual({ current: 'old', new: 'newpass' })
-    expect(await screen.findByText('Password changed')).toBeInTheDocument()
+    expect(await screen.findByTestId('form-error')).toHaveTextContent(
+      'Use at least 12 characters'
+    )
+    expect(calls('change_master_password')).toEqual([])
+    expect(screen.getByTestId('change-password-submit')).toBeEnabled()
+
+    // Editing the new password retires the verdict.
+    await userEvent.type(document.querySelector('input[name="new_password"]')!, 'x')
+    expect(screen.queryByTestId('form-error')).not.toBeInTheDocument()
   })
 
   // A workspace on a password of its own is left on it, and so is one whose own
@@ -1047,10 +1078,10 @@ describe('Settings › security', () => {
     await userEvent.click(screen.getByText('Change…'))
 
     await userEvent.type(document.querySelector('input[name="current_password"]')!, 'old')
-    await userEvent.type(document.querySelector('input[name="new_password"]')!, 'newpass')
+    await userEvent.type(document.querySelector('input[name="new_password"]')!, STRONG)
     await userEvent.type(
       document.querySelector('input[name="new_password_repeat"]')!,
-      'newpass'
+      STRONG
     )
     await userEvent.click(screen.getByTestId('change-password-submit'))
 
@@ -1061,6 +1092,34 @@ describe('Settings › security', () => {
     ).toBeInTheDocument()
   })
 
+  // The values sent are the ones in the fields at the click. A field that
+  // could still be edited while the change is in flight would end up showing
+  // a password other than the one the vault was moved to.
+  it('holds the fields still while a change is pending', async () => {
+    const change = deferred<string[]>()
+    mockCommand('change_master_password', () => change.promise)
+    await open()
+    await go('security')
+    await userEvent.click(screen.getByText('Change…'))
+    const fields = ['current_password', 'new_password', 'new_password_repeat'].map(
+      name => document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!
+    )
+
+    await userEvent.type(fields[0], 'old')
+    await userEvent.type(fields[1], STRONG)
+    await userEvent.type(fields[2], STRONG)
+    await userEvent.click(screen.getByTestId('change-password-submit'))
+
+    await waitFor(() => expect(calls('change_master_password')).toHaveLength(1))
+    fields.forEach(field => expect(field).toBeDisabled())
+    await userEvent.type(fields[1], 'x')
+    expect(fields[1]).toHaveValue(STRONG)
+
+    await act(async () => change.resolve([]))
+    expect(await screen.findByText('Password changed')).toBeInTheDocument()
+    fields.forEach(field => expect(field).toBeEnabled())
+  })
+
   it('reports a rejected master password change', async () => {
     mockCommand('change_master_password', () => Promise.reject({ kind: 'invalidPassword', message: 'invalid master password' }))
     await open()
@@ -1068,10 +1127,10 @@ describe('Settings › security', () => {
     await userEvent.click(screen.getByText('Change…'))
 
     await userEvent.type(document.querySelector('input[name="current_password"]')!, 'bad')
-    await userEvent.type(document.querySelector('input[name="new_password"]')!, 'newpass')
+    await userEvent.type(document.querySelector('input[name="new_password"]')!, STRONG)
     await userEvent.type(
       document.querySelector('input[name="new_password_repeat"]')!,
-      'newpass'
+      STRONG
     )
     await userEvent.click(screen.getByTestId('change-password-submit'))
 
@@ -1148,6 +1207,31 @@ describe('Settings › security', () => {
 
     expect(usePrefs.getState().autolockSecs).toBe(300)
     expect(calls('set_settings')).toContainEqual({ patch: { autolockSecs: 300 } })
+  })
+
+  // Rust enforces the interval; the row only picks it, through the same file.
+  it('picks how often biometric unlock asks for the master password', async () => {
+    seedApp(enrolled(true, 'protected'))
+    await open()
+    await go('security')
+
+    expect(screen.getByTestId('settings-reentry-14')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('settings-reentry-7')).toHaveTextContent('7 days')
+    await userEvent.click(screen.getByTestId('settings-reentry-30'))
+
+    expect(usePrefs.getState().passwordReentryDays).toBe(30)
+    expect(calls('set_settings')).toContainEqual({ patch: { passwordReentryDays: 30 } })
+  })
+
+  // Without biometric unlock every unlock is the password, so there is
+  // nothing to choose.
+  it('offers no interval while biometric unlock is off', async () => {
+    seedApp(enrolled(false, null))
+    await open()
+    await go('security')
+
+    expect(screen.getByTestId('settings-biometric-toggle')).toBeInTheDocument()
+    expect(screen.queryByTestId('settings-reentry-14')).not.toBeInTheDocument()
   })
 
   it('offers no OS lock where the OS locking is not heard', async () => {

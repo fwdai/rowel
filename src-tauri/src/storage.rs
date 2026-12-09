@@ -29,6 +29,14 @@ pub const LOCKOUT_SIDECAR_FILE: &str = "vault.lock.json";
 // lockbox it is about. Plaintext and readable while locked, like the backoff:
 // a date, nothing about what the vault holds.
 pub const LAST_BACKUP_FILE: &str = "vault.last-backup";
+// When the master password was last proved by typing it on this device, as
+// epoch milliseconds (`auth::record_password_proof`): what biometric unlock's
+// re-entry interval runs from. On the root, like the biometric marker it
+// serves, since the master password is the install's rather than one
+// lockbox's, so a delete or a promotion leaves it where it is. Plaintext and
+// readable while locked, as the lock screen asks it: a time, nothing about
+// the password. Rust's alone; the webview is told what follows from it.
+pub const PASSWORD_PROVED_FILE: &str = "password.proved";
 // The lockbox's recovery slot (`crate::recovery`): what lets a recovery code
 // open the lockbox. Ciphertext that only verifies under the lockbox's key,
 // written owner-only all the same. It is sealed under the key the KDF sidecar
