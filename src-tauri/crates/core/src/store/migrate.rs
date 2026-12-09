@@ -243,7 +243,10 @@ pub fn reseal_one(obscured: &Entry, src: &Cryptor, cipher: &PayloadCipher) -> Re
     build_record(&plain, payload)
 }
 
-fn host_of(website: &str) -> String {
+/// What the `url_host` and `url_hosts` columns keep of a website: the URL cut
+/// after an `http(s)://` and before its first `/`, so a port or a user name
+/// typed there stays in it.
+pub fn host_of(website: &str) -> String {
     let s = website.trim();
     let s = s
         .strip_prefix("https://")
