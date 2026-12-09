@@ -222,9 +222,10 @@ pub trait Host {
     /// `last_seen_at_ms`. A host with nothing to note need not answer.
     fn client_seen(&self, _key: &str) {}
     /// Every login for the page at `page_url`, whose host is `host` (a bare
-    /// hostname, lowercase), secrets unsealed. A login saved for `https://`
-    /// is not one an `http://` page gets, nor one saved with a port another
-    /// port gets ([`site_matches`]).
+    /// hostname, lowercase), secrets unsealed: those one of whose websites
+    /// admits the page by its own rule (`rowel_core::host::login_matches`). A
+    /// login saved for `https://` is not one an `http://` page gets, nor one
+    /// saved with a port another port gets ([`site_matches`]).
     fn logins_for(&self, page_url: &str, host: &str) -> Vec<Login>;
     /// The current code for the login `id`, if it has a seed.
     fn totp(&self, id: &str) -> Option<String>;
