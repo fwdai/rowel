@@ -29,9 +29,11 @@ pub fn expires_at(now_ms: i64) -> i64 {
 pub const MAX_SHARE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Every kind this build's webview has a view for. A share carrying anything
-/// else — `custom` among them, which this build stores but does not draw — is
-/// refused on receipt rather than saved as a row no view knows how to render.
-const KINDS: [&str; 7] = ["login", "note", "card", "identity", "ssh", "env", "apikey"];
+/// else is refused on receipt rather than saved as a row no view knows how to
+/// render.
+const KINDS: [&str; 8] = [
+    "login", "note", "card", "identity", "ssh", "env", "apikey", "custom",
+];
 
 const KEY_LEN: usize = 32;
 const VERSION: u8 = 1;
@@ -378,13 +380,49 @@ mod tests {
     #[test]
     fn an_unknown_kind_is_refused_on_receipt() {
         let key = ShareKey::generate();
-        for kind in ["wallet", "custom"] {
-            let blob = crafted(&key, json!({"id": "", "type": kind, "title": "x"}));
-            assert!(matches!(
-                unseal(&key, &blob, NOW).unwrap_err(),
-                Error::ShareTooNew
-            ));
-        }
+        let blob = crafted(&key, json!({"id": "", "type": "wallet", "title": "x"}));
+        assert!(matches!(
+            unseal(&key, &blob, NOW).unwrap_err(),
+            Error::ShareTooNew
+        ));
+    }
+
+    // A custom item is its fields, its note and the template it was made
+    // from, and all of it travels; a template id the recipient's build does
+    // not know is still its own item there, drawn as one made from none.
+    #[test]
+    fn a_custom_item_is_shared_and_received_whole() {
+        let key = ShareKey::generate();
+        let sent: Entry = serde_json::from_value(json!({
+            "id": "c1", "type": "custom", "title": "Home Wi-Fi", "template": "wifi",
+            "note": "Router in the hall", "tags": ["home"],
+            "extra": [
+                {"label": "Network name", "value": "Home", "key": "ssid"},
+                {"label": "Password", "value": "hunter22", "secret": true, "key": "password"},
+                {"label": "Since", "value": "2021-03-04", "type": "date"}
+            ],
+            "favorite": true, "createdAt": "2024-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        check_shareable(&sent).unwrap();
+        let blob = seal(&key, &sanitize(&sent), expires_at(NOW)).unwrap();
+        let back = unseal(&key, &blob, NOW).unwrap();
+
+        assert_eq!(back.id, "");
+        assert!(back.created_at.is_none() && !back.favorite);
+        assert_eq!(back.kind, "custom");
+        assert_eq!(back.template.as_deref(), Some("wifi"));
+        assert_eq!(back.note.as_deref(), Some("Router in the hall"));
+        assert_eq!(back.extra, sent.extra);
+
+        let newer = crafted(
+            &key,
+            json!({"id": "", "type": "custom", "title": "Car", "template": "vehicle"}),
+        );
+        assert_eq!(
+            unseal(&key, &newer, NOW).unwrap().template.as_deref(),
+            Some("vehicle")
+        );
     }
 
     // A share from a newer build may carry keys this one does not know. The
