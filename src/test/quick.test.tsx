@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import Quick from '@/components/Quick'
 import { useQuick } from '@/components/Quick/store'
+import { useApp } from '@/store'
 import { EVENTS } from '@/api/events'
 import type { EntryMeta } from '@/api/types'
 import { calls, mockCommand } from './ipc'
@@ -23,8 +24,16 @@ const rows = [
 const field = () => screen.getByTestId('quick-search-input')
 
 beforeEach(() => {
-  useQuick.setState({ entries: null, shown: 0, up: false, fresh: false, unlocking: false })
+  useQuick.setState({ entries: null, shown: 0, invited: false, fresh: false, unlocking: false })
 })
+
+// A device with biometric unlock set up, as the app holds it and as Rust
+// answers when the window, put up, asks again.
+const enrolled = () => {
+  seedApp({ biometric: { available: true, canEnroll: true, type: 'touch', mode: null } })
+  const status = useApp.getState().status
+  mockCommand('app_status', () => status)
+}
 
 // The shortcut or the tray put the window up.
 const putUp = () => act(() => emitEvent(EVENTS.quickShown, undefined))
@@ -32,7 +41,7 @@ const putUp = () => act(() => emitEvent(EVENTS.quickShown, undefined))
 describe('the quick window over a locked vault', () => {
   it('asks for biometrics the moment it is up, and searches once they open it', async () => {
     mockCommand('list_entries', locked)
-    seedApp({ biometric: { available: true, canEnroll: true, type: 'touch', mode: null } })
+    enrolled()
     mockCommand('unlock_biometric', () => ({ entries: rows, syncConfigured: false, session: 1 }))
     render(<Quick />)
     putUp()
@@ -44,9 +53,9 @@ describe('the quick window over a locked vault', () => {
   // The webview is loaded in a hidden window when the app starts, and stays
   // loaded behind a window that was put away: neither is a press of the
   // shortcut.
-  it('asks for no biometrics while the window is not up', async () => {
+  it('asks for no biometrics unless the window was asked for', async () => {
     mockCommand('list_entries', locked)
-    seedApp({ biometric: { available: true, canEnroll: true, type: 'touch', mode: null } })
+    enrolled()
     mockCommand('unlock_biometric', () => new Promise(() => {}))
     render(<Quick />)
     await screen.findByTestId('quick-unlock')
@@ -103,9 +112,51 @@ describe('the quick window over a locked vault', () => {
 
     expect(await screen.findByTestId('quick-search-input')).toBeInTheDocument()
   })
+
+  // A vault that locks under an open window was sealed on purpose: the lock
+  // screen comes up with its card, and asks for nothing by itself until the
+  // window is asked for again.
+  it('asks for no biometrics when the vault locks under an open window', async () => {
+    listing(rows)
+    enrolled()
+    mockCommand('unlock_biometric', () => new Promise(() => {}))
+    render(<Quick />)
+    putUp()
+    await screen.findAllByTestId('quick-item')
+
+    mockCommand('list_entries', locked)
+    act(() => emitEvent(EVENTS.vaultLocked, { epoch: 5 }))
+    await screen.findByTestId('quick-unlock')
+    expect(calls('unlock_biometric')).toEqual([])
+
+    putUp()
+    await waitFor(() => expect(calls('unlock_biometric')).toHaveLength(1))
+  })
 })
 
 describe('the quick window over an open vault', () => {
+  // A read that fails says nothing about the rows of the last showing: they
+  // stay out of reach until a read lands.
+  it('keeps the last showing out of reach when this one cannot be read', async () => {
+    listing(rows)
+    render(<Quick />)
+    await screen.findAllByTestId('quick-item')
+
+    mockCommand('list_entries', () => Promise.reject({ kind: 'other', message: 'no' }))
+    mockCommand('reveal_entry', () => loginEntry({ id: 'b', password: 'old' }))
+    putUp()
+    await waitFor(() => expect(calls('list_entries').length).toBeGreaterThan(1))
+
+    expect(screen.queryAllByTestId('quick-item')).toEqual([])
+    expect(screen.queryByTestId('quick-empty')).not.toBeInTheDocument()
+    await userEvent.type(field(), '{Enter}')
+    expect(calls('reveal_entry')).toEqual([])
+
+    listing([rows[0]])
+    putUp()
+    expect(await screen.findAllByTestId('quick-item')).toHaveLength(1)
+  })
+
   // The rows of the last showing may be ones the main window has since
   // changed: until this showing's are read there are none to see or to act on.
   it('offers nothing of the last showing until this one is read', async () => {

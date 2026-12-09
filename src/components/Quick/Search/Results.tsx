@@ -8,6 +8,8 @@ interface Props {
   sections: ItemSection[]
   /** Where the arrows are, counted across every section. */
   focused: number
+  /** The rows are still being read: nothing is listed, and nothing said of it. */
+  loading: boolean
   /** Whether the lockbox has anything in it, to say why nothing is listed. */
   empty: boolean
   optionId: (id: string) => string
@@ -20,6 +22,7 @@ export default function Results({
   listId,
   sections,
   focused,
+  loading,
   empty,
   optionId,
   onRun,
@@ -40,7 +43,7 @@ export default function Results({
       onMouseDown={e => e.preventDefault()}
       className="min-h-0 flex-1 overflow-y-auto p-2"
     >
-      {sections.length === 0 && (
+      {sections.length === 0 && !loading && (
         <div className="px-2.5 py-10 text-center text-base text-text3" data-testid="quick-empty">
           {empty ? t('Your vault is empty') : t('No results')}
         </div>

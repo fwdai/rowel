@@ -159,7 +159,8 @@ export default function Search({ entries, loading }: { entries: EntryMeta[]; loa
           listId={LIST_ID}
           sections={sections}
           focused={focused}
-          empty={!loading && entries.length === 0}
+          loading={!!loading}
+          empty={entries.length === 0}
           optionId={itemId}
           onRun={run}
           onHover={setFocus}

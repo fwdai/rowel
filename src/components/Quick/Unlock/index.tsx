@@ -13,16 +13,18 @@ import { enterQuick, setUnlocking, useQuick } from '../store'
  * The quick window over a locked vault: the lock screen's mascot, status line
  * and passphrase card, at the window's size. Biometrics are asked for the
  * moment it is put up when they would be offered — the shortcut was the ask —
- * and the card is there for when they are dismissed or not set up. Never
- * before it is up: this is mounted in a hidden window at the app's launch, and
- * again when the vault locks behind a window that was put away.
+ * and the card is there for when they are dismissed or not set up. Only then
+ * (`invited`): this is also mounted in a hidden window at the app's launch,
+ * and whenever the vault locks under the window, seen or put away, and none of
+ * those is somebody asking to be let in.
  */
 export default function Unlock() {
   const { t } = useTranslation()
   const gate = useApp(state => state.status?.biometric)
   const { mascot, eyebrow, field, submit, retry, biometric, reentry, change } =
     useUnlock(enterQuick)
-  const up = useQuick(state => state.up)
+  // Asked for, and known to be locked rather than not read yet.
+  const invited = useQuick(state => state.invited && state.fresh)
   const offered = !!gate?.available && !reentry
   const busy = field.pending || field.success
 
@@ -33,10 +35,10 @@ export default function Unlock() {
 
   const asked = useRef(false)
   useEffect(() => {
-    if (!up || !offered || asked.current) return
+    if (!invited || !offered || asked.current) return
     asked.current = true
     biometric()
-  }, [up, offered, biometric])
+  }, [invited, offered, biometric])
 
   return (
     <>
