@@ -35,6 +35,10 @@ const TEST_DB_DIR = (process.env.ROWEL_E2E_DB_DIR ??= path.join(
 
 const SPECS_DIR = path.join(__dirname, "specs");
 
+// The label Rust gives the main window (`window::MAIN`), which is its
+// WebDriver handle.
+const MAIN_WINDOW = "main";
+
 /**
  * The spec files this run executes.
  *
@@ -141,10 +145,19 @@ export const config: WebdriverIO.Config = {
   // tsx automatically; `tsConfigPath` is how you point it at our tsconfig.
   tsConfigPath: path.join(__dirname, "tsconfig.json"),
 
-  // No global `before` hook: waiting for the setup screen here would assume
+  // The app has two windows, the main one and the quick window (hidden until
+  // its shortcut), and the in-app WebDriver server starts a session on
+  // whichever its window map lists first, which is not the same one from one
+  // session to the next. Every spec drives the main window, so each session
+  // is put on it by its label before anything else.
+  //
+  // Nothing more is done here: waiting for the setup screen would assume
   // every spec inherits a pristine vault, which is exactly the run-order
-  // coupling this harness now avoids. Each spec opens with its own
+  // coupling this harness avoids. Each spec opens with its own
   // `resetPristine()` / `resetEmpty()` (see helpers/reset.ts).
+  before: async () => {
+    await browser.switchToWindow(MAIN_WINDOW);
+  },
 
   onPrepare: async () => {
     fs.mkdirSync(TEST_DB_DIR, { recursive: true });
