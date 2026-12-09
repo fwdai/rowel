@@ -462,6 +462,7 @@ fn search_lists_live_rows_and_passes_over_a_lockbox_it_cannot_open() {
     drop(store);
     let held = |byte: u8, dir: &Path| Held {
         id: "a1b2".into(),
+        name: None,
         dir: dir.to_path_buf(),
         material: Zeroizing::new(vec![byte; 32]),
     };

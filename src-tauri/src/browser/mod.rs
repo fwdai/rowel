@@ -13,16 +13,19 @@
 //! it can save the login the user just typed into a page. It can also ask for
 //! a passkey to be created or used (`passkeys`), which the user answers one
 //! ceremony at a time; the private key never leaves the app. An extension gets
-//! in once per vault, by the user naming it in a dialog; after that its
-//! identification key, kept inside that vault, is what it proves itself with
-//! — to that vault, and to no other workspace on the device.
+//! in by the user naming it in a dialog; after that its identification key,
+//! kept inside the lockbox it was let into, is what it proves itself with —
+//! to that lockbox, and, filling for a person, to every lockbox that answers
+//! beside it (`across`).
 //!
 //! The app's side of it: the vault as the protocol's host (`host`), over the
-//! broker's host shell (`rowel_broker::agents::host`); the one consent slot
+//! broker's host shell (`rowel_broker::agents::host`); a person's fill from
+//! the lockboxes that are not open (`across`); the one consent slot
 //! every ask waits in, and the prompt a passkey ceremony asks through
 //! (`consent`); the clients let in (`pairing`); and where the Safari
 //! extension's socket is (`safari`).
 
+pub(crate) mod across;
 mod consent;
 mod host;
 mod pairing;

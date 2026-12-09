@@ -491,6 +491,7 @@ fn announce_ended(app: &AppHandle) -> Ended {
     #[cfg(desktop)]
     {
         crate::browser::server::hub(app).notify_locked();
+        crate::browser::across::session_ended(app);
         crate::org::approvals::stop();
         crate::agents::clear(app);
         crate::nearby::session_ended(app);

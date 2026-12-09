@@ -988,9 +988,25 @@ const ASIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// An [`AsideClaim`], waiting up to [`ASIDE_WAIT`] for a run in flight to
 /// release it; `SyncBusy` when it does not. Blocking, like [`wait_for_claim`].
 pub(crate) fn wait_aside(app: &AppHandle) -> Result<AsideClaim> {
+    aside_within(app, ASIDE_WAIT).ok_or(Error::SyncBusy)
+}
+
+/// How long a fill waits for a run in flight before it is answered without
+/// the lockboxes that are not open.
+#[cfg(desktop)]
+const FILL_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// An [`AsideClaim`] for a fill, which a page is waiting on: [`wait_aside`]
+/// for no longer than [`FILL_WAIT`], and `None` when a run still holds it.
+#[cfg(desktop)]
+pub(crate) fn aside_for_fill(app: &AppHandle) -> Option<AsideClaim> {
+    aside_within(app, FILL_WAIT)
+}
+
+fn aside_within(app: &AppHandle, wait: std::time::Duration) -> Option<AsideClaim> {
     let state = app.state::<AppState>();
-    Ok(AsideClaim {
-        _held: wait_for_claim_within(&state, ASIDE_WAIT).ok_or(Error::SyncBusy)?,
+    Some(AsideClaim {
+        _held: wait_for_claim_within(&state, wait)?,
         _then: Rerun(app.clone()),
     })
 }
@@ -1029,6 +1045,20 @@ mod tests {
         assert!(claim_run(&state.syncing).is_none(), "and holds it in turn");
         drop(next);
         assert!(claim_run(&state.syncing).is_some());
+    }
+
+    // A fill does not wait out a run: with one holding the claim it gives up
+    // within its moment, and the page is answered from the open lockbox.
+    #[cfg(desktop)]
+    #[test]
+    fn a_fill_gives_the_claim_up_in_a_moment_while_a_run_holds_it() {
+        let state = AppState::default();
+        let run = claim_run(&state.syncing).expect("nothing was running");
+        let started = std::time::Instant::now();
+        assert!(wait_for_claim_within(&state, FILL_WAIT).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        drop(run);
+        assert!(wait_for_claim_within(&state, FILL_WAIT).is_some());
     }
 
     // A write that lands while a run is in flight may have missed that run's

@@ -38,12 +38,20 @@ use crate::workspace::{self, Registry, PRIMARY_ID};
 #[derive(Default)]
 pub struct Keyring {
     keys: HashMap<String, Zeroizing<Vec<u8>>>,
+    /// Moved by every change to the keys held, so whatever was read from the
+    /// lockboxes they open can tell it was read under another set.
+    generation: u64,
 }
 
 impl Keyring {
     pub fn insert(&mut self, id: &str, material: &[u8]) {
         self.keys
             .insert(id.to_string(), Zeroizing::new(material.to_vec()));
+        self.generation += 1;
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// A scrubbed copy of one workspace's key material.
@@ -56,6 +64,7 @@ impl Keyring {
     }
 
     pub fn remove(&mut self, id: &str) -> Option<Zeroizing<Vec<u8>>> {
+        self.generation += 1;
         self.keys.remove(id)
     }
 
@@ -64,6 +73,7 @@ impl Keyring {
     pub fn clear(&mut self) -> bool {
         let held = !self.keys.is_empty();
         self.keys.clear();
+        self.generation += 1;
         held
     }
 

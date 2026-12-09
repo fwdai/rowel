@@ -297,6 +297,12 @@ pub struct AppState {
     /// by both of its listeners.
     #[cfg(desktop)]
     pub hub: rowel_broker::hub::Hub,
+    /// The clients the lockboxes answering a person's fill beside the open
+    /// one let in, read once per session (`browser::across`). Memory only,
+    /// dropped as every session ends. Taken after `session` and `keyring`,
+    /// never before either.
+    #[cfg(desktop)]
+    pub answering_clients: Mutex<crate::browser::across::AnsweringClients>,
 }
 
 impl AppState {
@@ -351,6 +357,8 @@ impl Default for AppState {
             install_id: std::sync::OnceLock::new(),
             #[cfg(desktop)]
             hub: rowel_broker::hub::Hub::default(),
+            #[cfg(desktop)]
+            answering_clients: Mutex::default(),
         }
     }
 }

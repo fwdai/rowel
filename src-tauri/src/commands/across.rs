@@ -194,6 +194,7 @@ fn prepare(app: &AppHandle, target_id: &str, epoch: Epoch) -> Result<(Held, Ciph
     Ok((
         Held {
             id: target_id.to_string(),
+            name: None,
             dir,
             material,
         },
