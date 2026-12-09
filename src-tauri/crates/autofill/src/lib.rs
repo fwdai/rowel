@@ -33,7 +33,7 @@ use passkey_types::webauthn::{
     PublicKeyCredentialUserEntity,
 };
 use rowel_core::crypto::{self, PayloadCipher, VaultKey};
-use rowel_core::host::{host_matches, site_host};
+use rowel_core::host::{self, site_host};
 use rowel_core::keychain::{self, GateMode};
 use rowel_core::layout::{
     self, BIOMETRIC_FILE, DB_FILE, DB_REKEY_BACKUP_FILE, KDF_SIDECAR_FILE, WRAPPED_KEY_FILE,
@@ -293,11 +293,14 @@ fn ready(dir: &Path) -> Result<(), AutofillError> {
 }
 
 /// The sites iOS is filling for, as hosts. `None` is no site to go by — iOS
-/// named none — and every login is admitted; otherwise a login is admitted by
-/// the rule the browser extension fills by (`host_matches`): the site itself
-/// or a parent of it, never across a public suffix. The list and the fill
-/// both go through here, so a record iOS still holds for a site its login has
-/// since been moved off is refused the same way it would be left off the list.
+/// named none — and every login is admitted; otherwise a login is admitted
+/// when one of its websites admits one of the sites by its rule, as the
+/// browser extension fills by it, on the host alone since iOS names a site by
+/// domain (`host::login_matches_host`): `site` the host or a parent of it,
+/// never across a public suffix; `exact` the host itself; `never` none. The
+/// list and the fill both go through here, so a record iOS still holds for a
+/// site its login has since been moved off is refused the same way it would
+/// be left off the list.
 struct Sites(Option<Vec<String>>);
 
 impl Sites {
@@ -310,10 +313,27 @@ impl Sites {
         }))
     }
 
-    fn admit(&self, host: &str) -> bool {
-        self.0
-            .as_ref()
-            .is_none_or(|sites| sites.iter().any(|site| host_matches(site, host)))
+    fn is_named(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Whether a row's plaintext hosts make it worth opening
+    /// (`host::row_may_match`). Only ever narrows: [`Sites::admit`] decides.
+    fn may_admit(&self, url_hosts: Option<&str>, url_host: &str) -> bool {
+        self.0.as_ref().is_none_or(|sites| {
+            sites
+                .iter()
+                .any(|site| host::row_may_match(site, url_hosts, url_host))
+        })
+    }
+
+    /// Whether the sealed `login` is for one of the sites.
+    fn admit(&self, login: &Entry) -> bool {
+        self.0.as_ref().is_none_or(|sites| {
+            sites
+                .iter()
+                .any(|site| host::login_matches_host(site, login))
+        })
     }
 }
 
@@ -329,12 +349,15 @@ pub struct Vault {
 impl Vault {
     /// The logins for the sites iOS names — each identifier a domain or a
     /// URL, admitted by [`Sites`] — that have a password to fill
-    /// ([`fills_password`]). The listing is read for all of them; a row is
-    /// unsealed only when the listing cannot vouch for it, and then for the
-    /// same two things the fill needs — the name it signs in with
-    /// (`Entry::login_name`, the name the app publishes to QuickType for the
-    /// same row) and whether there is a password at all. The list carries the
-    /// name, and nothing else of the payload.
+    /// ([`fills_password`]). The listing is read for all of them, and picks
+    /// the rows a named site may be for by their hosts; each of those is
+    /// unsealed, since only its sealed websites say which rule each is under.
+    /// With no site named, a row is unsealed only when the listing cannot
+    /// vouch for it. Unsealed, a row is read for the same things the fill
+    /// needs — its websites, the name it signs in with (`Entry::login_name`,
+    /// the name the app publishes to QuickType for the same row) and whether
+    /// there is a password at all. The list carries the name, and nothing
+    /// else of the payload.
     pub fn credentials_for(
         &self,
         service_identifiers: Vec<String>,
@@ -342,17 +365,22 @@ impl Vault {
         let sites = Sites::named(&service_identifiers);
         let mut credentials = Vec::new();
         for meta in self.store.list()? {
-            if meta.kind != "login" || !sites.admit(&meta.url_host) {
+            if meta.kind != "login" || !sites.may_admit(meta.url_hosts.as_deref(), &meta.url_host) {
                 continue;
             }
             let username = meta.username.as_deref().filter(|u| !u.is_empty());
             let user = match username {
-                Some(user) if listing_vouches(meta.has_passkey, username) => user.to_string(),
+                Some(user) if !sites.is_named() && listing_vouches(meta.has_passkey, username) => {
+                    user.to_string()
+                }
                 // A row that will not unseal is left off rather than failing
                 // the list: the key opened the database, so it is that row's
                 // alone — and it could not be filled either.
                 _ => match self.entry(&meta.id) {
-                    Ok(Some(entry)) if fills_password(meta.has_passkey, username, &entry) => {
+                    Ok(Some(entry))
+                        if sites.admit(&entry)
+                            && fills_password(meta.has_passkey, username, &entry) =>
+                    {
                         listed_name(&entry)
                     }
                     _ => continue,
@@ -381,13 +409,15 @@ impl Vault {
         service_identifiers: Vec<String>,
     ) -> Result<Password, AutofillError> {
         let id = self.entry_of(&record)?;
+        let sites = Sites::named(&service_identifiers);
         // `get` answers nothing for a row in the trash.
         let row = self.store.get(id)?.ok_or(AutofillError::NotFound)?;
-        if row.kind != "login" || !Sites::named(&service_identifiers).admit(&row.url_host) {
+        if row.kind != "login" || !sites.may_admit(row.url_hosts.as_deref(), &row.url_host) {
             return Err(AutofillError::NotFound);
         }
         let entry = self.cipher.unseal(&row.id, &row.payload)?;
-        if !fills_password(row.has_passkey, row.username.as_deref(), &entry) {
+        if !sites.admit(&entry) || !fills_password(row.has_passkey, row.username.as_deref(), &entry)
+        {
             return Err(AutofillError::NotFound);
         }
         // Sent as saved, spaces and all, as the browser host sends it: the
@@ -571,10 +601,9 @@ fn listed_name(entry: &Entry) -> String {
 
 /// Whether a login's listing — its `has_passkey` and `username` columns —
 /// vouches for it having a password to fill: a login with a username and no
-/// passkey does, as far as the app's QuickType identities are concerned
-/// (`credential_identities::needs_entry` in the app unseals exactly the rest).
-/// A row with no username column, or a passkey on it — the passkey-only kind
-/// an import brings has no password — the listing cannot vouch for.
+/// passkey does. A row with no username column, or a passkey on it — the
+/// passkey-only kind an import brings has no password — the listing cannot
+/// vouch for.
 fn listing_vouches(has_passkey: bool, username: Option<&str>) -> bool {
     !has_passkey && username.is_some_and(|u| !u.is_empty())
 }
