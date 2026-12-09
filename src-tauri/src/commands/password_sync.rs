@@ -130,6 +130,10 @@ pub async fn sync_adopt_password(
             forgiven(&app, lockout);
         }
         forget_nearby_packs(&app);
+        // The adopt ended the recovery slot of every lockbox it re-keyed, so
+        // the kit the frontend shows is gone until the run below brings the
+        // account's, if there is one.
+        crate::events::recovery_changed(&app);
     }
 
     // The pull now matches this device's descriptor: it merges, and pushes

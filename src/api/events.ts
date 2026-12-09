@@ -67,9 +67,11 @@ export interface EventPayloads {
    */
   'workspaces:renamed': void
   /**
-   * A sync or a nearby exchange brought in a newer recovery slot: a kit made,
-   * replaced or removed on another device. No payload: the kit's status lives
-   * on `app_status`, which the frontend re-reads.
+   * A lockbox's recovery slot changed without the user's doing it here: a
+   * sync or a nearby exchange brought in a newer one (a kit made or replaced
+   * on another device), or adopting a password changed elsewhere ended it. No
+   * payload: the kit's status lives on `app_status`, which the frontend
+   * re-reads.
    */
   'recovery:changed': void
   /**

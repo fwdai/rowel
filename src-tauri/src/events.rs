@@ -167,8 +167,9 @@ pub fn workspace_renamed(app: &AppHandle) {
     let _ = app.emit(WORKSPACES_RENAMED, ());
 }
 
-/// A sync or a nearby exchange took in a recovery slot newer than the one a
-/// lockbox held: a kit made, replaced or removed on another device. No
+/// A lockbox's recovery slot changed without the user's doing it here: a sync
+/// or a nearby exchange took in a newer one (a kit made or replaced on another
+/// device), or the adopt of a password changed on another device ended it. No
 /// payload, as for a rename: the kit's status lives on `app_status`.
 pub fn recovery_changed(app: &AppHandle) {
     let _ = app.emit(RECOVERY_CHANGED, ());

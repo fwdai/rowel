@@ -903,19 +903,26 @@ slot opened by the same code.
   is kept once the password has opened the pack and the slot verifies under
   the key it derived.
 - **Making a kit** (Settings › Security, or offered at setup, after a
-  password change and after a recovery). The master password is proved
-  under the unlock backoff; where it was typed moments before (the session
-  setup made, a change, a replace, a recovery) the session may begin one kit
-  without it. The code is generated in Rust and held there, zeroized, until
-  the user types one of its six groups back; only then is anything written.
-  A flow left half way, a lock and a lockbox switch all drop the code with
-  nothing written. The kit is then sealed into every lockbox the ring holds
-  and each is synced.
-- **Gaps.** A lockbox that joins the ring with no slot that verifies under
-  its key (created, restored, auto-joined, moved onto the vault password, or
-  opened by a primary unlock) is given the primary's code, stamped with the
-  primary kit's time. One with a slot of its own is left alone even when its
-  code differs, so two devices cannot trade slots back and forth.
+  password change and after a recovery), for a vault that has none: a vault
+  with a kit replaces it, since a second code beside the first would end
+  neither. The master password is proved under the unlock backoff; where it
+  was typed moments before (the session setup made, a change, a replace, a
+  recovery) the session may begin one kit without it. The code is generated
+  in Rust and held there, zeroized, until the user types one of its six
+  groups back; only then is anything written. A flow left half way, a lock
+  and a lockbox switch all drop the code with nothing written. The kit is
+  then sealed into every lockbox the ring holds, the primary first (when the
+  primary's cannot be written, none is), and each is synced.
+- **Gaps.** A lockbox that joins the ring under the vault password with no
+  slot that verifies under its key (created, restored, auto-joined, moved
+  onto the vault password, or opened with it) is given the primary's
+  code, stamped with the primary kit's time. One with a slot of its own is
+  left alone even when its code differs, so two devices cannot trade slots
+  back and forth. One a primary unlock opens from its sealed copy is not
+  given it: an adopt of a password changed elsewhere can have rekeyed it
+  while this device's primary is still on the password it replaced, and the
+  primary's code, which whoever held that password may know, would then
+  reach the new key.
 - **Replacing or removing a kit** is a rekey of every lockbox under the same
   password: a fresh salt and the next generation for each, so the kit ends
   as every slot does, and the user's other devices ask for the password

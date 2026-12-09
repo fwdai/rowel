@@ -66,11 +66,11 @@ pub struct Recovered {
     unchanged: Vec<String>,
 }
 
-/// Begin a kit for the open vault: prove `password` as the vault password —
-/// under the primary's backoff, as every typed proof is — or, with none,
-/// spend the grant the session has from setup, a password change, a kit
-/// replaced or a recovery. The code comes back for display and stays in
-/// memory; nothing is written until [`recovery_kit_confirm`].
+/// Begin a kit for the open vault, which has none: prove `password` as the
+/// vault password — under the primary's backoff, as every typed proof is —
+/// or, with none, spend the grant the session has from setup, a password
+/// change, a kit replaced or a recovery. The code comes back for display and
+/// stays in memory; nothing is written until [`recovery_kit_confirm`].
 #[tauri::command]
 pub async fn recovery_kit_begin(
     password: Option<Zeroizing<String>>,
@@ -81,6 +81,8 @@ pub async fn recovery_kit_begin(
     let epoch = super::unlocked_epoch(&state)?;
     let root = storage::root_dir(&app)?;
     supported(&root)?;
+    let app_key = state.keyring.lock().unwrap().app_key();
+    no_kit_yet(&root, app_key.as_deref().map(|key| &key[..]))?;
     match password {
         Some(password) => {
             super::vault_password::verify_master_password(&app, &root, &state, password).await?;
@@ -94,6 +96,18 @@ pub async fn recovery_kit_begin(
         }
     }
     Ok(begin(&state, epoch))
+}
+
+// A vault with a kit is given another only by replacing it, which re-keys:
+// a second code sealed under the same master would end neither, since the
+// first still opens every copy of its slot.
+fn no_kit_yet(root: &std::path::Path, app_key: Option<&[u8]>) -> Result<()> {
+    if recovery::status(root, app_key).state == "kit" {
+        return Err(Error::Other(
+            "this vault has a recovery kit; replace it to make a new one".into(),
+        ));
+    }
+    Ok(())
 }
 
 // A fresh code for the session `epoch`, held until it is confirmed.
@@ -281,8 +295,9 @@ pub async fn recovery_kit_replace(
     Ok(KitRekeyed { unchanged, kit })
 }
 
-/// Remove the vault's kit: every lockbox re-keyed under the same `password`
-/// with its kit ended, and no new one.
+/// Remove the vault's kit: every lockbox re-keyed under the same `password`,
+/// which ends its slot, and no new kit. `NoRecoveryKit` when the main lockbox
+/// holds no slot.
 #[tauri::command]
 pub async fn recovery_kit_remove(
     password: Zeroizing<String>,
@@ -536,6 +551,24 @@ mod tests {
             recovery::primary_kit(root.path(), &primary).map(|(_, at)| at),
             Some(1_000)
         );
+    }
+
+    // A kit is begun only for a vault that has none, read with the app key
+    // when the ring holds it and off the sidecar's shape when it does not.
+    #[test]
+    fn a_vault_with_a_kit_is_not_given_a_second_beside_it() {
+        let root = tempfile::tempdir().unwrap();
+        let primary = lockbox(root.path(), PRIMARY_ID, "pw", 1);
+        assert!(no_kit_yet(root.path(), Some(&primary)).is_ok());
+        assert!(no_kit_yet(root.path(), None).is_ok());
+
+        let ring = [(PRIMARY_ID.to_string(), primary.clone())];
+        seal_everywhere(root.path(), &ring, &RecoveryCode::generate(), 1_000);
+        assert!(no_kit_yet(root.path(), Some(&primary)).is_err());
+        assert!(no_kit_yet(root.path(), None).is_err());
+
+        recovery::end(&recovery::path_in(root.path())).unwrap();
+        assert!(no_kit_yet(root.path(), Some(&primary)).is_ok());
     }
 
     // The main lockbox is given the kit first, and when it cannot be, no
