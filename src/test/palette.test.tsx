@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Main from '@/components/Main'
-import { useUi, usePrefs } from '@/store'
+import { setView, useUi, usePrefs, useVault } from '@/store'
 import { withEntries, loginMeta } from './utils'
 
 const open = () => userEvent.keyboard('{Meta>}k{/Meta}')
@@ -39,18 +39,37 @@ describe('command palette', () => {
     expect(palette.getByText('Settings')).toBeInTheDocument()
   })
 
-  it('runs commands only — entries are the list column’s job', async () => {
+  it('lists no items before anything is typed', async () => {
+    seed()
+    render(<Main />)
+    await open()
+
+    const palette = within(screen.getByTestId('command-palette'))
+    expect(palette.queryByRole('group', { name: 'Items' })).not.toBeInTheDocument()
+  })
+
+  it('lists the items a query matches below the commands', async () => {
     seed()
     render(<Main />)
     await open()
     await userEvent.keyboard('google')
 
-    // "Google" is in the vault and matches the query, but the palette does not
-    // search entries; the list column behind it still does.
     const palette = within(screen.getByTestId('command-palette'))
-    expect(palette.queryByText('Google')).not.toBeInTheDocument()
-    expect(palette.getByText('No results')).toBeInTheDocument()
-    expect(screen.getByText('Google')).toBeInTheDocument()
+    const items = within(palette.getByRole('group', { name: 'Items' }))
+    expect(items.getByText('Google')).toBeInTheDocument()
+    expect(items.queryByText('Airbnb')).not.toBeInTheDocument()
+  })
+
+  it('opens the focused item in All Items on ⏎', async () => {
+    seed()
+    render(<Main />)
+    act(() => setView('favorites'))
+    await open()
+    await userEvent.keyboard('airbnb{Enter}')
+
+    expect(useVault.getState().currentId).toBe('l2')
+    expect(useUi.getState().view).toBe('items')
+    expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument()
   })
 
   it('ranks the matching commands, best first', async () => {

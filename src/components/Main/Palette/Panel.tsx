@@ -1,8 +1,10 @@
 import { useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { closePalette } from '@/store'
+import { closePalette, openItem } from '@/store'
 import { useBack } from '@/hooks/useBack'
 import { useDialogPresence } from '@/hooks/useDialogPresence'
+import ItemRow from '@/components/elements/ItemRow'
+import { LABEL } from '@/components/elements/tokens'
 import Input from './Input'
 import CommandRow from './CommandRow'
 import { useResults } from './useResults'
@@ -11,7 +13,9 @@ import { useResults } from './useResults'
 // ids of their own for `aria-activedescendant`: the focused row is never the
 // focused element, so nothing else tells a reader which one it is.
 const LIST_ID = 'palette-listbox'
+const ITEMS_ID = 'palette-items'
 const optionId = (id: string) => `palette-option-${id}`
+const itemId = (id: string) => `palette-item-${id}`
 
 // The palette itself. Mounted only while open, so the query, the focused row,
 // and the input focus all reset on every ⌘K.
@@ -25,19 +29,26 @@ export default function Panel() {
   useDialogPresence()
   useBack(closePalette, true, 'overlay')
 
-  const commands = useResults(query)
+  const { commands, items } = useResults(query)
+  // One run of rows for the arrows: the commands, then the items below them.
+  const count = commands.length + items.length
 
   // Results shrink as the query narrows; clamp rather than reset so the focus
   // survives a backspace.
-  const focused = Math.min(focus, Math.max(commands.length - 1, 0))
+  const focused = Math.min(focus, Math.max(count - 1, 0))
+  const focusedId =
+    focused < commands.length
+      ? commands[focused] && optionId(commands[focused].id)
+      : items[focused - commands.length] && itemId(items[focused - commands.length].id)
 
-  const move = (step: number) =>
-    setFocus(commands.length === 0 ? 0 : (focused + step + commands.length) % commands.length)
+  const move = (step: number) => setFocus(count === 0 ? 0 : (focused + step + count) % count)
 
   const run = (index: number) => {
     const command = commands[index]
-    if (!command) return
-    command.run()
+    const item = items[index - commands.length]
+    if (command) command.run()
+    else if (item) openItem(item.id)
+    else return
     closePalette()
   }
 
@@ -73,7 +84,7 @@ export default function Panel() {
         data-testid="command-palette"
         role="dialog"
         aria-modal="true"
-        aria-label={t('Run a command')}
+        aria-label={t('Search commands and items')}
         onClick={e => e.stopPropagation()}
         className="w-dialog overflow-hidden rounded-xl border border-line2 bg-detail shadow-float animate-pop"
       >
@@ -82,7 +93,7 @@ export default function Panel() {
           onChange={setQuery}
           onKeyDown={onKeyDown}
           listId={LIST_ID}
-          activeId={commands[focused] && optionId(commands[focused].id)}
+          activeId={focusedId}
         />
 
         <div
@@ -92,7 +103,7 @@ export default function Panel() {
           onMouseDown={e => e.preventDefault()}
           className="max-h-[52vh] overflow-y-auto p-2"
         >
-          {commands.length === 0 && (
+          {count === 0 && (
             <div className="px-2.5 py-6 text-center text-base text-text3">{t('No results')}</div>
           )}
 
@@ -106,6 +117,28 @@ export default function Panel() {
               onHover={() => setFocus(index)}
             />
           ))}
+
+          {items.length > 0 && (
+            <div role="group" aria-labelledby={ITEMS_ID} className="mt-1.5">
+              <div id={ITEMS_ID} className={`px-2.5 pb-1 pt-2 ${LABEL}`}>
+                {t('Items')}
+              </div>
+              {items.map((entry, index) => {
+                const at = commands.length + index
+                return (
+                  <ItemRow
+                    key={entry.id}
+                    id={itemId(entry.id)}
+                    entry={entry}
+                    focused={at === focused}
+                    onClick={() => run(at)}
+                    onHover={() => setFocus(at)}
+                    testid="palette-item"
+                  />
+                )
+              })}
+            </div>
+          )}
         </div>
       </div>
     </div>
