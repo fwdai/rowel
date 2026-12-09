@@ -122,7 +122,7 @@ fn run(
         mode,
         |moved| remove_moved(state, epoch, moved),
     )
-    .unwrap()
+    .0
 }
 
 fn unsealed(store: &SqliteStore, id: &str) -> Entry {
@@ -326,7 +326,7 @@ fn a_move_whose_removal_fails_is_reported_as_in_both() {
         Mode::Move,
         |_| Err(Error::Other("disk full".into())),
     )
-    .unwrap();
+    .0;
 
     assert!(report.done.is_empty());
     assert!(report.failed[0].in_both);
@@ -383,7 +383,7 @@ fn a_batch_stops_when_the_session_ends() {
     state.session.lock().unwrap().clear_for_test();
 
     let ids = ["it1".to_string()];
-    let ended = transfer_all(
+    let (report, stopped) = transfer_all(
         &state,
         epoch,
         &ids,
@@ -393,8 +393,38 @@ fn a_batch_stops_when_the_session_ends() {
         |_| panic!("nothing is removed"),
     );
 
-    assert!(matches!(ended, Err(Error::Locked)));
+    assert!(stopped);
+    assert!(report.done.is_empty() && report.failed.is_empty());
     assert!(target.list().unwrap().is_empty());
+}
+
+// A lock part way through a batch stops it, and says what crossed before it:
+// those items are in the other lockbox, which has to sync them.
+#[test]
+fn a_batch_stopped_part_way_reports_what_crossed() {
+    let (source_dir, target_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (state, epoch) = open_source(source_dir.path());
+    let target = store_in(target_dir.path(), TARGET);
+    let mut to = Destination::new(&target, &key(TARGET)).unwrap();
+
+    let ids = ["it1".to_string(), "it1".to_string()];
+    let (report, stopped) = transfer_all(
+        &state,
+        epoch,
+        &ids,
+        &Ciphers::of(&key(SOURCE)),
+        &mut to,
+        Mode::Move,
+        |moved| {
+            remove_moved(&state, epoch, moved)?;
+            state.session.lock().unwrap().clear_for_test();
+            Ok(())
+        },
+    );
+
+    assert!(stopped);
+    assert_eq!(report.done, ["it1"]);
+    assert_eq!(target.list().unwrap().len(), 1);
 }
 
 // The primary, open; a lockbox beside it; and an org lockbox, told by its
