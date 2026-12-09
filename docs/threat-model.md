@@ -718,8 +718,9 @@ a new proof.
   still open. A biometric unlock with no record says so in its answer
   (`confirmPassword`), and once that unlock is on screen the app invites the
   user to type the password once (`confirm_master_password`, proved against
-  the primary under its backoff, whichever lockbox is open). "Not now" lasts
-  until the next unlock.
+  the primary under its backoff, whichever lockbox is open). It is offered at
+  most once per launch, so a device that only unlocks by biometrics can go on
+  unarmed for as long as its user declines.
 - **Once armed, it is a lockout for whoever forgets the password.** A fresh
   install arms at setup, since creating or restoring the vault is a typed
   proof. From then on, someone who forgets the master password loses

@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
-import { usePrefs, useUi } from '@/store'
+import { closePasswordConfirm, usePrefs, useUi } from '@/store'
 import { TOAST } from '@/components/elements/tokens'
 import { KeyGlyph } from '../icons'
 import Form from './Form'
@@ -9,12 +9,16 @@ import Form from './Form'
  * The invitation to type the master password once. Biometric unlock gives way
  * to the password every few days, but only once a typed proof of it is on
  * record — so a device that only ever unlocks by biometrics is asked here,
- * once an unlock Rust said should ask has been entered (`enterMain`), and
- * "Not now" lasts until the next one.
+ * once an unlock Rust said should ask has been entered (`enterMain`), and at
+ * most once per launch.
  *
- * The update toast's card, in the corner the scan status uses (bottom-right is
- * the update's). On the phone it hangs from the top instead, clear of the tab
- * bar and of the keyboard its field brings up.
+ * The update toast's card, centred under the top edge: below the line the copy
+ * and notice pills come down to, and clear of the bottom corners, which are the
+ * update's and the scan status's. It does not go by itself, so it must not sit
+ * on a toast that does; and up there the on-screen keyboard its field brings
+ * up never covers it, on a phone or a tablet. A labelled region rather than a
+ * dialog: it takes no focus and blocks nothing, and Escape inside it is "Not
+ * now".
  */
 export default function ConfirmPassword() {
   const open = useUi(state => state.passwordConfirm)
@@ -27,11 +31,16 @@ function Card() {
   const days = usePrefs(state => state.passwordReentryDays)
 
   return (
-    <div
-      role="status"
+    <section
       aria-labelledby={titleId}
       data-testid="password-confirm"
-      className={`${TOAST} bottom-5 left-5 flex gap-3 p-4 max-md:right-5 max-md:bottom-auto max-md:top-[calc(var(--safe-top)+1rem)] max-md:max-w-none`}
+      onKeyDown={event => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        closePasswordConfirm()
+      }}
+      className={`${TOAST} left-1/2 top-[calc(var(--safe-top)+4rem)] flex w-[calc(100%-2.5rem)] -translate-x-1/2 gap-3 p-4`}
     >
       <KeyGlyph size={18} className="mt-0.5 flex-none text-accent" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -46,6 +55,6 @@ function Card() {
         </span>
         <Form />
       </div>
-    </div>
+    </section>
   )
 }

@@ -158,7 +158,8 @@ export interface UiState {
   /**
    * The invitation to type the master password once (`ConfirmPassword`), up
    * once a biometric unlock Rust said should ask for it has been entered
-   * (`enterMain`). Dropped with the session.
+   * (`enterMain`, which raises it at most once per launch). Dropped with the
+   * session, and not raised again until the app is started again.
    */
   passwordConfirm: boolean
 }
