@@ -26,8 +26,9 @@ interface Props {
 
 // Where the value column starts: label 128 (w-32) + gap 12 + sigil 16 (w-4) + gap 12.
 // Stacked, there is no label column in front of the value, so the slot under it
-// starts at the row's own edge.
-const VALUE_START = 'pl-[168px] @max-[420px]:pl-0'
+// starts at the row's own edge. Exported for what stands under a run of rows at
+// their values' inset (a login's "Add website").
+export const VALUE_START = 'pl-[168px] @max-[420px]:pl-0'
 
 /*
  * Below 420px of *container* the row folds instead of shrinking: the label

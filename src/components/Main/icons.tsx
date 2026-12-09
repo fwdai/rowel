@@ -16,6 +16,7 @@ import {
   ArrowDownUp,
   ArrowRight,
   AtSign,
+  Ban,
   BookUser,
   Box,
   Braces,
@@ -30,6 +31,7 @@ import {
   Cloud,
   Copy,
   CreditCard,
+  Crosshair,
   Download,
   HardDrive,
   ExternalLink,
@@ -57,6 +59,7 @@ import {
   Monitor,
   Moon,
   MoreHorizontal,
+  Network,
   Palette,
   Pencil,
   Paperclip,
@@ -187,6 +190,11 @@ export const NearbyGlyph = glyph(Wifi, 14)
 export const AlertGlyph = glyph(TriangleAlert, 14)
 // A passkey, on a login's detail rows and as the list-row mark.
 export const KeyGlyph = glyph(KeyRound, 14)
+// Which pages a login's website is filled on: the site and every name under
+// it (a tree), the one host (a crosshair), or none (a bar across).
+export const MatchSiteGlyph = glyph(Network, 14)
+export const MatchExactGlyph = glyph(Crosshair, 14)
+export const MatchNeverGlyph = glyph(Ban, 14)
 // Handing one entry to someone else. The share mark rather than a link one: the
 // link is how it travels, not what the action is, and `ExternalGlyph` already
 // owns the chain-and-arrow look for "opens elsewhere".
