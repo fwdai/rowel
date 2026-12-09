@@ -75,6 +75,11 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # are already in the locked graph.
 regex = "1"
 strsim = "0.11"
+# QR codes in a picture (`scan::qr`): a one-time code's enrolment link, an
+# authenticator's transfer codes. Pure Rust, so it reads on Linux too, where
+# there is no text recognizer. Fed luma by hand, so without its `image`
+# feature. (MIT OR Apache-2.0) AND ISC.
+rqrr = { version = "0.11", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "rustls-no-provider"] }
 # Every TLS connection the app makes or accepts runs on the aws-lc-rs provider
 # (`sync::install_crypto_provider`). `prefer-post-quantum` puts the hybrid
@@ -344,6 +349,9 @@ webpki-root-certs = "1"
 # The options an Android export opens its document with (`save`), so the host's
 # tests open a file with the same ones.
 tauri-plugin-fs = "2"
+# Draws the QR codes the `scan::qr` tests read back; the bare encoder, no
+# renderers. MIT OR Apache-2.0.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 
 # Desktop-only, as `browser` is: the broker's scripted host and extension
 # (`testing::{Mock, Extension}`) for the socket server's own tests.

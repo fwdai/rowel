@@ -35,6 +35,12 @@
 //!
 //! Recognized text holds the very numbers the vault exists to protect, so it
 //! is zeroized the moment it has been read.
+//!
+//! # QR codes
+//!
+//! `qr` reads the QR codes in a picture taken in the same ways, for a
+//! one-time code's seed rather than an entry. It is no `Scanner` and needs no
+//! recognizer, so it reads on every platform.
 
 mod card;
 mod document;
@@ -48,6 +54,7 @@ mod ocr_windows;
 mod portrait;
 #[cfg(target_vendor = "apple")]
 mod portrait_apple;
+pub mod qr;
 #[cfg(any(target_vendor = "apple", test))]
 mod rows;
 #[cfg(test)]
@@ -173,7 +180,7 @@ async fn off_thread(
 /// where every other source of a path — a drop, the desktop dialog — gives a
 /// plain one. A Windows path parses as a URL too (`C:` reads as a scheme), so
 /// only `file:` is unwrapped.
-fn local_path(path: &str) -> std::path::PathBuf {
+pub(crate) fn local_path(path: &str) -> std::path::PathBuf {
     url::Url::parse(path)
         .ok()
         .filter(|u| u.scheme() == "file")

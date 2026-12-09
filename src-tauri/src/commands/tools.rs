@@ -6,11 +6,13 @@ use std::path::Path;
 
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, PickerMode};
+use zeroize::Zeroizing;
 
 use super::vault::{BACKUP_EXTENSION, LEGACY_BACKUP_EXTENSION};
 use crate::error::{Error, Result};
 use crate::grants::{PathGrants, Purpose};
-use crate::scan::ScanResult;
+use crate::scan::qr::{self, OtpQr};
+use crate::scan::{Image, ScanResult};
 use crate::state::AppState;
 use crate::{emblem, favicon, picked, scan};
 
@@ -178,6 +180,65 @@ pub async fn scan_image_bytes(
     let result = scan::scan_bytes(image).await?;
     super::same_session(&state, epoch)?;
     Ok(result)
+}
+
+/// The one-time code a picture's QR code sets up, for the login editor's
+/// one-time-code field: the image at `path`, on the terms `scan_image` reads
+/// one — unlocked, chosen as an image, and dropped if the vault locks
+/// meanwhile. Whatever QR code the picture holds is read, on every platform.
+#[tauri::command]
+pub async fn scan_otp_qr(
+    state: State<'_, AppState>,
+    grants: State<'_, PathGrants>,
+    path: String,
+) -> Result<OtpQr> {
+    let epoch = super::unlocked_epoch(&state)?;
+    if !grants.take(Path::new(&path), Purpose::Image) {
+        return Err(crate::grants::not_chosen());
+    }
+    let file = scan::local_path(&path);
+    let codes = super::blocking(move || qr::read(Image::File(&file))).await?;
+    super::same_session(&state, epoch)?;
+    Ok(qr::otp_link(&codes))
+}
+
+/// [`scan_otp_qr`] for a photo the webview holds as bytes — the phone's
+/// camera — on the terms `scan_image_bytes` takes one.
+#[tauri::command]
+pub async fn scan_otp_qr_bytes(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<OtpQr> {
+    let epoch = super::unlocked_epoch(&state)?;
+    let image = Zeroizing::new(super::body_bytes(request.body(), scan::MAX_IMAGE_BYTES)?);
+    let codes = super::blocking(move || qr::read(Image::Bytes(&image))).await?;
+    super::same_session(&state, epoch)?;
+    Ok(qr::otp_link(&codes))
+}
+
+/// [`scan_otp_qr`] for the picture on the clipboard: a screenshot pasted into
+/// the field. Read here rather than by the webview, so the picture never
+/// crosses into it. Desktop only; a phone's clipboard has no picture to give
+/// the plugin, and its field takes a photo instead. No picture on the
+/// clipboard reads as no code.
+#[tauri::command]
+pub async fn scan_otp_qr_clipboard(app: AppHandle, state: State<'_, AppState>) -> Result<OtpQr> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    let epoch = super::unlocked_epoch(&state)?;
+    let codes = super::blocking(move || {
+        Ok(match app.clipboard().read_image() {
+            Ok(picture) => qr::read_rgba(
+                picture.width() as usize,
+                picture.height() as usize,
+                picture.rgba(),
+            ),
+            Err(_) => Vec::new(),
+        })
+    })
+    .await?;
+    super::same_session(&state, epoch)?;
+    Ok(qr::otp_link(&codes))
 }
 
 /// The icon for a host the entry list is showing. Unlocked vaults only: the
