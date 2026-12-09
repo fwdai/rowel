@@ -79,19 +79,23 @@ const sent = (page: Page, action: string) =>
     page.evaluate((action) => (window as any).rowelSent.filter((m: { action: string }) => m.action === action), action);
 
 test.describe('Popup: locked and not-running screens', () => {
-    test('Locked: its screen stands in for upstream\'s error, and Unlock asks the host to bring Rowel forward', async ({ page }) => {
+    test('Locked: its screen stands in for upstream\'s error, and Unlock asks Rowel to unlock', async ({ page }) => {
         await openPopup(page, 'popup.html', { get_status: LOCKED });
 
         await expect(page.locator('#rowel-locked')).toBeVisible();
         await expect(page.locator('#rowel-locked .rowel-status-title')).toHaveText('rowelLockedTitle');
+        await expect(page.locator('#rowel-locked button')).toHaveAttribute('title', 'rowelUnlockButtonTitle');
         await expect(page.locator('#database-not-opened')).toBeHidden();
         await expect(page.locator('#rowel-agent-mode')).toBeHidden();
         await expect(page.locator('#rowel-not-running')).toBeHidden();
 
+        // Rowel's own action, which the background sends with the biometric
+        // flag (background/rowel-actions.js), not upstream's reopen.
         await page.locator('#rowel-locked button').click();
-        await expect.poll(async () => (await sent(page, 'get_status')).map((m: { args?: unknown }) => m.args))
-            .toContainEqual([ false, true ]);
+        await expect.poll(async () => (await sent(page, 'rowel_unlock')).length).toBe(1);
         await expect.poll(() => page.evaluate(() => (window as any).rowelClosed)).toBe(true);
+        expect((await sent(page, 'get_status')).map((m: { args?: unknown }) => m.args))
+            .not.toContainEqual([ false, true ]);
     });
 
     test('Locked by the popup\'s own lock button: the extension\'s text for it is the locked state too', async ({ page }) => {
@@ -176,8 +180,7 @@ test.describe('Popup: locked and not-running screens', () => {
         expect(await sent(page, 'lock_database')).toHaveLength(1);
 
         await page.locator('#rowel-locked button').click();
-        await expect.poll(async () => (await sent(page, 'get_status')).map((m: { args?: unknown }) => m.args))
-            .toContainEqual([ false, true ]);
+        await expect.poll(async () => (await sent(page, 'rowel_unlock')).length).toBe(1);
     });
 
     test('The HTTP auth list\'s lock button shows the locked screen', async ({ page }) => {
@@ -188,5 +191,8 @@ test.describe('Popup: locked and not-running screens', () => {
         await expect(page.locator('#rowel-locked')).toBeVisible();
         await expect(page.locator('#database-not-opened')).toBeHidden();
         expect(await sent(page, 'lock_database')).toHaveLength(1);
+
+        await page.locator('#rowel-locked button').click();
+        await expect.poll(async () => (await sent(page, 'rowel_unlock')).length).toBe(1);
     });
 });

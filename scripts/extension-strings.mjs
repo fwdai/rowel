@@ -119,10 +119,13 @@ const ROWEL_MESSAGES = {
     "Unlock Rowel to fill and save passwords. Nothing can be read from it while it's locked.",
     'Rowel: text of the popup screen shown while Rowel is locked.'
   ],
-  rowelUnlockButton: ['Unlock Rowel', 'Rowel: button that brings Rowel forward to be unlocked.'],
+  rowelUnlockButton: [
+    'Unlock Rowel',
+    'Rowel: button that unlocks Rowel with Touch ID, Rowel staying where it is, when that is on in Rowel, and otherwise brings Rowel forward to be unlocked.'
+  ],
   rowelUnlockButtonTitle: [
-    'Bring Rowel forward to unlock it',
-    'Rowel: hover text of the button that brings Rowel forward to be unlocked.'
+    'Unlock with Touch ID if it is on in Rowel, otherwise bring Rowel forward',
+    'Rowel: hover text of the Unlock Rowel button.'
   ],
   rowelNotRunningTitle: [
     "Rowel isn't running",

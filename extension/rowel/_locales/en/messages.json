@@ -1584,11 +1584,11 @@
     },
     "rowelUnlockButton": {
         "message": "Unlock Rowel",
-        "description": "Rowel: button that brings Rowel forward to be unlocked."
+        "description": "Rowel: button that unlocks Rowel with Touch ID, Rowel staying where it is, when that is on in Rowel, and otherwise brings Rowel forward to be unlocked."
     },
     "rowelUnlockButtonTitle": {
-        "message": "Bring Rowel forward to unlock it",
-        "description": "Rowel: hover text of the button that brings Rowel forward to be unlocked."
+        "message": "Unlock with Touch ID if it is on in Rowel, otherwise bring Rowel forward",
+        "description": "Rowel: hover text of the Unlock Rowel button."
     },
     "rowelNotRunningTitle": {
         "message": "Rowel isn't running",

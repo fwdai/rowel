@@ -46,6 +46,7 @@
             "background/page.js",
             "background/event.js",
             "background/grants.js",
+            "background/rowel-actions.js",
             "background/init.js"
         ]
     },
