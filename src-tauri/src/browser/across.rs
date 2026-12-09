@@ -261,6 +261,24 @@ impl AnsweringClients {
 }
 
 /// The logins for the page in the lockboxes that answer beside the open one.
+/// The open lockbox's logins and then the others', unless the session they
+/// were read in (`epoch`) has ended. Reading the others waits for a sync's
+/// claim and opens their databases, and a lock can land in that time: the
+/// open lockbox's logins were read before it and hold passwords of a session
+/// that is over, so none of them is sent either.
+pub fn unless_ended(
+    state: &AppState,
+    epoch: Epoch,
+    mut open: Vec<Login>,
+    beside: Vec<Login>,
+) -> Vec<Login> {
+    if commands::same_session(state, epoch).is_err() {
+        return Vec::new();
+    }
+    open.extend(beside);
+    open
+}
+
 pub fn logins(app: &AppHandle, page_url: &str, host: &str) -> Vec<Login> {
     let Some(answering) = Answering::find(app) else {
         return Vec::new();

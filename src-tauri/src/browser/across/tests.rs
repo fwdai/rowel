@@ -231,6 +231,33 @@ fn with_a_run_holding_the_claim_no_other_lockbox_is_read() {
     assert!(answering.totp(&state, CLAIMED, "w1", "gh").is_some());
 }
 
+// A lock while the other lockboxes are read ends the open one's answer too:
+// its logins were read before the lock, and none is sent after it.
+#[test]
+fn a_lock_while_the_others_are_read_sends_no_login_at_all() {
+    let open = tempfile::tempdir().unwrap();
+    let (state, epoch) = unlocked(open.path(), &[]);
+    let read = |id: &str| Login {
+        id: id.into(),
+        title: "GitHub".into(),
+        username: "octocorp".into(),
+        password: "s3cret".into(),
+        totp: None,
+        lockbox: None,
+    };
+
+    let both = unless_ended(&state, epoch, vec![read("here")], vec![read("w1:there")]);
+    assert_eq!(
+        both.iter()
+            .map(|login| login.id.as_str())
+            .collect::<Vec<_>>(),
+        ["here", "w1:there"]
+    );
+
+    lock(&state);
+    assert!(unless_ended(&state, epoch, vec![read("here")], vec![read("w1:there")]).is_empty());
+}
+
 // A lock between finding the lockboxes and reading them ends everything:
 // nothing read is handed over, nothing is written, and nothing is kept.
 #[test]

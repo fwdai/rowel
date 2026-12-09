@@ -118,16 +118,17 @@ impl Host for AppHost {
     // The open lockbox's under the session lock, let go before the others
     // are found: that takes `workspace_lock`, the outer lock.
     fn logins_for(&self, page_url: &str, host: &str, reach: Reach) -> Vec<Login> {
-        let mut logins = {
-            let state = self.0.state::<AppState>();
+        let state = self.0.state::<AppState>();
+        let (epoch, logins) = {
             let session = state.session.lock().unwrap();
             let (Ok(cipher), Ok(store)) = (session.payload_cipher(), session.store()) else {
                 return Vec::new();
             };
-            logins_in(store, &cipher, page_url, host)
+            (session.epoch(), logins_in(store, &cipher, page_url, host))
         };
         if reach == Reach::Answering {
-            logins.extend(across::logins(&self.0, page_url, host));
+            let beside = across::logins(&self.0, page_url, host);
+            return across::unless_ended(&state, epoch, logins, beside);
         }
         logins
     }
