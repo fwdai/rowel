@@ -220,7 +220,7 @@ fn associate_asks_the_user_and_remembers_the_answer() {
     // can do beyond it — and no `clientId`, which is the agent protocol's.
     assert_eq!(
         response["brokerCapabilities"],
-        json!(["grants", "signals", "resolve"])
+        json!(["grants", "signals", "resolve", "has-passkey"])
     );
     assert_eq!(
         sorted_keys(&response),
@@ -408,7 +408,7 @@ fn associate_with_a_hello_stores_the_kind_and_platform_and_names_the_client() {
     assert_eq!(response["hash"], "abc123");
     assert_eq!(
         response["brokerCapabilities"],
-        json!(["grants", "signals", "resolve"])
+        json!(["grants", "signals", "resolve", "has-passkey"])
     );
     assert_eq!(response["clientId"], "agent-key");
     assert_eq!(
@@ -717,7 +717,7 @@ fn test_associate_tells_the_host_the_client_was_seen() {
     assert_eq!(right["clientId"], "agent-key");
     assert_eq!(
         right["brokerCapabilities"],
-        json!(["grants", "signals", "resolve"])
+        json!(["grants", "signals", "resolve", "has-passkey"])
     );
     assert_eq!(connection.host().seen.borrow().as_slice(), ["agent-key"]);
 
@@ -2347,6 +2347,207 @@ fn a_passkey_ceremony_tells_the_host_which_client_asks() {
     let asked = connection.host().passkey_requests.borrow();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0], extension_client("Chrome", "id-key"));
+}
+
+// --- whether to offer a passkey ------------------------------------------------
+
+/// `mock` with a passkey for `rp_id` on the login `gh`.
+fn holding_passkey(mock: Mock, rp_id: &str) -> Mock {
+    mock.passkeys.seed(
+        "gh",
+        rowel_core::models::Passkey {
+            credential_id: "Y3JlZC0x".into(),
+            rp_id: rp_id.into(),
+            rp_name: None,
+            user_handle: "b2N0b2NhdA".into(),
+            user_name: "octocat".into(),
+            user_display_name: "The Octocat".into(),
+            private_key: String::new(),
+            counter: 0,
+            created_at: None,
+        },
+    );
+    mock
+}
+
+/// Associated as Chrome over a vault with a passkey for github.com.
+fn associated_holding_passkey() -> (Extension, Connection<Mock>) {
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(holding_passkey(
+        Mock::unlocked().known("Chrome", "id-key"),
+        "github.com",
+    ));
+    extension.exchange(&mut connection);
+    (extension, connection)
+}
+
+/// `has-passkey` for the page at `origin` claiming `rp_id`, as the
+/// extension sends it.
+fn has_passkey(
+    extension: &Extension,
+    connection: &mut Connection<Mock>,
+    origin: &str,
+    rp_id: Option<&str>,
+) -> Value {
+    let mut message = json!({ "origin": origin, "keys": [{ "id": "Chrome", "key": "id-key" }] });
+    if let Some(rp_id) = rp_id {
+        message["rpId"] = rp_id.into();
+    }
+    extension.send(connection, "has-passkey", message)
+}
+
+// The extension offers a site's passkey in the field's dropdown only where
+// the vault holds one, and is told that and nothing else: no account, no
+// count, no credential, and nobody is asked.
+#[test]
+fn has_passkey_says_whether_the_vault_holds_one_for_the_site_and_nothing_more() {
+    let (extension, mut connection) = associated_holding_passkey();
+    let ask = |connection: &mut Connection<Mock>, origin: &str, rp_id: Option<&str>| {
+        has_passkey(&extension, connection, origin, rp_id)["hasPasskey"].clone()
+    };
+
+    let yes = has_passkey(
+        &extension,
+        &mut connection,
+        "https://github.com",
+        Some("github.com"),
+    );
+    assert_eq!(yes["hasPasskey"], true);
+    assert_eq!(
+        sorted_keys(&yes),
+        ["action", "hasPasskey", "nonce", "success", "version"]
+    );
+    let wire = serde_json::to_string(&yes).unwrap();
+    for detail in ["octocat", "Octocat", "Y3JlZC0x", "b2N0b2NhdA"] {
+        assert!(!wire.contains(detail), "{detail} in {wire}");
+    }
+
+    // No rpId is the page's host, as a sign-in reads it; a subdomain may
+    // claim its parent's, and has none of its own.
+    assert_eq!(ask(&mut connection, "https://github.com", None), true);
+    assert_eq!(
+        ask(
+            &mut connection,
+            "https://gist.github.com",
+            Some("github.com")
+        ),
+        true
+    );
+    assert_eq!(ask(&mut connection, "https://gist.github.com", None), false);
+    assert_eq!(ask(&mut connection, "https://example.com", None), false);
+
+    let host = connection.host();
+    assert_eq!(
+        host.passkey_lookups.borrow().as_slice(),
+        [
+            "github.com",
+            "github.com",
+            "github.com",
+            "gist.github.com",
+            "example.com"
+        ]
+    );
+    assert!(host.passkey_asks.lock().unwrap().is_empty(), "nobody asked");
+    assert!(host.passkey_requests.borrow().is_empty(), "no ceremony");
+}
+
+// The rpId is checked against the page's origin as a sign-in checks it,
+// before the host is asked anything: the same refusal as `passkeys-get` for
+// every pair, a related origin included, which neither honours.
+#[test]
+fn has_passkey_checks_the_origin_and_the_rp_id_as_a_sign_in_does() {
+    let (extension, mut connection) = associated_holding_passkey();
+    let cases = [
+        ("http://github.com", Some("github.com")),
+        ("", Some("github.com")),
+        ("https://192.168.1.1", None),
+        ("https://notgithub.com", Some("github.com")),
+        ("https://github.com", Some("gist.github.com")),
+        ("https://example.co.uk", Some("co.uk")),
+        // Listed by the rpId's `/.well-known/webauthn`, which the extension
+        // sends as `relatedOrigins`.
+        ("https://github.example", Some("github.com")),
+    ];
+    for (origin, rp_id) in cases {
+        let presence = has_passkey(&extension, &mut connection, origin, rp_id);
+
+        let challenge = passkey_types::encoding::base64url(&rand::random::<[u8; 32]>());
+        let mut options = json!({ "challenge": challenge });
+        if let Some(rp_id) = rp_id {
+            options["rpId"] = rp_id.into();
+        }
+        let sign_in = extension.send(
+            &mut connection,
+            "passkeys-get",
+            json!({
+                "publicKey": options,
+                "origin": origin,
+                "relatedOrigins": [origin],
+                "keys": [{ "id": "Chrome", "key": "id-key" }],
+            }),
+        );
+        let refused = sign_in["response"]["errorCode"].as_u64().unwrap();
+        assert!(
+            [25, 27, 28].contains(&refused),
+            "{origin} {rp_id:?}: {sign_in}"
+        );
+        assert_eq!(
+            u64::from(error_code(&presence)),
+            refused,
+            "{origin} {rp_id:?}"
+        );
+    }
+    let host = connection.host();
+    assert!(host.passkey_lookups.borrow().is_empty(), "never asked");
+    assert!(host.passkey_requests.borrow().is_empty());
+}
+
+// Refused where it could only be someone else's business: to an agent and a
+// sidecar by their kind, to an extension in agent mode — said in the request
+// or marked in Rowel — where the extension draws nothing in the page, to a
+// client that was never let in, and while locked.
+#[test]
+fn has_passkey_is_refused_outside_a_persons_extension() {
+    let message = |key: &str| json!({ "origin": "https://github.com", "keys": [{ "key": key }] });
+    let refused = |extension: &Extension, connection: &mut Connection<Mock>, message: Value| {
+        let response = extension.send(connection, "has-passkey", message);
+        assert_eq!(sorted_keys(&response), ["action", "error", "errorCode"]);
+        assert!(connection.host().passkey_lookups.borrow().is_empty());
+        error_code(&response)
+    };
+
+    let (extension, mut connection) = agent_associated(GrantAnswer::Disabled);
+    assert_eq!(
+        refused(&extension, &mut connection, message(AGENT_KEY)),
+        Code::NotPermittedForKind as u8
+    );
+    let (extension, mut connection) = sidecar_associated(Mock::unlocked(), GrantAnswer::Disabled);
+    assert_eq!(
+        refused(&extension, &mut connection, message(SIDECAR_KEY)),
+        Code::NotPermittedForKind as u8
+    );
+    let (extension, mut connection) = driven_connection(GrantAnswer::Disabled);
+    assert_eq!(
+        refused(&extension, &mut connection, message("id-key")),
+        Code::NotPermittedForKind as u8
+    );
+    let (extension, mut connection) = associated_holding_passkey();
+    let mut said = message("id-key");
+    said["agentMode"] = "true".into();
+    assert_eq!(
+        refused(&extension, &mut connection, said),
+        Code::NotPermittedForKind as u8
+    );
+    let (extension, mut connection) = associated_holding_passkey();
+    assert_eq!(
+        refused(&extension, &mut connection, message("someone-else")),
+        Code::AssociationFailed as u8
+    );
+    connection.host().locked.set(true);
+    assert_eq!(
+        refused(&extension, &mut connection, message("id-key")),
+        Code::DatabaseNotOpened as u8
+    );
 }
 
 #[test]

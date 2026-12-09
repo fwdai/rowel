@@ -684,6 +684,19 @@ pub fn passkey_get<H: AgentHost>(
     vault.settle(outcome)
 }
 
+/// `Host::has_passkey`: whether the open lockbox holds a passkey for `rp_id`.
+/// A read under the session lock, and not a use, so no row.
+pub fn has_passkey<H: AgentHost>(host: &H, rp_id: &str) -> std::result::Result<bool, Code> {
+    host.with_vault(None, |vault| {
+        let (store, cipher) = vault.map_err(|_| Code::DatabaseNotOpened)?;
+        let held = SessionVault::new(store, cipher).find(rp_id).map_err(|e| {
+            log::warn!("browser host: could not read the lockbox's passkeys: {e}");
+            Code::PasskeyUnknownError
+        })?;
+        Ok(!held.is_empty())
+    })
+}
+
 /// The open lockbox's passkeys, reached one operation at a time. The session
 /// lock is taken for each read or write and let go in between, so the person
 /// is asked — in the middle of the ceremony — with it let go, as an

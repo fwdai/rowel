@@ -715,6 +715,12 @@ impl Host for HeadlessHost {
         host::passkey_get(self, client, assertion, consent)
     }
 
+    // Not activity: a page asks it on load, and that must not keep the
+    // lockbox from its idle lock.
+    fn has_passkey(&self, rp_id: &str) -> Result<bool, Code> {
+        host::has_passkey(self, rp_id)
+    }
+
     // A client's lock is one someone decided, as `rowel admin lock` is.
     fn lock(&self) {
         self.seal(Seal::Lock);

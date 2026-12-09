@@ -64,7 +64,7 @@ impl ClientKind {
         match action {
             "get-databasehash" | "generate-password" | "lock-database" => true,
             "get-logins" | "get-totp" | "set-login" | "passkeys-register" | "passkeys-get"
-            | "get-signals" | "report-exposure" => self == ClientKind::Extension,
+            | "has-passkey" | "get-signals" | "report-exposure" => self == ClientKind::Extension,
             "request-grant" | "wait-grant" | "end-grant" | "grant-status" | "list-visible"
             | "withdraw-request" => self != ClientKind::Extension,
             "resolve" => self == ClientKind::Sidecar,
@@ -158,7 +158,7 @@ impl std::fmt::Debug for Proof {
 /// so this is the one place a client learns the agent actions exist; an
 /// action added later adds a word here, so a client can tell a host that
 /// serves it from one that will refuse it.
-pub const BROKER_CAPABILITIES: [&str; 3] = ["grants", "signals", "resolve"];
+pub const BROKER_CAPABILITIES: [&str; 4] = ["grants", "signals", "resolve", "has-passkey"];
 
 /// An item as an agent may see it: a name to ask for it by, enough to tell the
 /// user which account it is, and which fields a grant could cover. Never a
@@ -248,6 +248,14 @@ pub trait Host {
     fn passkey_register(&self, client: &Client, registration: Registration) -> Result<Value, Code>;
     /// Sign in with a passkey from the open vault, asking the user first.
     fn passkey_get(&self, client: &Client, assertion: Assertion) -> Result<Value, Code>;
+    /// Whether the open vault holds at least one passkey for `rp_id`, an rpId
+    /// already checked against the page's origin: yes or no, and nothing
+    /// about which accounts. Not a use — nothing is signed and nobody is
+    /// asked — so it leaves no row. The default says no, so a host that has
+    /// not implemented it offers nothing by omission.
+    fn has_passkey(&self, _rp_id: &str) -> Result<bool, Code> {
+        Ok(false)
+    }
     fn lock(&self);
     /// The extension wants the vault open: bring the app forward.
     fn unlock_requested(&self);
@@ -624,6 +632,19 @@ impl<H: Host> Connection<H> {
                 let outcome =
                     passkeys::assertion(message).and_then(|a| self.host.passkey_get(&client, a));
                 Ok(passkeys::reply(outcome))
+            }
+            // Whether to offer the site's passkey in the field's dropdown: a
+            // yes or a no for an rpId checked as a sign-in checks it, never
+            // which accounts. Refused in agent mode, where the extension
+            // draws nothing in the page.
+            "has-passkey" => {
+                let client = self.admit(action, message)?;
+                if agent_mode(&client, message) {
+                    return Err(Code::NotPermittedForKind.into());
+                }
+                let rp_id = passkeys::relying_party(message)?;
+                let held = self.host.has_passkey(&rp_id)?;
+                Ok(params(json!({ "hasPasskey": held })))
             }
             // Locking takes no secret, but it is the user's session to end:
             // a client that was never let in does not get to end it.

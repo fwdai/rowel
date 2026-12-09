@@ -193,6 +193,10 @@ impl Host for AppHost {
         host::passkey_get(self, client, assertion, consent)
     }
 
+    fn has_passkey(&self, rp_id: &str) -> std::result::Result<bool, Code> {
+        host::has_passkey(self, rp_id)
+    }
+
     fn lock(&self) {
         session::lock(&self.0);
     }

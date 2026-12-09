@@ -22,7 +22,7 @@ use crate::reference::Reference;
 use crate::signal::Signal;
 use rowel_core::crypto::{PayloadCipher, VaultKey};
 use rowel_core::models::Entry;
-use rowel_core::passkey::store::MemoryVault;
+use rowel_core::passkey::store::{MemoryVault, PasskeyVault};
 use rowel_core::passkey::{Ceremony, UserConsent};
 use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
@@ -64,6 +64,8 @@ pub struct Mock {
     pub passkey_asks: Arc<Mutex<Vec<String>>>,
     /// Which client each passkey ceremony was asked for.
     pub passkey_requests: RefCell<Vec<Client>>,
+    /// Every rpId `has_passkey` was asked about.
+    pub passkey_lookups: RefCell<Vec<String>>,
     /// What the host answers a grant request with.
     pub grant_answer: GrantAnswer,
     /// The dialog a grant request waits on before `grant_answer` is given,
@@ -279,6 +281,7 @@ impl Mock {
             passkey_choice: 0,
             passkey_asks: Arc::default(),
             passkey_requests: RefCell::new(Vec::new()),
+            passkey_lookups: RefCell::new(Vec::new()),
             grant_answer: GrantAnswer::Disabled,
             dialog: None,
             grant_requests: RefCell::new(Vec::new()),
@@ -511,6 +514,10 @@ impl Host for Mock {
     fn passkey_get(&self, client: &Client, assertion: Assertion) -> Result<Value, Code> {
         self.passkey_requests.borrow_mut().push(client.clone());
         passkeys::assert(&self.passkeys, self.answer(), assertion)
+    }
+    fn has_passkey(&self, rp_id: &str) -> Result<bool, Code> {
+        self.passkey_lookups.borrow_mut().push(rp_id.to_string());
+        Ok(!self.passkeys.find(rp_id).unwrap().is_empty())
     }
     fn lock(&self) {
         self.locks.set(self.locks.get() + 1);
