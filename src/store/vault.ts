@@ -535,6 +535,14 @@ export const toggleFavorite = async (id: string) => {
   scheduleSync()
 }
 
+// A row Rust wrote on its own — a file moved or a key imported from Health's
+// "On this computer" — listed and synced as a save is. Neither kind holds a
+// password, so what the audit said stands.
+export const addWritten = (meta: EntryMeta) => {
+  setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
+  scheduleSync()
+}
+
 // The row's `updatedAt` moves, which is what makes the open entry reveal
 // itself again (see `useRevealed`) — and come back without its history.
 export const clearPasswordHistory = async (id: string) => {

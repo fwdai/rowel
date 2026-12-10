@@ -14,6 +14,7 @@ import { setEntries, resetVault } from './vault'
 import { isMobile } from '@/lib/platform'
 import { focusSearch, openPasswordConfirm, openSettings, resetUi } from './ui'
 import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs } from './prefs'
+import { resetPlaintext } from './plaintext'
 
 /**
  * State that lives as long as the app does, across locks: which flow is on
@@ -342,6 +343,7 @@ export const setSwitching = (switching: boolean) => useApp.setState({ switching 
 export const clearSession = () => {
   resetVault()
   resetUi()
+  resetPlaintext()
   resetFavicons()
   resetEmblems()
   cancelScheduledSync()

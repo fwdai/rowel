@@ -72,6 +72,12 @@ export interface Settings {
   shortcuts: ShortcutOverrides
   /** Days after the master password was last typed that biometric unlock asks for it; enforced by Rust. */
   passwordReentryDays: number
+  /**
+   * Desktop: the folders Health checks for `.env` files, as absolute paths.
+   * Read-only here: Rust refuses a `set_settings` patch naming them, and a
+   * folder is added only through the system dialog (`api/plaintext`).
+   */
+  scanFolders: string[]
 }
 
 // The intervals the row offers, in its order, and the one a fresh install

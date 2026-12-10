@@ -196,7 +196,9 @@ describe('the Health list', () => {
       'Breached2',
       'Reused4',
       'Weak2',
-      'Unsecured0'
+      'Unsecured0',
+      // The files on this computer, which no check has looked at yet.
+      'On this computer—'
     ])
   })
 
