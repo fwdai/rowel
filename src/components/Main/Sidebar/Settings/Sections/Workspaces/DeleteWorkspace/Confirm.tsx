@@ -15,7 +15,7 @@ import SubpageFrame from '../../../SubpageFrame'
 import { useSubpage } from '../../../sectionNav'
 import Preview from '../WorkspaceForm/Preview'
 import { workspaceAbout } from '../about'
-import { providerName } from '@/api/provider'
+import { deleteNote } from '@/components/elements/providerCopy'
 
 type Scope = 'device' | 'everywhere'
 
@@ -108,15 +108,7 @@ export default function Confirm({ workspace }: { workspace: Workspace }) {
           <Note>
             {!provider
               ? t('This removes the lockbox and everything in it from this device.')
-              : everywhere
-                ? t(
-                    'This removes the lockbox from this device and deletes its copy in {{provider}}. Your other devices will stop syncing it.',
-                    { provider: providerName(provider) }
-                  )
-                : t(
-                    'This removes the lockbox and everything in it from this device. A copy in {{provider}} is left where it is, so the account still holds it.',
-                    { provider: providerName(provider) }
-                  )}
+              : deleteNote(t, provider, everywhere)}
           </Note>
         </div>
       </div>

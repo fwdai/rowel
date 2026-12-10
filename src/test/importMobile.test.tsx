@@ -26,6 +26,6 @@ describe('the import lead, on a phone', () => {
     expect(card).toHaveTextContent('Choose an export file')
 
     await userEvent.click(card)
-    await waitFor(() => expect(onDrop).toHaveBeenCalledWith('/tmp/export.csv'))
+    await waitFor(() => expect(onDrop).toHaveBeenCalledWith(['/tmp/export.csv']))
   })
 })

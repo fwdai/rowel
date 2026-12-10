@@ -1,9 +1,10 @@
 import type { ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
-import { providerName, providerSlug, type Provider } from '@/api/provider'
+import { providerSlug, type Provider } from '@/api/provider'
 import { useProviders } from '@/store'
 import Button from './Button'
 import ProviderMark from './ProviderMark'
+import { connectTo } from './providerCopy'
 
 type ButtonProps = ComponentProps<typeof Button>
 
@@ -51,7 +52,7 @@ export default function ProviderButtons({
           testid={`${testid}-${providerSlug(provider)}-connect`}
         >
           <ProviderMark provider={provider} size={14} />
-          {t('Connect {{provider}}', { provider: providerName(provider) })}
+          {connectTo(t, provider)}
         </Button>
       ))}
     </div>

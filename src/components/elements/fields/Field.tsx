@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cx } from '@/utils/cx'
 import type { TKey } from '@/i18n'
@@ -59,6 +59,12 @@ export interface FieldProps {
    * Picking one writes it as if it had been typed.
    */
   suggestions?: Suggestion[]
+  /**
+   * Editing only: a paste into the box, before it lands — for a field that
+   * takes more than text (a screenshot of a QR code). Text it leaves alone
+   * pastes as usual.
+   */
+  onPaste?: (event: ClipboardEvent<HTMLInputElement>) => void
 }
 
 // One field, both modes. Reading, it is the detail row it has always been:
@@ -81,7 +87,8 @@ export default function Field({
   format,
   suffix,
   check,
-  suggestions
+  suggestions,
+  onPaste
 }: FieldProps) {
   const { t } = useTranslation()
   const { value, set, editing, attempted } = useField(name)
@@ -157,6 +164,7 @@ export default function Field({
               {...verbatimInput}
               {...suggest.input}
               style={mask}
+              onPaste={onPaste}
               onChange={event => {
                 set(event.target.value)
                 suggest.show()
