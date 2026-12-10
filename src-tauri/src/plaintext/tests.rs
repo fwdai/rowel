@@ -42,16 +42,31 @@ fn vault(dir: &Path) -> (SqliteStore, PayloadCipher) {
     (store, key.payload_cipher())
 }
 
-fn run(
-    home: &Path,
-    folders: &[PathBuf],
-    metas: &[EntryMeta],
-) -> (Vec<Finding>, HashMap<PathBuf, Seen>) {
+// An RSA key `openssl genpkey` wrote (rowel-core's `ssh.rs` tests): PKCS#8,
+// which is kept as it came and has no fingerprint to give here.
+const RSA_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MIICdwIBADANBgkqhkiG9w0BAQEFAASCAmEwggJdAgEAAoGBAJjWyAx6sX12daFL
+RdPfZCYH4DnByVLTbve5qhH5Z52mbv2nZEu2/XLRZNTrEBkVvZi9BBAlV7l+BtBd
+QriVh81f3doF7d6RLrf2SRXYL0BsUb0kpVtlVPbFI7PNK21KdriVTrWQGe0dxF4l
+9Vy3kAEuvwCWtnkslGchDAZWAN+XAgMBAAECgYBvliBoPAvp9drb8AEDN03/FjD2
++izqc8PIyZ0JknW7/A980gG/5dIVShu7+ALAzcanBRk6UIlDvGdtKSnVahbDEhyd
+W3N8fBZhDyuJgrj0UlxAVpTSe+tUs/LpdWFUAdmn2KF4PEM9APopd4QUQ6ziTRLt
+f3PeAYkP0WtFPcB2wQJBAMoFDZ8zMgcZW5VdKVGRe+WuqDjUrDTTJufI/0aggWgr
+iM50SRxDXS91X526oemWpi/It1MTFnJvWP1We/uyzV0CQQDBrZIwn2jJKJgkwofS
+UfhXd0fXMx+rcltnWccDuWWumeQMJJhhM1nDd9CCw4xSnKgdc7nHSl7jihqf3KBD
+E12DAkByZ64xLBL2xjuBOML/eH5Lsj99/6KOP83WkZNPcfIXBiBxmpUUtml9SOEf
+N+Qdnrz6bpazKyoZIEmrHmEUR0vZAkEAhhmpDBOD2SxLU8CBjGWHHwCO9HkIZ4wx
+r3ig7Ho05lTVanb4Lu0ALPBLpg7BnP2tBV94dX2P/9pCnweCy46gAwJBAI8CygC3
+KKHGU8sI153PXI7ddt0GyRP0r2++3QRexVOVmO9jkD3BZpBDN46BObl5F8JZCeQf
+qpISp+duEkL5pHQ=
+-----END PRIVATE KEY-----
+";
+
+fn run(home: &Path, folders: &[PathBuf]) -> (Vec<Finding>, HashMap<PathBuf, Seen>) {
     check(&Scope {
         home,
         folders,
         lockbox: "work",
-        metas,
         keys: &HashSet::new(),
     })
 }
@@ -91,17 +106,18 @@ fn a_check_finds_each_kind_and_tells_no_value() {
         "machine h login me password n3tSECRET\n",
     );
 
-    let (findings, files) = run(home.path(), std::slice::from_ref(&code), &[]);
+    let (findings, files) = run(home.path(), std::slice::from_ref(&code));
 
     let env = &findings[0];
     assert_eq!(env.kind, Kind::Env);
     assert_eq!(env.path, code.join("api/.env").to_string_lossy());
     assert_eq!(env.names, ["DATABASE_URL", "PORT"]);
+    let id = &files[&code.join("api/.env")].item_id;
     assert_eq!(
         env.placeholders,
         [
-            "DATABASE_URL=rowel://work/api/body.DATABASE_URL",
-            "PORT=rowel://work/api/body.PORT"
+            format!("DATABASE_URL=rowel://work/{id}/body.DATABASE_URL"),
+            format!("PORT=rowel://work/{id}/body.PORT")
         ]
     );
     assert_eq!(env.title.as_deref(), Some("api"));
@@ -141,40 +157,6 @@ fn a_check_finds_each_kind_and_tells_no_value() {
     }
 }
 
-// The placeholders name the item by its title's slug while that is free in
-// the lockbox, and by the id the item will take once it is not.
-#[test]
-fn a_title_another_item_answers_to_is_named_by_id() {
-    let home = tempfile::tempdir().unwrap();
-    write(home.path(), "code/api/.env", "A=1\n");
-    let taken = EntryMeta {
-        id: "e1".into(),
-        kind: "env".into(),
-        title: "API".into(),
-        tags: String::new(),
-        url_host: String::new(),
-        created_at: 0,
-        updated_at: 0,
-        deleted_at: None,
-        card_brand: None,
-        favorite: false,
-        has_passkey: false,
-        file_name: None,
-        var_count: None,
-        username: None,
-        doc_type: None,
-        doc_country: None,
-    };
-
-    let (findings, files) = run(home.path(), &[home.path().join("code")], &[taken]);
-
-    let id = &files.values().next().unwrap().item_id;
-    assert_eq!(
-        findings[0].placeholders,
-        [format!("A=rowel://work/{id}/body.A")]
-    );
-}
-
 #[test]
 fn a_file_that_cannot_be_rewritten_is_found_with_no_placeholders() {
     let home = tempfile::tempdir().unwrap();
@@ -183,7 +165,7 @@ fn a_file_that_cannot_be_rewritten_is_found_with_no_placeholders() {
         "code/api/.env",
         "KEY=\"-----BEGIN\nMIIE\n-----END\"\n",
     );
-    let (findings, _) = run(home.path(), &[home.path().join("code")], &[]);
+    let (findings, _) = run(home.path(), &[home.path().join("code")]);
     assert_eq!(findings[0].names, ["KEY"]);
     assert!(findings[0].placeholders.is_empty());
 }
@@ -197,7 +179,7 @@ fn moving_a_file_keeps_its_text_in_an_item_and_leaves_placeholders_that_resolve(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     }
-    let (_, files) = run(home.path(), &[home.path().join("code")], &[]);
+    let (_, files) = run(home.path(), &[home.path().join("code")]);
     let (store, cipher) = vault(home.path());
 
     let id = move_env(&path, &files[&path], "work", &store, &cipher).unwrap();
@@ -211,10 +193,12 @@ fn moving_a_file_keeps_its_text_in_an_item_and_leaves_placeholders_that_resolve(
     let rewritten = fs::read_to_string(&path).unwrap();
     assert_eq!(
         rewritten,
-        "# Database\n\
-         DATABASE_URL=rowel://work/api-production/body.DATABASE_URL\n\
-         # dev\n\
-         export PORT=rowel://work/api-production/body.PORT\n"
+        format!(
+            "# Database\n\
+             DATABASE_URL=rowel://work/{id}/body.DATABASE_URL\n\
+             # dev\n\
+             export PORT=rowel://work/{id}/body.PORT\n"
+        )
     );
     // What the broker does with the file under `rowel run`: each placeholder
     // names this item, and its field is the value the file held.
@@ -236,11 +220,64 @@ fn moving_a_file_keeps_its_text_in_an_item_and_leaves_placeholders_that_resolve(
     }
 }
 
+// Two projects each keep a `.env` in a folder called `api`, so their items
+// take the same title. A placeholder names its item by id, so the second
+// move leaves the first file's placeholders resolving, where a title's slug
+// would by then name neither item.
+#[test]
+fn files_whose_items_share_a_title_each_resolve_after_both_move() {
+    let home = tempfile::tempdir().unwrap();
+    let one = write(home.path(), "code/one/api/.env", "A=first\n");
+    let two = write(home.path(), "code/two/api/.env", "A=second\n");
+    let (_, files) = run(home.path(), &[home.path().join("code")]);
+    let (store, cipher) = vault(home.path());
+
+    for path in [&one, &two] {
+        move_env(path, &files[path], "work", &store, &cipher).unwrap();
+    }
+
+    let metas = store.list().unwrap();
+    assert!(metas.iter().all(|meta| meta.title == "api"));
+    for (path, value) in [(&one, "first"), (&two, "second")] {
+        let rewritten = fs::read_to_string(path).unwrap();
+        let reference = Reference::parse(&env_var(&rewritten, "A").unwrap()).unwrap();
+        let meta = item_by_name(&metas, &reference.item).unwrap();
+        let item = unsealed(&store, &cipher, &meta.id);
+        let field = field_value(&item, &reference.field).unwrap();
+        assert_eq!(field.as_str(), value);
+    }
+}
+
+// Neither `rowel run` nor the broker reads past a byte order mark, so the
+// item and the file are both left without the one the file came with, and
+// the first variable resolves like the rest.
+#[test]
+fn a_file_with_a_byte_order_mark_moves_without_it() {
+    let home = tempfile::tempdir().unwrap();
+    let path = write(home.path(), "code/api/.env", "\u{feff}A=first\nB=second\n");
+    let (findings, files) = run(home.path(), &[home.path().join("code")]);
+    assert_eq!(findings[0].names, ["A", "B"]);
+    let (store, cipher) = vault(home.path());
+
+    let id = move_env(&path, &files[&path], "work", &store, &cipher).unwrap();
+
+    let item = unsealed(&store, &cipher, &id);
+    assert_eq!(item.body.as_deref(), Some("A=first\nB=second\n"));
+    let rewritten = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        rewritten,
+        format!("A=rowel://work/{id}/body.A\nB=rowel://work/{id}/body.B\n")
+    );
+    let reference = Reference::parse(&env_var(&rewritten, "A").unwrap()).unwrap();
+    let field = field_value(&item, &reference.field).unwrap();
+    assert_eq!(field.as_str(), "first");
+}
+
 #[test]
 fn a_file_changed_since_the_check_is_not_moved() {
     let home = tempfile::tempdir().unwrap();
     let path = write(home.path(), "code/api/.env", ENV);
-    let (_, files) = run(home.path(), &[home.path().join("code")], &[]);
+    let (_, files) = run(home.path(), &[home.path().join("code")]);
     fs::write(&path, "DATABASE_URL=postgres://rotated\n").unwrap();
     let (store, cipher) = vault(home.path());
 
@@ -260,7 +297,7 @@ fn a_file_that_cannot_be_rewritten_is_not_moved() {
     let home = tempfile::tempdir().unwrap();
     let text = "KEY=\"-----BEGIN\nMIIE\n-----END\"\n";
     let path = write(home.path(), "code/api/.env", text);
-    let (_, files) = run(home.path(), &[home.path().join("code")], &[]);
+    let (_, files) = run(home.path(), &[home.path().join("code")]);
     let (store, cipher) = vault(home.path());
 
     assert!(move_env(&path, &files[&path], "work", &store, &cipher).is_err());
@@ -279,7 +316,7 @@ fn a_rewrite_that_fails_takes_the_item_out_again() {
     let home = tempfile::tempdir().unwrap();
     let path = write(home.path(), "code/api/.env", ENV);
     let folder = path.parent().unwrap().to_path_buf();
-    let (_, files) = run(home.path(), &[home.path().join("code")], &[]);
+    let (_, files) = run(home.path(), &[home.path().join("code")]);
     let (store, cipher) = vault(home.path());
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
 
@@ -296,7 +333,7 @@ fn a_rewrite_that_fails_takes_the_item_out_again() {
 fn an_imported_key_becomes_an_ssh_item_and_the_file_stays() {
     let home = tempfile::tempdir().unwrap();
     let path = write(home.path(), ".ssh/id_ed25519", KEY);
-    let (_, files) = run(home.path(), &[], &[]);
+    let (_, files) = run(home.path(), &[]);
     let (store, cipher) = vault(home.path());
 
     let id = import_ssh(&path, &files[&path], &store, &cipher).unwrap();
@@ -322,25 +359,50 @@ fn an_imported_key_becomes_an_ssh_item_and_the_file_stays() {
 fn a_key_already_in_the_lockbox_is_not_found_again() {
     let home = tempfile::tempdir().unwrap();
     let path = write(home.path(), ".ssh/id_ed25519", KEY);
-    let (_, files) = run(home.path(), &[], &[]);
+    let (_, files) = run(home.path(), &[]);
     let (store, cipher) = vault(home.path());
     import_ssh(&path, &files[&path], &store, &cipher).unwrap();
     write(home.path(), ".ssh/copy_of_it", KEY);
 
-    let metas = store.list().unwrap();
-    let keys = ssh_fingerprints(&store, &cipher, &metas);
-    assert_eq!(
-        keys,
-        HashSet::from(["SHA256:MvV+b7yWsyADqckWJezjL66WS1klaUagTWUU4Svymg4".to_string()])
-    );
+    let keys = known_keys(&store, &cipher, &store.list().unwrap());
+    assert!(keys.contains("SHA256:MvV+b7yWsyADqckWJezjL66WS1klaUagTWUU4Svymg4"));
     let (findings, _) = check(&Scope {
         home: home.path(),
         folders: &[],
         lockbox: "work",
-        metas: &metas,
         keys: &keys,
     });
     assert!(findings.is_empty());
+}
+
+// An RSA key in PKCS#8 has no fingerprint to be known by here, so it is
+// known by its text: once imported it is not offered again, and another
+// key of the kind still is.
+#[test]
+fn an_imported_key_with_no_fingerprint_is_not_found_again() {
+    let home = tempfile::tempdir().unwrap();
+    let path = write(home.path(), ".ssh/id_rsa", RSA_KEY);
+    let (findings, files) = run(home.path(), &[]);
+    assert_eq!(findings.len(), 1);
+    let (store, cipher) = vault(home.path());
+    let id = import_ssh(&path, &files[&path], &store, &cipher).unwrap();
+    assert_eq!(unsealed(&store, &cipher, &id).fingerprint, None);
+
+    let keys = known_keys(&store, &cipher, &store.list().unwrap());
+    let again = |home: &Path| {
+        check(&Scope {
+            home,
+            folders: &[],
+            lockbox: "work",
+            keys: &keys,
+        })
+        .0
+    };
+    assert!(again(home.path()).is_empty());
+
+    let other = RSA_KEY.replace("qpISp+duEkL5pHQ=", "qpISp+duEkL5pHA=");
+    write(home.path(), ".ssh/id_other", &other);
+    assert_eq!(again(home.path()).len(), 1);
 }
 
 // An action names a file by path, and only one the last check of the same
@@ -350,11 +412,11 @@ fn only_a_file_the_last_check_of_this_session_found_is_acted_on() {
     let home = tempfile::tempdir().unwrap();
     let env = write(home.path(), "code/api/.env", ENV);
     let key = write(home.path(), ".ssh/id_ed25519", KEY);
-    let (_, files) = run(home.path(), &[home.path().join("code")], &[]);
+    let (_, files) = run(home.path(), &[home.path().join("code")]);
     let mut session = Session::default();
     let epoch = session.epoch();
     let findings = Findings::default();
-    findings.keep(epoch, files);
+    findings.keep(findings.begin(), epoch, files);
 
     assert!(findings.seen(epoch, &env, &[Kind::Env]).is_ok());
     assert!(findings.seen(epoch, &env, &[Kind::Ssh]).is_err());
@@ -368,6 +430,34 @@ fn only_a_file_the_last_check_of_this_session_found_is_acted_on() {
 
     session.clear_for_test();
     assert!(findings.seen(session.epoch(), &key, &[Kind::Ssh]).is_err());
+}
+
+// The webview shows the answer to the check it asked for last, so that
+// check's files are the ones kept, whichever of two finishes first.
+#[test]
+fn of_two_checks_at_once_the_one_begun_last_is_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let env = write(home.path(), "code/api/.env", ENV);
+    let key = write(home.path(), ".ssh/id_ed25519", KEY);
+    let epoch = Session::default().epoch();
+    let (_, with_env) = run(home.path(), &[home.path().join("code")]);
+    let (_, without_env) = run(home.path(), &[]);
+
+    // The older one finishes last.
+    let findings = Findings::default();
+    let (older, newer) = (findings.begin(), findings.begin());
+    findings.keep(newer, epoch, with_env.clone());
+    findings.keep(older, epoch, without_env.clone());
+    assert!(findings.seen(epoch, &env, &[Kind::Env]).is_ok());
+
+    // The older one finishes first.
+    let findings = Findings::default();
+    let (older, newer) = (findings.begin(), findings.begin());
+    findings.keep(older, epoch, with_env);
+    assert!(findings.seen(epoch, &key, &[Kind::Ssh]).is_err());
+    findings.keep(newer, epoch, without_env);
+    assert!(findings.seen(epoch, &key, &[Kind::Ssh]).is_ok());
+    assert!(findings.seen(epoch, &env, &[Kind::Env]).is_err());
 }
 
 #[test]

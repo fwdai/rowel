@@ -40,6 +40,7 @@ pub async fn plaintext_scan(
     findings: State<'_, Findings>,
 ) -> Result<Scan> {
     let epoch = unlocked_epoch(&state)?;
+    let check = findings.begin();
     let lockbox = lockbox(&app);
     let home = home(&app)?;
     let folders: Vec<PathBuf> = settings::current(&app)
@@ -49,27 +50,25 @@ pub async fn plaintext_scan(
         .collect();
     let walked = home.clone();
     let (found, files) = blocking(move || {
-        // The lockbox's items and keys, read under the lock and let go of
-        // before the walk.
-        let (metas, keys) = {
+        // The lockbox's keys, read under the lock and let go of before the
+        // walk.
+        let keys = {
             let state = app.state::<AppState>();
             let session = state.session.lock().unwrap();
             let store = session.store_at(epoch)?;
             let metas = store.list().map_err(store_err)?;
-            let keys = plaintext::ssh_fingerprints(store, &session.payload_cipher()?, &metas);
-            (metas, keys)
+            plaintext::known_keys(store, &session.payload_cipher()?, &metas)
         };
         Ok(plaintext::check(&Scope {
             home: &walked,
             folders: &folders,
             lockbox: &lockbox,
-            metas: &metas,
             keys: &keys,
         }))
     })
     .await?;
     same_session(&state, epoch)?;
-    findings.keep(epoch, files);
+    findings.keep(check, epoch, files);
     Ok(Scan {
         home: home.to_string_lossy().into_owned(),
         findings: found,
@@ -94,7 +93,9 @@ async fn write_in(
 }
 
 /// Move the `.env` at `path` into the open lockbox and leave placeholders in
-/// its place. The new item.
+/// its place. The new item. Moved or not, the file is no finding any more: a
+/// move that failed may have spent the id its item was to take
+/// (`plaintext::move_env`), so the next one follows a fresh check.
 #[tauri::command]
 pub async fn plaintext_move_env(
     path: String,
@@ -107,12 +108,12 @@ pub async fn plaintext_move_env(
     let seen = findings.seen(epoch, &path, &[Kind::Env])?;
     let lockbox = lockbox(&app);
     let file = path.clone();
-    let meta = write_in(app, epoch, move |store, cipher| {
+    let moved = write_in(app, epoch, move |store, cipher| {
         plaintext::move_env(&file, &seen, &lockbox, store, cipher)
     })
-    .await?;
+    .await;
     findings.forget(&path);
-    Ok(meta)
+    moved
 }
 
 /// Import the SSH key at `path` into the open lockbox. The file stays. The

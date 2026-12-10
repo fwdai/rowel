@@ -238,13 +238,15 @@ files a check found under the folders the user listed (see the threat model,
 entirely in Rust (`plaintext::move_env`) and nothing passes through an editor:
 
 - The item is created first, in the open lockbox. Its body is the file's text
-  exactly as it was, its `fileName` is the file's name, and its title is
+  (a byte order mark at its start is dropped, since neither `rowel run` nor
+  the broker reads past one), its `fileName` is the file's name, and its title is
   proposed as a drop proposes one (`commands/env.rs`, `propose_title`, the
   same rule as `kinds/env/ingest.ts`).
 - Then the file is rewritten so `rowel run --env-file` can read it. Each
-  value becomes `rowel://<lockbox>/<item>/body.NAME`. The lockbox is named by
-  its slug, and the item by its title's slug, or by its id where another item
-  already answers to that slug. Comments, blank lines, order, line endings and
+  value becomes `rowel://<lockbox>/<item id>/body.NAME`. The lockbox is named
+  by its slug. The item is named by its id, never by its title: two projects
+  with a `.env` in a folder of the same name give two items one title, and a
+  title two items share names neither. Comments, blank lines, order, line endings and
   `export ` stay as they were. A comment after a value moves to its own line
   above it. A value that is already a placeholder is written without quotes.
   An empty assignment becomes a comment, so the variable is left unset.
@@ -252,7 +254,8 @@ entirely in Rust (`plaintext::move_env`) and nothing passes through an editor:
   reads one line per variable.
 - The confirm sheet shows the file as it will read (placeholders only), and
   the `rowel run --env-file <path> -- <your command>` line, with a copy
-  button.
+  button. The path is quoted for a shell (`utils/shellQuote.ts`), so a
+  folder name is never run or expanded when the line is pasted.
 
 ## 7. Compact shell
 

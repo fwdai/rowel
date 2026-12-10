@@ -6,7 +6,7 @@
 //!   which only the Rust-run folder picker adds to), walked to a depth cap past
 //!   dependency and build folders and through no link ([`walk`]);
 //! - the private keys at the top of `~/.ssh` that open without a passphrase
-//!   and are not in the open lockbox already, by fingerprint;
+//!   and are not in the open lockbox already ([`known_keys`]);
 //! - `~/.aws/credentials`, `~/.npmrc` and `~/.netrc`, when one holds a
 //!   credential ([`home`]).
 //!
@@ -18,14 +18,16 @@
 //! ([`Findings`]), and an action names a file by its path: one the last check
 //! of this session did not find, as that kind, is refused, so the webview
 //! cannot point an action at a file the user was never shown. A file that has
-//! changed since the check is refused too.
+//! changed since the check is refused too. Of two checks running at once, the
+//! one begun last is the one kept, as it is the one the webview shows.
 //!
 //! A `.env` moves in two steps, both under the session lock so nothing comes
 //! between them ([`move_env`]): the env item is written, holding the file's
-//! text as it is, and then the file is rewritten so each value is its
-//! placeholder, which `rowel run --env-file` resolves. An item that cannot be
-//! written leaves the file untouched, and a file that cannot be rewritten
-//! takes the item out again. An SSH key is only imported: nothing serves a
+//! text, and then the file is rewritten so each value is its placeholder,
+//! which `rowel run --env-file` resolves. A placeholder names the item by its
+//! id, which no other item can come to answer to. An item that cannot be
+//! written leaves the file untouched, and a file that cannot be rewritten, or
+//! has changed in the meantime, takes the item out again. An SSH key is only imported: nothing serves a
 //! key from Rowel yet, so the file stays where SSH reads it ([`import_ssh`]).
 //! The three credential files are reported and nothing more.
 
@@ -75,7 +77,7 @@ pub struct Finding {
     /// every other kind.
     pub names: Vec<String>,
     /// Each of those as the file would hold it after a move:
-    /// `NAME=rowel://<lockbox>/<item>/body.NAME`. Empty for every other kind,
+    /// `NAME=rowel://<lockbox>/<item id>/body.NAME`. Empty for every other kind,
     /// and for a `.env` with a line `rowel run` would not read, which is not
     /// moved.
     pub placeholders: Vec<String>,
@@ -94,7 +96,7 @@ pub struct Scan {
 
 /// What a check kept of one file for an action that may follow: its kind, a
 /// digest of the bytes it read, and for a `.env` the id its item will take,
-/// which its placeholders may already name.
+/// which its placeholders name.
 #[derive(Clone)]
 pub struct Seen {
     kind: Kind,
@@ -108,15 +110,15 @@ pub struct Scope<'a> {
     pub folders: &'a [PathBuf],
     /// The open lockbox as a placeholder names it ([`lockbox_segment`]).
     pub lockbox: &'a str,
-    /// The items already in it, which a new item's title may not slug to.
-    pub metas: &'a [EntryMeta],
-    /// The fingerprints of the SSH keys already in it ([`ssh_fingerprints`]).
+    /// The SSH keys already in it ([`known_keys`]).
     pub keys: &'a HashSet<String>,
 }
 
-/// The fingerprints of the ssh items among `metas`, read out of `store`. An
-/// item that will not open, or holds no key, is passed by.
-pub fn ssh_fingerprints(
+/// What a check knows the SSH keys among `metas` by, read out of `store`:
+/// each item's fingerprint, and its private key's text ([`text_mark`]), which
+/// is all there is to know a key with no fingerprint by. An item that will
+/// not open, or holds no key, is passed by.
+pub fn known_keys(
     store: &SqliteStore,
     cipher: &PayloadCipher,
     metas: &[EntryMeta],
@@ -128,8 +130,10 @@ pub fn ssh_fingerprints(
             let record = store.get(&meta.id).ok()??;
             let mut entry = cipher.unseal(&record.id, &record.payload).ok()?;
             entry.reconcile_ssh_public(None);
-            entry.fingerprint.clone()
+            let text = entry.private_key.as_deref().map(text_mark);
+            Some(entry.fingerprint.clone().into_iter().chain(text))
         })
+        .flatten()
         .collect()
 }
 
@@ -138,23 +142,58 @@ fn fingerprint_of(text: &str) -> Option<String> {
     rowel_core::ssh::public_half(text).map(|key| rowel_core::ssh::fingerprint(&key))
 }
 
-/// The last check's files, by path, and the session it ran in.
+/// A private key by its text: a digest of it, which no fingerprint is taken
+/// for. The one way to know again a key whose public half cannot be derived
+/// here, an RSA key in PKCS#8 (`rowel_core::ssh`).
+fn text_mark(private_key: &str) -> String {
+    format!("text:{}", hex::encode(Sha256::digest(private_key.trim())))
+}
+
+/// Whether the private key `key` is among `known` ([`known_keys`]): an item
+/// has its fingerprint, or holds its very text.
+fn is_known(key: &str, known: &HashSet<String>) -> bool {
+    fingerprint_of(key).is_some_and(|print| known.contains(&print))
+        || known.contains(&text_mark(key))
+}
+
+/// The files of the check the webview shows, by path, and the session it ran
+/// in.
 #[derive(Default)]
-pub struct Findings(Mutex<Option<(Epoch, HashMap<PathBuf, Seen>)>>);
+pub struct Findings(Mutex<Kept>);
+
+#[derive(Default)]
+struct Kept {
+    /// How many checks have begun.
+    begun: u64,
+    files: Option<(Epoch, HashMap<PathBuf, Seen>)>,
+}
 
 impl Findings {
-    /// Keep a check's files as the ones an action of session `epoch` may name,
-    /// in place of the last check's.
-    pub fn keep(&self, epoch: Epoch, files: HashMap<PathBuf, Seen>) {
-        *self.0.lock().unwrap() = Some((epoch, files));
+    /// A check begins. Its number, for [`Findings::keep`].
+    pub fn begin(&self) -> u64 {
+        let mut kept = self.0.lock().unwrap();
+        kept.begun += 1;
+        kept.begun
     }
 
-    /// What the last check of session `epoch` kept of `path`, found as one of
-    /// `kinds`.
+    /// Keep the files of check `check` as the ones an action of session
+    /// `epoch` may name, in place of the last check's. Not when a check has
+    /// begun since: the webview shows the answer to the one it asked last,
+    /// whichever finishes first, so that is the one whose files are kept.
+    pub fn keep(&self, check: u64, epoch: Epoch, files: HashMap<PathBuf, Seen>) {
+        let mut kept = self.0.lock().unwrap();
+        if kept.begun == check {
+            kept.files = Some((epoch, files));
+        }
+    }
+
+    /// What the kept check of session `epoch` holds of `path`, found as one
+    /// of `kinds`.
     pub fn seen(&self, epoch: Epoch, path: &Path, kinds: &[Kind]) -> Result<Seen> {
         self.0
             .lock()
             .unwrap()
+            .files
             .as_ref()
             .filter(|(held, _)| *held == epoch)
             .and_then(|(_, files)| files.get(path))
@@ -165,7 +204,7 @@ impl Findings {
 
     /// A file acted on is no finding any more.
     pub fn forget(&self, path: &Path) {
-        if let Some((_, files)) = self.0.lock().unwrap().as_mut() {
+        if let Some((_, files)) = self.0.lock().unwrap().files.as_mut() {
             files.remove(path);
         }
     }
@@ -180,28 +219,16 @@ pub fn lockbox_segment(id: &str, name: Option<&str>) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-/// How a placeholder names the item titled `title` that is to be made under
-/// `id`: by the title as a slug where no item in the lockbox answers to that
-/// already, or else by its id, which always resolves
-/// (`rowel_broker::lockbox::item_by_name`).
-fn item_segment(title: &str, id: &str, metas: &[EntryMeta]) -> String {
-    let wanted = slug(title);
-    let taken = metas
-        .iter()
-        .any(|meta| meta.id == wanted || slug(&meta.title) == wanted);
-    if wanted.is_empty() || taken {
-        id.to_string()
-    } else {
-        wanted
-    }
-}
-
 /// The file at `path` as text, with a digest of its bytes, when it is a
-/// regular file within the cap that reads as UTF-8.
+/// regular file within the cap that reads as UTF-8. A byte order mark at its
+/// start is left off the text: neither `rowel run` nor the broker reads past
+/// one, so a `.env` kept or written back with it would lose its first
+/// variable.
 fn read_text(path: &Path) -> Result<(Zeroizing<String>, [u8; 32])> {
     let bytes = Zeroizing::new(read_regular_file_capped(path, MAX_BYTES)?);
     let digest = Sha256::digest(&*bytes).into();
     let text = std::str::from_utf8(&bytes).map_err(|_| Error::FileNotText)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     Ok((Zeroizing::new(text.to_string()), digest))
 }
 
@@ -233,11 +260,13 @@ pub fn check(scope: &Scope) -> (Vec<Finding>, HashMap<PathBuf, Seen>) {
         }
         let title = propose_title(&path);
         let item_id = migrate::new_entry_id();
-        let item = item_segment(&title, &item_id, scope.metas);
-        let placeholders = match env::rewrite(&text, scope.lockbox, &item) {
+        let placeholders = match env::rewrite(&text, scope.lockbox, &item_id) {
             Some(_) => names
                 .iter()
-                .map(|name| format!("{name}={}", env::placeholder(scope.lockbox, &item, name)))
+                .map(|name| {
+                    let placeholder = env::placeholder(scope.lockbox, &item_id, name);
+                    format!("{name}={placeholder}")
+                })
                 .collect(),
             None => Vec::new(),
         };
@@ -262,8 +291,7 @@ pub fn check(scope: &Scope) -> (Vec<Finding>, HashMap<PathBuf, Seen>) {
     let ssh_keys = home::ssh_files(scope.home).into_iter().filter_map(|path| {
         let (text, digest) = read_text(&path).ok()?;
         let key = rowel_core::ssh::unprotected(&text)?;
-        let imported = fingerprint_of(&key).is_some_and(|known| scope.keys.contains(&known));
-        (!imported).then_some((path, Kind::Ssh, digest))
+        (!is_known(&key, scope.keys)).then_some((path, Kind::Ssh, digest))
     });
     let credentials = home::CREDENTIAL_FILES
         .iter()
@@ -322,6 +350,11 @@ fn insert(store: &SqliteStore, cipher: &PayloadCipher, entry: &Entry) -> Result<
 /// in `lockbox`. All or nothing: if the item cannot be written the file is not
 /// touched, and if the file cannot be rewritten the item is taken out again.
 /// The new item's id.
+///
+/// A move that fails after the item was written has spent `seen`'s id: what
+/// is left of the item is a tombstone no later write under that id outlasts a
+/// sync. The caller drops the finding, so the next attempt follows a fresh
+/// check and takes a fresh id.
 pub fn move_env(
     path: &Path,
     seen: &Seen,
@@ -334,21 +367,21 @@ pub fn move_env(
         id: seen.item_id.clone(),
         ..new_entry(path, text.to_string())
     };
-    let item = item_segment(&entry.title, &entry.id, &store.list().map_err(store_err)?);
-    let rewritten = env::rewrite(&text, lockbox, &item).ok_or_else(|| {
+    let rewritten = env::rewrite(&text, lockbox, &entry.id).ok_or_else(|| {
         Error::Unsupported(
             "a value in this file runs over several lines, which rowel run cannot read".into(),
         )
     })?;
     insert(store, cipher, &entry)?;
-    if let Err(error) =
+    // Read once more, at the last moment: an edit saved since the first read
+    // is not written over.
+    let replaced = read_unchanged(path, seen).and_then(|_| {
         rowel_core::atomic::atomic_replace_keeping_permissions(path, rewritten.as_bytes())
-    {
+    });
+    if let Err(error) = replaced {
         // Into the trash and emptied out of it, as any item is removed: what
         // is left is a tombstone with nothing in it.
-        let _ = store
-            .delete(&entry.id)
-            .and_then(|()| store.purge(&entry.id));
+        let _ = store.delete_for_good(&entry.id);
         return Err(error);
     }
     Ok(entry.id)

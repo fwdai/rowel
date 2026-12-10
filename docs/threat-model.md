@@ -318,7 +318,9 @@ works without grants. Its limits:
   (`plaintext/walk.rs`). A check also reads the regular files at the top of
   `~/.ssh`, plus `~/.aws/credentials`, `~/.npmrc` and `~/.netrc`. Each file is
   read whole, up to 1 MiB. A key whose fingerprint matches an ssh item already
-  in the open lockbox is not reported; the comparison stays in Rust.
+  in the open lockbox is not reported. Neither is one whose text an ssh item
+  holds, which is how an RSA key in PKCS#8 is known, having no fingerprint
+  here. The comparison stays in Rust.
 - **The folder list.** It is kept in `settings.json` (`scanFolders`), and only
   Rust adds to it. `plaintext_add_folder` runs the OS folder dialog itself and
   refuses the home folder and any folder above it. `set_settings` refuses a
@@ -332,18 +334,22 @@ works without grants. Its limits:
   `plaintext_reveal` take a path from the webview. Each acts only on a file
   the last check found in this session, and only for the action that fits its
   kind (`Findings`, keyed by the session epoch, so a lock or a switch voids
-  it). Before acting, the file is read again. The action is refused if the
+  it). When two checks overlap, the one that began last is the one kept: it
+  is the one the webview shows. Before acting, the file is read again. The action is refused if the
   file is no longer a regular file, or if its bytes differ from what the
   check read.
 - **Writes.** `plaintext_move_env` is the only command that writes a file
   outside the app's data directory. It holds the session lock throughout.
-  First it writes an `env` item holding the file's text exactly as it was.
-  Then it replaces the file atomically, with each value swapped for its
+  First it writes an `env` item holding the file's text, without the byte
+  order mark if it had one. Then it reads the file once more, refuses if it
+  changed, and replaces it atomically, with each value swapped for its
   `rowel://` placeholder (`atomic_replace_keeping_permissions`: a temporary
   file in the same folder, renamed over the original, with the original's
-  permissions). No backup is left. If the item cannot be written, the file is
+  permissions). An edit saved between that last read and the rename is still
+  written over. No backup is left. If the item cannot be written, the file is
   not touched. If the file cannot be replaced, the item is moved to the trash
-  and purged. Comments and other non-assignment lines stay in the file as
+  and purged, and the file leaves the kept findings, so a retry follows a
+  new check and takes a new item id. Comments and other non-assignment lines stay in the file as
   they were, so a secret kept in a comment stays in plain text.
   `plaintext_import_ssh` writes an `ssh` item and leaves the key file in
   place. The three credential files are only reported: `plaintext_reveal`

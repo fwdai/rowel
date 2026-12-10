@@ -3,15 +3,13 @@ import { useTranslation } from 'react-i18next'
 import { describeError } from '@/api/errors'
 import type { PlaintextFinding } from '@/api/plaintext'
 import { bringIntoVault, showNotice } from '@/store'
+import { shellQuote } from '@/utils/shellQuote'
 import Frame from '@/components/elements/Frame'
 import Button from '@/components/elements/Button'
 import CopyButton from '@/components/elements/CopyButton'
 import Note from '@/components/elements/Note'
 
 const TITLE_ID = 'plaintext-move-title'
-
-// A path as a shell reads it: in double quotes when it has a space in it.
-const shellPath = (path: string) => (/\s/.test(path) ? `"${path}"` : path)
 
 /**
  * What moving a `.env` does, asked before it is done: the item it becomes,
@@ -28,7 +26,7 @@ export default function MoveSheet({
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const command = `rowel run --env-file ${shellPath(finding.path)} -- <${t('your command')}>`
+  const command = `rowel run --env-file ${shellQuote(finding.path)} -- <${t('your command')}>`
 
   const move = () => {
     setBusy(true)

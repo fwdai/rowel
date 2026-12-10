@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Main from '@/components/Main'
 import type { PlaintextScan } from '@/api/plaintext'
@@ -177,6 +177,56 @@ describe('the files list', () => {
       'this file changed since it was checked'
     )
     expect(rows()).toHaveLength(3)
+  })
+
+  // Rust drops a file it could not move, as the id in its placeholders may
+  // be spent: the next check brings it back with the placeholders to show.
+  it('checks again after a move that failed, and shows what the next one would write', async () => {
+    await review()
+    mockCommand('plaintext_move_env', () => {
+      throw { kind: 'io', message: 'permission denied' }
+    })
+    const fresh = 'DATABASE_URL=rowel://personal/e2/body.DATABASE_URL'
+    mockCommand('plaintext_scan', () => ({
+      ...SCAN,
+      findings: [{ ...SCAN.findings[0], placeholders: [fresh] }, ...SCAN.findings.slice(1)]
+    }))
+    await userEvent.click(within(rows()[0]).getByTestId('plaintext-move-open'))
+    await userEvent.click(screen.getByTestId('plaintext-move-confirm'))
+    expect(await screen.findByTestId('plaintext-move-error')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByTestId('plaintext-move-placeholders')).toHaveTextContent(fresh)
+    )
+    expect(calls('plaintext_scan')).toHaveLength(2)
+  })
+
+  it('quotes a path a shell would read into, in the command to copy', async () => {
+    open()
+    const path = '/home/me/code/$(id) app/.env'
+    mockCommand('plaintext_scan', () => ({
+      ...SCAN,
+      findings: [{ ...SCAN.findings[0], path }]
+    }))
+    await userEvent.click(within(card()).getByTestId('health-plaintext-check'))
+    await userEvent.click(await within(card()).findByTestId('health-plaintext-review'))
+    await userEvent.click(within(rows()[0]).getByTestId('plaintext-move-open'))
+    expect(screen.getByTestId('plaintext-move-command')).toHaveTextContent(
+      `rowel run --env-file '${path}' -- <your command>`
+    )
+  })
+
+  // The answer to a move asked in a session that has since ended belongs to
+  // the lockbox that was open then, not to the one open now.
+  it('leaves a move that lands after a lock out of the session now open', async () => {
+    await review()
+    let land: (meta: typeof ENV_ITEM) => void = () => {}
+    mockCommand('plaintext_move_env', () => new Promise(resolve => (land = resolve)))
+    await userEvent.click(within(rows()[0]).getByTestId('plaintext-move-open'))
+    await userEvent.click(screen.getByTestId('plaintext-move-confirm'))
+    act(() => clearSession())
+    await act(async () => land(ENV_ITEM))
+    expect(useVault.getState().items).toEqual([])
+    expect(usePlaintext.getState().scan).toBeNull()
   })
 
   it('imports an SSH key and says the file stays', async () => {

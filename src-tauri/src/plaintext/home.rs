@@ -61,9 +61,13 @@ fn holds_npm_token(text: &str) -> bool {
     })
 }
 
-/// `~/.netrc` holds a password: a `password` token with one after it.
+/// `~/.netrc` holds a password: a `password` token with one after it, on
+/// lines that are not `#` comments.
 fn holds_netrc_password(text: &str) -> bool {
-    let mut tokens = text.split_whitespace();
+    let mut tokens = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(str::split_whitespace);
     while let Some(token) = tokens.next() {
         if token == "password" {
             return tokens.next().is_some();
@@ -110,6 +114,12 @@ mod tests {
         assert!(holds_netrc_password("machine h login me password s3cret"));
         assert!(!holds_netrc_password("machine h login me\n"));
         assert!(!holds_netrc_password("machine h login me password"));
+        assert!(!holds_netrc_password(
+            "# password removed\n# machine h login me password old\n"
+        ));
+        assert!(holds_netrc_password(
+            "# password below\nmachine h login me\n  password s3cret\n"
+        ));
     }
 
     #[test]

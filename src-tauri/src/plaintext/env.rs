@@ -3,6 +3,9 @@
 //! `NAME=value` to a line, an `export ` prefix allowed, blank lines and `#`
 //! comments between. What a check reports of a file — the variables that hold
 //! a value — and the file rewritten with each of those values its placeholder.
+//! The text is taken without a byte order mark (`read_text`), which nothing
+//! that reads these lines sees past: a line led by one is no assignment here
+//! either, and a file holding it is not rewritten.
 
 use rowel_broker::lockbox::env_var;
 use rowel_broker::reference::{Field, Reference};
@@ -27,7 +30,7 @@ enum Line<'a> {
 }
 
 fn line(text: &str) -> Line<'_> {
-    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return Line::Kept;
     }
@@ -69,7 +72,7 @@ fn opens_a_quote_it_does_not_close(value: &str) -> bool {
 /// What the assignment on `text` holds, read as the broker reads a value:
 /// unquoted, and without a comment after it.
 fn value_of(text: &str, name: &str) -> String {
-    env_var(text.trim_start_matches('\u{feff}'), name).unwrap_or_default()
+    env_var(text, name).unwrap_or_default()
 }
 
 /// A value worth moving: something, and not already a placeholder.
@@ -129,7 +132,7 @@ pub fn placeholder(lockbox: &str, item: &str, name: &str) -> String {
 
 /// `text` as `rowel run --env-file` will take it: each value worth moving set
 /// to its placeholder, and the rest as it was — comments, blank lines, the
-/// order, the line endings, a byte order mark and an `export ` prefix.
+/// order, the line endings and an `export ` prefix.
 /// `rowel run` takes nothing after an `=` but a bare placeholder, so a
 /// comment after a value is moved onto a line of its own above it, a value
 /// that is already a placeholder loses any quotes around it, and an empty
@@ -141,15 +144,8 @@ pub fn placeholder(lockbox: &str, item: &str, name: &str) -> String {
 pub fn rewrite(text: &str, lockbox: &str, item: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     for raw in text.split_inclusive('\n') {
-        let whole = raw.trim_end_matches(['\n', '\r']);
-        let ending = &raw[whole.len()..];
-        let content = match whole.strip_prefix('\u{feff}') {
-            Some(rest) => {
-                out.push('\u{feff}');
-                rest
-            }
-            None => whole,
-        };
+        let content = raw.trim_end_matches(['\n', '\r']);
+        let ending = &raw[content.len()..];
         let (head, name, value) = match line(content) {
             Line::Kept => {
                 out.push_str(content);
@@ -227,18 +223,21 @@ mod tests {
         );
     }
 
-    // `\r\n` stays `\r\n`, a last line with no ending gets none, and a byte
-    // order mark stays where it was.
+    // `\r\n` stays `\r\n`, and a last line with no ending gets none.
     #[test]
-    fn line_endings_and_a_byte_order_mark_are_kept() {
+    fn line_endings_are_kept() {
         assert_eq!(
-            rewrite("\u{feff}A=1\r\n\r\nB=2 # two", "lb", "x").unwrap(),
-            "\u{feff}A=rowel://lb/x/body.A\r\n\r\n# two\nB=rowel://lb/x/body.B"
+            rewrite("A=1\r\n\r\nB=2 # two", "lb", "x").unwrap(),
+            "A=rowel://lb/x/body.A\r\n\r\n# two\nB=rowel://lb/x/body.B"
         );
-        assert_eq!(
-            rewrite("\u{feff}A=\n", "lb", "x").unwrap(),
-            "\u{feff}# A=\n"
-        );
+    }
+
+    // Nothing that reads the file sees past a byte order mark, so text that
+    // still has one is not rewritten into a file whose first variable is lost.
+    #[test]
+    fn text_led_by_a_byte_order_mark_is_not_rewritten() {
+        assert_eq!(rewrite("\u{feff}A=1\nB=2\n", "lb", "x"), None);
+        assert_eq!(held("\u{feff}A=1\nB=2\n"), ["B"]);
     }
 
     #[test]
