@@ -52,6 +52,7 @@ fn run(
         folders,
         lockbox: "work",
         metas,
+        keys: &HashSet::new(),
     })
 }
 
@@ -313,6 +314,33 @@ fn an_imported_key_becomes_an_ssh_item_and_the_file_stays() {
         Some("SHA256:MvV+b7yWsyADqckWJezjL66WS1klaUagTWUU4Svymg4")
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), KEY);
+}
+
+// The next check knows the key by its fingerprint and does not offer it
+// again, whatever the item it went into is called.
+#[test]
+fn a_key_already_in_the_lockbox_is_not_found_again() {
+    let home = tempfile::tempdir().unwrap();
+    let path = write(home.path(), ".ssh/id_ed25519", KEY);
+    let (_, files) = run(home.path(), &[], &[]);
+    let (store, cipher) = vault(home.path());
+    import_ssh(&path, &files[&path], &store, &cipher).unwrap();
+    write(home.path(), ".ssh/copy_of_it", KEY);
+
+    let metas = store.list().unwrap();
+    let keys = ssh_fingerprints(&store, &cipher, &metas);
+    assert_eq!(
+        keys,
+        HashSet::from(["SHA256:MvV+b7yWsyADqckWJezjL66WS1klaUagTWUU4Svymg4".to_string()])
+    );
+    let (findings, _) = check(&Scope {
+        home: home.path(),
+        folders: &[],
+        lockbox: "work",
+        metas: &metas,
+        keys: &keys,
+    });
+    assert!(findings.is_empty());
 }
 
 // An action names a file by path, and only one the last check of the same

@@ -41,13 +41,6 @@ pub async fn plaintext_scan(
 ) -> Result<Scan> {
     let epoch = unlocked_epoch(&state)?;
     let lockbox = lockbox(&app);
-    let metas = state
-        .session
-        .lock()
-        .unwrap()
-        .store_at(epoch)?
-        .list()
-        .map_err(store_err)?;
     let home = home(&app)?;
     let folders: Vec<PathBuf> = settings::current(&app)
         .scan_folders
@@ -56,11 +49,22 @@ pub async fn plaintext_scan(
         .collect();
     let walked = home.clone();
     let (found, files) = blocking(move || {
+        // The lockbox's items and keys, read under the lock and let go of
+        // before the walk.
+        let (metas, keys) = {
+            let state = app.state::<AppState>();
+            let session = state.session.lock().unwrap();
+            let store = session.store_at(epoch)?;
+            let metas = store.list().map_err(store_err)?;
+            let keys = plaintext::ssh_fingerprints(store, &session.payload_cipher()?, &metas);
+            (metas, keys)
+        };
         Ok(plaintext::check(&Scope {
             home: &walked,
             folders: &folders,
             lockbox: &lockbox,
             metas: &metas,
+            keys: &keys,
         }))
     })
     .await?;

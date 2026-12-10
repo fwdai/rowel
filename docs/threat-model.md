@@ -315,7 +315,8 @@ works without grants. Its limits:
   `dist`, `build`, `vendor` and every dot-folder, and follows no symlink
   (`plaintext/walk.rs`). A check also reads the regular files at the top of
   `~/.ssh`, plus `~/.aws/credentials`, `~/.npmrc` and `~/.netrc`. Each file is
-  read whole, up to 1 MiB.
+  read whole, up to 1 MiB. A key whose fingerprint matches an ssh item already
+  in the open lockbox is not reported; the comparison stays in Rust.
 - **The folder list.** It is kept in `settings.json` (`scanFolders`), and only
   Rust adds to it. `plaintext_add_folder` runs the OS folder dialog itself and
   refuses the home folder and any folder above it. `set_settings` refuses a

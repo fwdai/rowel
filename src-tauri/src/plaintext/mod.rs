@@ -5,7 +5,8 @@
 //! - `.env` files under the folders the user listed (`Settings::scan_folders`,
 //!   which only the Rust-run folder picker adds to), walked to a depth cap past
 //!   dependency and build folders and through no link ([`walk`]);
-//! - the private keys at the top of `~/.ssh` that open without a passphrase;
+//! - the private keys at the top of `~/.ssh` that open without a passphrase
+//!   and are not in the open lockbox already, by fingerprint;
 //! - `~/.aws/credentials`, `~/.npmrc` and `~/.netrc`, when one holds a
 //!   credential ([`home`]).
 //!
@@ -32,7 +33,7 @@ mod env;
 mod home;
 mod walk;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -109,6 +110,32 @@ pub struct Scope<'a> {
     pub lockbox: &'a str,
     /// The items already in it, which a new item's title may not slug to.
     pub metas: &'a [EntryMeta],
+    /// The fingerprints of the SSH keys already in it ([`ssh_fingerprints`]).
+    pub keys: &'a HashSet<String>,
+}
+
+/// The fingerprints of the ssh items among `metas`, read out of `store`. An
+/// item that will not open, or holds no key, is passed by.
+pub fn ssh_fingerprints(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    metas: &[EntryMeta],
+) -> HashSet<String> {
+    metas
+        .iter()
+        .filter(|meta| meta.kind == "ssh")
+        .filter_map(|meta| {
+            let record = store.get(&meta.id).ok()??;
+            let mut entry = cipher.unseal(&record.id, &record.payload).ok()?;
+            entry.reconcile_ssh_public(None);
+            entry.fingerprint.clone()
+        })
+        .collect()
+}
+
+/// The fingerprint of the private key `text`, when it has one to give.
+fn fingerprint_of(text: &str) -> Option<String> {
+    rowel_core::ssh::public_half(text).map(|key| rowel_core::ssh::fingerprint(&key))
 }
 
 /// The last check's files, by path, and the session it ran in.
@@ -234,7 +261,9 @@ pub fn check(scope: &Scope) -> (Vec<Finding>, HashMap<PathBuf, Seen>) {
 
     let ssh_keys = home::ssh_files(scope.home).into_iter().filter_map(|path| {
         let (text, digest) = read_text(&path).ok()?;
-        rowel_core::ssh::unprotected(&text).map(|_| (path, Kind::Ssh, digest))
+        let key = rowel_core::ssh::unprotected(&text)?;
+        let imported = fingerprint_of(&key).is_some_and(|known| scope.keys.contains(&known));
+        (!imported).then_some((path, Kind::Ssh, digest))
     });
     let credentials = home::CREDENTIAL_FILES
         .iter()
