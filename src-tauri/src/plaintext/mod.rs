@@ -1,0 +1,369 @@
+//! Secrets kept in plain text on this computer, and moving them into the open
+//! lockbox. Health's "On this computer".
+//!
+//! A check looks at three things and nothing else:
+//! - `.env` files under the folders the user listed (`Settings::scan_folders`,
+//!   which only the Rust-run folder picker adds to), walked to a depth cap past
+//!   dependency and build folders and through no link ([`walk`]);
+//! - the private keys at the top of `~/.ssh` that open without a passphrase;
+//! - `~/.aws/credentials`, `~/.npmrc` and `~/.netrc`, when one holds a
+//!   credential ([`home`]).
+//!
+//! The webview is told each file's path and kind and, for a `.env`, the names
+//! of the variables that hold a value and the placeholders the file would
+//! hold instead. Never a value, and never a comment, which may hold one.
+//!
+//! What a check found is kept here, against the session it ran in
+//! ([`Findings`]), and an action names a file by its path: one the last check
+//! of this session did not find, as that kind, is refused, so the webview
+//! cannot point an action at a file the user was never shown. A file that has
+//! changed since the check is refused too.
+//!
+//! A `.env` moves in two steps, both under the session lock so nothing comes
+//! between them ([`move_env`]): the env item is written, holding the file's
+//! text as it is, and then the file is rewritten so each value is its
+//! placeholder, which `rowel run --env-file` resolves. An item that cannot be
+//! written leaves the file untouched, and a file that cannot be rewritten
+//! takes the item out again. An SSH key is only imported: nothing serves a
+//! key from Rowel yet, so the file stays where SSH reads it ([`import_ssh`]).
+//! The three credential files are reported and nothing more.
+
+mod env;
+mod home;
+mod walk;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use rowel_broker::reference::slug;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+use crate::commands::env::{new_entry, propose_title, MAX_BYTES};
+use crate::crypto::PayloadCipher;
+use crate::error::{Error, Result};
+use crate::models::Entry;
+use crate::session::{store_err, Epoch};
+use crate::storage::read_regular_file_capped;
+use crate::store::{migrate, EntryMeta, SqliteStore, VaultStore};
+
+/// What a file found is.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    Env,
+    Ssh,
+    Aws,
+    Npmrc,
+    Netrc,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 5] = [Kind::Env, Kind::Ssh, Kind::Aws, Kind::Npmrc, Kind::Netrc];
+}
+
+/// One file that keeps a secret in plain text, as the webview is told of it.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Finding {
+    pub path: String,
+    pub kind: Kind,
+    /// A `.env`'s variables that hold a value, in file order. Empty for
+    /// every other kind.
+    pub names: Vec<String>,
+    /// Each of those as the file would hold it after a move:
+    /// `NAME=rowel://<lockbox>/<item>/body.NAME`. Empty for every other kind,
+    /// and for a `.env` with a line `rowel run` would not read, which is not
+    /// moved.
+    pub placeholders: Vec<String>,
+    /// The title a `.env`'s item would take.
+    pub title: Option<String>,
+}
+
+/// A check's answer: the home folder, which the webview shortens paths
+/// under, and what was found.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Scan {
+    pub home: String,
+    pub findings: Vec<Finding>,
+}
+
+/// What a check kept of one file for an action that may follow: its kind, a
+/// digest of the bytes it read, and for a `.env` the id its item will take,
+/// which its placeholders may already name.
+#[derive(Clone)]
+pub struct Seen {
+    kind: Kind,
+    digest: [u8; 32],
+    item_id: String,
+}
+
+/// Where a check looks, and the lockbox its placeholders name.
+pub struct Scope<'a> {
+    pub home: &'a Path,
+    pub folders: &'a [PathBuf],
+    /// The open lockbox as a placeholder names it ([`lockbox_segment`]).
+    pub lockbox: &'a str,
+    /// The items already in it, which a new item's title may not slug to.
+    pub metas: &'a [EntryMeta],
+}
+
+/// The last check's files, by path, and the session it ran in.
+#[derive(Default)]
+pub struct Findings(Mutex<Option<(Epoch, HashMap<PathBuf, Seen>)>>);
+
+impl Findings {
+    /// Keep a check's files as the ones an action of session `epoch` may name,
+    /// in place of the last check's.
+    pub fn keep(&self, epoch: Epoch, files: HashMap<PathBuf, Seen>) {
+        *self.0.lock().unwrap() = Some((epoch, files));
+    }
+
+    /// What the last check of session `epoch` kept of `path`, found as one of
+    /// `kinds`.
+    pub fn seen(&self, epoch: Epoch, path: &Path, kinds: &[Kind]) -> Result<Seen> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(held, _)| *held == epoch)
+            .and_then(|(_, files)| files.get(path))
+            .filter(|seen| kinds.contains(&seen.kind))
+            .cloned()
+            .ok_or_else(|| Error::Unsupported("this file was not found by the last check".into()))
+    }
+
+    /// A file acted on is no finding any more.
+    pub fn forget(&self, path: &Path) {
+        if let Some((_, files)) = self.0.lock().unwrap().as_mut() {
+            files.remove(path);
+        }
+    }
+}
+
+/// How a placeholder names the open lockbox: by its name as a slug, or by
+/// its id where it has no name that slugs to anything. The broker answers to
+/// either (`agents::engine::Lockbox`).
+pub fn lockbox_segment(id: &str, name: Option<&str>) -> String {
+    name.map(slug)
+        .filter(|slug| !slug.is_empty())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// How a placeholder names the item titled `title` that is to be made under
+/// `id`: by the title as a slug where no item in the lockbox answers to that
+/// already, or else by its id, which always resolves
+/// (`rowel_broker::lockbox::item_by_name`).
+fn item_segment(title: &str, id: &str, metas: &[EntryMeta]) -> String {
+    let wanted = slug(title);
+    let taken = metas
+        .iter()
+        .any(|meta| meta.id == wanted || slug(&meta.title) == wanted);
+    if wanted.is_empty() || taken {
+        id.to_string()
+    } else {
+        wanted
+    }
+}
+
+/// The file at `path` as text, with a digest of its bytes, when it is a
+/// regular file within the cap that reads as UTF-8.
+fn read_text(path: &Path) -> Result<(Zeroizing<String>, [u8; 32])> {
+    let bytes = Zeroizing::new(read_regular_file_capped(path, MAX_BYTES)?);
+    let digest = Sha256::digest(&*bytes).into();
+    let text = std::str::from_utf8(&bytes).map_err(|_| Error::FileNotText)?;
+    Ok((Zeroizing::new(text.to_string()), digest))
+}
+
+/// One check of `scope`: what the webview is told, and what is kept of each
+/// file for the action that may follow. A file that cannot be read is passed
+/// by.
+pub fn check(scope: &Scope) -> (Vec<Finding>, HashMap<PathBuf, Seen>) {
+    let mut findings = Vec::new();
+    let mut files = HashMap::new();
+    let mut found = |path: PathBuf, finding: Finding, seen: Seen| {
+        findings.push(finding);
+        files.insert(path, seen);
+    };
+
+    let mut envs: Vec<PathBuf> = scope
+        .folders
+        .iter()
+        .flat_map(|root| walk::env_files(root))
+        .collect();
+    envs.sort();
+    envs.dedup();
+    for path in envs {
+        let Ok((text, digest)) = read_text(&path) else {
+            continue;
+        };
+        let names = env::held(&text);
+        if names.is_empty() {
+            continue;
+        }
+        let title = propose_title(&path);
+        let item_id = migrate::new_entry_id();
+        let item = item_segment(&title, &item_id, scope.metas);
+        let placeholders = match env::rewrite(&text, scope.lockbox, &item) {
+            Some(_) => names
+                .iter()
+                .map(|name| format!("{name}={}", env::placeholder(scope.lockbox, &item, name)))
+                .collect(),
+            None => Vec::new(),
+        };
+        let finding = Finding {
+            path: path.to_string_lossy().into_owned(),
+            kind: Kind::Env,
+            names,
+            placeholders,
+            title: Some(title),
+        };
+        found(
+            path,
+            finding,
+            Seen {
+                kind: Kind::Env,
+                digest,
+                item_id,
+            },
+        );
+    }
+
+    let ssh_keys = home::ssh_files(scope.home).into_iter().filter_map(|path| {
+        let (text, digest) = read_text(&path).ok()?;
+        rowel_core::ssh::unprotected(&text).map(|_| (path, Kind::Ssh, digest))
+    });
+    let credentials = home::CREDENTIAL_FILES
+        .iter()
+        .filter_map(|(kind, at, holds)| {
+            let path = scope.home.join(at);
+            let (text, digest) = read_text(&path).ok()?;
+            holds(&text).then_some((path, *kind, digest))
+        });
+    for (path, kind, digest) in ssh_keys.chain(credentials).collect::<Vec<_>>() {
+        let finding = Finding {
+            path: path.to_string_lossy().into_owned(),
+            kind,
+            names: Vec::new(),
+            placeholders: Vec::new(),
+            title: None,
+        };
+        let item_id = String::new();
+        found(
+            path,
+            finding,
+            Seen {
+                kind,
+                digest,
+                item_id,
+            },
+        );
+    }
+    (findings, files)
+}
+
+/// The text of the file at `path`, provided it is still the regular file the
+/// check saw, byte for byte.
+fn read_unchanged(path: &Path, seen: &Seen) -> Result<Zeroizing<String>> {
+    let changed =
+        || Error::Unsupported("this file changed since it was checked; check again".into());
+    if !std::fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(changed());
+    }
+    let (text, digest) = read_text(path)?;
+    if digest != seen.digest {
+        return Err(changed());
+    }
+    Ok(text)
+}
+
+/// Seal `entry` and write it into `store` as a new row.
+fn insert(store: &SqliteStore, cipher: &PayloadCipher, entry: &Entry) -> Result<()> {
+    let payload = cipher.seal(entry)?;
+    store
+        .upsert(&migrate::build_record(entry, payload)?)
+        .map_err(store_err)
+}
+
+/// Move the `.env` at `path`, as the check saw it, into `store`: an env item
+/// holding its text, then the file rewritten with each value its placeholder
+/// in `lockbox`. All or nothing: if the item cannot be written the file is not
+/// touched, and if the file cannot be rewritten the item is taken out again.
+/// The new item's id.
+pub fn move_env(
+    path: &Path,
+    seen: &Seen,
+    lockbox: &str,
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+) -> Result<String> {
+    let text = read_unchanged(path, seen)?;
+    let entry = Entry {
+        id: seen.item_id.clone(),
+        ..new_entry(path, text.to_string())
+    };
+    let item = item_segment(&entry.title, &entry.id, &store.list().map_err(store_err)?);
+    let rewritten = env::rewrite(&text, lockbox, &item).ok_or_else(|| {
+        Error::Unsupported(
+            "a value in this file runs over several lines, which rowel run cannot read".into(),
+        )
+    })?;
+    insert(store, cipher, &entry)?;
+    if let Err(error) =
+        rowel_core::atomic::atomic_replace_keeping_permissions(path, rewritten.as_bytes())
+    {
+        // Into the trash and emptied out of it, as any item is removed: what
+        // is left is a tombstone with nothing in it.
+        let _ = store
+            .delete(&entry.id)
+            .and_then(|()| store.purge(&entry.id));
+        return Err(error);
+    }
+    Ok(entry.id)
+}
+
+/// Import the SSH key at `path`, as the check saw it, into `store` as an ssh
+/// item named for its file, with its public line and fingerprint. The file
+/// stays: SSH reads the key from there, and nothing serves it from Rowel yet.
+/// The new item's id.
+pub fn import_ssh(
+    path: &Path,
+    seen: &Seen,
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+) -> Result<String> {
+    let text = read_unchanged(path, seen)?;
+    let private_key = rowel_core::ssh::unprotected(&text).ok_or_else(|| {
+        Error::Unsupported("this key needs a passphrase or cannot be read".into())
+    })?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut entry = Entry {
+        id: migrate::new_entry_id(),
+        kind: "ssh".into(),
+        title: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        private_key: Some(private_key),
+        created_at: Some(now.clone()),
+        updated_at: Some(now),
+        ..Default::default()
+    };
+    entry.reconcile_ssh_public(None);
+    insert(store, cipher, &entry)?;
+    Ok(entry.id)
+}
+
+/// Whether `folder` may be checked: any folder but the home folder and the
+/// ones that hold it. Walking all of the home folder would go through
+/// Documents, Desktop and Downloads, which on macOS asks the user for each,
+/// and through everything else the user keeps.
+pub fn checkable(folder: &Path, home: &Path) -> bool {
+    !home.starts_with(folder)
+}
+
+#[cfg(test)]
+mod tests;

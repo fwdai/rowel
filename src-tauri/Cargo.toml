@@ -144,6 +144,9 @@ dirs = "7"
 # Reading the one agent config that is TOML (`local_agents::servers`), to say
 # whether the agent is connected. Already in the locked graph through Tauri.
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# Walking the folders Health checks for `.env` files (`plaintext::walk`), to a
+# depth cap and without following links. Already in the locked graph.
+walkdir = "2"
 # The browser extension host (`browser`): the protocol's half is the broker
 # crate, and `interprocess` is the one API over the Unix socket and the
 # Windows named pipe the extension's proxy process reaches the app through.

@@ -1,0 +1,288 @@
+//! A `.env` file's text as `rowel run --env-file` reads it and the broker
+//! resolves a `body.NAME` out of it (`rowel_broker::lockbox::env_var`): one
+//! `NAME=value` to a line, an `export ` prefix allowed, blank lines and `#`
+//! comments between. What a check reports of a file — the variables that hold
+//! a value — and the file rewritten with each of those values its placeholder.
+
+use rowel_broker::lockbox::env_var;
+use rowel_broker::reference::{Field, Reference};
+
+/// One line of the file, without its line ending.
+enum Line<'a> {
+    /// Blank, or a `#` comment.
+    Kept,
+    /// `NAME=value`: `head` is the line through the `=`, as written, and
+    /// `value` the rest of it.
+    Assignment {
+        head: &'a str,
+        name: &'a str,
+        value: &'a str,
+    },
+    /// `NAME="…` with no closing quote: a value that runs over the lines
+    /// after it, which the broker would read the first line of and no more.
+    Opens { name: &'a str },
+    /// Anything else: part of a value carried over from the line before, or
+    /// no env line at all.
+    Other,
+}
+
+fn line(text: &str) -> Line<'_> {
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return Line::Kept;
+    }
+    let body = trimmed
+        .strip_prefix("export ")
+        .map_or(trimmed, str::trim_start);
+    let Some((name, _)) = body.split_once('=') else {
+        return Line::Other;
+    };
+    let name = name.trim();
+    if !is_name(name) {
+        return Line::Other;
+    }
+    // Nothing before `body` can hold an `=`: it is whitespace and `export `.
+    let Some(eq) = text.find('=') else {
+        return Line::Other;
+    };
+    let (head, value) = text.split_at(eq + 1);
+    if opens_a_quote_it_does_not_close(value.trim()) {
+        return Line::Opens { name };
+    }
+    Line::Assignment { head, name, value }
+}
+
+/// `[A-Za-z_][A-Za-z0-9_]*`, what the env kind takes a name to be.
+fn is_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn opens_a_quote_it_does_not_close(value: &str) -> bool {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(quote @ ('"' | '\'')) => !chars.as_str().contains(quote),
+        _ => false,
+    }
+}
+
+/// What the assignment on `text` holds, read as the broker reads a value:
+/// unquoted, and without a comment after it.
+fn value_of(text: &str, name: &str) -> String {
+    env_var(text.trim_start_matches('\u{feff}'), name).unwrap_or_default()
+}
+
+/// A value worth moving: something, and not already a placeholder.
+fn is_secret(value: &str) -> bool {
+    !value.is_empty() && Reference::parse(value).is_none()
+}
+
+/// The `# …` after a value on its line, as the broker leaves it off: past the
+/// closing quote of a quoted value, or from a whitespace-led `#` in a bare
+/// one.
+fn trailing_comment(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let rest = match value.chars().next() {
+        Some(quote @ ('"' | '\'')) => {
+            let inner = &value[1..];
+            &inner[inner.rfind(quote)? + 1..]
+        }
+        _ => {
+            let at = [" #", "\t#"]
+                .iter()
+                .filter_map(|comment| value.find(comment))
+                .min()?;
+            &value[at..]
+        }
+    };
+    let rest = rest.trim();
+    rest.starts_with('#').then_some(rest)
+}
+
+/// What a check reports of `text`: the variables whose value is worth moving,
+/// each once, in the order they first hold one. Empty for a file with none —
+/// every value empty or already a placeholder — which is not a finding.
+pub fn held(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let name = match line(raw) {
+            Line::Assignment { name, .. } if is_secret(&value_of(raw, name)) => name,
+            Line::Opens { name } => name,
+            _ => continue,
+        };
+        if !names.iter().any(|held| held == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// The placeholder for variable `name` of the item `item` in `lockbox`.
+pub fn placeholder(lockbox: &str, item: &str, name: &str) -> String {
+    Reference {
+        lockbox: lockbox.to_string(),
+        item: item.to_string(),
+        field: Field::Body(name.to_string()),
+    }
+    .to_string()
+}
+
+/// `text` as `rowel run --env-file` will take it: each value worth moving set
+/// to its placeholder, and the rest as it was — comments, blank lines, the
+/// order, the line endings, a byte order mark and an `export ` prefix.
+/// `rowel run` takes nothing after an `=` but a bare placeholder, so a
+/// comment after a value is moved onto a line of its own above it, a value
+/// that is already a placeholder loses any quotes around it, and an empty
+/// assignment is kept as a comment, which leaves the variable unset.
+///
+/// `None` when a line is one `rowel run` would not read (a value carried over
+/// several lines): rewritten, its other lines would still hold part of the
+/// secret.
+pub fn rewrite(text: &str, lockbox: &str, item: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    for raw in text.split_inclusive('\n') {
+        let whole = raw.trim_end_matches(['\n', '\r']);
+        let ending = &raw[whole.len()..];
+        let content = match whole.strip_prefix('\u{feff}') {
+            Some(rest) => {
+                out.push('\u{feff}');
+                rest
+            }
+            None => whole,
+        };
+        let (head, name, value) = match line(content) {
+            Line::Kept => {
+                out.push_str(content);
+                out.push_str(ending);
+                continue;
+            }
+            Line::Opens { .. } | Line::Other => return None,
+            Line::Assignment { head, name, value } => (head, name, value),
+        };
+        let indent = &content[..content.len() - content.trim_start().len()];
+        let held = value_of(content, name);
+        if held.is_empty() {
+            out.push_str(indent);
+            out.push_str("# ");
+            out.push_str(content.trim_start());
+            out.push_str(ending);
+            continue;
+        }
+        if let Some(comment) = trailing_comment(value) {
+            out.push_str(indent);
+            out.push_str(comment);
+            out.push_str(if ending.is_empty() { "\n" } else { ending });
+        }
+        out.push_str(head);
+        out.push_str(&value[..value.len() - value.trim_start().len()]);
+        match Reference::parse(&held) {
+            Some(_) => out.push_str(&held),
+            None => out.push_str(&placeholder(lockbox, item, name)),
+        }
+        out.push_str(ending);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = "# Database\n\
+                        DATABASE_URL=postgres://u:p@db/app\n\
+                        export DB_POOL = \"10\" # per worker\n\
+                        \n\
+                        STRIPE_KEY='sk_live_1 # not a comment'\n\
+                        EMPTY=\n\
+                        SHARED=rowel://work/shared/apiKey\n";
+
+    #[test]
+    fn the_names_that_hold_a_value_are_reported_once_in_order() {
+        assert_eq!(held(FILE), ["DATABASE_URL", "DB_POOL", "STRIPE_KEY"]);
+        assert_eq!(held("A=1\nB=2\nA=3\n"), ["A", "B"]);
+    }
+
+    #[test]
+    fn a_file_of_placeholders_and_empty_values_holds_nothing() {
+        assert!(
+            held("# all done\nA=rowel://lb/x/body.A\nexport B=\"rowel://lb/x/body.B\"\nC=\n")
+                .is_empty()
+        );
+        assert!(held("").is_empty());
+        assert!(held("# just a comment\n").is_empty());
+    }
+
+    #[test]
+    fn each_value_becomes_its_placeholder_and_the_rest_stays() {
+        assert_eq!(
+            rewrite(FILE, "work", "api").unwrap(),
+            "# Database\n\
+             DATABASE_URL=rowel://work/api/body.DATABASE_URL\n\
+             # per worker\n\
+             export DB_POOL = rowel://work/api/body.DB_POOL\n\
+             \n\
+             STRIPE_KEY=rowel://work/api/body.STRIPE_KEY\n\
+             # EMPTY=\n\
+             SHARED=rowel://work/shared/apiKey\n"
+        );
+    }
+
+    // `\r\n` stays `\r\n`, a last line with no ending gets none, and a byte
+    // order mark stays where it was.
+    #[test]
+    fn line_endings_and_a_byte_order_mark_are_kept() {
+        assert_eq!(
+            rewrite("\u{feff}A=1\r\n\r\nB=2 # two", "lb", "x").unwrap(),
+            "\u{feff}A=rowel://lb/x/body.A\r\n\r\n# two\nB=rowel://lb/x/body.B"
+        );
+        assert_eq!(
+            rewrite("\u{feff}A=\n", "lb", "x").unwrap(),
+            "\u{feff}# A=\n"
+        );
+    }
+
+    #[test]
+    fn a_placeholder_already_there_is_written_bare() {
+        assert_eq!(
+            rewrite(
+                "export B=\"rowel://lb/y/body.B\" # done\nC=rowel://lb/y/apiKey\n",
+                "lb",
+                "x"
+            )
+            .unwrap(),
+            "# done\nexport B=rowel://lb/y/body.B\nC=rowel://lb/y/apiKey\n"
+        );
+    }
+
+    // What the rewrite writes is what the broker resolves, every value a
+    // placeholder for its own name, and what `rowel run --env-file` takes:
+    // past blank lines and `#` comments, every line a `NAME=` and a bare
+    // placeholder (`crates/cli/src/run.rs`, `env_file`).
+    #[test]
+    fn the_rewritten_file_reads_back_as_placeholders() {
+        let rewritten = rewrite(FILE, "work", "api").unwrap();
+        for name in held(FILE) {
+            let value = env_var(&rewritten, &name).unwrap();
+            assert_eq!(value, placeholder("work", "api", &name));
+        }
+        assert!(held(&rewritten).is_empty());
+        for line in rewritten.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            let (_, value) = line.split_once('=').unwrap();
+            assert!(Reference::parse(value.trim()).is_some(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_value_over_several_lines_cannot_be_rewritten() {
+        let pem =
+            "KEY=\"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----\"\n";
+        assert_eq!(held(pem), ["KEY"]);
+        assert_eq!(rewrite(pem, "lb", "x"), None);
+        assert_eq!(rewrite("A=1\nnot a line\n", "lb", "x"), None);
+        assert_eq!(rewrite("A=1\n1BAD=2\n", "lb", "x"), None);
+    }
+}

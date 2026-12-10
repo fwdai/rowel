@@ -2,6 +2,10 @@
 //! comes in; its text goes back out to become the draft's body. The file is
 //! never parsed here — the frontend owns the format — and never logged: the
 //! contents are the secret.
+//!
+//! Where the app makes an env item of a file itself, rather than through the
+//! editor, the item is built here too ([`new_entry`]), named the way a drop
+//! of the same file names its draft.
 
 use std::path::Path;
 
@@ -10,12 +14,14 @@ use tauri::State;
 
 use crate::error::{Error, Result};
 use crate::grants::{PathGrants, Purpose};
+use crate::models::Entry;
 use crate::state::AppState;
 use crate::storage::read_regular_file_capped;
+use crate::store::migrate;
 
 // A real .env is a few kilobytes. Anything past this is not one, and reading
 // it whole into the webview would only ever be a mistake.
-const MAX_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 1024 * 1024;
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +82,55 @@ fn looks_like_env(text: &str) -> bool {
         vars += 1;
     }
     vars > 0 && text.trim().contains('\n')
+}
+
+/// The title proposed for the env file at `path`: its folder, then which of
+/// the project's environments it is, so `~/code/api/.env.production` is
+/// `api · production`, a bare `.env` is `api` and `local.env` is `api ·
+/// local`. Mirrors `proposeTitle` in `src/kinds/env/ingest.ts`, which titles
+/// a dropped file's draft.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub fn propose_title(path: &Path) -> String {
+    let name_of = |path: Option<&Path>| {
+        path.and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let name = name_of(Some(path));
+    let parent = name_of(path.parent());
+    let env = match name.strip_prefix(".env") {
+        Some(rest) => rest.strip_prefix('.').unwrap_or(rest),
+        None => {
+            let cut = name.len().saturating_sub(".env".len());
+            match name.get(cut..) {
+                Some(tail) if tail.eq_ignore_ascii_case(".env") => &name[..cut],
+                _ => &name,
+            }
+        }
+    };
+    [parent.as_str(), env]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A new env item holding `body`, the text of the file at `path` verbatim,
+/// under a fresh id, titled as [`propose_title`] proposes and carrying the
+/// file's name, stamped now.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub fn new_entry(path: &Path, body: String) -> Entry {
+    let now = chrono::Utc::now().to_rfc3339();
+    Entry {
+        id: migrate::new_entry_id(),
+        kind: "env".into(),
+        title: propose_title(path),
+        file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()),
+        body: Some(body),
+        created_at: Some(now.clone()),
+        updated_at: Some(now),
+        ..Default::default()
+    }
 }
 
 // The command's body, split out so the refusals can be tested without a Tauri
@@ -223,6 +278,30 @@ mod tests {
         let err = read_env_text(&path).unwrap_err();
         assert!(matches!(err, Error::FileTooLarge), "{err}");
         let _ = fs::remove_file(path);
+    }
+
+    // The same titles `proposeTitle` gives a dropped file (`ingest.test.ts`).
+    #[test]
+    fn proposes_the_title_a_drop_of_the_file_would() {
+        for (path, title) in [
+            ("/home/me/code/api/.env.production", "api · production"),
+            ("/home/me/code/api/.env", "api"),
+            ("/home/me/code/api/local.env", "api · local"),
+            ("/home/me/code/api/LOCAL.ENV", "api · LOCAL"),
+            (".env.staging", "staging"),
+        ] {
+            assert_eq!(propose_title(Path::new(path)), title, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_new_entry_holds_the_file_verbatim_under_its_name() {
+        let entry = new_entry(Path::new("/srv/api/.env.local"), "A=1\r\n# x\n".into());
+        assert_eq!(entry.kind, "env");
+        assert_eq!(entry.title, "api · local");
+        assert_eq!(entry.file_name.as_deref(), Some(".env.local"));
+        assert_eq!(entry.body.as_deref(), Some("A=1\r\n# x\n"));
+        assert!(!entry.id.is_empty() && entry.created_at.is_some());
     }
 
     #[test]

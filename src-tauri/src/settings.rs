@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::storage;
 
 pub const DEFAULT_AUTOLOCK_SECS: u64 = 60;
@@ -170,6 +170,11 @@ pub struct Settings {
     /// last typed is not a preference and is not kept here
     /// (`storage::PASSWORD_PROVED_FILE`).
     pub password_reentry_days: u32,
+    /// Desktop: the folders Health checks for `.env` files (`plaintext`), as
+    /// absolute paths. Only ever written by Rust (`set_scan_folders`), after
+    /// the user picked a folder in the system's own dialog: `set` refuses a
+    /// patch that names them, so the webview cannot point a check anywhere.
+    pub scan_folders: Vec<String>,
 }
 
 impl Default for Settings {
@@ -191,6 +196,7 @@ impl Default for Settings {
             browser: BrowserSettings::default(),
             shortcuts: BTreeMap::new(),
             password_reentry_days: DEFAULT_REENTRY_DAYS,
+            scan_folders: Vec::new(),
         }
     }
 }
@@ -299,7 +305,11 @@ pub fn boot(app: &AppHandle) {
 /// where the switch the session holds follows the file in the same breath
 /// and the change is acted on; every other patch is written as it always
 /// was.
+///
+/// A patch naming `scanFolders` is refused: those are written only by
+/// `set_scan_folders`.
 pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
+    refuse_scan_folders(patch)?;
     #[cfg(desktop)]
     let written = if patch.get("browser").is_some() {
         crate::agents::change_access(app, "switch", |access| {
@@ -337,6 +347,23 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
         crate::window::apply_screenshot_setting(app);
     }
     Ok(written.settings)
+}
+
+fn refuse_scan_folders(patch: &Value) -> Result<()> {
+    match patch.get("scanFolders") {
+        Some(_) => Err(Error::Unsupported(
+            "the folders to check are added with the folder picker".into(),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Replace the folders Health checks for `.env` files with `folders`, and
+/// hand back the settings as they now stand. The one writer of the list: its
+/// callers add only a folder the user picked in the system's dialog.
+#[cfg(desktop)]
+pub fn set_scan_folders(app: &AppHandle, folders: Vec<String>) -> Result<Settings> {
+    Ok(write(app, &serde_json::json!({ "scanFolders": folders }))?.settings)
 }
 
 /// What one write of the settings came to: the settings as they now stand,
@@ -418,6 +445,22 @@ mod tests {
         assert!(!settings.browser.enabled);
         assert!(settings.browser.keepassxc_compat);
         assert_eq!(settings.password_reentry_days, 14);
+        assert!(settings.scan_folders.is_empty());
+    }
+
+    // The folders a check walks are the user's picks: a patch from the
+    // webview may not name them, and any other patch leaves them as they are.
+    #[test]
+    fn the_folders_to_check_are_not_patched() {
+        assert!(matches!(
+            refuse_scan_folders(&serde_json::json!({ "scanFolders": ["/"] })),
+            Err(Error::Unsupported(_))
+        ));
+        assert!(refuse_scan_folders(&serde_json::json!({ "theme": "dark" })).is_ok());
+
+        let stored: Settings = serde_json::from_str(r#"{"scanFolders":["/code"]}"#).unwrap();
+        let later = merge(&stored, &serde_json::json!({ "theme": "dark" })).unwrap();
+        assert_eq!(later.scan_folders, ["/code"]);
     }
 
     // A file from before the compatibility setting existed keeps the stock

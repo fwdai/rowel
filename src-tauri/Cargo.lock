@@ -5026,6 +5026,7 @@ dependencies = [
  "tokio",
  "toml 1.1.8+spec-1.1.0",
  "url",
+ "walkdir",
  "webpki-root-certs",
  "windows",
  "windows-registry 0.100.0",
