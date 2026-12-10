@@ -54,7 +54,7 @@ impl Servers {
     /// List `entry` under `name`, in place of whatever had the name.
     pub fn set(&self, home: &Path, name: &str, entry: Value) -> io::Result<()> {
         self.edit(home, |servers| {
-            servers.insert(name.to_string(), entry);
+            servers.insert(name.to_string(), entry.clone());
         })
     }
 
@@ -64,8 +64,8 @@ impl Servers {
     }
 
     /// Change the servers of a JSON file and write it back whole
-    /// ([`file::edit`]).
-    fn edit(&self, home: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> io::Result<()> {
+    /// ([`file::edit`], which may make the change twice).
+    fn edit(&self, home: &Path, mut change: impl FnMut(&mut Map<String, Value>)) -> io::Result<()> {
         if !matches!(self.format, Format::Json) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,

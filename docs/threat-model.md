@@ -2186,7 +2186,12 @@ says about that agent.
   so the app writes in it only the tool's own full path.
 - **Every JSON file** the app writes is parsed, changed and written back
   whole, moved over the old one and readable by the user alone. One that
-  does not parse is left as it is, and the change is refused.
+  does not parse is left as it is, and the change is refused. An open
+  session of the agent writes the same file, so it is read again just
+  before the move: one that changed since is read and changed once more,
+  and one that changed again is left as the agent wrote it, the user asked
+  to try again. A write by the agent in the instant between that check and
+  the move is still lost.
 - **The scan** runs when the section opens. It lists each stdio server whose
   `env` holds a value that is not a placeholder or a `${…}` the agent
   expands itself. The webview is given the server's name, its variables'
