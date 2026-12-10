@@ -42,7 +42,8 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   and nothing is downloaded until the user asks for it.
 - **Agents.** An AI agent never receives a secret value. Each use needs a
   grant that a person approved or a standing rule covers, limited to one item,
-  one place and one mode, and is written to a hash-chained log.
+  one place and one mode, and is written to a hash-chained log. The SSH agent
+  releases a signature under the same terms, never the key.
 - **No backend for the lockboxes a user makes.** They need no account, and
   no server holds them or their keys. Org lockboxes are the exception, listed
   under "What is not protected". There is no telemetry. Every host the app
@@ -130,6 +131,10 @@ Each of these is described in the section named.
 - **Agent modes that hand the value on.** In `env` mode the approved command
   receives the real value. In `body` mode the approved endpoint receives it as
   data. Output redaction is best effort. ([Agents](#agents))
+- **The SSH agent answers every program running as the user.** It names
+  the program, but cannot tell one from another, and a standing rule lets
+  each of them sign what the rule names. A signature whose purpose it cannot
+  read is asked for blind. ([The SSH agent](#the-ssh-agent))
 - **The audit log is unsigned.** Whoever holds the lockbox key can rewrite a
   writer's chain and recompute it. ([The audit log](#the-audit-log))
 - **Two requests reveal something about the vault's contents.** A favicon
@@ -2202,6 +2207,8 @@ Desktop only, and off until the user turns on two switches. This section
 covers what the extension's agent mode, the `rowel` command line and the
 local socket let an AI agent do with the vault, and what is logged. The user
 guide is [agents.md](./agents.md); the command line is in [cli.md](./cli.md).
+The SSH agent signs under the same grants, behind a switch of its own
+([The SSH agent](#the-ssh-agent)).
 
 It covers three things in this repository: the broker inside the app, the
 headless broker (`rowel serve`), and the app's and command line's client
@@ -2570,6 +2577,96 @@ model-facing surface never holds it.
   15 minutes. A process that reads it can resolve what the person allowed,
   and only while the grant is active.
 
+### The SSH agent
+
+Desktop only, and off until the user turns on **SSH agent** in Settings ›
+Browser & agents (`settings.browser.sshAgent.enabled`). It answers to that
+switch alone: not to the Agents switch, and not to a lockbox's agent access.
+The guide is [ssh-agent.md](./ssh-agent.md); the code is
+`rowel_broker::ssh` and the app's `ssh_agent.rs`.
+
+**What listens.** OpenSSH's agent protocol, on `ssh-agent.sock` in the data
+directory (mode `0600`, in the `0700` directory), or on Windows a named pipe
+whose name carries a digest of the data directory
+(`app.rowel.desktop.ssh-agent.<digest>`), created under the same owner-only
+descriptor as the browser's pipe ([Transport](#transport)). The listener
+starts the first time the switch is on, at launch or from Settings, and
+stays for the life of the process. With the switch off a new connection is
+dropped unanswered, and one already open is closed at its next message.
+Nothing is registered with launchd or systemd, and nothing sets
+`SSH_AUTH_SOCK`.
+
+**Who can connect.** Any process running as the user. There is no
+association: the agent protocol has none, and every connection is the same
+built-in client, *SSH on this computer* (`ssh::CLIENT_KEY`, a key no
+association can claim). The dialog and the log add the connecting process's
+name and its parent's (macOS: `LOCAL_PEERPID`; Linux: `SO_PEERCRED` and
+`/proc`; Windows: the client's process id and its executable name, no
+parent). That name is attribution, not a boundary: a program chooses its own
+name.
+
+**What it reads.** The open lockbox's `ssh` items, unsealed for each request
+in the Rust process; a key encrypted with a passphrase is opened with the
+item's own passphrase field. Ed25519 and ECDSA (P-256, P-384, P-521) keys are
+offered; RSA is not. A locked vault offers no keys. Outside the data
+directory it reads `~/.ssh/known_hosts` (never writes it) to name a host,
+and the peer's process name as above.
+
+**What is released.** A signature, never a key. Adding, removing and locking
+keys, and every other request, are answered with `SSH_AGENT_FAILURE`.
+
+**Every signature is a grant.** A sign request goes through the grant engine
+as client *SSH on this computer*, the item the key's, mode `sign`, and a
+target read out of the data being signed:
+
+- **A sign-in, by host and user**, only when the connection has bound the
+  session with `session-bind@openssh.com` (OpenSSH 8.9 and later): the host
+  key's signature over the session id is verified and remembered for that
+  connection, binds follow OpenSSH's own rules (no bind after the sign-in's,
+  at most 16), and the signed data must be a `publickey` request for a session
+  the connection bound and for this key. The host is the first plain name
+  `~/.ssh/known_hosts` lists with that host key, or the key's `SHA256:`
+  fingerprint when it is listed only hashed or not at all.
+- **A namespace**, for an `SSHSIG` request (`ssh-keygen -Y sign`, which git
+  runs for a signed commit). The namespace is the requester's word.
+- **Unverified**, for anything else. It is asked for every time: the dialog
+  offers no days for it, and the engine refuses a standing rule for it
+  whatever an answer says (`Target::may_stand`).
+
+The baseline lets the client ask, for one signature per yes. **Allow for N
+days** writes a standing rule for this client, this key and this exact
+target, local to the device like every rule. Mode `sign` belongs to this
+client alone: the engine refuses it to any other client, and refuses this
+client any other mode. A connection bound for forwarding (a bind with the
+forwarding flag set) gets no signature. Rate limits, the consent slot, the
+epoch and the audit rows are the ones every grant has; a change of the SSH
+agent's switch bumps the epoch and settles a dialog on screen as a no. A
+row's actor is the client named with its process, its item the key, and its
+target `user@host`, `namespace <name>` or `unverified`.
+
+**What it does not defend against.**
+
+- **Any program running as the user can ask.** A standing rule removes the
+  dialog for every one of them: a rule for a host lets any program sign in
+  there with that key, and a rule for the `git` namespace lets any program
+  sign any commit or tag as the user, without asking. The process name in
+  the dialog can be chosen by the program.
+- **A host is named by what `known_hosts` says.** A key accepted there on
+  first use for the wrong server is named as the right one. A hashed entry
+  shows only a fingerprint.
+- **An unverified signature could be for anything.** A client that does not
+  bind its session (an older OpenSSH, another client), a server whose host key
+  is RSA (which this build cannot verify), and data in no known form all ask
+  as unverified. The dialog says it cannot tell; the person decides blind.
+- **One client for every program.** Its rate limits are shared, so a program
+  refused three times in a row cools signing down for all of them for the
+  cool-down's length.
+- **Windows pipe names are public.** OpenSSH for Windows does not check who
+  owns the pipe it opens. A pipe of that name another local user created
+  first would receive the user's agent requests, and Rowel could not listen.
+- **The `used` row is written before the signature is made.** A signature
+  that then fails still reads as used.
+
 ### The audit log
 
 Every decision and every use is a row in the lockbox's `audit` table
@@ -2596,7 +2693,8 @@ object. It never holds a secret value, a TOTP code, passkey material or a
 URL's query.
 
 - The target is the page reduced to scheme, host and path, or the command
-  line whole, as the dialog showed it.
+  line whole, as the dialog showed it; for an SSH signature, `user@host`,
+  `namespace <name>` or `unverified`.
 - A page's or request's target loses the user name before its host.
 - A command line longer than a request may name (which only a refused
   request or an older rule can carry) is cut at 2,000 characters and ends in
