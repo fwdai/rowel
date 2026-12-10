@@ -13,9 +13,9 @@ import type { EntryMeta } from './types'
  * background work (sync, auto-lock, a long import) that is not a direct
  * request/response command.
  *
- * `setup:account:pending` → `setup:account:probed` | `setup:account:error` is
- * a consent flow out with the browser against an account there is no vault behind
- * yet. The backend owns all three: it is what opens the browser and what hears
+ * `setup:account:pending` → `setup:account:probed` | `setup:account:error` |
+ * `setup:account:cancelled` is a consent flow out with the browser against an
+ * account there is no vault behind yet. The backend owns all three: it is what opens the browser and what hears
  * back from it, so the frontend mirrors these rather than guessing from a click
  * — the command itself resolves the moment the browser is on screen. An empty
  * `files` there is an account with no Rowel data in it, a fact rather than a
@@ -48,6 +48,11 @@ export interface EventPayloads {
   'setup:account:probed': { files: RemotePack[] }
   'setup:account:error': { error: string }
   /**
+   * The user ended the connect themselves, by closing the folder dialog
+   * without a choice: nothing failed, and the choice of provider is back.
+   */
+  'setup:account:cancelled': void
+  /**
    * After every sync run: the account's vaults that no workspace on this
    * device holds, newest first, in the probe's shape because Settings ›
    * Workspaces offers them through the same picker. Empty means every vault in
@@ -66,6 +71,12 @@ export interface EventPayloads {
    * re-reads that and the header and Workspaces list redraw from it.
    */
   'workspaces:renamed': void
+  /**
+   * The items of a lockbox that is not the open one changed: some were moved
+   * or copied into it, or a sync or a nearby exchange merged rows into it. No
+   * payload: the page holds those rows only for search, and reads them again.
+   */
+  'workspaces:items': void
   /**
    * A lockbox's recovery slot changed without the user's doing it here: a
    * sync or a nearby exchange brought in a newer one (a kit made or replaced
@@ -179,9 +190,11 @@ export const EVENTS: { [K in EventName as Camel<K>]: K } = {
   setupAccountPending: 'setup:account:pending',
   setupAccountProbed: 'setup:account:probed',
   setupAccountError: 'setup:account:error',
+  setupAccountCancelled: 'setup:account:cancelled',
   workspacesRemote: 'workspaces:remote',
   workspacesAdded: 'workspaces:added',
   workspacesRenamed: 'workspaces:renamed',
+  workspacesItems: 'workspaces:items',
   recoveryChanged: 'recovery:changed',
   fileOpened: 'file:opened',
   exchangeHeld: 'exchange:held',

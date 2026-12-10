@@ -5,6 +5,7 @@ import { duplicate } from '@/services/duplicate'
 import Archived from './Archived'
 import MoreMenu from './MoreMenu'
 import PrimaryButton from './PrimaryButton'
+import { useTransferActions } from '../../../Transfer/useTransferActions'
 
 interface Props {
   entry: EntryMeta
@@ -14,11 +15,13 @@ interface Props {
   onDelete: () => void
 }
 
-// The detail header's action cluster: an overflow menu (Edit, Share, Duplicate, Archive)
-// and the per-type primary copy action — or, for a tombstone, Restore and the
-// last delete. The phone shell spreads the same two across its nav row and
-// bottom button.
+// The detail header's action cluster: an overflow menu (Edit, Share, Duplicate,
+// Move to…, Copy to…, Archive) and the per-type primary copy action — or, for
+// a tombstone, Restore and the last delete. The phone shell spreads the same
+// two across its nav row and bottom button.
 export default function Actions({ entry, revealed, settling, onDelete }: Props) {
+  const transfer = useTransferActions([entry.id])
+
   // A tombstone is read-only, so it swaps the whole cluster rather than greying
   // parts of it out: nothing here applies to a row that is already archived.
   if (entry.deletedAt) return <Archived entry={entry} />
@@ -33,6 +36,7 @@ export default function Actions({ entry, revealed, settling, onDelete }: Props) 
         onEdit={() => editEntry()}
         onShare={() => openSend(entry.id)}
         onDuplicate={() => void duplicate(entry)}
+        {...transfer}
       />
       <PrimaryButton type={entry.type} revealed={revealed} settling={settling} />
     </div>

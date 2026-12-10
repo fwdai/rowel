@@ -947,6 +947,31 @@ fn detect_tells_enpass_from_bitwarden_json() {
     assert_eq!(Format::from_name("Enpass"), Some(Format::Enpass));
 }
 
+// The authenticator apps' files: Aegis by its `header` and `db`, 2FAS by its
+// name or its `services`, and Google's transfer by the links themselves.
+#[test]
+fn detect_tells_the_authenticator_exports_apart() {
+    let aegis = br#"{"version":1,"header":{"slots":null},"db":{"entries":[]}}"#;
+    assert_eq!(detect("aegis-export.json", aegis), Some(Format::Aegis));
+    let sealed = br#"{"version":1,"header":{"slots":[]},"db":"AAAA"}"#;
+    assert_eq!(detect("aegis.json", sealed), Some(Format::Aegis));
+    let twofas = br#"{"services":[],"schemaVersion":4}"#;
+    assert_eq!(detect("backup.json", twofas), Some(Format::TwoFas));
+    assert_eq!(detect("2fas-backup.2fas", b"{}"), Some(Format::TwoFas));
+    assert_eq!(
+        detect("codes.txt", b"otpauth-migration://offline?data=AA"),
+        Some(Format::GoogleAuthenticator)
+    );
+    assert_eq!(
+        Format::from_name("google"),
+        Some(Format::GoogleAuthenticator)
+    );
+    assert_eq!(Format::from_name("2fas"), Some(Format::TwoFas));
+    assert_eq!(Format::from_name("Aegis"), Some(Format::Aegis));
+    assert!(Format::Aegis.attaches_codes());
+    assert!(!Format::Bitwarden.attaches_codes());
+}
+
 // A password's spaces are the password: no CSV dialect trims them, and one
 // made of spaces alone is still a password. Only an empty cell is absent.
 #[test]

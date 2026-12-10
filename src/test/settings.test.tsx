@@ -406,6 +406,50 @@ describe('Settings › sync', () => {
     expect(screen.getByTestId('settings-account-name')).toHaveTextContent('iCloud')
   })
 
+  // A desktop build offers a folder on this computer, described under its
+  // name; its connect is the system's folder dialog, which is what the wait
+  // is on.
+  it('offers a folder on a build that reports it, and waits on the dialog', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'folder'] })
+    await openCloud()
+    expect(screen.getByTestId('settings-providers')).toHaveTextContent(
+      'A folder on this computer, carried to your other devices by whatever you choose'
+    )
+
+    await userEvent.click(screen.getByTestId('settings-folder-connect'))
+    expect(calls('sync_connect')).toEqual([{ provider: 'folder' }])
+    expect(screen.getByText('Waiting for you to choose a folder…')).toBeInTheDocument()
+    expect(screen.getByTestId('settings-account-name')).toHaveTextContent('Folder')
+  })
+
+  // Closing the folder dialog without a choice ends the connect with nothing
+  // to report: the providers are offered again, and no error is shown.
+  it('offers the providers again when the folder dialog is dismissed', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'folder'] })
+    subscribeToEvents()
+    await openCloud()
+    await userEvent.click(screen.getByTestId('settings-folder-connect'))
+    expect(screen.queryByTestId('settings-folder-connect')).not.toBeInTheDocument()
+
+    act(() => emitEvent('setup:account:cancelled', undefined))
+    expect(screen.getByTestId('settings-folder-connect')).toBeInTheDocument()
+    expect(screen.queryByTestId('settings-sync-error')).not.toBeInTheDocument()
+  })
+
+  // A folder is the one account the user named, so the card says where it is
+  // in place of "Connected"; Sharing stays Drive's alone.
+  it('shows a connected folder by its path and leaves Sharing out', async () => {
+    await openCloud()
+    act(() => report({ configured: true, provider: 'folder', account: '/Volumes/Share/Sync' }))
+
+    expect(screen.getByTestId('settings-account-name')).toHaveTextContent('Folder')
+    const where = screen.getByTestId('settings-account-description')
+    expect(where).toHaveTextContent('/Volumes/Share/Sync')
+    expect(where).toHaveAttribute('title', '/Volumes/Share/Sync')
+    expect(screen.queryByText('Connected')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('settings-shares-row')).not.toBeInTheDocument()
+  })
+
   // Connected, the card names the account's provider — and Sharing, which only
   // Drive can hold yet, is left out for any other.
   it('names a Dropbox connection and leaves Sharing out', async () => {
@@ -2001,7 +2045,8 @@ describe('Settings › import', () => {
 
   // Six tiles, three to a row: the apps most people are leaving, in order, and
   // a sixth whose menu holds the rest, so they are on offer without being
-  // advertised on the same level.
+  // advertised on the same level. The authenticator apps follow the backup,
+  // in a row of their own.
   it('offers five app tiles and the rest behind a sixth', async () => {
     await open()
     await go('import')
@@ -2013,7 +2058,10 @@ describe('Settings › import', () => {
       'import-tile-bitwarden',
       'import-tile-keepass',
       'import-tile-other',
-      'import-tile-swftx'
+      'import-tile-swftx',
+      'import-tile-google',
+      'import-tile-aegis',
+      'import-tile-2fas'
     ])
 
     await userEvent.click(screen.getByTestId('import-tile-other'))

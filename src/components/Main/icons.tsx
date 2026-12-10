@@ -70,6 +70,7 @@ import {
   QrCode,
   RefreshCw,
   ScanLine,
+  ScanQrCode,
   ScrollText,
   Search,
   Server,
@@ -177,6 +178,8 @@ export const FileArchiveGlyph = glyph(FileArchive, 14)
 // Where a file comes from, on a phone: the photo library or the file browser.
 export const ImageGlyph = glyph(Image, 14)
 export const FolderGlyph = glyph(Folder, 14)
+// Reading a one-time code's QR code into the login editor's code row.
+export const QrGlyph = glyph(ScanQrCode, 14)
 export const CloseGlyph = glyph(X, 14)
 export const ChevronDownGlyph = glyph(ChevronDown, 14)
 export const FingerprintGlyph = glyph(Fingerprint, 14)

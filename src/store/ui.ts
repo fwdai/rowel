@@ -9,6 +9,7 @@ import type {
   PasskeyAsk
 } from '@/api/browser'
 import type { KitDraft } from '@/api/recovery'
+import type { TransferMode } from './across'
 import { inFilter, type HealthFilter } from '@/health/rows'
 import { loadArchive, setCurrentEntry, setNoEntry, useVault, selectCurrent } from './vault'
 
@@ -102,6 +103,11 @@ export interface UiState {
   generator: Generator
   /** The entry being shared, or null when the send dialog is closed. */
   sendFor: string | null
+  /**
+   * The items about to be moved or copied into another lockbox, while the
+   * picker that asks which is up (`Transfer`, mounted once in `Main`).
+   */
+  transfer: { mode: TransferMode; ids: string[] } | null
   receiveOpen: boolean
   /**
    * File ids of shares that were published after their dialog had moved on,
@@ -211,6 +217,7 @@ export const initialUi: UiState = {
   addPickerKind: null,
   generator: GENERATOR_CLOSED,
   sendFor: null,
+  transfer: null,
   receiveOpen: false,
   orphans: [],
   searchFocus: 0,
@@ -424,6 +431,12 @@ export const openSend = (entryId: string) => useUi.setState({ sendFor: entryId }
 export const closeSend = () => useUi.setState({ sendFor: null })
 export const openReceive = () => useUi.setState({ receiveOpen: true })
 export const closeReceive = () => useUi.setState({ receiveOpen: false })
+
+// --- moving and copying to another lockbox ------------------------------------------
+
+export const openTransfer = (mode: TransferMode, ids: string[]) =>
+  useUi.setState({ palette: false, transfer: { mode, ids } })
+export const closeTransfer = () => useUi.setState({ transfer: null })
 
 export const queueOrphan = (fileId: string) =>
   useUi.setState(state => ({
