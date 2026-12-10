@@ -532,8 +532,8 @@ pub fn read_tokens_in(dir: &std::path::Path, cryptor: &Cryptor) -> Result<Option
 // or which byte was wrong.
 fn unreadable_tokens_error(provider: Provider) -> String {
     format!(
-        "this lockbox's saved {} account could not be read",
-        provider.account_name()
+        "this lockbox's saved {} could not be read",
+        provider.account_phrase()
     )
 }
 
@@ -662,11 +662,14 @@ fn open_consent(
 pub fn obtain_tokens(app: &AppHandle, provider: Provider, attempt: u64) -> Result<Tokens> {
     let cancelled = || superseded(&app_state(app).setup_attempt, attempt);
 
-    // No consent page to open: the device's own account is the grant. A
-    // cancel racing this is still honoured — the caller drops a result for
-    // an attempt that is no longer current.
+    // No consent page to open: the device's own account is the grant, or the
+    // folder the user picks is. A cancel racing this is still honoured — the
+    // caller drops a result for an attempt that is no longer current.
     let Some(config) = provider.oauth() else {
-        return device_account_tokens(provider);
+        return match provider {
+            Provider::Folder => super::providers::folder::pick(app),
+            _ => device_account_tokens(provider),
+        };
     };
     let listener = bind_loopback(config.loopback_ports)?;
     let port = listener.local_addr()?.port();
@@ -738,6 +741,11 @@ pub fn device_account_tokens(provider: Provider) -> Result<Tokens> {
                 "{} is connected by signing in, not from the device",
                 provider.display_name()
             )));
+        }
+        Provider::Folder => {
+            return Err(Error::Other(
+                "a folder is connected by choosing it on this computer".into(),
+            ));
         }
         // Its token file is written by the org lockbox flow, which knows the
         // server; the device has no account of its own to name here.
@@ -1289,6 +1297,7 @@ mod tests {
         assert!(!holds_an_account(&empty(Provider::GoogleDrive)));
         assert!(!holds_an_account(&empty(Provider::Dropbox)));
         assert!(holds_an_account(&empty(Provider::ICloud)));
+        assert!(holds_an_account(&empty(Provider::Folder)));
         assert!(holds_an_account(&Tokens {
             refresh_token: Some("r".into()),
             ..empty(Provider::Dropbox)
@@ -1936,6 +1945,10 @@ mod tests {
         assert_eq!(
             unreadable_tokens_error(Provider::Dropbox),
             "this lockbox's saved Dropbox account could not be read"
+        );
+        assert_eq!(
+            unreadable_tokens_error(Provider::Folder),
+            "this lockbox's saved sync folder could not be read"
         );
     }
 

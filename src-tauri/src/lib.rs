@@ -383,6 +383,7 @@ pub fn run() {
             commands::sync::sync_connect,
             commands::sync::sync_disconnect,
             commands::sync::sync_now,
+            commands::sync::sync_check,
             commands::sync::sync_adopt_pending,
             commands::sync::sync_reupload,
             commands::password_sync::sync_adopt_password,

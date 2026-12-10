@@ -1,6 +1,7 @@
 # Multi-provider sync: core + adapters
 
-Status: proposal. Nothing here is implemented yet.
+Status: implemented. Google Drive, Dropbox (§3), iCloud (§9) and a folder on
+the computer (§10) sync through it; sharing is still Drive-only.
 
 Goal: keep one sync engine and one set of rules about vault identity, naming
 and conflict resolution, and plug cloud providers in underneath. Google Drive
@@ -486,6 +487,7 @@ Commands (old → new):
 | `workspace_restore_from_account` | unchanged | `{ name, password, fileId }` |
 | `sync_connect` | unchanged | `{ provider }` |
 | `sync_adopt_pending`, `sync_disconnect`, `sync_now` | unchanged | — |
+| — | `sync_check`, added with the folder (§10) | — |
 
 Events: `setup:drive:pending|probed|error` → `setup:account:pending|probed|error`.
 The probed payload is `{ files: RemotePack[] }` with
@@ -625,3 +627,54 @@ AutoFill and Safari extensions do not sync and do not get them.
   `MAX_PACK_BYTES` (256 MiB) is within CloudKit's asset limit.
 - A `CKSubscription` push could trigger a run when another device writes;
   today a run is scheduled exactly as for the other providers.
+
+## 10. A folder on the computer
+
+Status: implemented (`sync/providers/folder.rs`), desktop only.
+
+The user picks a folder; whatever carries it further (Syncthing, a network
+share, a USB stick, a cloud drive's own desktop client) is theirs. The store
+is a `VaultStore` over `std::fs`, with the same `layout` under the picked
+folder as every provider: `<folder>/Rowel/Vaults/<vault-id>.rowel`.
+
+- **Account.** No sign-in: the folder dialog runs in the core
+  (`tauri-plugin-dialog`'s `blocking_pick_folder`), from `obtain_tokens`, so
+  the webview never names a path. The path is `Tokens::account`, sealed in
+  `auth/folder.swftx` like every credential, and `SyncStatus.account` names it
+  while the lockbox is unlocked (`Provider::names_its_account`). The probe
+  and the join-don't-fork rules are the same as for any account. A dialog
+  closed without a choice ends the connect on `setup:account:cancelled`, with
+  no error shown. Picking the `Rowel/` of a folder already in use, or the
+  packs folder inside it, means the folder that holds it
+  (`folder::account_root`), so a second computer joins the pack that is
+  there.
+- **Revision.** The SHA-256 of the file, read afresh by every `stat`.
+- **Writes.** Atomic (a temp sibling, synced, then renamed). `create` links the
+  staged file into place and never replaces one already there
+  (`atomic::atomic_create`); `update` hashes the target again once the new
+  bytes are staged and refuses on a mismatch
+  (`atomic::atomic_replace_checked`). That is a check and then a rename, not
+  Dropbox's one compare-and-swap: two devices writing one shared folder in
+  the same instant can both pass it, and the later rename replaces the
+  earlier with no conflict copy. No lock is taken against it. An OS file
+  lock does not hold reliably on the network shares this is for, a lock file
+  needs its own recovery after a crash or a dropped mount, and neither
+  reaches a folder each device holds its own copy of. The replaced device
+  has lost nothing: its next check finds a revision it did not leave, merges
+  and pushes the union (`folder::tests::two_devices`), as after two Drive
+  uploads that crossed.
+- **A folder that is not there.** Picking makes `Rowel/` in the folder, and
+  every call requires it: an unmounted share or an empty mount point is an
+  error naming the folder, never an empty account.
+- **Conflict copies.** `layout::vault_id_of` takes exact names only, and the
+  removals go by exact name, so a file-sync tool's `*.sync-conflict-*` or
+  `(conflicted copy)` files are never read as packs nor deleted. The device
+  whose write became the copy still holds it and merges it back on its next
+  run (`folder::tests::two_devices`).
+- **Availability.** `Provider::supported()` is `cfg!(desktop)`: a phone has no
+  folder dialog the core can run. Shares stay Drive-only.
+
+Not done: watching the folder for changes. Another device's write arrives
+with the next check (`sync_check`, every 15 minutes and when the window comes
+back, for every provider) or the next local write. WebDAV and OneDrive are
+separate adapters.

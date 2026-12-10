@@ -94,6 +94,7 @@ export const appStatusDefault = (): AppStatus => ({
   sync: {
     configured: false,
     provider: null,
+    account: null,
     pending: false,
     inProgress: false,
     error: null,
@@ -321,6 +322,7 @@ const DEFAULTS: Record<string, Handler> = {
   sync_connect: () => undefined,
   sync_disconnect: () => undefined,
   sync_now: () => undefined,
+  sync_check: () => undefined,
   // The account taking the open vault (it was empty, or already held this
   // vault); the run it starts reports on `sync:status`, never through this
   // promise. A spec about an account holding other vaults rejects it with

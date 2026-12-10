@@ -1,5 +1,6 @@
 import { useLayout } from '@/hooks/useLayout'
 import { useActivityPing } from '@/hooks/useActivityPing'
+import { useSyncChecks } from '@/hooks/useSyncChecks'
 import { isAndroid } from '@/lib/platform'
 import { FrameProvider } from '@/components/elements/Frame'
 import Modal from '@/components/elements/Modal'
@@ -29,8 +30,10 @@ import { useShortcuts } from './useShortcuts'
 export function Main() {
   const compact = useLayout() === 'compact'
   useShortcuts()
-  // The unlocked vault is the only place there is an idle clock to feed.
+  // The unlocked vault is the only place there is an idle clock to feed, and
+  // the only one with a key to pull another device's changes with.
   useActivityPing()
+  useSyncChecks()
 
   return (
     <div

@@ -19,6 +19,7 @@ pub const EXCHANGE_HELD: &str = "exchange:held";
 pub const SETUP_ACCOUNT_PENDING: &str = "setup:account:pending";
 pub const SETUP_ACCOUNT_PROBED: &str = "setup:account:probed";
 pub const SETUP_ACCOUNT_ERROR: &str = "setup:account:error";
+pub const SETUP_ACCOUNT_CANCELLED: &str = "setup:account:cancelled";
 pub const WORKSPACES_REMOTE: &str = "workspaces:remote";
 pub const WORKSPACES_ADDED: &str = "workspaces:added";
 pub const WORKSPACES_RENAMED: &str = "workspaces:renamed";
@@ -139,6 +140,13 @@ pub fn setup_account_probed(app: &AppHandle, files: Vec<PackInfo>) {
 
 pub fn setup_account_error(app: &AppHandle, error: &str) {
     let _ = app.emit(SETUP_ACCOUNT_ERROR, ErrorText { error });
+}
+
+/// The user closed the connect themselves (a folder dialog dismissed): the
+/// attempt is over with nothing to say, and the screen goes back to its
+/// choice of provider.
+pub fn setup_account_cancelled(app: &AppHandle) {
+    let _ = app.emit(SETUP_ACCOUNT_CANCELLED, ());
 }
 
 /// The account's vaults that no workspace on this device holds, after every
