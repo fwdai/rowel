@@ -183,6 +183,21 @@ slug; the exact rules and the field names per kind are in
   asked for the body, for that one endpoint; the dialog tells you the API
   receives the value as data and may keep or pass it on, and offers no
   **Allow for N days** for it. See [`rowel proxy`](./cli.md#rowel-proxy).
+- **For an API that takes short-lived tokens**: an API key item can say
+  where it mints them, under **Token URL** (an HTTPS address), **Client ID**
+  and, when the provider issued one, **Client secret**, with the key itself
+  being an OAuth refresh token and the item's scopes sent as `scope`. A grant
+  in `token` mode then puts an access token in a request header where the
+  placeholder stood: Rowel asks the token URL for one with the refresh token
+  (OAuth 2.0's refresh-token grant), keeps it until shortly before it expires
+  or Rowel locks, and the proxy redacts it from responses like any value.
+  The refresh token and the client secret never leave Rowel. When the
+  provider issues a new refresh token, Rowel saves it in the item before the
+  access token is used, and if it cannot save it, uses nothing. Only the app
+  makes the exchange, to a public HTTPS address, following no redirects;
+  `rowel serve` refuses token mode. A token grant covers request headers
+  only: never a body, and never a command's environment. An item with no
+  token URL or client ID is refused, saying so.
 - **Hooks**: with `rowel hook pre` and `rowel hook post` configured as the
   agent's shell hooks, a command the agent writes as `STRIPE_KEY=rowel://… cmd`
   is rewritten into the `rowel run` form before it runs, and a command whose
@@ -191,8 +206,8 @@ slug; the exact rules and the field names per kind are in
 
 Either way the dialog shows the exact place the secret goes: the full command
 line, or the host, path and methods and whether the value goes in a header or
-the body. The command line is shown whole, wrapped, with the answers after
-it; Rowel refuses to ask about one longer than 2,000 characters or holding a
+the body, or a token minted from it in a header. The command line is shown
+whole, wrapped, with the answers after it; Rowel refuses to ask about one longer than 2,000 characters or holding a
 newline, a tab or an invisible or bidirectional formatting character, which
 could make it read other than it runs, and the agent is told to put such a
 script in a file. **Allow for N days** writes a rule for exactly that place, and a rule
@@ -290,6 +305,12 @@ section. In short:
   header grant puts nothing in the body; an API that forwards request headers
   somewhere else is the one way around that, and a reason to approve only
   hosts you know.
+- **A minted token is a credential while it lasts.** A `token` grant keeps
+  the refresh token in Rowel, but the access token it sends is good at the
+  API until it expires, whatever happens to the grant; Rowel does not revoke
+  it. A provider that rotates refresh tokens has already spent the old one
+  when Rowel saves the new one, so if saving fails the item's key no longer
+  works and has to be replaced.
 - **The redactor is a safety net, not a guarantee.** It catches the value
   printed as is or in the common encodings (base64, percent-encoding, JSON
   escaping). A value hashed, truncated, split or shown as pixels passes, and
@@ -313,5 +334,6 @@ a config file and asks answered by `rowel approve`; see
 [`docs/serve.md`](./serve.md). The Rowel Server is a separate product, not
 part of this repository: the app and the command line connect to one over
 the API in [`docs/server-api.md`](./server-api.md). Not in this release: connecting to a server from the phone, approvals pushed to a phone,
-key rotation and offboarding at the server, OAuth token minting, and agents
-in remote browsers.
+key rotation and offboarding at the server, tokens minted any other way
+than from an OAuth refresh token (client credentials, cloud credentials, app
+installation tokens), and agents in remote browsers.

@@ -243,13 +243,13 @@ the sidecar.
 | tool | asks for | returns |
 | --- | --- | --- |
 | `rowel_request_login { site, reason? }` | to sign in to `site` with one of the user's logins (`site` is an origin or a URL; only its origin is sent); the call waits for the user's answer | the grant: `grantId`, `state` (`active` or `pending`), `expiresAtMs`, `retryAfterMs` when pending because the dialog was busy (and then no `grantId`), `items` as `{ id, title, username }` |
-| `rowel_request_secret { ref, mode, target, reason? }` | to use the secret `ref` names (a placeholder) in `mode` `env` — `target` is the full command line, exactly as it will run — or `header` — `target` is `[METHOD[,METHOD] ]https://host/path-glob`, e.g. `GET,POST https://api.stripe.com/v1/*`, never a query string, and a host may start with `*.` only above one registrable domain (`*.stripe.com`, never `*.com` or `*.github.io`) — or `body` — `target` is the one endpoint that takes the secret as data, `[METHOD ]https://host/path` with no `*`, e.g. `POST https://oauth2.googleapis.com/token`; the call waits for the user's answer | the grant as above, plus `use`: the one line that uses it — for env, `rowel run --grant <id> --env NAME=<ref> -- <command>`; for header and body, the `X-Rowel-Grant: <id>` header and the placeholder to send through `rowel proxy`, and where in the request it goes |
+| `rowel_request_secret { ref, mode, target, reason? }` | to use the secret `ref` names (a placeholder) in `mode` `env` — `target` is the full command line, exactly as it will run — or `header` — `target` is `[METHOD[,METHOD] ]https://host/path-glob`, e.g. `GET,POST https://api.stripe.com/v1/*`, never a query string, and a host may start with `*.` only above one registrable domain (`*.stripe.com`, never `*.com` or `*.github.io`) — or `token` — `target` as for `header` — or `body` — `target` is the one endpoint that takes the secret as data, `[METHOD ]https://host/path` with no `*`, e.g. `POST https://oauth2.googleapis.com/token`; the call waits for the user's answer | the grant as above, plus `use`: the one line that uses it — for env, `rowel run --grant <id> --env NAME=<ref> -- <command>`; for header, token and body, the `X-Rowel-Grant: <id>` header and the placeholder to send through `rowel proxy`, and where in the request it goes |
 | `rowel_wait { grant_id }` | the state of a grant left `pending` without a `retryAfterMs` (an approval routed to someone else); the desktop app answers at once, a server holds the call while the approval is routed; call again while it is still pending | the grant as it stands |
 | `rowel_list_visible {}` | what the user has made visible to this agent | `items` as `{ ref, title, kind, fields }` |
 | `rowel_end { grant_id }` | to end a grant; a sign-in grant also signs the browser out of the site | `{ ok: true }` |
 
-`rowel_request_secret` is the agent's half of `env`, `header` and `body`
-mode. The request names the placeholder's item and the one target the agent
+`rowel_request_secret` is the agent's half of `env`, `header`, `token` and
+`body` mode. The request names the placeholder's item and the one target the agent
 will use it at; the grant is bound to that target and that mode, so a command
 line other than the one asked for, a request to another host, path or method,
 or a place in the request the grant was not asked for — the body under a
@@ -257,8 +257,14 @@ or a place in the request the grant was not asked for — the body under a
 `body` only for an API that takes the secret itself as data in a JSON or form
 body, such as an OAuth token exchange: the dialog tells the user the API may
 keep or pass on what it receives there, and never offers "for N days" for it.
+Ask for `token` for an API key item whose key is an OAuth refresh token and
+which names a token URL and a client ID: the proxy puts in the header a
+short-lived access token the app mints from it, and neither reaches the
+agent. Asking for an item without a token URL or client ID is refused,
+saying what is missing (`TokenNotSetUp`), and `rowel serve` refuses token
+mode outright (`TokenUnsupported`).
 The agent gets the grant id and the line to run; the value goes to the sidecar
-that runs it — `rowel run` for env, `rowel proxy` for header and body.
+that runs it — `rowel run` for env, `rowel proxy` for header, token and body.
 The line names the command `rowel`, and says after it where that program
 is: the full path of the binary serving the call. An agent whose shell does
 not find `rowel` on its `PATH` runs it by that path. The path is given as it
@@ -375,8 +381,8 @@ rowel proxy [--listen 127.0.0.1:7400] [--allow-http]
             [--connect-timeout <seconds>] [--response-timeout <seconds>] [--idle-timeout <seconds>]
 ```
 
-`header` and `body` mode: a local HTTP proxy that puts a secret into one
-request. The agent calls an API through it with a placeholder where the key
+`header`, `token` and `body` mode: a local HTTP proxy that puts a secret into
+one request. The agent calls an API through it with a placeholder where the key
 would go and the grant's id in a header; the proxy resolves the placeholder
 under that grant for where in the request it goes, swaps it into the outgoing
 request, sends it straight to that host over TLS (plain HTTP only to this
@@ -423,6 +429,13 @@ X-Rowel-Grant: <grant id from rowel_request_secret>
   naming the placeholder and the place) and nothing is sent. A header grant
   covers any request header, not one header by name. A `rowel proxy` from
   before `body` resolves every placeholder as a header's.
+- **A `token` grant** is resolved for a header, as a `header` grant is, but
+  what goes where the placeholder stood is an access token, not the item's
+  key: the key is an OAuth 2.0 refresh token, which the app exchanges at the
+  item's token URL for an access token it keeps until shortly before it
+  expires. The proxy never holds the refresh token or the client secret, and
+  redacts the access token from the response like any released value. A
+  placeholder in the body under a token grant is refused.
 - **The host**, everywhere an HTTP target names one (the grant
   `rowel_request_secret` asks for, every resolve, `rowel redact --http`): lower
   case, with the port when it is not the scheme's default (`localhost:3000`
@@ -524,7 +537,7 @@ placeholder when one is at fault and never a value:
 | 400 | `no_placeholder` | nothing in the headers or the JSON or form body to put a value in |
 | 400 | `bad_header` | a resolved value that cannot be sent as a header |
 | 403 | `no_grant` | no `X-Rowel-Grant` |
-| 403 | the broker's code name (`GrantDenied`, `GrantExpired`, …) or `unreachable` | a placeholder the grant does not cover — another host, path or method, or a place in the request the grant was not asked for — or the app not running |
+| 403 | the broker's code name (`GrantDenied`, `GrantExpired`, …) or `unreachable` | a placeholder the grant does not cover — another host, path or method, or a place in the request the grant was not asked for — or the app not running; under a `token` grant also `TokenNotSetUp` (the item names no token URL or client ID) or `TokenUnavailable` (its token URL issued no access token) |
 | 503 | `AuditUnavailable` | the app could not write the `used` row, so it released nothing |
 | 408 | `request_timeout` | a request body that stopped coming for 30 seconds before its end |
 | 413 | `body_too_large` | a body over 32 MiB |
