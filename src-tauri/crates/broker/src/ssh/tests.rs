@@ -440,7 +440,7 @@ impl std::io::Write for Duplex<'_> {
 
 /// Run `program` with `args` against the agent at `socket`, or `None` when
 /// the program is not installed here.
-#[cfg(unix)]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 fn openssh_tool(
     program: &str,
     args: &[&str],
@@ -461,8 +461,10 @@ fn openssh_tool(
 // The listener on a socket of its own, driven by `ssh-add -L` and
 // `ssh-keygen -Y sign`/`-Y verify`: the key listed is the lockbox's, and a
 // signature made through the agent — a yes in the dialog — verifies as the
-// git namespace's. Skipped where OpenSSH's tools are not installed.
-#[cfg(unix)]
+// git namespace's. Skipped where OpenSSH's tools are not installed. Not on a
+// phone, which is Unix too and has no listener to drive: `server`, `socket`
+// and `peer` are the desktop's.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 #[test]
 fn openssh_lists_the_key_and_signs_through_the_agent() {
     use std::sync::Arc;
