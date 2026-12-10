@@ -642,7 +642,12 @@ folder as every provider: `<folder>/Rowel/Vaults/<vault-id>.rowel`.
   the webview never names a path. The path is `Tokens::account`, sealed in
   `auth/folder.swftx` like every credential, and `SyncStatus.account` names it
   while the lockbox is unlocked (`Provider::names_its_account`). The probe
-  and the join-don't-fork rules are the same as for any account.
+  and the join-don't-fork rules are the same as for any account. A dialog
+  closed without a choice ends the connect on `setup:account:cancelled`, with
+  no error shown. Picking the `Rowel/` of a folder already in use, or the
+  packs folder inside it, means the folder that holds it
+  (`folder::account_root`), so a second computer joins the pack that is
+  there.
 - **Revision.** The SHA-256 of the file, read afresh by every `stat`.
 - **Writes.** Atomic (a temp sibling, synced, then renamed). `create` links the
   staged file into place and never replaces one already there

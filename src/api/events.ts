@@ -13,9 +13,9 @@ import type { EntryMeta } from './types'
  * background work (sync, auto-lock, a long import) that is not a direct
  * request/response command.
  *
- * `setup:account:pending` → `setup:account:probed` | `setup:account:error` is
- * a consent flow out with the browser against an account there is no vault behind
- * yet. The backend owns all three: it is what opens the browser and what hears
+ * `setup:account:pending` → `setup:account:probed` | `setup:account:error` |
+ * `setup:account:cancelled` is a consent flow out with the browser against an
+ * account there is no vault behind yet. The backend owns all three: it is what opens the browser and what hears
  * back from it, so the frontend mirrors these rather than guessing from a click
  * — the command itself resolves the moment the browser is on screen. An empty
  * `files` there is an account with no Rowel data in it, a fact rather than a
@@ -47,6 +47,11 @@ export interface EventPayloads {
   /** Every vault the account holds, newest first; empty is "nothing to restore". */
   'setup:account:probed': { files: RemotePack[] }
   'setup:account:error': { error: string }
+  /**
+   * The user ended the connect themselves, by closing the folder dialog
+   * without a choice: nothing failed, and the choice of provider is back.
+   */
+  'setup:account:cancelled': void
   /**
    * After every sync run: the account's vaults that no workspace on this
    * device holds, newest first, in the probe's shape because Settings ›
@@ -165,6 +170,7 @@ export const EVENTS: { [K in EventName as Camel<K>]: K } = {
   setupAccountPending: 'setup:account:pending',
   setupAccountProbed: 'setup:account:probed',
   setupAccountError: 'setup:account:error',
+  setupAccountCancelled: 'setup:account:cancelled',
   workspacesRemote: 'workspaces:remote',
   workspacesAdded: 'workspaces:added',
   workspacesRenamed: 'workspaces:renamed',

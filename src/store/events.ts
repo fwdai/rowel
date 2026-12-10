@@ -5,6 +5,7 @@ import {
   setupAccountPending,
   setupAccountProbed,
   setupAccountFailed,
+  setupAccountReset,
   setRemoteVaults,
   clearSession,
   refreshApp,
@@ -78,6 +79,7 @@ export const subscribeToEvents = (): (() => void) => {
     on(EVENTS.setupAccountPending, () => setupAccountPending()),
     on(EVENTS.setupAccountProbed, payload => setupAccountProbed(payload.files)),
     on(EVENTS.setupAccountError, payload => setupAccountFailed(payload.error)),
+    on(EVENTS.setupAccountCancelled, setupAccountReset),
     on(EVENTS.workspacesRemote, payload => setRemoteVaults(payload.files)),
     on(EVENTS.workspacesAdded, payload => workspaceAdded(payload.name)),
     // This workspace was renamed on another device. The probe is what carries

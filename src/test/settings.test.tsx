@@ -422,6 +422,20 @@ describe('Settings › sync', () => {
     expect(screen.getByTestId('settings-account-name')).toHaveTextContent('Folder')
   })
 
+  // Closing the folder dialog without a choice ends the connect with nothing
+  // to report: the providers are offered again, and no error is shown.
+  it('offers the providers again when the folder dialog is dismissed', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'folder'] })
+    subscribeToEvents()
+    await openCloud()
+    await userEvent.click(screen.getByTestId('settings-folder-connect'))
+    expect(screen.queryByTestId('settings-folder-connect')).not.toBeInTheDocument()
+
+    act(() => emitEvent('setup:account:cancelled', undefined))
+    expect(screen.getByTestId('settings-folder-connect')).toBeInTheDocument()
+    expect(screen.queryByTestId('settings-sync-error')).not.toBeInTheDocument()
+  })
+
   // A folder is the one account the user named, so the card says where it is
   // in place of "Connected"; Sharing stays Drive's alone.
   it('shows a connected folder by its path and leaves Sharing out', async () => {

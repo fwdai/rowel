@@ -89,9 +89,10 @@ export const syncProvider = (sync: SyncStatus): Provider | null =>
  * Start `provider`'s consent flow for the open vault. Returns immediately on
  * every platform: the backend probes the account first and reports on
  * `setup:account:pending`, then one of `setup:account:probed` /
- * `setup:account:error` — the same events the first run and Settings ›
- * Workspaces listen to. A rejection here is an immediate guard failure
- * (another setup step running) and has already been reported as `sync:status`.
+ * `setup:account:error` / `setup:account:cancelled` — the same events the
+ * first run and Settings › Workspaces listen to. A rejection here is an
+ * immediate guard failure (another setup step running) and has already been
+ * reported as `sync:status`.
  *
  * A probe leaves the account's tokens pending and its vaults listed; whether
  * this vault may join the account is then `syncAdoptPending`'s to say.
