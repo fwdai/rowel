@@ -347,9 +347,12 @@ afterwards.
 Pictures are read in memory (`scan/qr.rs`): by Apple's Vision framework on
 macOS and iOS (`scan/qr_apple.rs`), on-device as the card scanner's text
 recognition is, and by the pure-Rust `rqrr` decoder everywhere else and for
-the clipboard's picture. For `rqrr` a picture is decoded under a cap on its
-sides and on the memory the decode may take. They are not written, cached or
-logged, and nothing leaves the device.
+the clipboard's picture. A picture of more than 50 million pixels is refused
+on every path, since reading one costs memory by its pixels and a small file
+can describe an enormous picture: by its header before anything decodes it
+for PNG, JPEG, TIFF and BMP, and once Core Image has opened it for the formats
+only Apple's decoders read. They are not written, cached or logged, and
+nothing leaves the device.
 What returns to the webview is the first `otpauth://totp` link found, with the
 issuer and account it names, which the field then holds as its value, as it
 would a pasted link; nothing is stored until the login is saved. A code that

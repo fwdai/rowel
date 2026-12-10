@@ -8,7 +8,8 @@
 //! angle or light on dark. Everywhere else, and for the clipboard's pixels on
 //! every platform, it is read in pure Rust (`rqrr`): whole, at the size it
 //! comes in, a transparent pixel counting as the white it is shown on. That
-//! reader is at home with a screenshot and misses many a photo.
+//! reader is at home with a screenshot and misses many a photo. Either way a
+//! picture of more pixels than a camera takes is refused, not read.
 //!
 //! What a code holds is a seed, or every seed an authenticator keeps, so the
 //! picture's bytes and pixels and the text read out of it are zeroized once
@@ -61,31 +62,40 @@ pub fn read(image: Image<'_>) -> Result<Vec<Zeroizing<String>>> {
     }
 }
 
-/// The longest side of a picture `rqrr` is handed, and the most memory
-/// decoding one for it may take: past any phone camera's photo, there so a
-/// picture cannot take what the device has. A small file can describe an
-/// enormous one.
-const MAX_SIDE: u32 = 12_000;
-#[cfg(not(target_vendor = "apple"))]
-const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+/// The most pixels a picture that is read may have: past a 48-megapixel
+/// camera's photo. A small file can describe an enormous picture, and reading
+/// one costs memory by its pixels, not its bytes.
+const MAX_PIXELS: usize = 50_000_000;
+
+/// Whether a picture of this size is one that is read.
+pub(super) fn fits(width: usize, height: usize) -> bool {
+    width > 0 && height > 0 && width.saturating_mul(height) <= MAX_PIXELS
+}
+
+// The header says how big a picture is before any of it is decoded, for the
+// formats read here (PNG, JPEG, TIFF, BMP) — the ones a few kilobytes of file
+// can describe an enormous picture in. One past what is read is refused on
+// that, before this decoder or Vision is handed it.
+fn decode(bytes: &[u8]) -> Result<Vec<Zeroizing<String>>> {
+    let size = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok());
+    if size.is_some_and(|(width, height)| !fits(width as usize, height as usize)) {
+        return Err(Error::FileTooLarge);
+    }
+    read_bytes(bytes)
+}
 
 #[cfg(target_vendor = "apple")]
-fn decode(bytes: &[u8]) -> Result<Vec<Zeroizing<String>>> {
+fn read_bytes(bytes: &[u8]) -> Result<Vec<Zeroizing<String>>> {
     super::qr_apple::read(bytes)
 }
 
 #[cfg(not(target_vendor = "apple"))]
-fn decode(bytes: &[u8]) -> Result<Vec<Zeroizing<String>>> {
-    let unread = |e: image::ImageError| Error::Other(format!("the image could not be read: {e}"));
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| unread(e.into()))?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_DECODE_BYTES);
-    reader.limits(limits);
-    let picture = reader.decode().map_err(unread)?;
+fn read_bytes(bytes: &[u8]) -> Result<Vec<Zeroizing<String>>> {
+    let picture = image::load_from_memory(bytes)
+        .map_err(|e| Error::Other(format!("the image could not be read: {e}")))?;
     let (width, height) = (picture.width() as usize, picture.height() as usize);
     let pixels = Zeroizing::new(picture.into_luma_alpha8().into_raw());
     let luma = Zeroizing::new(
@@ -98,10 +108,11 @@ fn decode(bytes: &[u8]) -> Result<Vec<Zeroizing<String>>> {
 }
 
 /// [`read`] for pixels already decoded, four bytes each — what the clipboard
-/// holds.
+/// holds. Pixels that do not add up to the size given, or a picture past the
+/// size that is read, hold no code.
 pub fn read_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<Zeroizing<String>> {
     let sized = width.checked_mul(height).and_then(|n| n.checked_mul(4)) == Some(rgba.len());
-    if !sized || width.max(height) > MAX_SIDE as usize {
+    if !sized || !fits(width, height) {
         return Vec::new();
     }
     let luma = Zeroizing::new(
@@ -336,14 +347,23 @@ mod tests {
         assert!(read_rgba(10, 10, &[0; 12]).is_empty());
     }
 
+    // A white square of a few kilobytes as a file, and more pixels than are
+    // read: refused by its header, before it is decoded.
     #[test]
     fn a_picture_past_the_size_that_is_read_is_refused() {
-        let side = MAX_SIDE as usize + 1;
-        assert!(read_rgba(side, 1, &vec![255; side * 4]).is_empty());
-        #[cfg(not(target_vendor = "apple"))]
+        assert!(fits(8064, 6048));
+        assert!(!fits(8000, 8000));
+        assert!(!fits(0, 100));
+        assert!(!fits(usize::MAX, 2));
+
+        let side = 7_200;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::GrayImage::from_pixel(side, side, image::Luma([255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
         assert!(matches!(
-            read(Image::Bytes(&Canvas::new(side, 1, WHITE).png())),
-            Err(Error::Other(_))
+            read(Image::Bytes(png.get_ref())),
+            Err(Error::FileTooLarge)
         ));
     }
 
