@@ -55,6 +55,8 @@ mod portrait;
 #[cfg(target_vendor = "apple")]
 mod portrait_apple;
 pub mod qr;
+#[cfg(target_vendor = "apple")]
+mod qr_apple;
 #[cfg(any(target_vendor = "apple", test))]
 mod rows;
 #[cfg(test)]

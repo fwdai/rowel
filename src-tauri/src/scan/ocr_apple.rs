@@ -29,17 +29,19 @@ impl Ocr for VisionOcr {
     }
 
     fn recognize_data(&self, image: &[u8]) -> Result<Vec<String>> {
-        // Vision decodes the bytes itself (any format CIImage reads, which is
-        // every one the camera produces); `NSData` copies them, and the copy
-        // goes with the handler.
-        let data = NSData::with_bytes(image);
-        let handler = VNImageRequestHandler::initWithData_options(
-            VNImageRequestHandler::alloc(),
-            &data,
-            &NSDictionary::new(),
-        );
-        recognize_with(&handler)
+        recognize_with(&handler_over(image))
     }
+}
+
+/// A request handler over the bytes of a picture. Vision decodes them itself
+/// (any format CIImage reads, which is every one the camera produces);
+/// `NSData` copies them, and the copy goes with the handler.
+pub(super) fn handler_over(image: &[u8]) -> Retained<VNImageRequestHandler> {
+    VNImageRequestHandler::initWithData_options(
+        VNImageRequestHandler::alloc(),
+        &NSData::with_bytes(image),
+        &NSDictionary::new(),
+    )
 }
 
 /// Run text recognition through `handler`, whatever image it was made over,

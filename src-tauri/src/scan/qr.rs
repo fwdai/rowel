@@ -2,15 +2,18 @@
 //! (`commands::tools::scan_otp_qr`), and the ones an authenticator shows to
 //! hand its accounts over (`commands::import::import_qr_images`).
 //!
-//! Pure Rust (`rqrr`), so it reads on every platform, Linux included, where
-//! the card scanner has no text recognizer. A picture is a screenshot as often
-//! as a photo: it is read whole, at the size it comes in, and a transparent
-//! pixel counts as the white it is shown on.
+//! A picture is a screenshot as often as a photo. On Apple platforms a file
+//! or a photo is read by Vision (`qr_apple`), which takes whatever the camera
+//! and the photo library hand over — HEIC among them — and a code shot at an
+//! angle or light on dark. Everywhere else, and for the clipboard's pixels on
+//! every platform, it is read in pure Rust (`rqrr`): whole, at the size it
+//! comes in, a transparent pixel counting as the white it is shown on. That
+//! reader is at home with a screenshot and misses many a photo.
 //!
 //! What a code holds is a seed, or every seed an authenticator keeps, so the
 //! picture's bytes and pixels and the text read out of it are zeroized once
-//! read. Best effort, as for the scanner: what the image decoder and `rqrr`
-//! allocate along the way is dropped, not scrubbed.
+//! read. Best effort, as for the scanner: what Vision, the image decoder and
+//! `rqrr` allocate along the way is dropped, not scrubbed.
 
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -58,21 +61,61 @@ pub fn read(image: Image<'_>) -> Result<Vec<Zeroizing<String>>> {
     }
 }
 
+/// The longest side of a picture `rqrr` is handed, and the most memory
+/// decoding one for it may take: past any phone camera's photo, there so a
+/// picture cannot take what the device has. A small file can describe an
+/// enormous one.
+const MAX_SIDE: u32 = 12_000;
+#[cfg(not(target_vendor = "apple"))]
+const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+
+#[cfg(target_vendor = "apple")]
 fn decode(bytes: &[u8]) -> Result<Vec<Zeroizing<String>>> {
-    let picture = image::load_from_memory(bytes)
-        .map_err(|e| Error::Other(format!("the image could not be read: {e}")))?;
+    super::qr_apple::read(bytes)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn decode(bytes: &[u8]) -> Result<Vec<Zeroizing<String>>> {
+    let unread = |e: image::ImageError| Error::Other(format!("the image could not be read: {e}"));
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| unread(e.into()))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    reader.limits(limits);
+    let picture = reader.decode().map_err(unread)?;
     let (width, height) = (picture.width() as usize, picture.height() as usize);
-    let rgba = Zeroizing::new(picture.into_rgba8().into_raw());
-    Ok(read_rgba(width, height, &rgba))
+    let pixels = Zeroizing::new(picture.into_luma_alpha8().into_raw());
+    let luma = Zeroizing::new(
+        pixels
+            .chunks_exact(2)
+            .map(|pixel| over_white(pixel[0], pixel[1]))
+            .collect::<Vec<u8>>(),
+    );
+    Ok(read_luma(width, height, &luma))
 }
 
 /// [`read`] for pixels already decoded, four bytes each — what the clipboard
 /// holds.
 pub fn read_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<Zeroizing<String>> {
-    if width.checked_mul(height).and_then(|n| n.checked_mul(4)) != Some(rgba.len()) {
+    let sized = width.checked_mul(height).and_then(|n| n.checked_mul(4)) == Some(rgba.len());
+    if !sized || width.max(height) > MAX_SIDE as usize {
         return Vec::new();
     }
-    let luma = Zeroizing::new(rgba.chunks_exact(4).map(over_white).collect::<Vec<u8>>());
+    let luma = Zeroizing::new(
+        rgba.chunks_exact(4)
+            .map(|pixel| {
+                let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(u32::from);
+                over_white(((r * 299 + g * 587 + b * 114) / 1000) as u8, pixel[3])
+            })
+            .collect::<Vec<u8>>(),
+    );
+    read_luma(width, height, &luma)
+}
+
+fn read_luma(width: usize, height: usize, luma: &[u8]) -> Vec<Zeroizing<String>> {
     let mut prepared =
         rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| luma[y * width + x]);
     prepared
@@ -86,10 +129,9 @@ pub fn read_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<Zeroizing<Stri
 // A pixel's brightness as it shows on a white page: a QR code saved with a
 // transparent background has black in its clear pixels, and read as it is
 // the whole code would be one black square.
-fn over_white(pixel: &[u8]) -> u8 {
-    let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]].map(u32::from);
-    let luma = (r * 299 + g * 587 + b * 114) / 1000;
-    ((luma * a + 255 * (255 - a)) / 255) as u8
+fn over_white(luma: u8, alpha: u8) -> u8 {
+    let (luma, alpha) = (u32::from(luma), u32::from(alpha));
+    ((luma * alpha + 255 * (255 - alpha)) / 255) as u8
 }
 
 /// The first code among `codes` that sets up a one-time code, or why there
@@ -292,6 +334,17 @@ mod tests {
         assert!(matches!(otp_link(&codes), OtpQr::None));
         // Pixels that do not add up to the size they are said to be.
         assert!(read_rgba(10, 10, &[0; 12]).is_empty());
+    }
+
+    #[test]
+    fn a_picture_past_the_size_that_is_read_is_refused() {
+        let side = MAX_SIDE as usize + 1;
+        assert!(read_rgba(side, 1, &vec![255; side * 4]).is_empty());
+        #[cfg(not(target_vendor = "apple"))]
+        assert!(matches!(
+            read(Image::Bytes(&Canvas::new(side, 1, WHITE).png())),
+            Err(Error::Other(_))
+        ));
     }
 
     #[test]
