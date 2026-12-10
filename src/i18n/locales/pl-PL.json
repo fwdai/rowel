@@ -1212,7 +1212,6 @@
   "Paste secret, link or QR screenshot": "Wklej sekret, link lub zrzut ekranu kodu QR",
   "No QR code in that picture": "Na tym obrazie nie ma kodu QR",
   "That QR code is not a one-time code link": "Ten kod QR nie jest linkiem kodu jednorazowego",
-  "Drop to read the QR code": "Upuść, aby odczytać kod QR",
   "This export is encrypted. Export again without encryption, then import that file.": "Ten eksport jest zaszyfrowany. Wyeksportuj ponownie bez szyfrowania, a potem zaimportuj ten plik.",
   "Or from an authenticator app": "Albo z aplikacji uwierzytelniającej",
   "Google Authenticator": "Google Authenticator",

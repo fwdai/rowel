@@ -1148,7 +1148,6 @@
   "Paste secret, link or QR screenshot": "Anahtarı, bağlantıyı veya QR ekran görüntüsünü yapıştır",
   "No QR code in that picture": "Bu görselde QR kod yok",
   "That QR code is not a one-time code link": "Bu QR kod bir tek kullanımlık kod bağlantısı değil",
-  "Drop to read the QR code": "QR kodu okumak için bırakın",
   "This export is encrypted. Export again without encryption, then import that file.": "Bu dışa aktarma şifreli. Şifreleme olmadan yeniden dışa aktarın, ardından o dosyayı içe aktarın.",
   "Or from an authenticator app": "Ya da bir doğrulayıcı uygulamasından",
   "Google Authenticator": "Google Authenticator",

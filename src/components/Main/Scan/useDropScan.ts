@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { imageDropsClaimed, isModalOpen } from '@/store'
+import { isModalOpen } from '@/store'
 import { useWebviewDragDrop } from '@/hooks/useWebviewDragDrop'
 import { firstImage } from './fields'
 import { runScan } from './run'
@@ -20,9 +20,8 @@ export function useDropScan(enabled: boolean): boolean {
 
   useWebviewDragDrop(payload => {
     // A modal owns the window while it is up, and the one with a drop zone in
-    // it (Settings › Import) means something else by a drop. So does a login
-    // being edited, whose one-time-code row reads the QR code in a picture.
-    if (isModalOpen() || imageDropsClaimed()) return
+    // it (Settings › Import) means something else by a drop.
+    if (isModalOpen()) return
 
     if (payload.type === 'enter') {
       setOver(!!firstImage(payload.paths))

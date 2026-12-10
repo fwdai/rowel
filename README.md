@@ -89,7 +89,7 @@ Down the road there may be a paid option for professional teams that need extra 
 ### And all the essentials
 
 - Logins, credit cards, identities and documents, secure notes, and file attachments
-- Passkeys and TOTP codes, set up by pasting the secret or reading the site's QR code from a screenshot, a dropped picture or a photo, plus a password and passphrase generator
+- Passkeys and TOTP codes, set up by pasting the secret or reading the site's QR code from a screenshot or a photo, plus a password and passphrase generator
 - Health: a report on weak, reused and breached passwords, with the items that share a password listed together; each flagged item says what is wrong with it and offers a new password; and an optional private breach check that never sends your password
 - Browser autofill and passkeys for Chrome, Edge, Brave, Vivaldi and Firefox, plus Safari on macOS ([details](docs/browser-extension.md)). Passkeys are on by default from extension 0.1.1; an earlier install turns them on in the extension's options
 - iOS AutoFill for passwords and passkeys, unlocked with Face ID (passkeys need iOS 17 or later)

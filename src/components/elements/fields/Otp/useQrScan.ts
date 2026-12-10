@@ -7,7 +7,7 @@ import { QR_PROBLEM, QR_UNREADABLE, qrFill } from './qr'
 
 /**
  * Reading a QR code into the draft's one-time-code key `name`, from wherever
- * the picture comes: a path (picked or dropped), a photo the camera took, or
+ * the picture comes: a picked file's path, a photo the camera took, or
  * the clipboard. Rust reads it; a found link lands in the draft, with the
  * title and username it names where those are still blank, and the row's own
  * countdown is then the proof it works.
@@ -28,7 +28,12 @@ export function useQrScan(name: string) {
     latest.current = entry
   })
 
+  // One read at a time: a paste while a picked picture is still being read
+  // would otherwise race it for the row.
+  const busy = useRef(false)
   const run = async (read: () => Promise<OtpQr>) => {
+    if (busy.current) return
+    busy.current = true
     setReading(true)
     setProblem(null)
     try {
@@ -42,6 +47,7 @@ export function useQrScan(name: string) {
     } catch {
       setProblem({ value, text: QR_UNREADABLE })
     } finally {
+      busy.current = false
       setReading(false)
     }
   }

@@ -2,6 +2,7 @@ import type { TKey } from '@/i18n'
 import type { OtpQr } from '@/api/tools'
 import type { EntryDraft } from '@/kinds/draft'
 import { filled } from '../formats'
+import { otpStored } from './secret'
 
 type Found = Extract<OtpQr, { status: 'found' }>
 
@@ -20,12 +21,12 @@ export const QR_PROBLEM: Record<Exclude<OtpQr['status'], 'found'>, TKey> = {
 export const QR_UNREADABLE: TKey = 'That image could not be read.'
 
 /**
- * What a found link writes into the draft: the link, whole, so the issuer,
- * account and parameters it carries stay with it; and the title and username
- * from who it is for, where the user has not given them yet.
+ * What a found link writes into the draft: the code as a pasted link is kept
+ * (`otpStored`), and the title and username from who it is for, where the
+ * user has not given them yet.
  */
 export const qrFill = (found: Found, draft: EntryDraft, name = 'otp'): Record<string, string> => {
-  const fill: Record<string, string> = { [name]: found.link }
+  const fill: Record<string, string> = { [name]: otpStored(found.link) || found.link }
   if (found.issuer && !filled(draft.title)) fill.title = found.issuer
   if (found.account && !filled(draft.username)) fill.username = found.account
   return fill

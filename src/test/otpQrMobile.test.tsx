@@ -48,7 +48,7 @@ describe('reading a QR code on a phone', () => {
 
     await userEvent.upload(screen.getByTestId('otp-qr-source-capture'), PHOTO)
 
-    await waitFor(() => expect(input('otp').value).toBe(LINK))
+    await waitFor(() => expect(input('otp').value).toBe('JBSWY3DPEHPK3PXP'))
     expect(input('title').value).toBe('Acme')
     expect(screen.queryByTestId('otp-qr-source-sheet')).not.toBeInTheDocument()
     expect(calls('scan_otp_qr_bytes')).toEqual([BYTES])
@@ -61,7 +61,7 @@ describe('reading a QR code on a phone', () => {
 
     await userEvent.click(screen.getByTestId('otp-qr-source-library'))
 
-    await waitFor(() => expect(input('otp').value).toBe(LINK))
+    await waitFor(() => expect(input('otp').value).toBe('JBSWY3DPEHPK3PXP'))
     expect(calls('pick_file')).toEqual([{ kind: 'image', label: 'Images' }])
     expect(screen.queryByTestId('otp-qr-source-sheet')).not.toBeInTheDocument()
   })

@@ -1148,7 +1148,6 @@
   "Paste secret, link or QR screenshot": "Klistra in hemlighet, länk eller skärmbild av QR-kod",
   "No QR code in that picture": "Ingen QR-kod i bilden",
   "That QR code is not a one-time code link": "QR-koden är ingen länk för engångskoder",
-  "Drop to read the QR code": "Släpp för att läsa QR-koden",
   "This export is encrypted. Export again without encryption, then import that file.": "Den här exporten är krypterad. Exportera igen utan kryptering och importera sedan den filen.",
   "Or from an authenticator app": "Eller från en autentiseringsapp",
   "Google Authenticator": "Google Authenticator",

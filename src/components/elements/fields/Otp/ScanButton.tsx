@@ -16,7 +16,7 @@ interface Props {
 
 /**
  * The row's "Scan QR code" control. On desktop it opens the image dialog
- * straight away; a screenshot is as often pasted or dropped on the row. A
+ * straight away; a screenshot is as often pasted into the row. A
  * phone first asks where the picture comes from (`SourceSheet`), as the card
  * scanner and attachments do: the camera, the photo library or Files.
  */

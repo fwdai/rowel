@@ -338,21 +338,26 @@ are dropped, not scrubbed.
 
 The login editor's one-time-code field reads the QR code in a picture
 (`scan_otp_qr`, `scan_otp_qr_bytes`, `scan_otp_qr_clipboard`,
-`commands/tools.rs`): a picked or dropped file, a phone camera's photo, or on
-desktop the picture on the clipboard. The clipboard's picture is read by Rust
+`commands/tools.rs`): a picked file, a phone camera's photo, or on desktop
+the picture on the clipboard. The clipboard's picture is read by Rust
 through the clipboard plugin when a paste carries no text, so it never enters
 the webview. Each runs on an unlocked lockbox only and re-checks the session
 afterwards.
 
-Pictures are decoded in Rust (`scan/qr.rs`, the pure-Rust `rqrr` decoder), in
-memory. They are not written, cached or logged, and nothing leaves the device.
+Pictures are read in memory (`scan/qr.rs`): by Apple's Vision framework on
+macOS and iOS (`scan/qr_apple.rs`), on-device as the card scanner's text
+recognition is, and by the pure-Rust `rqrr` decoder everywhere else and for
+the clipboard's picture. For `rqrr` a picture is decoded under a cap on its
+sides and on the memory the decode may take. They are not written, cached or
+logged, and nothing leaves the device.
 What returns to the webview is the first `otpauth://totp` link found, with the
 issuer and account it names, which the field then holds as its value, as it
 would a pasted link; nothing is stored until the login is saved. A code that
 is not such a link returns only that it is not, and a counter-based (HOTP)
 link is refused. The file bytes, the greyscale copy and the decoded text are
-`Zeroizing`; the image decoder's colour buffers, `rqrr`'s internal copies, the
-clipboard plugin's picture and the IPC body are dropped, not scrubbed.
+`Zeroizing`; Vision's copies, the image decoder's buffers, `rqrr`'s internal
+copies, the clipboard plugin's picture and the IPC body are dropped, not
+scrubbed.
 
 ## What sits on disk
 

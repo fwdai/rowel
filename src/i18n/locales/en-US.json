@@ -1148,7 +1148,6 @@
   "Paste secret, link or QR screenshot": "Paste secret, link or QR screenshot",
   "No QR code in that picture": "No QR code in that picture",
   "That QR code is not a one-time code link": "That QR code is not a one-time code link",
-  "Drop to read the QR code": "Drop to read the QR code",
   "This export is encrypted. Export again without encryption, then import that file.": "This export is encrypted. Export again without encryption, then import that file.",
   "Or from an authenticator app": "Or from an authenticator app",
   "Google Authenticator": "Google Authenticator",

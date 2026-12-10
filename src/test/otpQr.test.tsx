@@ -2,25 +2,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Show from '@/components/Main/Body/Aside/Show'
-import { imageDropsClaimed } from '@/store'
 import { qrFill } from '@/components/elements/fields/Otp/qr'
 import { calls, mockCommand } from './ipc'
 
-// The webview's drag-drop stream, replaced by a hand that can drop a file.
-type Handler = (event: { payload: { type: string; paths?: string[] } }) => void
-let handlers: Handler[] = []
-vi.mock('@tauri-apps/api/webview', () => ({
-  getCurrentWebview: () => ({
-    onDragDropEvent: (handler: Handler) => {
-      handlers.push(handler)
-      return Promise.resolve(() => {
-        handlers = handlers.filter(h => h !== handler)
-      })
-    }
-  })
-}))
-
 const LINK = 'otpauth://totp/Acme:alice@acme.io?secret=JBSWY3DPEHPK3PXP&issuer=Acme'
+const SECRET = 'JBSWY3DPEHPK3PXP'
 const FOUND = { status: 'found', link: LINK, issuer: 'Acme', account: 'alice@acme.io' }
 
 const input = (name: string) =>
@@ -33,7 +19,6 @@ const scanFromDialog = async () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  handlers = []
 })
 
 describe('the one-time-code row reading a QR code', () => {
@@ -43,7 +28,7 @@ describe('the one-time-code row reading a QR code', () => {
 
     await scanFromDialog()
 
-    await waitFor(() => expect(input('otp').value).toBe(LINK))
+    await waitFor(() => expect(input('otp').value).toBe(SECRET))
     expect(input('title').value).toBe('Acme')
     expect(input('username').value).toBe('alice@acme.io')
     // The proof it works, as for a pasted secret.
@@ -60,7 +45,7 @@ describe('the one-time-code row reading a QR code', () => {
 
     await scanFromDialog()
 
-    await waitFor(() => expect(input('otp').value).toBe(LINK))
+    await waitFor(() => expect(input('otp').value).toBe(SECRET))
     expect(input('title').value).toBe('Work SSO')
     expect(input('username').value).toBe('me')
   })
@@ -68,10 +53,10 @@ describe('the one-time-code row reading a QR code', () => {
   it('takes only what a link names', () => {
     const draft = { type: 'login' as const, title: '', username: ' ' }
     expect(qrFill({ ...FOUND, status: 'found', issuer: null, account: null }, draft)).toEqual({
-      otp: LINK
+      otp: SECRET
     })
     expect(qrFill({ ...FOUND, status: 'found' }, draft)).toEqual({
-      otp: LINK,
+      otp: SECRET,
       title: 'Acme',
       username: 'alice@acme.io'
     })
@@ -127,7 +112,7 @@ describe('the one-time-code row reading a QR code', () => {
     expect(screen.getByTestId('otp-scan')).toBeDisabled()
     await act(async () => answer(FOUND))
     expect(screen.queryByTestId('otp-qr-status')).not.toBeInTheDocument()
-    expect(input('otp').value).toBe(LINK)
+    expect(input('otp').value).toBe(SECRET)
   })
 
   it('leaves the row alone when the dialog is dismissed', async () => {
@@ -153,49 +138,37 @@ describe('the one-time-code row reading a QR code', () => {
     // A screenshot on the clipboard: no text in the paste.
     fireEvent.paste(input('otp'), { clipboardData: { getData: () => '' } })
 
-    await waitFor(() => expect(input('otp').value).toBe(LINK))
+    await waitFor(() => expect(input('otp').value).toBe(SECRET))
     expect(calls('scan_otp_qr_clipboard')).toHaveLength(1)
   })
 
-  it('takes a picture dropped on the window, and keeps the card scanner out of it', async () => {
-    mockCommand('scan_otp_qr', () => FOUND)
-    const { unmount } = render(<Show type="login" editing />)
-    expect(imageDropsClaimed()).toBe(true)
-    await waitFor(() => expect(handlers.length).toBeGreaterThan(0))
-
-    const send = (payload: { type: string; paths?: string[] }) =>
-      act(() => handlers.forEach(handler => handler({ payload })))
-
-    await send({ type: 'enter', paths: ['/Users/me/qr.png'] })
-    expect(screen.getByTestId('otp-qr-drop')).toHaveAttribute('data-over', 'true')
-    expect(screen.getByTestId('otp-qr-status')).toHaveTextContent('Drop to read the QR code')
-
-    await send({ type: 'drop', paths: ['/Users/me/notes.txt', '/Users/me/qr.png'] })
-
-    await waitFor(() => expect(input('otp').value).toBe(LINK))
-    expect(screen.getByTestId('otp-qr-drop')).not.toHaveAttribute('data-over')
-    expect(calls('scan_otp_qr')).toEqual([{ path: '/Users/me/qr.png' }])
-
-    unmount()
-    expect(imageDropsClaimed()).toBe(false)
+  it('keeps a scanned link as a pasted one is kept', () => {
+    const draft = { type: 'login' as const, title: 'Acme', username: 'alice' }
+    // The defaults collapse to the seed; parameters of its own stay with the link.
+    expect(qrFill({ ...FOUND, status: 'found' }, draft)).toEqual({ otp: SECRET })
+    const eight = `otpauth://totp/Acme:alice?secret=${SECRET}&digits=8`
+    expect(qrFill({ ...FOUND, status: 'found', link: eight }, draft)).toEqual({ otp: eight })
   })
 
-  it('ignores a drop that holds no picture', async () => {
+  it('reads one picture at a time', async () => {
+    let answer: (value: unknown) => void = () => {}
+    mockCommand('scan_otp_qr', () => new Promise(resolve => (answer = resolve)))
+    mockCommand('scan_otp_qr_clipboard', () => ({ status: 'none' }))
     render(<Show type="login" editing />)
-    await waitFor(() => expect(handlers.length).toBeGreaterThan(0))
+    await scanFromDialog()
+    await screen.findByTestId('otp-qr-status')
 
-    await act(() =>
-      handlers.forEach(handler =>
-        handler({ payload: { type: 'drop', paths: ['/Users/me/export.csv'] } })
-      )
-    )
+    // A screenshot pasted while the picked picture is still being read.
+    fireEvent.paste(input('otp'), { clipboardData: { getData: () => '' } })
+    await act(async () => answer(FOUND))
 
-    expect(calls('scan_otp_qr')).toHaveLength(0)
+    expect(calls('scan_otp_qr_clipboard')).toHaveLength(0)
+    expect(input('otp').value).toBe(SECRET)
+    expect(screen.queryByTestId('otp-qr-error')).not.toBeInTheDocument()
   })
 
-  it('claims nothing and offers nothing while the entry is only read', () => {
+  it('offers nothing while the entry is only read', () => {
     render(<Show type="login" />)
-    expect(imageDropsClaimed()).toBe(false)
     expect(screen.queryByTestId('otp-scan')).not.toBeInTheDocument()
   })
 })
