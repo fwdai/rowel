@@ -16,9 +16,11 @@ use crate::crypto::PayloadCipher;
 use crate::error::{Error, Result};
 use crate::events;
 use crate::grants::{self, PathGrants, Purpose};
+use crate::import::authenticator::{self, Login, Place};
 use crate::import::{self, EntryKind, Format, ImportedEntry, RowError};
 use crate::models::{Entry, EntryMetaDto};
 use crate::save;
+use crate::scan::{self, qr, Image};
 use crate::session::{list_metas, live_records, store_err};
 use crate::state::AppState;
 use crate::storage;
@@ -30,7 +32,11 @@ const MAX_ENTRIES: usize = 100_000;
 
 /// What the import picker offers: the files the importers read. `Format`
 /// detection does not depend on it — a drop of any name is still parsed.
-pub const EXTENSIONS: [&str; 3] = ["json", "csv", "1pux"];
+pub const EXTENSIONS: [&str; 4] = ["json", "csv", "1pux", "2fas"];
+
+// How many pictures one import of an authenticator's QR codes reads. Google
+// puts about ten accounts on each.
+const MAX_IMAGES: usize = 32;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +59,9 @@ impl From<&RowError> for RowErrorDto {
 // `duplicates` the rows dropped because the vault already held them verbatim,
 // and `entries` the refreshed vault (empty on a preview, which wrote nothing).
 // A preview counts duplicates too, so what it shows is what a real run does.
+// `attached` are an authenticator's codes put onto logins the vault already
+// held rather than written as new ones (see `import::authenticator`): counted
+// apart from `imported`, previewed the same way.
 // `warnings` are rows that imported but left something behind (an attachment,
 // an unusable passkey): they are in `total`, never in `skipped`.
 #[derive(Serialize)]
@@ -60,6 +69,7 @@ impl From<&RowError> for RowErrorDto {
 pub struct ImportReport {
     pub total: usize,
     pub imported: usize,
+    pub attached: usize,
     pub skipped: usize,
     pub duplicates: usize,
     pub dry_run: bool,
@@ -78,6 +88,9 @@ struct Parsed {
     warnings: Vec<RowErrorDto>,
     entries: Vec<ImportedEntry>,
     records: Vec<Record>,
+    // The rows are an authenticator's codes, which may go onto logins the
+    // vault already holds (`Format::attaches_codes`).
+    attaches: bool,
 }
 
 // Parse a foreign export and either preview it (dry_run) or write it into the open
@@ -138,6 +151,69 @@ pub async fn import_exchange(
     Ok(report)
 }
 
+/// Preview, or write into the open vault, the accounts an authenticator's QR
+/// codes carry, read off the pictures at `paths`: Google Authenticator's
+/// transfer codes, or a site's own enrolment code. Each picture has to be one
+/// the user chose for this, as a file is for `import_entries` — picked as
+/// `importImages` or dropped on the window. A QR code that is not such a link
+/// is passed over; pictures holding none at all are `Unrecognized`.
+///
+/// The pictures are read on the blocking pool, decoded in memory and never
+/// written anywhere; the links read off them are scrubbed once parsed.
+#[tauri::command]
+pub async fn import_qr_images(
+    paths: Vec<String>,
+    dry_run: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    grants: State<'_, PathGrants>,
+) -> Result<ImportReport> {
+    let writer = writer(&state, dry_run)?;
+    if paths.is_empty() || paths.len() > MAX_IMAGES {
+        return Err(Error::Other(format!(
+            "pick between 1 and {MAX_IMAGES} pictures"
+        )));
+    }
+    // Every picture is asked for before any is spent, so a refusal leaves the
+    // user's choice of the others standing.
+    for path in &paths {
+        chosen(&grants, Path::new(path), true)?;
+    }
+    if !dry_run {
+        for path in &paths {
+            chosen(&grants, Path::new(path), false)?;
+        }
+    }
+    let load = move || Ok((links_in(&paths)?, Format::GoogleAuthenticator));
+    import(load, dry_run, writer, &app, &state).await
+}
+
+// The `otpauth` links the QR codes in the pictures at `paths` hold, one to a
+// line, as the Google Authenticator adapter reads them.
+fn links_in(paths: &[String]) -> Result<Zeroizing<Vec<u8>>> {
+    let mut codes = Vec::new();
+    for path in paths {
+        let file = scan::local_path(path);
+        codes.extend(
+            qr::read(Image::File(&file))?
+                .into_iter()
+                .filter(|code| import::is_otpauth(code.as_bytes())),
+        );
+    }
+    if codes.is_empty() {
+        return Err(Error::Unrecognized);
+    }
+    // Sized up front, so no outgrown copy is left behind unscrubbed.
+    let mut links = Zeroizing::new(Vec::with_capacity(
+        codes.iter().map(|code| code.len() + 1).sum(),
+    ));
+    for code in &codes {
+        links.extend_from_slice(code.as_bytes());
+        links.push(b'\n');
+    }
+    Ok(links)
+}
+
 /// The transfer from another app that is held, if one is. Asked once the
 /// webview listens for `exchange:held`, for what it was not there to hear;
 /// from then on every change is announced.
@@ -189,6 +265,9 @@ async fn import(
         let (bytes, fmt) = load()?;
 
         let parsed = fmt.importer().parse(&bytes);
+        if parsed.encrypted {
+            return Err(Error::EncryptedExport);
+        }
         if parsed.entries.len() > MAX_ENTRIES {
             return Err(Error::Other("too many entries to import".into()));
         }
@@ -214,6 +293,7 @@ async fn import(
             warnings,
             entries: parsed.entries,
             records,
+            attaches: fmt.attaches_codes(),
         })
     })
     .await?;
@@ -227,19 +307,23 @@ async fn import(
         // parse ran outside the lock and a lock may have landed since. A
         // preview writes nothing, so a vault that closed under it is not an
         // error — there is merely nothing left to compare against, and it
-        // reports no duplicates.
-        let duplicates = match (session.store(), session.payload_cipher()) {
-            (Ok(store), Ok(cipher)) => duplicate_flags(store, &cipher, &parsed.entries)?
-                .iter()
-                .filter(|dup| **dup)
-                .count(),
-            _ => 0,
+        // reports no duplicates and nothing to attach to.
+        let plan = match (session.store(), session.payload_cipher()) {
+            (Ok(store), Ok(cipher)) => {
+                Some(plan(store, &cipher, &parsed.entries, parsed.attaches)?)
+            }
+            _ => None,
+        };
+        let count = |wanted: fn(&Place) -> bool| {
+            plan.as_ref()
+                .map_or(0, |plan| plan.places.iter().filter(|p| wanted(p)).count())
         };
         return Ok(ImportReport {
             total: parsed.total,
             imported: 0,
+            attached: count(|p| matches!(p, Place::Onto(_))),
             skipped: parsed.errors.len(),
-            duplicates,
+            duplicates: count(|p| *p == Place::Held),
             dry_run: true,
             errors: parsed.errors,
             warnings: parsed.warnings,
@@ -251,33 +335,130 @@ async fn import(
         Some(epoch) => session.store_at(epoch)?,
         None => session.store()?,
     };
-    let flags = duplicate_flags(store, &session.payload_cipher()?, &parsed.entries)?;
-    let fresh: Vec<Record> = parsed
-        .records
-        .into_iter()
-        .zip(flags)
-        .filter(|(_, duplicate)| !*duplicate)
-        .map(|(record, _)| record)
-        .collect();
-    // One transaction for the whole file: a crash partway through must leave the
-    // vault as it was, not half-imported. `import` writes each record's own
-    // timestamps verbatim, which is what we want — `build_record` already
-    // stamped every row when it was sealed above.
-    store.import(&fresh).map_err(store_err)?;
+    let cipher = session.payload_cipher()?;
+    let plan = plan(store, &cipher, &parsed.entries, parsed.attaches)?;
+    let (imported, attached) = write(store, &cipher, parsed.records, &parsed.entries, plan)?;
     crate::credential_identities::publish(app);
 
     Ok(ImportReport {
         total: parsed.total,
-        imported: fresh.len(),
+        imported,
+        attached,
         skipped: parsed.errors.len(),
-        // Every parsed row was sealed, so whatever `total` did not survive the
-        // filter was dropped as a duplicate.
-        duplicates: parsed.total - fresh.len(),
+        // Every parsed row was sealed, so whatever `total` neither wrote nor
+        // attached was dropped as a duplicate.
+        duplicates: parsed.total - imported - attached,
         dry_run: false,
         errors: parsed.errors,
         warnings: parsed.warnings,
         entries: list_metas(store)?,
     })
+}
+
+// What a run does with each parsed row — writes it (`New`), leaves it as one
+// the vault already holds (`Held`), or puts its one-time code onto the login at
+// that index of `logins` (`Onto`) — and those logins, unsealed.
+struct Plan {
+    places: Vec<Place>,
+    logins: Vec<Entry>,
+}
+
+// Write the rows of a run as `plan` says, in one transaction: a crash partway
+// through must leave the vault as it was, not half-imported. `records` are the
+// rows as sealed, one for each of `entries`; `import` writes each record's own
+// timestamps verbatim, which is what we want — `build_record` already stamped
+// every row when it was sealed. A code that goes onto a login already there
+// reseals that login with it, stamped now so the change wins the sync race
+// like any edit. How many rows were written new, and how many attached.
+fn write(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    records: Vec<Record>,
+    entries: &[ImportedEntry],
+    Plan { places, mut logins }: Plan,
+) -> Result<(usize, usize)> {
+    let mut writes: Vec<Record> = records
+        .into_iter()
+        .zip(&places)
+        .filter(|(_, place)| **place == Place::New)
+        .map(|(record, _)| record)
+        .collect();
+    let imported = writes.len();
+    let now = super::vault::now();
+    for (entry, place) in entries.iter().zip(&places) {
+        if let Place::Onto(at) = *place {
+            let login = &mut logins[at];
+            login.otp = entry.otp.clone();
+            login.updated_at = Some(now.clone());
+            writes.push(migrate::build_record(login, cipher.seal(login)?)?);
+        }
+    }
+    store.import(&writes).map_err(store_err)?;
+    Ok((imported, writes.len() - imported))
+}
+
+fn plan(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    entries: &[ImportedEntry],
+    attaches: bool,
+) -> Result<Plan> {
+    let duplicates = duplicate_flags(store, cipher, entries)?;
+    let (places, logins) = match attaches {
+        true => attach_places(store, cipher, entries)?,
+        false => (vec![Place::New; entries.len()], Vec::new()),
+    };
+    let places = duplicates
+        .into_iter()
+        .zip(places)
+        .map(|(duplicate, place)| if duplicate { Place::Held } else { place })
+        .collect();
+    Ok(Plan { places, logins })
+}
+
+// Where each of an authenticator's accounts goes among the vault's logins (see
+// `authenticator::places`), and the logins it weighed. Only a login titled with
+// one of the issuers, or at one of them as its website's host, could fit, so
+// those are narrowed on the plaintext columns before any is unsealed — as
+// `duplicate_flags` does.
+fn attach_places(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    entries: &[ImportedEntry],
+) -> Result<(Vec<Place>, Vec<Entry>)> {
+    let issuers: HashSet<String> = entries
+        .iter()
+        .map(|entry| authenticator::site_key(&entry.title))
+        .collect();
+    let mut logins = Vec::new();
+    let mut hosts = Vec::new();
+    for meta in store.list().map_err(store_err)? {
+        let fits = |name: &str| issuers.contains(&authenticator::site_key(name));
+        if meta.kind != EntryKind::Login.as_str() || !(fits(&meta.title) || fits(&meta.url_host)) {
+            continue;
+        }
+        if let Some(record) = store.get(&meta.id).map_err(store_err)? {
+            // The star lives in a column, not the payload, and the write that
+            // attaches a code writes the column back as it is here.
+            let mut login = cipher.unseal(&record.id, &record.payload)?;
+            login.favorite = record.favorite;
+            logins.push(login);
+            hosts.push(meta.url_host);
+        }
+    }
+    let views: Vec<Login<'_>> = logins
+        .iter()
+        .zip(&hosts)
+        .map(|(login, host)| Login {
+            title: &login.title,
+            host,
+            username: login.username.as_deref().unwrap_or_default(),
+            email: login.email.as_deref().unwrap_or_default(),
+            otp: login.otp.as_deref().unwrap_or_default(),
+        })
+        .collect();
+    let places = authenticator::places(entries, &views);
+    Ok((places, logins))
 }
 
 // Which adapter reads `bytes`: the one the tile named, or the one the file's
@@ -1221,5 +1402,145 @@ mod tests {
             .unwrap(),
             serde_json::json!({ "path": "/tmp/rowel-export.csv", "skipped": 0 })
         );
+    }
+
+    // An authenticator's account goes onto the one login it fits that has no
+    // code yet: the rest of that login, its star and when it was made are
+    // kept, and it is stamped as edited now. An account that fits nothing is
+    // a new login, and the same file imported again writes nothing.
+    #[test]
+    fn an_authenticator_code_goes_onto_the_login_it_belongs_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, store) = argon2_vault(&dir.path().join("vault.db"));
+        let cipher = key.payload_cipher();
+        let made = "2020-01-02T03:04:05.000Z";
+        let existing: Entry = serde_json::from_value(serde_json::json!({
+            "id": "gh", "type": "login", "title": "Work account",
+            "website": "https://www.GitHub.com/login", "username": "octocat",
+            "password": "s3cret", "favorite": true,
+            "createdAt": made, "updatedAt": made
+        }))
+        .unwrap();
+        store
+            .import(&[migrate::build_record(&existing, cipher.seal(&existing).unwrap()).unwrap()])
+            .unwrap();
+
+        let file = br#"{"header":{"slots":null},"db":{"entries":[
+          {"type":"totp","name":"octocat","issuer":"github.com",
+           "info":{"secret":"JBSWY3DPEHPK3PXP","algo":"SHA1","digits":6,"period":30}},
+          {"type":"totp","name":"alice","issuer":"Acme",
+           "info":{"secret":"GEZDGNBVGY3TQOJQ","algo":"SHA1","digits":6,"period":30}}
+        ]}}"#;
+        let parsed = Format::Aegis.importer().parse(file);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let seal = |rows: &[ImportedEntry]| -> Vec<Record> {
+            rows.iter()
+                .map(|row| {
+                    let entry = imported_to_entry(row);
+                    migrate::build_record(&entry, cipher.seal(&entry).unwrap()).unwrap()
+                })
+                .collect()
+        };
+
+        let first = plan(&store, &cipher, &parsed.entries, true).unwrap();
+        assert_eq!(first.places, [Place::Onto(0), Place::New]);
+        assert_eq!(
+            write(
+                &store,
+                &cipher,
+                seal(&parsed.entries),
+                &parsed.entries,
+                first
+            )
+            .unwrap(),
+            (1, 1)
+        );
+
+        let record = store.get("gh").unwrap().unwrap();
+        assert!(record.favorite);
+        let kept = cipher.unseal(&record.id, &record.payload).unwrap();
+        assert_eq!(kept.otp.as_deref(), Some("JBSWY3DPEHPK3PXP"));
+        assert_eq!(kept.password.as_deref(), Some("s3cret"));
+        assert_eq!(kept.title, "Work account");
+        assert_eq!(kept.created_at.as_deref(), Some(made));
+        assert_ne!(kept.updated_at.as_deref(), Some(made));
+        let titles: Vec<String> = store.list().unwrap().into_iter().map(|m| m.title).collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&"Acme".to_string()));
+
+        // Both accounts are there now: one on the login it was put onto, the
+        // other as the login it became.
+        let again = plan(&store, &cipher, &parsed.entries, true).unwrap();
+        assert_eq!(again.places, [Place::Held, Place::Held]);
+        assert_eq!(
+            write(
+                &store,
+                &cipher,
+                seal(&parsed.entries),
+                &parsed.entries,
+                again
+            )
+            .unwrap(),
+            (0, 0)
+        );
+        assert_eq!(store.list().unwrap().len(), 2);
+
+        // A format that is not an authenticator's never attaches.
+        let plain = plan(&store, &cipher, &[login("other")], false).unwrap();
+        assert_eq!(plain.places, [Place::New]);
+        assert!(plain.logins.is_empty());
+    }
+
+    // A picture of `text` as a QR code, saved under `dir` as `name`.
+    fn qr_picture(text: &str, dir: &Path, name: &str) -> String {
+        let code = qrcode::QrCode::new(text).unwrap();
+        let (modules, colors) = (code.width(), code.to_colors());
+        let (scale, quiet) = (6, 4);
+        let side = ((modules + 2 * quiet) * scale) as u32;
+        let picture = image::GrayImage::from_fn(side, side, |x, y| {
+            let (mx, my) = (x as usize / scale, y as usize / scale);
+            let inside =
+                (quiet..quiet + modules).contains(&mx) && (quiet..quiet + modules).contains(&my);
+            let dark =
+                inside && colors[(my - quiet) * modules + (mx - quiet)] == qrcode::Color::Dark;
+            image::Luma([if dark { 0 } else { 255 }])
+        });
+        let path = dir.join(name);
+        picture.save(&path).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    // Pictures of Google Authenticator's transfer codes, and of a site's own,
+    // are read together; a QR code that is no `otpauth` link is passed over,
+    // and pictures with none at all are nothing recognized.
+    #[test]
+    fn the_links_in_pictures_of_qr_codes_are_read_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let transfer = qr_picture(
+            "otpauth-migration://offline?data=CjEKCkhlbGxvId6tvu8SGEV4YW1wbGU6YWxpY2VAZ29vZ2xlLmNvbRoHRXhhbXBsZTAC",
+            dir.path(),
+            "transfer.png",
+        );
+        let site = qr_picture(
+            "otpauth://totp/GitHub:octocat?secret=GEZDGNBVGY3TQOJQ&issuer=GitHub",
+            dir.path(),
+            "site.png",
+        );
+        let other = qr_picture("https://example.com/menu", dir.path(), "menu.png");
+
+        let links = links_in(&[transfer, other.clone(), site]).unwrap();
+        let parsed = Format::GoogleAuthenticator.importer().parse(&links);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let accounts: Vec<_> = parsed
+            .entries
+            .iter()
+            .map(|e| (e.title.as_str(), e.username.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            accounts,
+            [("Example", "alice@google.com"), ("GitHub", "octocat")]
+        );
+
+        assert!(matches!(links_in(&[other]), Err(Error::Unrecognized)));
     }
 }

@@ -83,3 +83,19 @@ export const APPS: ImportApp[] = [
 
 export const FEATURED = APPS.filter(app => app.featured)
 export const OTHERS = APPS.filter(app => !app.featured)
+
+// The authenticator apps. What they hold is one-time codes, each of which goes
+// onto the login it belongs to when the lockbox has one (`ImportReport.attached`),
+// so they sit in a row of their own under the password managers. Google
+// Authenticator's export is QR codes on its screen, so its tile picks pictures.
+export const AUTHENTICATORS: ImportApp[] = [
+  {
+    key: 'google',
+    badge: 'GA',
+    name: 'Google Authenticator',
+    hint: 'Screenshots of its transfer QR codes',
+    format: 'google'
+  },
+  { key: 'aegis', badge: 'AE', name: 'Aegis', hint: '.json export, unencrypted', format: 'aegis' },
+  { key: '2fas', badge: '2FA', name: '2FAS', hint: '.2fas backup, no password', format: '2fas' }
+]

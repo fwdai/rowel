@@ -43,6 +43,9 @@ base64 = "0.23"
 log = "0.4.34"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 url = "2"
+# The label of an `otpauth://` URI, percent-decoded (`otp::issuer_and_account`).
+# Already in the locked graph under `url`.
+percent-encoding = "2"
 # 6.0 turns what used to be unconditional into features. `alloc` is the one we
 # need — it is what gates base32 secrets. Deliberately *not* `std`: all it adds
 # over `alloc` is the `*_current` helpers that read the clock themselves, and it

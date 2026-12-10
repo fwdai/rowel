@@ -264,14 +264,16 @@ frame-src blob:; base-uri 'none'
 
 ### File access
 
-Eight commands read a file path the webview names:
+Ten commands read a file path the webview names:
 
 | Command | Reads |
 | --- | --- |
 | `scan_image` | a photo of a card or identity document |
+| `scan_otp_qr` | a picture of a one-time code's QR code, for the login editor |
 | `read_env_file` | a `.env` file |
 | `attachment_add` | a file to attach |
 | `import_entries` | another password manager's export |
+| `import_qr_images` | pictures of an authenticator app's QR codes |
 | `import_swftx` | a legacy backup, merged into the open lockbox |
 | `setup_restore_from_file` | a `.rowel` backup, restored on a fresh install |
 | `setup_restore_from_legacy` | a `.swftx`, made the vault of a fresh install under its own password |
@@ -281,8 +283,9 @@ None trusts the path. A path is readable only if it carries a *grant*
 (`PathGrants`, one-shot, consumed on use), and a grant is made only by an
 event the core itself observes:
 
-- the OS file dialog, run from Rust (`pick_file`). The webview holds no
-  `dialog:allow-open` permission to open one of its own;
+- the OS file dialog, run from Rust (`pick_file`, or `pick_files` for several
+  files at once). The webview holds no `dialog:allow-open` permission to open
+  one of its own;
 - an OS drag-and-drop onto the window;
 - the OS opening a `.rowel` or `.swftx` with the app (`opened.rs`).
 
@@ -294,11 +297,12 @@ arrives after its lockbox stopped being the open one, such as the answer to a
 dialog opened earlier, grants nothing.
 
 **Purpose.** A grant carries what it was made for: the picker's kind (`image`,
-`env`, `attachment`, `import` or a backup), the file's kind for a drop, or a
+`env`, `attachment`, `import` or a backup; `importImages` is an `import` grant
+under the image filter), the file's kind for a drop, or a
 backup for a file the OS opened. Each reader spends only a grant of its own
 purpose, so a path chosen in an env-file dialog cannot be read by
-`scan_image`. The exception is a drop, which `attachment_add`,
-`import_entries`, `import_swftx`, `setup_restore_from_file`,
+`scan_image` or `scan_otp_qr`. The exception is a drop, which `attachment_add`,
+`import_entries`, `import_qr_images`, `import_swftx`, `setup_restore_from_file`,
 `setup_restore_from_legacy` and `workspace_restore_from_file` may also spend:
 the file was handed to the app itself, and each of those takes the file into
 the vault and returns no more of it than the kind's own reader would.
@@ -315,20 +319,49 @@ check on a file the user chose. The grant is the authorization.
 
 ### Bytes without a path
 
-`scan_image_bytes` and `attachment_add_bytes` read no path. They take bytes
+`scan_image_bytes`, `scan_otp_qr_bytes` and `attachment_add_bytes` read no
+path. They take bytes
 the webview already holds, such as the photo a phone camera just took through
 `<input type="file" capture>`, as the request's raw body (or a JSON array of
 the same bytes when Tauri falls back to its `postMessage` IPC). For an
 attachment, the item and file name travel as headers. No grant applies
 because the bytes are data the webview had anyway. The result is the
-recognized fields, or a sealed file under a name cut to its last path
-component. The phone's photo library and Files app go through `pick_file`
+recognized fields, a one-time code's link, or a sealed file under a name cut
+to its last path component. The phone's photo library and Files app go through `pick_file`
 and a grant.
 
 Zeroizing here covers the Rust working copy only. The command clones the body
 and zeroizes that clone and the recognized text once parsed. The IPC body
 Tauri holds, the `NSData` copy Vision decodes and the webview's own buffers
 are dropped, not scrubbed.
+
+### QR codes
+
+The login editor's one-time-code field reads the QR code in a picture
+(`scan_otp_qr`, `scan_otp_qr_bytes`, `scan_otp_qr_clipboard`,
+`commands/tools.rs`): a picked file, a phone camera's photo, or on desktop
+the picture on the clipboard. The clipboard's picture is read by Rust
+through the clipboard plugin when a paste carries no text, so it never enters
+the webview. Each runs on an unlocked lockbox only and re-checks the session
+afterwards.
+
+Pictures are read in memory (`scan/qr.rs`): by Apple's Vision framework on
+macOS and iOS (`scan/qr_apple.rs`), on-device as the card scanner's text
+recognition is, and by the pure-Rust `rqrr` decoder everywhere else and for
+the clipboard's picture. A picture of more than 50 million pixels is refused
+on every path, since reading one costs memory by its pixels and a small file
+can describe an enormous picture: by its header before anything decodes it
+for PNG, JPEG, TIFF and BMP, and once Core Image has opened it for the formats
+only Apple's decoders read. They are not written, cached or logged, and
+nothing leaves the device.
+What returns to the webview is the first `otpauth://totp` link found, with the
+issuer and account it names, which the field then holds as its value, as it
+would a pasted link; nothing is stored until the login is saved. A code that
+is not such a link returns only that it is not, and a counter-based (HOTP)
+link is refused. The file bytes, the greyscale copy and the decoded text are
+`Zeroizing`; Vision's copies, the image decoder's buffers, `rqrr`'s internal
+copies, the clipboard plugin's picture and the IPC body are dropped, not
+scrubbed.
 
 ## What sits on disk
 
@@ -1267,7 +1300,7 @@ disk or sent anywhere.
 A new install starts with no vault. `app_status.initialized` is true only
 when the encrypted database exists. A legacy `vault.swftx` file alone does
 not count, and nothing is migrated automatically on unlock. Bringing existing
-data in is an explicit action, by one of four paths.
+data in is an explicit action, by one of five paths.
 
 **Restore a backup as a new vault** (`setup_restore_from_file`,
 `commands/setup.rs`). A `.rowel` backup is the same pack the sync engine
@@ -1310,6 +1343,31 @@ off the UI thread and emits `import:progress` events.
 under its own password first, and a wrong one writes nothing. A vault is then
 created under that password and the items are resealed into it. A failure
 after the open removes the new vault.
+
+**Import another app's export into the open lockbox** (`import_entries`,
+`import_qr_images`, `commands/import.rs`). The file is parsed in Rust, each row
+is sealed under the session key, and the rows are written in one transaction.
+Rows the lockbox already holds verbatim are not written again. Among them are
+the authenticator apps' exports, which hold one-time-code seeds:
+
+- **What is read.** Aegis's plain JSON export, 2FAS's `.2fas` backup, and the
+  `otpauth-migration://` links of Google Authenticator's transfer QR codes,
+  read off pictures the user picked (`pick_files`) or dropped. An encrypted
+  Aegis vault or a 2FAS backup made with a password is refused
+  (`encryptedExport`): nothing here takes another app's password. Counter-based
+  (HOTP), Steam and other non-RFC 6238 codes are refused per row.
+- **Pictures.** Decoded as in [QR codes](#qr-codes), and never written, cached
+  or sent. Only the import report returns to the webview: counts and per-row
+  messages, never a seed. The links read off the pictures and the decoded
+  protobuf are `Zeroizing`.
+- **Codes onto existing logins.** Under the session lock, the logins whose
+  title or website host names one of the issuers are unsealed, as the
+  duplicate check already does for rows sharing a title. An account goes onto
+  the one login that matches its issuer and account and has no code yet; that
+  login is resealed with the code and stamped as edited now, so the change
+  syncs like any edit. A login that already has a code is never changed, and
+  an account that fits none, or several, becomes a new login. The report
+  counts the codes attached apart from the logins created.
 
 ## Cloud sync
 
