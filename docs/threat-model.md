@@ -2480,6 +2480,16 @@ and closes its own (`Session::set_background`, `SqliteStore::park`). The key
 stays in memory as in the foreground. The vault is as unlocked as it was,
 and the auto-lock is what ends that.
 
+A connection the session does not hold cannot be parked: the store while a
+password change or a new lockbox has it out, and a lockbox's database open
+beside the session (a search across lockboxes, a move or copy into another
+lockbox and that lockbox's sync, the connection a sync snapshots the vault
+through). The app asks iOS
+for background time and holds it until the store is back and the run claim,
+which every such database is opened under and closed before, is free
+(`background.rs`). iOS bounds that time. Work that outlasts it is suspended
+with its connection open, as before.
+
 ### The extension
 
 The extension (`app.rowel.mobile.autofill`: Swift for the sheet, and the

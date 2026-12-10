@@ -952,6 +952,15 @@ pub(crate) fn claim_or_busy(state: &AppState) -> Result<RunClaim> {
     claim_run(&state.syncing).ok_or(Error::SyncBusy)
 }
 
+/// Whether the run claim is held: a run is in flight, or a lockbox's database
+/// is open beside the session ([`AsideClaim`]). What a switch is refused on
+/// (`commands::workspace`), and what iOS's background parking waits out
+/// (`crate::background`): either way a database is open that the session
+/// does not hold.
+pub(crate) fn claim_held(state: &AppState) -> bool {
+    state.syncing.load(Ordering::SeqCst)
+}
+
 /// The run claim, held by something that is not a run and opens a lockbox's
 /// database beside the session: a nearby step, a read of another lockbox.
 /// Its release answers a cloud run asked for meanwhile (`AppState::sync_rerun`),
