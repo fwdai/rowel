@@ -369,9 +369,11 @@ pub fn run(app: &AppHandle, cryptor: Cryptor, marker_key: MarkerKey) -> Result<S
 /// (`SyncNotConfigured` when it has none), and its refreshes are written back
 /// there. The vault id is resolved and settled exactly as [`run`] does; the
 /// registry learns it, and a newer name the pull carried, under this lockbox's
-/// id rather than the active one's. Nothing about the open lockbox's sync is
-/// touched: no status, no remote-vault list, no share sweep. Blocking, and the
-/// caller holds the run claim.
+/// id rather than the active one's; rows the pull merged are announced as this
+/// lockbox's (`events::workspace_items_changed`), never as the open one's.
+/// Nothing about the open lockbox's sync is touched: no status, no
+/// remote-vault list, no share sweep. Blocking, and the caller holds the run
+/// claim.
 pub(crate) fn run_workspace(
     app: &AppHandle,
     dir: &std::path::Path,
@@ -403,6 +405,9 @@ pub(crate) fn run_workspace(
     }
     if outcome.renamed {
         mirror_name(app, workspace_id, &local);
+    }
+    if outcome.merged > 0 {
+        crate::events::workspace_items_changed(app);
     }
     Ok(outcome)
 }
@@ -453,6 +458,28 @@ pub(crate) fn fetch_pack(
     let fetched = remote.fetch();
     let store = remote.into_store();
     Ok((fetched?, store))
+}
+
+/// Whether the open workspace's account holds `vault_id`'s pack at any
+/// revision but `seen`: replaced, gone, or at one the provider will not name.
+/// One `stat`, nothing downloaded and no marker read — a moved pack is only a
+/// reason for a whole run, which reads everything. Blocking, like [`run`].
+pub(crate) fn pack_moved(
+    app: &AppHandle,
+    cryptor: Cryptor,
+    vault_id: String,
+    seen: &str,
+) -> Result<bool> {
+    use engine::Remote;
+    if !is_configured(app, &cryptor) {
+        return Err(Error::SyncNotConfigured);
+    }
+    let store = store_for(Auth::Sealed {
+        app: app.clone(),
+        cryptor,
+    });
+    let head = PackRemote::new(store, vault_id, Vec::new()).head_revision()?;
+    Ok(head.as_deref() != Some(seen))
 }
 
 /// Push this device's pack over the account's, whatever the account holds, and
@@ -613,9 +640,9 @@ fn plan_vault_id(local: Option<&str>, live: &[&str]) -> VaultIdPlan {
 // restores one of them instead of syncing this vault to the account.
 fn account_has_vaults_error(provider: Provider) -> String {
     format!(
-        "this {} account already holds a {} vault; disconnect, then connect again to \
+        "this {} already holds a {} vault; disconnect, then connect again to \
          restore it on this device instead of syncing a second vault beside it",
-        provider.account_name(),
+        provider.account_phrase(),
         crate::app::APP_NAME
     )
 }
@@ -897,5 +924,7 @@ mod tests {
         );
         assert!(account_has_vaults_error(Provider::Dropbox)
             .starts_with("this Dropbox account already holds a "));
+        assert!(account_has_vaults_error(Provider::Folder)
+            .starts_with("this sync folder already holds a "));
     }
 }
