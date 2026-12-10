@@ -811,6 +811,47 @@ mod tests {
             assert!(sync(&b, dir.path()).unwrap().merged >= 1);
             assert_eq!(a.digest(), b.digest());
         }
+
+        // The crossing the overwrite's two steps leave open on one shared
+        // folder: both devices hash the same old pack, both pass, and B's
+        // rename lands after A's, replacing A's push with a pack that never
+        // had A's change. No conflict copy is left, and nothing is lost: A
+        // still holds what it wrote. Its next look finds a revision it did
+        // not leave, and that run merges B's pack and pushes the union.
+        #[test]
+        fn a_push_replaced_on_a_shared_folder_is_put_back_by_its_devices_next_run() {
+            let dir = picked();
+            let (a, b) = (device("a"), device("b"));
+            a.write("1", "first");
+            sync(&a, dir.path()).unwrap();
+            sync(&b, dir.path()).unwrap();
+
+            // B's write is made from the pack as it stood before A's push…
+            let before = picked();
+            carry(dir.path(), before.path());
+            a.write("2", "from a");
+            let left = sync(&a, dir.path()).unwrap().revision;
+            b.write("3", "from b");
+            assert!(sync(&b, before.path()).unwrap().pushed);
+            // …and lands over it.
+            fs::copy(pack_path(before.path()), pack_path(dir.path())).unwrap();
+
+            // What a check compares: the folder's revision is not the one A
+            // left, so a whole run follows.
+            let found = a.remote(Store::at(dir.path())).head_revision().unwrap();
+            assert_ne!(found, Some(left));
+            let outcome = sync(&a, dir.path()).unwrap();
+            assert!(outcome.merged >= 1 && outcome.pushed);
+            assert!(sync(&b, dir.path()).unwrap().merged >= 1);
+
+            assert_eq!(a.digest(), b.digest());
+            for device in [&a, &b] {
+                assert_eq!(device.title("2").as_deref(), Some("from a"));
+                assert_eq!(device.title("3").as_deref(), Some("from b"));
+            }
+            assert!(!sync(&a, dir.path()).unwrap().pushed);
+            assert!(!sync(&b, dir.path()).unwrap().pushed);
+        }
     }
 
     // A store with no folder recorded refuses every call with a sentence that
