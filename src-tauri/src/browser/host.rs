@@ -31,6 +31,7 @@ use rowel_broker::grant::{Approval, GrantReply, GrantRequest, Mode, ResolveConte
 use rowel_broker::lockbox::{mark_seen, save_failed, save_login_in, totp_in};
 use rowel_broker::policy::defaults;
 use rowel_broker::reference::Reference;
+use rowel_broker::token::{Exchange, Minted};
 use rowel_broker::Signal;
 
 /// The open vault, as [`Host`] sees it.
@@ -466,6 +467,12 @@ impl AgentHost for AppHost {
                 self.written(epoch, entries);
             }
         }
+    }
+
+    // Over the app's HTTP client, to a public HTTPS token URL only
+    // (`token::mint`).
+    fn mint(&self, exchange: &Exchange) -> std::result::Result<Minted, Code> {
+        super::token::mint(exchange)
     }
 }
 
