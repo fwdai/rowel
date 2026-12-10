@@ -28,6 +28,7 @@ pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
 /// token URL, as its client, with its scopes. Built only by [`Exchange::of`],
 /// so the URL is HTTPS with a host; whether that host is a public one is the
 /// transport's to check, at the address it connects to.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Exchange {
     url: String,
     client_id: String,
@@ -116,6 +117,15 @@ impl Exchange {
     pub fn spends(&self, key: Option<&str>) -> bool {
         key == Some(self.refresh_token.as_str())
     }
+
+    /// This exchange as the item says it once `refresh_token`, which the
+    /// endpoint rotated to, is written to it.
+    pub fn rotated(&self, refresh_token: &str) -> Exchange {
+        Exchange {
+            refresh_token: Zeroizing::new(refresh_token.to_string()),
+            ..self.clone()
+        }
+    }
 }
 
 // Where it goes and as whom, never with what.
@@ -190,16 +200,24 @@ impl fmt::Debug for Minted {
     }
 }
 
-/// An access token held for its item, handed out again until `until_ms`.
+/// An access token held for its item, handed out again until `until_ms` for
+/// as long as the item still says the exchange it was minted from.
 pub struct Held {
     pub access_token: Zeroizing<String>,
     pub until_ms: i64,
+    from: Exchange,
 }
 
 impl Held {
-    /// `access_token`, minted at `now_ms` to last `expires_in_s` (or
-    /// [`DEFAULT_LIFETIME_S`]), held until [`EARLY_S`] before it ends.
-    pub fn new(access_token: Zeroizing<String>, expires_in_s: Option<u64>, now_ms: i64) -> Held {
+    /// `access_token`, minted `from` an exchange at `now_ms` to last
+    /// `expires_in_s` (or [`DEFAULT_LIFETIME_S`]), held until [`EARLY_S`]
+    /// before it ends.
+    pub fn new(
+        access_token: Zeroizing<String>,
+        expires_in_s: Option<u64>,
+        now_ms: i64,
+        from: Exchange,
+    ) -> Held {
         let held_s = expires_in_s
             .unwrap_or(DEFAULT_LIFETIME_S)
             .saturating_sub(EARLY_S);
@@ -207,11 +225,15 @@ impl Held {
         Held {
             access_token,
             until_ms: now_ms.saturating_add(held_ms),
+            from,
         }
     }
 
-    pub fn fresh(&self, now_ms: i64) -> bool {
-        now_ms < self.until_ms
+    /// Whether the token may be handed out at `now_ms` for an item that says
+    /// `exchange`: it has not neared its end, and the item's key, token URL,
+    /// client and scopes are still what it was minted from.
+    pub fn serves(&self, exchange: &Exchange, now_ms: i64) -> bool {
+        now_ms < self.until_ms && self.from == *exchange
     }
 }
 
@@ -359,17 +381,32 @@ mod tests {
 
     // Held until half a minute before it ends, or before five minutes are up
     // when the endpoint did not say; one shorter than the margin is never
-    // handed out again.
+    // handed out again. Nor is one for an item that no longer says what it
+    // was minted from, while one minted before a rotation is written is held
+    // for the item as it stands after.
     #[test]
-    fn a_token_is_held_until_just_before_it_ends() {
+    fn a_token_is_held_until_just_before_it_ends_and_while_its_item_is_unchanged() {
         let token = || Zeroizing::new("at".to_string());
-        let held = Held::new(token(), Some(3600), 1_000);
-        assert!(held.fresh(1_000 + 3_569_999));
-        assert!(!held.fresh(1_000 + 3_570_000));
+        let from = Exchange::of(&item()).unwrap();
+        let held = Held::new(token(), Some(3600), 1_000, from.clone());
+        assert!(held.serves(&from, 1_000 + 3_569_999));
+        assert!(!held.serves(&from, 1_000 + 3_570_000));
         assert_eq!(
-            Held::new(token(), None, 0).until_ms,
+            Held::new(token(), None, 0, from.clone()).until_ms,
             (DEFAULT_LIFETIME_S - EARLY_S) as i64 * 1000
         );
-        assert!(!Held::new(token(), Some(10), 0).fresh(0));
+        assert!(!Held::new(token(), Some(10), 0, from.clone()).serves(&from, 0));
+
+        let edited = |edit: fn(&mut Entry)| {
+            let mut entry = item();
+            edit(&mut entry);
+            Exchange::of(&entry).unwrap()
+        };
+        assert!(!held.serves(&edited(|e| e.api_key = Some("rt-2".into())), 1_000));
+        assert!(!held.serves(&edited(|e| e.client_secret = Some("s".into())), 1_000));
+        assert!(!held.serves(&edited(|e| e.scopes = None), 1_000));
+        assert!(held.serves(&edited(|e| e.title = "Renamed".into()), 1_000));
+        let rotated = Held::new(token(), None, 0, from.rotated("rt-2"));
+        assert!(rotated.serves(&edited(|e| e.api_key = Some("rt-2".into())), 0));
     }
 }

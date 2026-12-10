@@ -857,10 +857,12 @@ pub enum Resolution {
 /// not work is not for whoever holds it.
 ///
 /// Under a `token` grant the value is the access token held for the item,
-/// and the key is never served: with none held, or one near its end, the
-/// item's exchange comes back to be made ([`Resolution::Mint`]) and nothing
-/// is counted yet. An item that does not say how to mint is
-/// `TokenNotSetUp`, a covered item's own business rather than the grant's.
+/// and the key is never served: with none held, one near its end, or one
+/// minted from what the item no longer says (its key, token URL, client or
+/// scopes edited since), the item's exchange comes back to be made
+/// ([`Resolution::Mint`]) and nothing is counted yet. An item that does not
+/// say how to mint is `TokenNotSetUp`, a covered item's own business rather
+/// than the grant's.
 pub fn resolved(
     ctx: Locked<'_>,
     cipher: &PayloadCipher,
@@ -879,12 +881,11 @@ pub fn resolved(
     let (item, entry, mode) =
         releasable(store, held, cipher, lockbox, grant_id, reference, rctx, now)?;
     let value = if mode == Mode::Token {
-        match held.tokens.get(&item.id).filter(|token| token.fresh(now)) {
+        let exchange = Exchange::of(&entry).ok_or(Code::TokenNotSetUp)?;
+        let token = held.tokens.get(&item.id);
+        match token.filter(|token| token.serves(&exchange, now)) {
             Some(token) => token.access_token.clone(),
-            None => {
-                let exchange = Exchange::of(&entry).ok_or(Code::TokenNotSetUp)?;
-                return Ok(Resolution::Mint(Box::new(exchange)));
-            }
+            None => return Ok(Resolution::Mint(Box::new(exchange))),
         }
     } else {
         field_value(&entry, &reference.field).ok_or(Code::GrantDenied)?
@@ -904,13 +905,13 @@ pub fn resolved(
 /// [`resolved`] once more for a `token` grant, with what the item's token
 /// endpoint issued for `exchange` while the locks were let go. Everything is
 /// checked again, since anything may have moved meanwhile, and the item must
-/// still hold the refresh token that was spent: one edited meanwhile is not
-/// the item the token was minted for, and nothing is written or released. A
+/// still say the exchange that was made: one edited meanwhile is not the
+/// item the token was minted for, and nothing is written or released. A
 /// refresh token the endpoint rotated is written to the item in one
 /// transaction with the `minted` row, before the access token is held or
 /// released; if either does not write, nothing is. Then the token is held for
-/// the item and the use counted as [`resolved`] counts one. Beside the token,
-/// whether the item was written.
+/// the item as it now stands, and the use counted as [`resolved`] counts
+/// one. Beside the token, whether the item was written.
 #[allow(clippy::too_many_arguments)]
 pub fn minted(
     ctx: Locked<'_>,
@@ -931,7 +932,7 @@ pub fn minted(
     } = ctx;
     let (item, entry, mode) =
         releasable(store, held, cipher, lockbox, grant_id, reference, rctx, now)?;
-    if mode != Mode::Token || !exchange.spends(entry.api_key.as_deref()) {
+    if mode != Mode::Token || Exchange::of(&entry).as_ref() != Some(exchange) {
         log::warn!(
             "agents: item {} changed while a token was minted for it",
             item.id
@@ -958,7 +959,7 @@ pub fn minted(
     row.mode = Some(Mode::Token);
     row.target = Some(resolve_target_text(&rctx.target));
     let written = rotated.is_some();
-    match rotated {
+    let from = match rotated {
         Some(refresh) => {
             let stamp = chrono::DateTime::from_timestamp_millis(now)
                 .unwrap_or_default()
@@ -968,10 +969,14 @@ pub fn minted(
                 Code::TokenUnavailable
             })?;
             record_with(store, writer, row, now, |tx| tx.upsert(&record))?;
+            exchange.rotated(refresh)
         }
-        None => record(store, writer, row, now)?,
-    }
-    let token = Held::new(minted.access_token.clone(), minted.expires_in_s, now);
+        None => {
+            record(store, writer, row, now)?;
+            exchange.clone()
+        }
+    };
+    let token = Held::new(minted.access_token.clone(), minted.expires_in_s, now, from);
     held.tokens.insert(item.id.clone(), token);
     let used = Released {
         client,

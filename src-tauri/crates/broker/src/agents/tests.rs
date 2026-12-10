@@ -2043,8 +2043,8 @@ fn a_token_grant_mints_once_and_hands_the_token_out_until_it_nears_its_end() {
 
 // A token endpoint that rotates the refresh token has it written to the item
 // before the access token goes anywhere, in the one write with the `minted`
-// row, and the next exchange spends the new one; the host hears the item
-// changed.
+// row; the token is held for the item as that write left it, and the next
+// exchange spends the new one; the host hears the item changed.
 #[test]
 fn a_rotated_refresh_token_is_written_to_the_item_before_the_token_is_released() {
     let (_dir, scripted) = Scripted::minting(
@@ -2061,6 +2061,8 @@ fn a_rotated_refresh_token_is_written_to_the_item_before_the_token_is_released()
         r#"minted {"host":"login.example.com","rotated":true}"#
     );
     assert_eq!(*scripted.changes.lock().unwrap(), [Change::Items]);
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-1");
+    assert_eq!(scripted.exchanges.lock().unwrap().len(), 1);
 
     scripted.agents().tokens.clear();
     assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-2");
@@ -2123,6 +2125,45 @@ fn an_item_edited_while_its_token_was_minted_is_served_nothing() {
     assert_eq!(scripted.stored_key().as_deref(), Some("rt-pasted"));
     assert!(scripted.rows().is_empty());
     assert!(scripted.agents().tokens.is_empty());
+}
+
+// A held token is for the item as it was minted from: once its key is
+// replaced (a revoked refresh token pasted over, say) the next resolve mints
+// afresh with the new key, and once the item no longer says how to mint it
+// is told so, the held token handed out to neither.
+#[test]
+fn a_held_token_is_not_handed_out_once_its_item_is_edited() {
+    let (_dir, scripted) = Scripted::minting(
+        graph_key(),
+        vec![
+            Ok(issued("at-1", Some(3600), None)),
+            Ok(issued("at-2", Some(3600), None)),
+        ],
+    );
+    let edit = |entry: rowel_core::models::Entry| {
+        let session = scripted.session.lock().unwrap();
+        crate::testing::seed(&session.1, &scripted.cipher, &entry);
+    };
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-1");
+
+    edit(rowel_core::models::Entry {
+        api_key: Some("rt-pasted".into()),
+        ..graph_key()
+    });
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-2");
+    assert!(scripted.exchanges.lock().unwrap()[1].contains("refresh_token=rt-pasted"));
+
+    edit(rowel_core::models::Entry {
+        api_key: Some("rt-pasted".into()),
+        token_url: None,
+        ..graph_key()
+    });
+    assert_eq!(
+        scripted.resolve_graph(false).err(),
+        Some(crate::protocol::Code::TokenNotSetUp)
+    );
+    assert_eq!(scripted.exchanges.lock().unwrap().len(), 2);
+    assert_eq!(scripted.uses(), 2);
 }
 
 // A `token` grant puts nothing in a body, and an item that does not say how

@@ -2063,12 +2063,13 @@ and, optionally, a client secret, which is kept and obscured like the key.
   all public, connected to those addresses, no redirects, a 15-second limit
   and a 64 KiB answer. It runs with no lock held, one at a time, and its
   outcome counts only if the vault did not lock meanwhile and the item still
-  holds the refresh token it was made with. A failure releases nothing
+  says the exchange that was made. A failure releases nothing
   (`TokenUnavailable`, 50) and is logged by the token URL's host and the
   reason, never with token material.
 - The access token is held in memory per item until 30 seconds before the
-  lifetime the provider gave (5 minutes when it gave none), and dropped on
-  lock. Only it is released to the sidecar, as a counted use with a `used`
+  lifetime the provider gave (5 minutes when it gave none), dropped on lock,
+  and not handed out once the item's key, token URL, client or scopes differ
+  from what it was minted from. Only it is released to the sidecar, as a counted use with a `used`
   row; the refresh token and the client secret never leave the app.
 - A provider that rotates the refresh token gets the new one written into
   the item before the access token is released. The `minted` row and the

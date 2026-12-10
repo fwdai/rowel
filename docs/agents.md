@@ -189,9 +189,9 @@ slug; the exact rules and the field names per kind are in
   being an OAuth refresh token and the item's scopes sent as `scope`. A grant
   in `token` mode then puts an access token in a request header where the
   placeholder stood: Rowel asks the token URL for one with the refresh token
-  (OAuth 2.0's refresh-token grant), keeps it until shortly before it expires
-  or Rowel locks, and the proxy redacts it from responses like any value.
-  The refresh token and the client secret never leave Rowel. When the
+  (OAuth 2.0's refresh-token grant), keeps it until shortly before it
+  expires, Rowel locks or the key or token settings are edited, and the proxy
+  redacts it from responses like any value. The refresh token and the client secret never leave Rowel. When the
   provider issues a new refresh token, Rowel saves it in the item before the
   access token is used, and if it cannot save it, uses nothing. Only the app
   makes the exchange, to a public HTTPS address, following no redirects;
