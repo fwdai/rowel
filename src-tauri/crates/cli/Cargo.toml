@@ -84,6 +84,13 @@ rowel-core = { path = "../core" }
 rpassword = "7"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 
+# `rowel run` passes a stop on to its child (`run::forward`): the signal
+# registry tokio's own signal handling is built on, and kill(2), both already
+# in the locked graph.
+[target.'cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))'.dependencies]
+signal-hook-registry = "1.4"
+libc = "0.2"
+
 # The two client keys in the OS secure store (`keys`), with the crates and
 # features the app's own `secure_store` uses, so one keychain binding and one
 # Credential Manager binding are linked. Elsewhere the keys stay 0600 files.

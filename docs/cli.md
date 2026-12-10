@@ -363,7 +363,11 @@ the grant does not cover is named on stderr (never its value) and exit 1. The
 child runs with those variables set and the rest of the environment inherited,
 stdin passed through, stdout and stderr piped through the redactor (below) to
 yours, and `rowel run` exits with the child's exit code — or 1 when a signal
-ended it. A child that lives on and answers a line at a time, such as a
+ended it. On macOS and Linux, SIGTERM, SIGINT and SIGHUP sent to `rowel run`
+while the child runs are passed on to the child, so a client stopping the
+server it launched stops the server; SIGKILL cannot be caught, so a `rowel
+run` killed that way leaves its child running, and on Windows nothing is
+passed on. A child that lives on and answers a line at a time, such as a
 stdio MCP server, is heard a line at a time while it runs: the redactor
 passes on every whole line at once unless a value holds a newline
 ([`rowel redact`](#rowel-redact)). **Secure…** in Settings › Browser & agents ›
