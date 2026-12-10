@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import ProviderMark from '@/components/elements/ProviderMark'
-import { providerName, providerSlug, type Provider } from '@/api/provider'
+import { providerSlug, type Provider } from '@/api/provider'
+import { continueWith } from '@/components/elements/providerCopy'
 import { useProviders } from '@/store'
 import StepHeader from '../shared/StepHeader'
 import RestoreAction from '../shared/RestoreAction'
@@ -33,7 +34,7 @@ export default function CloudPicker({ onPick }: Props) {
           <RestoreAction
             key={provider}
             mark={<ProviderMark provider={provider} size={18} />}
-            title={t('Continue with {{provider}}', { provider: providerName(provider) })}
+            title={continueWith(t, provider)}
             body={t('Sync your data to this device.')}
             onClick={() => onPick(provider)}
             testid={`start-${providerSlug(provider)}-button`}

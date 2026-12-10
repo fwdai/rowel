@@ -5,6 +5,7 @@ import {
   setupAccountPending,
   setupAccountProbed,
   setupAccountFailed,
+  setupAccountReset,
   setRemoteVaults,
   clearSession,
   refreshApp,
@@ -20,6 +21,7 @@ import {
 import { osLockStatus } from '@/api/app'
 import { nearbyStatus } from '@/api/nearby'
 import { setEntries, loadArchive } from './vault'
+import { dropOtherLockboxes } from './across'
 import {
   useUi,
   showNotice,
@@ -54,7 +56,12 @@ export const workspaceAdded = (name: string) => {
   // The open workspace's account is the one autojoin read it from.
   const provider = syncProvider(useApp.getState().sync) ?? 'googleDrive'
   showNotice(
-    t('Added “{{name}}” from your {{provider}} account', { name, provider: providerName(provider) })
+    provider === 'folder'
+      ? t('Added “{{name}}” from your sync folder', { name })
+      : t('Added “{{name}}” from your {{provider}} account', {
+          name,
+          provider: providerName(provider)
+        })
   )
 }
 
@@ -68,11 +75,15 @@ export const subscribeToEvents = (): (() => void) => {
       setEntries(payload.entries)
       refreshOpenArchive()
     }),
+    // The same for a lockbox that is not open, whose rows the page holds only
+    // for search: they are let go of, and a search still open reads them again.
+    on(EVENTS.workspacesItems, () => dropOtherLockboxes()),
     // The first run's own consent flow: the same pending/result/error trio as
     // sync, against an account there is no vault behind yet.
     on(EVENTS.setupAccountPending, () => setupAccountPending()),
     on(EVENTS.setupAccountProbed, payload => setupAccountProbed(payload.files)),
     on(EVENTS.setupAccountError, payload => setupAccountFailed(payload.error)),
+    on(EVENTS.setupAccountCancelled, setupAccountReset),
     on(EVENTS.workspacesRemote, payload => setRemoteVaults(payload.files)),
     on(EVENTS.workspacesAdded, payload => workspaceAdded(payload.name)),
     // This workspace was renamed on another device. The probe is what carries

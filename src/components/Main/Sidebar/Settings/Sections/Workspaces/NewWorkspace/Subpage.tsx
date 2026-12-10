@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createWorkspace, lockSettings, selectWorkspaces, useApp } from '@/store'
 import { describeError } from '@/api/errors'
-import { providerName } from '@/api/provider'
+import { syncsTo } from '@/components/elements/providerCopy'
 import { syncProvider } from '@/api/sync'
 import { workspaceLabel } from '@/lib/workspace'
 import { firstUnusedColor, type WorkspaceColor } from '@/lib/workspaceColor'
@@ -61,7 +61,7 @@ export default function NewWorkspaceSubpage() {
   }
 
   const meta = provider
-    ? `${t('Empty · encrypted')} · ${t('Syncs to {{provider}}', { provider: providerName(provider) })}`
+    ? `${t('Empty · encrypted')} · ${syncsTo(t, provider)}`
     : t('Empty · encrypted')
 
   return (
