@@ -7,7 +7,8 @@ import {
   restoreEntry as restoreEntryCmd,
   purgeEntry as purgeEntryCmd,
   setFavorite,
-  clearPasswordHistory as clearPasswordHistoryCmd
+  clearPasswordHistory as clearPasswordHistoryCmd,
+  duplicateEntry as duplicateEntryCmd
 } from '@/api/vault'
 import { addAttachment, addAttachmentBytes, deleteAttachment } from '@/api/attachments'
 import { getAudit, type Audit } from '@/api/tools'
@@ -543,6 +544,18 @@ export const clearPasswordHistory = async (id: string) => {
   const meta = await clearPasswordHistoryCmd(id)
   setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
   scheduleSync()
+}
+
+// Copies an item into a new one and opens the copy in the editor, where its
+// title is the first thing to change. Answers how many of the original's
+// files did not come along (see `Duplicated`).
+export const duplicateEntry = async (id: string, title: string): Promise<number> => {
+  const { entry, attachmentsSkipped } = await duplicateEntryCmd(id, title)
+  setEntries(upsert(useVault.getState().items, entry))
+  setCurrentEntry(entry.id)
+  edit(false)
+  scheduleSync()
+  return attachmentsSkipped
 }
 
 // --- attachments ----------------------------------------------------------------

@@ -13,13 +13,19 @@
 //! its fields are all plain `text`/`date`/`numeric`, so the template says what
 //! the item is and the English labels say which field is which. A localized
 //! export still comes back as the right document kind, with its fields as
-//! extras rather than in the slots.
+//! extras rather than in the slots. A template that is one of the app's own (a
+//! bank account, a Wi-Fi network…) is read the same way, by its name and the
+//! English labels, where a field's type does not already say (see
+//! [`TEMPLATES`]).
 
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 
-use super::{non_empty, rfc3339, EntryKind, ImportResult, ImportedEntry, Importer};
+use super::{
+    non_empty, rfc3339, EntryKind, ImportResult, ImportedEntry, Importer, Template, TemplateKeys,
+    BANK_ACCOUNT, DATABASE, SOFTWARE_LICENSE, WIFI,
+};
 use crate::models::{
     ExtraField, PasswordHistoryItem, Website, FIELD_DATE, FIELD_EMAIL, FIELD_MULTILINE,
     FIELD_PHONE, FIELD_SECRET, FIELD_TEXT, FIELD_URL, MATCH_SITE, PASSWORD_HISTORY_CAP,
@@ -262,6 +268,68 @@ fn document_type(template_type: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// The templates that are one of the app's, by name, and what fills each of
+/// its keys: a field of the type named, or else one wearing the English label.
+/// A field with no key here is kept after the template's, as on a note.
+const TEMPLATES: &[(&str, &Template, TemplateKeys)] = &[
+    (
+        "finance.bankaccount",
+        &BANK_ACCOUNT,
+        &[
+            ("bank name", "bank_name"),
+            ("account holder", "account_holder"),
+            ("account number", "account_number"),
+            ("iban", "iban"),
+            ("swift", "swift"),
+            ("swift code", "swift"),
+            ("bic", "swift"),
+            ("routing number", "routing_number"),
+            ("pin", "pin"),
+            ("phone", "phone"),
+            ("url", "website"),
+        ],
+    ),
+    (
+        "computer.wifi",
+        &WIFI,
+        &[
+            ("ssid", "ssid"),
+            ("network name", "ssid"),
+            ("password", "password"),
+            ("security", "security"),
+            ("security type", "security"),
+        ],
+    ),
+    (
+        "license.software",
+        &SOFTWARE_LICENSE,
+        &[
+            ("license key", "license_key"),
+            ("key", "license_key"),
+            ("licensed to", "licensed_to"),
+            ("email", "email"),
+            ("purchase date", "purchase_date"),
+            ("version", "version"),
+            ("url", "website"),
+        ],
+    ),
+    (
+        "computer.database",
+        &DATABASE,
+        &[
+            ("type", "db_type"),
+            ("database type", "db_type"),
+            ("server", "host"),
+            ("host", "host"),
+            ("port", "port"),
+            ("database", "database"),
+            ("database name", "database"),
+            ("username", "username"),
+            ("password", "password"),
+        ],
+    ),
+];
+
 impl Importer for Enpass {
     fn parse(&self, bytes: &[u8]) -> ImportResult {
         let mut result = ImportResult::default();
@@ -286,6 +354,13 @@ impl Importer for Enpass {
             }
             let category = category(&item);
             let document = document_type(item.template_type.as_deref());
+            let template_name = item
+                .template_type
+                .as_deref()
+                .map(|t| t.trim().to_lowercase());
+            let template = TEMPLATES
+                .iter()
+                .find(|(name, ..)| Some(*name) == template_name.as_deref());
             let attachments = item.attachments.len();
             let fields: Vec<Field> = item
                 .fields
@@ -309,15 +384,17 @@ impl Importer for Enpass {
             let has_password = fields.iter().any(|f| {
                 f.kind.as_deref() == Some("password") && non_empty(f.value.clone()).is_some()
             });
-            let entry = match (category.as_str(), document) {
-                ("login" | "password", _) => login(base, fields),
-                ("creditcard", _) => card(base, fields),
-                ("note", _) => note(base, fields),
-                (_, Some(doc_type)) => identity(base, fields, doc_type),
-                // Enpass's identity (a person and their addresses), finance,
-                // computer and the rest have no shape of their own here: one
-                // that holds a password is a login to the site it names, and
-                // anything else is a note that keeps every field it had.
+            let entry = match (category.as_str(), document, template) {
+                ("login" | "password", ..) => login(base, fields),
+                ("creditcard", ..) => card(base, fields),
+                ("note", ..) => note(base, fields),
+                (_, Some(doc_type), _) => identity(base, fields, doc_type),
+                (.., Some((_, template, keys))) => templated(base, fields, template, keys),
+                // Enpass's identity (a person and their addresses), the rest
+                // of finance and computer, and the others have no shape of
+                // their own here: one that holds a password is a login to the
+                // site it names, and anything else is a note that keeps every
+                // field it had.
                 _ if has_password => login(base, fields),
                 _ => note(base, fields),
             };
@@ -521,6 +598,33 @@ pub(super) fn iso_date(value: &str) -> Option<String> {
     };
     ((1..=12).contains(&month) && (1..=31).contains(&day))
         .then(|| format!("{year}-{month:02}-{day:02}"))
+}
+
+// A field fills the first key its type or its label names; a blank one, which
+// a template lists whether or not it was filled in, is not carried anywhere.
+fn templated(
+    entry: ImportedEntry,
+    fields: Vec<Field>,
+    template: &Template,
+    keys: TemplateKeys,
+) -> ImportedEntry {
+    let fields = fields
+        .into_iter()
+        .filter(|f| non_empty(f.value.clone()).is_some())
+        .map(|field| {
+            let label = field
+                .label
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            let key = keys
+                .iter()
+                .find(|(id, _)| field.kind.as_deref() == Some(*id) || label == *id)
+                .map(|&(_, key)| key);
+            (key, field.into_extra())
+        });
+    template.fill(entry, fields)
 }
 
 // Every field is kept: a note's fields are the user's own, and so are those of

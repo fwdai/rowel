@@ -668,11 +668,11 @@ describe('Custom fields', () => {
     render(<Show entry={identityMeta()} editing />)
 
     await waitFor(() => expect(input('extra-value-0').value).toBe('8842'))
-    expect(screen.getByTestId('conceal-extra-0')).toHaveAttribute('title', 'Conceal value')
-    await userEvent.click(screen.getByTestId('conceal-extra-0'))
-    // The box's dots are a WebKit style jsdom does not keep, so the toggle's
-    // own state is what can be read here.
-    expect(screen.getByTestId('conceal-extra-0')).toHaveAttribute('title', 'Stop concealing')
+    expect(screen.getByTestId('type-extra-0')).toHaveAttribute('title', 'Field type: Text')
+    await retype(0, 'secret')
+    // The box's dots are a WebKit style jsdom does not keep, so the menu's own
+    // state is what can be read here.
+    expect(screen.getByTestId('type-extra-0')).toHaveAttribute('title', 'Field type: Secret')
 
     await userEvent.click(screen.getByText('Save'))
     expect(savedDraft()).toEqual(
@@ -680,6 +680,208 @@ describe('Custom fields', () => {
         extra: [{ label: 'Recovery PIN', value: '8842', secret: true }]
       })
     )
+  })
+})
+
+const retype = async (index: number, type: string) => {
+  await userEvent.click(screen.getByTestId(`type-extra-${index}`))
+  await userEvent.click(screen.getByTestId(`type-extra-${index}-${type}`))
+}
+
+const textarea = (name: string) =>
+  document.querySelector<HTMLTextAreaElement>(`textarea[name="${name}"]`)!
+
+// A field's type decides its box and its read face; the block still knows
+// nothing about the kind it is drawn for, so it is tested through the
+// identity form like the rest.
+describe('Typed custom fields', () => {
+  it('offers the seven types, the current one checked', async () => {
+    mockCommand('reveal_entry', () => identityEntry([{ label: 'Member since', value: 'x' }]))
+    render(<Show entry={identityMeta()} editing />)
+
+    await waitFor(() => expect(input('extra-value-0').value).toBe('x'))
+    await userEvent.click(screen.getByTestId('type-extra-0'))
+    const items = screen.getAllByRole('menuitemradio')
+    expect(items.map(item => item.textContent)).toEqual([
+      'Text',
+      'Secret',
+      'Multiline',
+      'Date',
+      'URL',
+      'Email',
+      'Phone'
+    ])
+    expect(screen.getByTestId('type-extra-0-text')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  // A type is how the value is drawn, never what it is: retyping keeps every
+  // character, and each type is written in the one form the core reads it in.
+  it('keeps the value through every change of type', async () => {
+    mockCommand('reveal_entry', () => identityEntry([{ label: 'Code', value: 'A1 b2' }]))
+    render(<Show entry={identityMeta()} editing />)
+
+    await waitFor(() => expect(input('extra-value-0').value).toBe('A1 b2'))
+    await retype(0, 'secret')
+    await retype(0, 'multiline')
+    expect(textarea('extra-value-0').value).toBe('A1 b2')
+    await retype(0, 'phone')
+    expect(input('extra-value-0').value).toBe('A1 b2')
+
+    await userEvent.click(screen.getByText('Save'))
+    expect(savedDraft().extra).toEqual([{ label: 'Code', value: 'A1 b2', type: 'phone' }])
+  })
+
+  it('stores a secret as the flag and text as neither', async () => {
+    mockCommand('reveal_entry', () =>
+      identityEntry([
+        { label: 'A', value: '1', type: 'url' },
+        { label: 'B', value: '2', type: 'date' }
+      ])
+    )
+    render(<Show entry={identityMeta()} editing />)
+
+    await waitFor(() => expect(input('extra-value-0').value).toBe('1'))
+    await retype(0, 'secret')
+    await retype(1, 'text')
+
+    await userEvent.click(screen.getByText('Save'))
+    expect(savedDraft().extra).toEqual([
+      { label: 'A', value: '1', secret: true },
+      { label: 'B', value: '2' }
+    ])
+  })
+
+  // What every field written before types existed is: an edit that does not
+  // touch it sends it back as it came, and a type a newer build wrote too.
+  it('saves untouched fields exactly as they came, an unknown type included', async () => {
+    const extra: ExtraField[] = [
+      { label: 'Blood type', value: 'O+' },
+      { label: 'PIN', value: '8842', secret: true },
+      { label: 'Account', value: 'DE89', type: 'iban', key: 'iban' }
+    ]
+    mockCommand('reveal_entry', () => identityEntry(extra))
+    render(<Show entry={identityMeta()} editing />)
+
+    await waitFor(() => expect(input('extra-value-2').value).toBe('DE89'))
+    // Drawn as text, which is all this build knows of it.
+    expect(screen.getByTestId('type-extra-2')).toHaveAttribute('title', 'Field type: Text')
+    await userEvent.type(input('name'), 'X')
+
+    await userEvent.click(screen.getByText('Save'))
+    expect(savedDraft().extra).toEqual(extra)
+  })
+
+  it('types a multiline value on several lines, Enter making a new line', async () => {
+    mockCommand('reveal_entry', () =>
+      identityEntry([{ label: 'Address', value: '1 Main St', type: 'multiline' }])
+    )
+    render(<Show entry={identityMeta()} editing />)
+
+    await waitFor(() => expect(textarea('extra-value-0').value).toBe('1 Main St'))
+    await userEvent.type(textarea('extra-value-0'), '{Enter}Springfield')
+    expect(document.querySelector('[name="extra-value-1"]')).toBeNull()
+
+    await userEvent.click(screen.getByText('Save'))
+    expect(savedDraft().extra).toEqual([
+      { label: 'Address', value: '1 Main St\nSpringfield', type: 'multiline' }
+    ])
+  })
+
+  it('reads a multiline value whole', async () => {
+    mockCommand('reveal_entry', () =>
+      identityEntry([{ label: 'Address', value: '1 Main St\nSpringfield', type: 'multiline' }])
+    )
+    render(<Show entry={identityMeta()} />)
+
+    const value = await screen.findByTestId('entry-extra-value-0')
+    expect(value.textContent).toBe('1 Main St\nSpringfield')
+    expect(value.className).toContain('whitespace-pre-wrap')
+  })
+
+  // The user's pattern both ways, ISO in the vault — as a document's dates.
+  it('shows a date in the user’s pattern and stores it ISO', async () => {
+    mockCommand('reveal_entry', () =>
+      identityEntry([{ label: 'Since', value: '2021-03-04', type: 'date' }])
+    )
+    render(<Show entry={identityMeta()} editing />)
+
+    await waitFor(() => expect(input('extra-value-0').value).toBe('03/04/2021'))
+    expect(input('extra-value-0')).toHaveAttribute('placeholder', 'MM/DD/YYYY')
+    await userEvent.clear(input('extra-value-0'))
+    await userEvent.type(input('extra-value-0'), '12/31/2024')
+    await userEvent.tab()
+
+    await userEvent.click(screen.getByText('Save'))
+    expect(savedDraft().extra).toEqual([{ label: 'Since', value: '2024-12-31', type: 'date' }])
+  })
+
+  it('reads a date in the user’s pattern, and copies it so', async () => {
+    mockCommand('reveal_entry', () =>
+      identityEntry([{ label: 'Since', value: '2021-03-04', type: 'date' }])
+    )
+    render(<Show entry={identityMeta()} />)
+
+    const value = await screen.findByTestId('entry-extra-value-0')
+    expect(value).toHaveTextContent('03/04/2021')
+    await userEvent.click(value)
+    expect(calls('copy_to_clipboard')).toContainEqual(
+      expect.objectContaining({ value: '03/04/2021' })
+    )
+  })
+
+  it('gives a URL its scheme on leaving the box, and opens it while reading', async () => {
+    mockCommand('reveal_entry', () => identityEntry([{ label: 'Portal', value: '', type: 'url' }]))
+    const { unmount } = render(<Show entry={identityMeta()} editing />)
+
+    await waitFor(() => expect(input('extra-value-0')).toBeInTheDocument())
+    await userEvent.type(input('extra-value-0'), 'example.com/login')
+    await userEvent.tab()
+    expect(input('extra-value-0').value).toBe('https://example.com/login')
+    unmount()
+
+    mockCommand('reveal_entry', () =>
+      identityEntry([{ label: 'Portal', value: 'https://example.com/login', type: 'url' }])
+    )
+    render(<Show entry={identityMeta()} />)
+    await userEvent.click(await screen.findByTestId('open-extra-0'))
+    const { openUrl } = await import('@tauri-apps/plugin-opener')
+    expect(openUrl).toHaveBeenCalledWith('https://example.com/login')
+  })
+
+  // The keyboard a phone brings up is the type's own.
+  it('asks for the e-mail and phone keyboards, and copies both while reading', async () => {
+    const extra: ExtraField[] = [
+      { label: 'Mail', value: 'ada@example.com', type: 'email' },
+      { label: 'Desk', value: '+44 20 7946 0000', type: 'phone' }
+    ]
+    mockCommand('reveal_entry', () => identityEntry(extra))
+    const { unmount } = render(<Show entry={identityMeta()} editing />)
+
+    await waitFor(() => expect(input('extra-value-0').value).toBe('ada@example.com'))
+    expect(input('extra-value-0')).toHaveAttribute('type', 'email')
+    expect(input('extra-value-1')).toHaveAttribute('type', 'tel')
+    unmount()
+
+    render(<Show entry={identityMeta()} />)
+    await userEvent.click(await screen.findByTestId('entry-extra-value-1'))
+    expect(calls('copy_to_clipboard')).toContainEqual(
+      expect.objectContaining({ value: '+44 20 7946 0000' })
+    )
+    expect(screen.getByTestId('entry-extra-value-0')).toHaveTextContent('ada@example.com')
+  })
+
+  // Laid out by a template and never filled in, a row is the editor's to keep.
+  it('reads past a template’s row that has no value', async () => {
+    mockCommand('reveal_entry', () =>
+      identityEntry([
+        { label: 'IBAN', value: '', key: 'iban' },
+        { label: 'Bank name', value: 'Lloyds', key: 'bank_name' }
+      ])
+    )
+    render(<Show entry={identityMeta()} />)
+
+    expect(await screen.findByTestId('entry-extra-label-0')).toHaveTextContent('Bank name')
+    expect(screen.queryByTestId('entry-extra-label-1')).not.toBeInTheDocument()
   })
 })
 

@@ -6,6 +6,7 @@ import {
   ArchiveGlyph,
   ArrowRightGlyph,
   CopyGlyph,
+  DuplicateGlyph,
   MoreGlyph,
   PencilGlyph,
   ShareGlyph
@@ -24,6 +25,8 @@ interface Props {
    * whether the menu offers it is the caller's call, not this menu's.
    */
   onShare?: () => void
+  /** Given, the entry can be copied into a new one: a live entry of a kind this build knows. */
+  onDuplicate?: () => void
   /**
    * Given, the entry can go to another lockbox: moved out of this one, or
    * copied. Optional because the caller knows whether there is a lockbox it
@@ -37,15 +40,16 @@ interface Props {
   menu?: string
 }
 
-// The overflow menu of a live entry: editing it, sharing it, sending it to
-// another lockbox, and archiving it. Archiving is two-press by design — the
-// first press arms the row ("Archive entry?"), the second executes; closing or
-// reopening the menu disarms. Both shells mount this one menu, so the confirm
-// dance is written once.
+// The overflow menu of a live entry: editing it, sharing it, copying it into a
+// new one, sending it to another lockbox, and archiving it. Archiving is
+// two-press by design — the first press arms the row ("Archive entry?"), the
+// second executes; closing or reopening the menu disarms. Both shells mount
+// this one menu, so the confirm dance is written once.
 export default function MoreMenu({
   onDelete,
   onEdit,
   onShare,
+  onDuplicate,
   onMove,
   onCopy,
   className = 'border border-line2 hover:border-accent-line',
@@ -113,6 +117,14 @@ export default function MoreMenu({
               {t('Share…')}
             </DropdownItem>
           )}
+          {onDuplicate && (
+            <DropdownItem testid="duplicate-entry-button" onClick={pick(onDuplicate)}>
+              <DropdownGlyph>
+                <DuplicateGlyph />
+              </DropdownGlyph>
+              {t('Duplicate')}
+            </DropdownItem>
+          )}
           {onMove && (
             <DropdownItem testid="move-entry-button" onClick={pick(onMove)}>
               <DropdownGlyph>
@@ -133,7 +145,7 @@ export default function MoreMenu({
               keeps the destructive item off the others' heels. */}
           <DropdownItem
             danger
-            separated={!!onEdit || !!onShare || !!onMove || !!onCopy}
+            separated={!!onEdit || !!onShare || !!onDuplicate || !!onMove || !!onCopy}
             testid={armed ? 'delete-entry-confirm' : 'delete-entry-button'}
             onClick={armed ? confirm : () => setArmed(true)}
           >

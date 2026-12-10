@@ -3,6 +3,7 @@ import type { Entry, EntryMeta, EntryType } from '@/api/types'
 import { generateOtp } from '@/api/tools'
 import { revealEntry } from '@/api/vault'
 import { completeEntry, isKnownKind, kindOf } from '@/kinds'
+import { templateName } from '@/kinds/custom/templates'
 import { flashCopied } from '@/store'
 import { copy } from './copy'
 
@@ -62,8 +63,15 @@ interface FilterOptions {
 
 // Fields a query is matched against. Only list metadata is available here
 // (secret fields like passwords/notes live in the encrypted payload); the site
-// host stands in for the website.
-const SEARCH_KEYS = ['title', 'urlHost', 'username', 'tags']
+// host stands in for the website, and a custom item's template is matched by
+// the name the list shows for it ("wifi" finds the Wi-Fi networks).
+const SEARCH_KEYS = [
+  'title',
+  'urlHost',
+  'username',
+  'tags',
+  { name: 'template', getFn: (entry: EntryMeta) => templateName(entry.template) }
+]
 
 // The rows the kind and tag filters leave. Unordered: the list's own sort
 // (recency or A–Z) is applied downstream, so ordering here would only be thrown

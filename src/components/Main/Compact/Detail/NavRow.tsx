@@ -1,6 +1,7 @@
 import type { EntryMeta } from '@/api/types'
 import { editEntry, openSend, setNoEntry } from '@/store'
 import { isKnownKind } from '@/kinds'
+import { duplicate } from '@/services/duplicate'
 import Archived from '../../Body/Aside/Show/Archived'
 import MoreMenu from '../../Body/Aside/Show/MoreMenu'
 import { useListTitle } from '../../Body/ListColumn/useListTitle'
@@ -46,11 +47,13 @@ export default function NavRow({
         ) : (
           // Under the trigger rather than 32px down from its top: the nav row's
           // button is 44px tall, not 28px. An item of a kind this build does
-          // not know has nothing to edit or share, so archiving is all it has.
+          // not know has nothing to edit, share or copy, so archiving is all it
+          // has.
           <MoreMenu
             onDelete={onDelete}
             onEdit={known ? () => editEntry() : undefined}
             onShare={known ? () => openSend(entry.id) : undefined}
+            onDuplicate={known ? () => void duplicate(entry) : undefined}
             {...(known ? transfer : {})}
             className={HEADER_ACTION}
             menu="right-0 top-full mt-1"

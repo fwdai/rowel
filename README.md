@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Keep every password, passkey, card, ID, SSH key, `.env` file and more in one encrypted vault on your own devices. No account, no server, no subscription.**
+**Keep every password, passkey, card, ID, SSH key, `.env` file, bank account, Wi-Fi network and more in one encrypted vault on your own devices. No account, no server, no subscription.**
 
 [![CI](https://github.com/fwdai/rowel/workflows/CI/badge.svg)](https://github.com/fwdai/rowel/actions)
 [![Release](https://img.shields.io/github/v/release/fwdai/rowel?include_prereleases&label=Release)](https://github.com/fwdai/rowel/releases)
@@ -59,7 +59,7 @@ The portable zip runs from wherever you unpack it, a USB drive included, and kee
 
 1. **Open Rowel** and choose **Start fresh**. If you already use Rowel on another device, pick **Continue with a cloud account** instead. On desktop you can also choose **Restore from a backup file** (`.rowel`).
 2. **Choose a master password** and type it a second time. Then make a recovery kit, a code you write down that opens your vault if you ever forget the password. On supported devices you can then turn on Touch ID, Face ID or Windows Hello.
-3. **Bring your items in:** go to Settings → Import and drop in an export from your old password manager or browser. Or add your first login, card or SSH key by hand.
+3. **Bring your items in:** go to Settings → Import and drop in an export from your old password manager or browser. Or add your first login, card, SSH key or bank account by hand.
 4. **Optional:** connect Google Drive or Dropbox in Settings to keep your devices in sync. iCloud is offered too on iPhone, and on Mac builds whose signature carries Apple's iCloud entitlement; on a computer, so is a folder you pick.
 
 ## Why I'm building this
@@ -89,6 +89,8 @@ Down the road there may be a paid option for professional teams that need extra 
 ### And all the essentials
 
 - Logins, credit cards, identities and documents, secure notes, and file attachments
+- Custom items from templates (bank accounts, Wi-Fi networks, software licenses, crypto wallets, memberships, servers, databases and addresses) or from scratch, with typed fields (text, secret, multiline, date, URL, e-mail, phone) on every item. A Wi-Fi network shows the QR code a phone joins it from
+- Duplicate any item into a new one, its files included
 - Passkeys and TOTP codes, set up by pasting the secret or reading the site's QR code from a screenshot or a photo, plus a password and passphrase generator
 - Health: a report on weak, reused and breached passwords, with the items that share a password listed together; each flagged item says what is wrong with it and offers a new password; and an optional private breach check that never sends your password
 - Browser autofill and passkeys for Chrome, Edge, Brave, Vivaldi and Firefox, plus Safari on macOS ([details](docs/browser-extension.md)). Passkeys are on by default from extension 0.1.1; an earlier install turns them on in the extension's options

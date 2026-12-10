@@ -546,6 +546,8 @@ html {
   --color-kind-env-soft: var(--c-kind-env-soft);
   --color-kind-apikey: var(--c-kind-apikey);
   --color-kind-apikey-soft: var(--c-kind-apikey-soft);
+  --color-kind-custom: var(--c-kind-custom);
+  --color-kind-custom-soft: var(--c-kind-custom-soft);
 
   /*
    * Workspace tile colours (see lib/workspaceColor), so `bg-ws-rose` compiles.
@@ -918,7 +920,8 @@ html {
 
   /* Kind identity: coral logins, indigo cards, amber notes, teal identities,
    * violet SSH keys, leaf-green env files (yellow-leaning, so it never reads
-   * as the identity teal or the `good` mint). */
+   * as the identity teal or the `good` mint), blue API keys, and orchid
+   * custom items (pink enough to stay off the login coral). */
   --c-kind-login: #d9574c;
   --c-kind-login-soft: rgba(217, 87, 76, 0.12);
   --c-kind-card: #6366f1;
@@ -933,6 +936,8 @@ html {
   --c-kind-env-soft: rgba(91, 140, 58, 0.12);
   --c-kind-apikey: #2b7fc4;
   --c-kind-apikey-soft: rgba(43, 127, 196, 0.12);
+  --c-kind-custom: #c2477f;
+  --c-kind-custom-soft: rgba(194, 71, 127, 0.12);
 
   /* Workspace tiles: solids a white initial reads on. */
   --c-ws-indigo: #5b78e8;
@@ -1135,6 +1140,8 @@ html {
   --c-kind-env-soft: rgba(127, 184, 90, 0.18);
   --c-kind-apikey: #5ea3e6;
   --c-kind-apikey-soft: rgba(94, 163, 230, 0.18);
+  --c-kind-custom: #e57aa9;
+  --c-kind-custom-soft: rgba(229, 122, 169, 0.18);
 
   /* Workspace tiles sit a step lower here, not higher like the kind inks:
    * the white initial on them has to keep reading against the dark ground. */

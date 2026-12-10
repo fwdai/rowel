@@ -36,7 +36,8 @@ export const cleanFields = (fields: Record<string, string>): Record<string, stri
  * What the user has already typed wins: a scan fills the blanks, it does not
  * correct anybody. `doc_type` is the exception — it is not typed but chosen
  * from a default (`passport`), and it decides which rows the form even shows,
- * so a document that says what it is always gets to say so.
+ * so a document that says what it is always gets to say so. A custom item's
+ * `template`, chosen on the add picker the same way, is the other.
  */
 export const mergeFields = (
   draft: EntryDraft,
@@ -44,6 +45,6 @@ export const mergeFields = (
 ): EntryDraft => {
   const next = { ...draft }
   for (const [key, value] of Object.entries(fields))
-    if (key === 'doc_type' || blank(next[key])) next[key] = value
+    if (key === 'doc_type' || key === 'template' || blank(next[key])) next[key] = value
   return next
 }

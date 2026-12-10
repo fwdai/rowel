@@ -5,7 +5,7 @@ import { cx } from '@/utils/cx'
 import AddAction from '../../AddAction'
 import { ACTION_ROW, BAND_GUTTER } from '../../tokens'
 import { useFields } from '../context'
-import { isBlank, rowsOf } from './extras'
+import { isRead, rowsOf } from './extras'
 import CustomFieldRow from './Row'
 
 /**
@@ -24,12 +24,20 @@ import CustomFieldRow from './Row'
  * editing, each row is a label box and a value box that can be dropped, and
  * the band ends on the quiet row that appends another.
  */
-export default function CustomFields({ name = 'extra' }) {
+export default function CustomFields({
+  name = 'extra',
+  wrapped
+}: {
+  name?: string
+  /** Which secrets edit and read on several lines: a template's recovery phrase. */
+  wrapped?: (field: ExtraField) => boolean
+}) {
   const { t } = useTranslation()
   const { entry, set } = useFields()
   const rows = rowsOf(entry[name])
-  // Reading, a blank row is not a row — only the editor has any use for one.
-  const shown = set ? rows : rows.filter(field => !isBlank(field))
+  // Reading, only a row that says something is a row — the editor keeps the
+  // rest for typing into.
+  const shown = set ? rows : rows.filter(isRead)
   // The row the last "Add field" made, which takes the caret as it mounts.
   // Rows are keyed by position, so only a row mounting at this index — the
   // appended one — ever reads it; the ones already on screen stay put.
@@ -61,6 +69,7 @@ export default function CustomFields({ name = 'extra' }) {
             onRemove={set ? () => write(rows.filter((_, i) => i !== index)) : undefined}
             onAppend={set && index === shown.length - 1 ? append : undefined}
             autoFocus={index === added}
+            wrapped={wrapped?.(field)}
           />
         ))}
         {set && (

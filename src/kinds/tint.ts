@@ -11,5 +11,6 @@ export const KIND_TINT: Record<Kind['tint'], string> = {
   identity: 'bg-kind-identity-soft text-kind-identity',
   ssh: 'bg-kind-ssh-soft text-kind-ssh',
   env: 'bg-kind-env-soft text-kind-env',
-  apikey: 'bg-kind-apikey-soft text-kind-apikey'
+  apikey: 'bg-kind-apikey-soft text-kind-apikey',
+  custom: 'bg-kind-custom-soft text-kind-custom'
 }

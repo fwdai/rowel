@@ -50,7 +50,13 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
   // initial draft — the editor opens already filled in, and nothing about it
   // reads as unsaved typing.
   const [seed] = useState(() => useVault.getState().prefill)
-  const initial = (): EntryDraft => mergeFields({ ...(revealed ?? kind.defaults) }, seed ?? {})
+  // A new draft is cut to the picker's answer by its kind (a template's rows
+  // laid out); an entry already saved keeps the rows it has.
+  const fill = (draft: EntryDraft, fields: Record<string, string>): EntryDraft => {
+    const merged = mergeFields(draft, fields)
+    return !merged.id && kind.seeded ? kind.seeded(merged) : merged
+  }
+  const initial = (): EntryDraft => fill({ ...(revealed ?? kind.defaults) }, seed ?? {})
 
   const [attempted, setAttempted] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -76,8 +82,10 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
   const prefill = useVault(state => state.prefill)
   useEffect(() => {
     if (!prefill) return
-    if (prefill !== seed) setModel(current => mergeFields(current, prefill))
+    if (prefill !== seed) setModel(current => fill(current, prefill))
     clearPrefill()
+    // `fill` reads only the kind, which this session never changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefill, seed])
 
   const close = () => {

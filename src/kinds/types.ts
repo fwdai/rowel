@@ -34,7 +34,7 @@ export interface Kind {
   noMatchesLabel: TKey
   Glyph: Glyph
   /** Key into the `--color-kind-*` tokens (see styles/theme.css). */
-  tint: 'login' | 'card' | 'note' | 'identity' | 'ssh' | 'env' | 'apikey'
+  tint: 'login' | 'card' | 'note' | 'identity' | 'ssh' | 'env' | 'apikey' | 'custom'
   /** The empty draft a new entry of this kind starts from. */
   defaults: EntryDraft
   /** Whether a draft carries the fields this kind requires to be saved. */
@@ -71,8 +71,16 @@ export interface Kind {
     field: string
     /** The question, as the picker's title. Untranslated. */
     title: TKey
-    options: { value: string; label: TKey; Glyph: Glyph }[]
+    /** An answer may wear a tint of its own; the kind's otherwise. */
+    options: { value: string; label: TKey; Glyph: Glyph; tint?: Kind['tint'] }[]
   }
+  /**
+   * What a new draft becomes once the picker's answer is in it, for a kind
+   * whose answer lays rows out rather than choosing among fixed ones: a
+   * template's fields, as custom fields the user can then change. Applied to
+   * a new draft only — an item already saved keeps the rows it has.
+   */
+  seeded?: (draft: EntryDraft) => EntryDraft
   ListRow: ComponentType<ContentProps>
   /**
    * The kind's field set — the read view AND the editor. It takes no props:

@@ -41,6 +41,7 @@ describe('add a secret', () => {
     expect(dialog.getByTestId('add-kind-ssh')).toHaveTextContent('SSH key')
     expect(dialog.getByTestId('add-kind-apikey')).toHaveTextContent('API key')
     expect(dialog.getByTestId('add-kind-env')).toHaveTextContent('Env file')
+    expect(dialog.getByTestId('add-kind-custom')).toHaveTextContent('Custom item')
     // Three to a row leaves the kind's one-line description to the tooltip.
     expect(dialog.getByTestId('add-kind-login')).toHaveAttribute(
       'title',
@@ -75,9 +76,11 @@ describe('add a secret', () => {
     // Left, the fourth.
     await userEvent.keyboard('{ArrowLeft}')
     expect(screen.getByTestId('add-kind-identity')).toHaveFocus()
-    // Down again lands on the last tile, the seventh, alone on its row.
+    // Down again lands on the last row, which the eighth tile ends.
     await userEvent.keyboard('{ArrowDown}')
     expect(screen.getByTestId('add-kind-env')).toHaveFocus()
+    await userEvent.keyboard('{ArrowRight}')
+    expect(screen.getByTestId('add-kind-custom')).toHaveFocus()
     // Past the last tile, the move wraps around to the first.
     await userEvent.keyboard('{ArrowRight}')
     expect(screen.getByTestId('add-kind-login')).toHaveFocus()

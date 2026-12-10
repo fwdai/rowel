@@ -1,5 +1,5 @@
 use crate::app::APP_NAME;
-use crate::crypto::{PayloadCipher, VaultKey};
+use crate::crypto::{AttachmentCipher, PayloadCipher, VaultKey};
 use crate::error::{Error, Result};
 use crate::events;
 use crate::grants::{self, PathGrants, Purpose};
@@ -14,7 +14,7 @@ use crate::{auth, credential_identities, crypto, save, storage, sync};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use zeroize::Zeroizing;
 
 // Decrypt one entry on demand (view/edit): fetch its payload and unseal it with
@@ -145,6 +145,86 @@ fn clear_history_in(
     store
         .upsert(&migrate::build_record(&entry, payload)?)
         .map_err(store_err)
+}
+
+/// What a duplicate hands the list: the new row, and how many of the
+/// original's files it went without because together they did not fit the
+/// lockbox's attachment budget.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Duplicated {
+    pub entry: EntryMetaDto,
+    pub attachments_skipped: usize,
+}
+
+// Copy a live entry into a new one titled `title` (the webview's translated
+// "X copy"), its files with it (see `attachments::copies_of`). Made here rather
+// than as a save of what a reveal hands out, which carries neither the payload
+// keys this build does not know nor the files.
+//
+// On the blocking pool, with the session guard held throughout: the entry and
+// its files are written together into the session that asked, and the files
+// are re-sealed one by one, which for a lockbox near its budget is tens of
+// megabytes.
+#[tauri::command]
+pub async fn duplicate_entry(id: String, title: String, app: AppHandle) -> Result<Duplicated> {
+    let handle = app.clone();
+    let duplicated = super::blocking(move || {
+        let state = handle.state::<AppState>();
+        let session = state.session.lock().unwrap();
+        let store = session.store()?;
+        let files = session.key()?.attachment_cipher();
+        let (copy, attachments_skipped) = duplicate_in(
+            store,
+            &session.payload_cipher()?,
+            files.as_ref(),
+            &id,
+            &title,
+            &now(),
+        )?;
+        Ok(Duplicated {
+            entry: meta_dto_of(store, &copy)?,
+            attachments_skipped,
+        })
+    })
+    .await?;
+    credential_identities::publish(&app);
+    Ok(duplicated)
+}
+
+// The copy of `id` written under a new id, and how many of its files were
+// left behind. Everything is sealed before anything is written, so a file
+// that will not open leaves no half-made copy. A vault on the legacy key
+// (`files` is `None`) has no files to copy.
+fn duplicate_in(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    files: Option<&AttachmentCipher>,
+    id: &str,
+    title: &str,
+    now: &str,
+) -> Result<(String, usize)> {
+    if title.trim().is_empty() {
+        return Err(Error::Unsupported("a copy needs a title".into()));
+    }
+    let record = store.get(id).map_err(store_err)?.ok_or(Error::NotFound)?;
+    let copy = cipher.unseal(&record.id, &record.payload)?.duplicate(
+        migrate::new_entry_id(),
+        title.to_string(),
+        now,
+    );
+    let (attachments, skipped) = match files {
+        Some(files) => super::attachments::copies_of(store, files, id, &copy.id)?,
+        None => (Vec::new(), 0),
+    };
+    let payload = cipher.seal(&copy)?;
+    store
+        .upsert(&migrate::build_record(&copy, payload)?)
+        .map_err(store_err)?;
+    for attachment in &attachments {
+        store.insert_attachment(attachment).map_err(store_err)?;
+    }
+    Ok((copy.id, skipped))
 }
 
 // Tombstone one entry (retained for sync); it drops out of the list.
@@ -672,9 +752,10 @@ pub async fn save_env_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::attachments::MAX_VAULT_ATTACHMENT_BYTES;
     use crate::crypto::{KdfParams, VaultKey};
     use crate::models::{Passkey, PasswordHistoryItem};
-    use crate::store::SqliteStore;
+    use crate::store::{Attachment, AttachmentMeta, SqliteStore};
     use crate::workspace::{dir_of, statuses, PRIMARY_ID};
 
     fn passkey(credential_id: &str, private_key: &str) -> Passkey {
@@ -1095,6 +1176,243 @@ mod tests {
         let stored = unsealed(&store, &cipher);
         assert_eq!(stored.public_key, None);
         assert_eq!(stored.fingerprint, None);
+    }
+
+    // --- the duplicate ------------------------------------------------------
+
+    fn read(store: &SqliteStore, cipher: &PayloadCipher, id: &str) -> Entry {
+        let record = store.get(id).unwrap().unwrap();
+        cipher.unseal(&record.id, &record.payload).unwrap()
+    }
+
+    // A vault whose key seals files, as every one but a legacy vault's does.
+    fn open_with_files(dir: &tempfile::TempDir) -> (SqliteStore, PayloadCipher, AttachmentCipher) {
+        let key = VaultKey::Argon2 {
+            master: Zeroizing::new(vec![3u8; 32]),
+        };
+        let store = SqliteStore::open(&dir.path().join("vault.db"), key.sqlcipher_key().as_slice())
+            .unwrap();
+        (
+            store,
+            key.payload_cipher(),
+            key.attachment_cipher().unwrap(),
+        )
+    }
+
+    // A file on `l1`, sealed as an add seals it.
+    fn attach(store: &SqliteStore, files: &AttachmentCipher, id: &str, name: &str, bytes: &[u8]) {
+        store
+            .insert_attachment(&Attachment {
+                meta: AttachmentMeta {
+                    id: id.into(),
+                    entry_id: "l1".into(),
+                    name: name.into(),
+                    mime: None,
+                    size: bytes.len() as i64,
+                    created_at: 0,
+                    updated_at: 0,
+                    deleted_at: None,
+                },
+                blob: files.seal(id, bytes).unwrap(),
+            })
+            .unwrap();
+    }
+
+    // A copy is a new row holding everything the original holds, a newer
+    // build's keys among it, under its own id, title and stamps; the original
+    // is left as it was.
+    #[test]
+    fn a_duplicate_is_a_new_item_holding_what_the_original_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        let original: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "custom", "title": "Bank", "template": "bank_account",
+            "note": "branch 12", "tags": ["money"],
+            "extra": [{"label": "IBAN", "value": "DE00", "secret": true, "key": "iban"}],
+            "createdAt": THEN, "updatedAt": THEN, "recoveryCodes": ["a"]
+        }))
+        .unwrap();
+        save(&store, &cipher, &original);
+        let before = stored_json(&store, &cipher);
+
+        let (id, skipped) = duplicate_in(&store, &cipher, None, "l1", "Bank copy", NOW).unwrap();
+        assert_ne!(id, "l1");
+        assert_eq!(skipped, 0);
+
+        let mut copy = serde_json::to_value(read(&store, &cipher, &id)).unwrap();
+        assert_eq!(copy["id"], id.as_str());
+        assert_eq!(copy["title"], "Bank copy");
+        assert_eq!(copy["createdAt"], NOW);
+        assert_eq!(copy["updatedAt"], NOW);
+        let mut expected = before.clone();
+        for key in ["id", "title", "createdAt", "updatedAt"] {
+            copy.as_object_mut().unwrap().remove(key);
+            expected.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(copy, expected);
+        assert_eq!(copy["recoveryCodes"], serde_json::json!(["a"]));
+        assert_eq!(stored_json(&store, &cipher), before);
+
+        let meta = meta_dto_of(&store, &id).unwrap();
+        assert_eq!(
+            (meta.kind.as_str(), meta.title.as_str()),
+            ("custom", "Bank copy")
+        );
+        assert_eq!(meta.template.as_deref(), Some("bank_account"));
+        assert_eq!(meta.tags, ["money"]);
+        assert_eq!(list_metas(&store).unwrap().len(), 2);
+    }
+
+    // A passkey stays on the one item that holds it, and the password's past
+    // and the star are the original's: the copy has none of them, in its
+    // payload or in its row, and the original keeps all of them.
+    #[test]
+    fn a_duplicate_leaves_the_passkeys_history_and_star_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        save(
+            &store,
+            &cipher,
+            &Entry {
+                password: Some("new".into()),
+                password_updated_at: Some(THEN.into()),
+                password_history: Some(vec![PasswordHistoryItem {
+                    password: "old".into(),
+                    replaced_at: THEN.into(),
+                }]),
+                // As a `.swftx` import brings it in: the star in the payload,
+                // and so in the row it inserts.
+                favorite: true,
+                ..login(vec![passkey("c1", "k1")])
+            },
+        );
+
+        let (id, _) = duplicate_in(&store, &cipher, None, "l1", "Site copy", NOW).unwrap();
+        let copy = read(&store, &cipher, &id);
+        assert_eq!(copy.password.as_deref(), Some("new"));
+        assert!(copy.passkeys.is_none());
+        assert!(copy.password_history.is_none());
+        assert!(copy.password_updated_at.is_none());
+        assert!(!copy.favorite);
+        let meta = meta_dto_of(&store, &id).unwrap();
+        assert!(!meta.favorite);
+        assert!(!meta.has_passkey);
+
+        let original = unsealed(&store, &cipher);
+        assert_eq!(original.passkeys.unwrap()[0].private_key, "k1");
+        assert_eq!(original.password_history.unwrap()[0].password, "old");
+        assert_eq!(original.password_updated_at.as_deref(), Some(THEN));
+        assert!(meta_dto_of(&store, "l1").unwrap().favorite);
+    }
+
+    // Only a live item is copied: one in the Trash or one never there is
+    // refused, as is a copy with no title, and nothing is written for any.
+    #[test]
+    fn a_duplicate_of_a_tombstone_or_a_missing_item_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        save(&store, &cipher, &login(vec![]));
+
+        assert!(matches!(
+            duplicate_in(&store, &cipher, None, "l1", "  ", NOW),
+            Err(Error::Unsupported(_))
+        ));
+        assert!(matches!(
+            duplicate_in(&store, &cipher, None, "missing", "Copy", NOW),
+            Err(Error::NotFound)
+        ));
+        store.delete("l1").unwrap();
+        assert!(matches!(
+            duplicate_in(&store, &cipher, None, "l1", "Copy", NOW),
+            Err(Error::NotFound)
+        ));
+        assert!(list_metas(&store).unwrap().is_empty());
+        assert_eq!(list_deleted_metas(&store).unwrap().len(), 1);
+    }
+
+    // The files go with the copy, each sealed again under an id of its own,
+    // and open to the same bytes; the original keeps its own.
+    #[test]
+    fn a_duplicate_copies_the_files_that_fit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher, files) = open_with_files(&dir);
+        save(&store, &cipher, &login(vec![]));
+        attach(&store, &files, "a1", "scan.pdf", b"the scan");
+        attach(&store, &files, "a2", "photo.png", b"the photo");
+
+        let (id, skipped) =
+            duplicate_in(&store, &cipher, Some(&files), "l1", "Site copy", NOW).unwrap();
+        assert_eq!(skipped, 0);
+
+        let mut copied: Vec<(String, Vec<u8>)> = store
+            .list_attachments(&id)
+            .unwrap()
+            .into_iter()
+            .map(|meta| {
+                assert!(meta.id != "a1" && meta.id != "a2");
+                assert_eq!(meta.entry_id, id);
+                let file = store.get_attachment(&meta.id).unwrap().unwrap();
+                let bytes = files.unseal(&meta.id, &file.blob).unwrap().to_vec();
+                (meta.name, bytes)
+            })
+            .collect();
+        copied.sort();
+        assert_eq!(
+            copied,
+            [
+                ("photo.png".to_string(), b"the photo".to_vec()),
+                ("scan.pdf".to_string(), b"the scan".to_vec())
+            ]
+        );
+
+        let originals: Vec<String> = store
+            .list_attachments("l1")
+            .unwrap()
+            .into_iter()
+            .map(|meta| meta.id)
+            .collect();
+        assert_eq!(originals, ["a1", "a2"]);
+        assert_eq!(store.attachment_bytes().unwrap(), 2 * (8 + 9));
+    }
+
+    // Files that together would take the lockbox past its budget are all
+    // left behind, even where one alone would fit; the copy is made all the
+    // same, and the list is told how many it went without.
+    #[test]
+    fn a_duplicate_whose_files_do_not_fit_goes_without_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher, files) = open_with_files(&dir);
+        save(&store, &cipher, &login(vec![]));
+        attach(&store, &files, "a1", "a.txt", b"1234");
+        attach(&store, &files, "a2", "b.txt", b"5678");
+        // The budget counts sizes, so the filler need not hold the bytes: it
+        // leaves room for one more four-byte file, not two.
+        store
+            .import_attachments(&[Attachment {
+                meta: AttachmentMeta {
+                    id: "big".into(),
+                    entry_id: "other".into(),
+                    name: "big.bin".into(),
+                    mime: None,
+                    size: (MAX_VAULT_ATTACHMENT_BYTES - 8 - 7) as i64,
+                    created_at: 1,
+                    updated_at: 1,
+                    deleted_at: None,
+                },
+                blob: b"sealed".to_vec(),
+            }])
+            .unwrap();
+
+        let (id, skipped) =
+            duplicate_in(&store, &cipher, Some(&files), "l1", "Site copy", NOW).unwrap();
+        assert_eq!(skipped, 2);
+        assert!(store.list_attachments(&id).unwrap().is_empty());
+        assert_eq!(read(&store, &cipher, &id).title, "Site copy");
+        assert_eq!(store.list_attachments("l1").unwrap().len(), 2);
+        assert_eq!(
+            store.attachment_bytes().unwrap(),
+            MAX_VAULT_ATTACHMENT_BYTES - 7
+        );
     }
 
     // --- the backup ---------------------------------------------------------
