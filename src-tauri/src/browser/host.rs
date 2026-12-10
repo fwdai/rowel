@@ -452,6 +452,19 @@ impl AgentHost for AppHost {
             }
             // Settings › Browser & agents, if it is open, lists it now.
             Change::Clients => events::browser_clients(app),
+            // A refresh token a token endpoint rotated is on its item: the
+            // list refreshed and the change on its way to the other devices,
+            // as after a save from the extension.
+            Change::Items => {
+                let state = app.state::<AppState>();
+                let (epoch, entries) = {
+                    let session = state.session.lock().unwrap();
+                    let listed = session.store().and_then(session::list_metas);
+                    let entries = listed.map_err(|e| log::warn!("browser host: {e}")).ok();
+                    (session.epoch(), entries)
+                };
+                self.written(epoch, entries);
+            }
         }
     }
 }
@@ -465,7 +478,8 @@ impl AppHost {
         }
     }
 
-    /// A write from the extension is in, in the session `epoch` names.
+    /// A write from the extension, or a refresh token a token endpoint
+    /// rotated, is in, in the session `epoch` names.
     fn written(&self, epoch: Epoch, entries: Option<Vec<EntryMetaDto>>) {
         let state = self.0.state::<AppState>();
         // The list the frontend shows, refreshed the way a sync merge

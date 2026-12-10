@@ -109,6 +109,22 @@ pub fn save_login_in(
     store.upsert(&record).map_err(|e| save_failed(store_err(e)))
 }
 
+/// The row an API-key item becomes when its token endpoint rotated its
+/// refresh token: the same entry with `refresh_token` as its key and `now`
+/// as its `updatedAt`, sealed, for the caller to write in one transaction
+/// with the row that says so.
+pub fn rotated_record(
+    cipher: &PayloadCipher,
+    mut entry: Entry,
+    refresh_token: &str,
+    now: &str,
+) -> Result<rowel_core::store::Record> {
+    entry.api_key = Some(refresh_token.to_string());
+    entry.updated_at = Some(now.to_string());
+    let payload = cipher.seal(&entry)?;
+    migrate::build_record(&entry, payload)
+}
+
 /// Every login in `store` for the page at `page_url` (whose host is `host`),
 /// secrets unsealed.
 ///

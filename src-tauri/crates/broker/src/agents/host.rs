@@ -21,7 +21,7 @@
 //! agents lock as it goes up and lets it go, and the answer is settled under
 //! both again, only in the session that decided it.
 
-use std::sync::MutexGuard;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -42,12 +42,13 @@ use crate::policy::Rule;
 use crate::protocol::Code;
 use crate::reference::Reference;
 use crate::signal::Signal;
+use crate::token::{Exchange, Minted};
 
 use super::{
     candidates_in, change_under_locks, client_covered, covered, decide, deny_unasked, draft,
-    end_grant_in, expire_due, forget_client_in, note, now_ms, reply_for, report_exposure_in,
-    resolved, settle, visible_access, visible_in, AccessState, AgentState, Asking, GrantEnd,
-    Lockbox, Locked, Prepared, Verdict,
+    end_grant_in, expire_due, forget_client_in, minted, note, now_ms, refuse_unmintable, reply_for,
+    report_exposure_in, resolved, settle, visible_access, visible_in, AccessState, AgentState,
+    Asking, GrantEnd, Lockbox, Locked, Prepared, Resolution, Verdict,
 };
 
 /// A host, as the shell needs it: the five things hosts do differently —
@@ -55,7 +56,8 @@ use super::{
 /// [`with_vault`]), where the agents' state is locked and when the switches
 /// are read into it ([`agents`], [`initialise`]), whose rows these are
 /// ([`writer_id`]), how a person is asked ([`ask_grant`]), and what follows
-/// a change ([`changed`]).
+/// a change ([`changed`]) — and, for a host that makes requests, the token
+/// exchange a `token` grant is served with ([`mint`]).
 ///
 /// [`with_session`]: AgentHost::with_session
 /// [`with_vault`]: AgentHost::with_vault
@@ -64,6 +66,7 @@ use super::{
 /// [`writer_id`]: AgentHost::writer_id
 /// [`ask_grant`]: AgentHost::ask_grant
 /// [`changed`]: AgentHost::changed
+/// [`mint`]: AgentHost::mint
 pub trait AgentHost: Sync {
     /// Which session the lockbox is in, moved by every unlock and every
     /// seal: an ask settles, a client is let in and a ceremony writes only
@@ -113,6 +116,16 @@ pub trait AgentHost: Sync {
 
     /// What follows `change`, with the locks let go.
     fn changed(&self, change: Change);
+
+    /// Make the refresh-token exchange `exchange` with no lock held, over
+    /// the host's HTTP client and its guards on where that may connect, and
+    /// say what the token endpoint issued; a failure is logged by the host,
+    /// without token material, and is `TokenUnavailable`. A host that makes
+    /// no requests mints nothing.
+    fn mint(&self, exchange: &Exchange) -> std::result::Result<Minted, Code> {
+        let _ = exchange;
+        Err(Code::TokenUnsupported)
+    }
 }
 
 /// What changed under the locks, for the host to follow up on.
@@ -128,6 +141,8 @@ pub enum Change {
     Access,
     /// A client was let into the open lockbox.
     Clients,
+    /// An item was written: the refresh token a token endpoint rotated.
+    Items,
 }
 
 /// Why a grant ask did not go up.
@@ -165,8 +180,10 @@ pub fn busy_reply() -> GrantReply {
 /// agents locks ([`decide`]); the ask with them let go, checked as it goes
 /// up; and the settle under them again, only if it is still the session that
 /// decided it — a lock or a lockbox switch in between makes the yes nobody's.
-/// `lockbox` is the open one's id and `extra` the rules the host holds
-/// beside it, both read before any lock.
+/// A `token` ask for an item that cannot mint is refused before it goes up
+/// ([`refuse_unmintable`]), in the session that decided it. `lockbox` is the
+/// open one's id and `extra` the rules the host holds beside it, both read
+/// before any lock.
 pub fn request_grant<H: AgentHost>(
     host: &H,
     lockbox: &str,
@@ -180,6 +197,19 @@ pub fn request_grant<H: AgentHost>(
         Prepared::Answered(reply) => return Ok(reply),
         Prepared::Ask(asking) => *asking,
     };
+    if asking.grant.modes.contains(&Mode::Token) {
+        host.with_vault(Some(epoch), |vault| {
+            let (store, cipher) = vault.map_err(|_| Code::GrantDenied)?;
+            let mut held = host.agents();
+            let ctx = Locked {
+                store,
+                held: &mut held,
+                writer: &writer,
+                now: now_ms(),
+            };
+            refuse_unmintable(ctx, cipher, client, &asking)
+        })?;
+    }
     // As the ask goes up: a switch that moved since the decision means no
     // ask, and one that moves from here on finds the ask up and refuses it
     // there. The ask goes on the client's record here and nowhere earlier,
@@ -505,6 +535,14 @@ pub fn report_exposure<H: AgentHost>(host: &H, client: &Client, grant_id: &str) 
 /// the value unsealed under the session and agents locks (`resolved`), so a
 /// switch going off cannot interleave with it. `lockbox` is the open one,
 /// read before any lock.
+///
+/// A `token` grant with no access token held for the item is served in
+/// three steps instead: the exchange read under the locks, made by the host
+/// with them let go ([`AgentHost::mint`]), and what it issued checked and
+/// kept under them again (`minted`), all in the one session. One exchange
+/// is made at a time: a token endpoint that rotates refresh tokens spends
+/// the one it is sent, so two at once would leave one holding a spent one.
+/// Whoever waited finds the token the first left held.
 pub fn resolve<H: AgentHost>(
     host: &H,
     lockbox: &Lockbox,
@@ -514,26 +552,51 @@ pub fn resolve<H: AgentHost>(
     ctx: &ResolveContext,
 ) -> std::result::Result<Zeroizing<String>, Code> {
     let writer = host.writer_id();
-    let now = now_ms();
-    host.with_vault(None, |vault| {
-        let (store, cipher) = vault.map_err(|_| Code::DatabaseNotOpened)?;
-        let mut held = host.agents();
-        host.initialise(&mut held);
-        resolved(
-            Locked {
+    let step = |at: Option<H::Epoch>| {
+        host.with_vault(at, |vault| {
+            let (store, cipher) = vault.map_err(|_| Code::DatabaseNotOpened)?;
+            let mut held = host.agents();
+            host.initialise(&mut held);
+            let locked = Locked {
                 store,
                 held: &mut held,
                 writer: &writer,
-                now,
-            },
-            cipher,
-            lockbox,
-            client,
-            grant_id,
-            reference,
-            ctx,
+                now: now_ms(),
+            };
+            resolved(locked, cipher, lockbox, client, grant_id, reference, ctx)
+        })
+    };
+    if let Resolution::Value(value) = step(None)? {
+        return Ok(value);
+    }
+
+    static MINTING: Mutex<()> = Mutex::new(());
+    let _minting = MINTING.lock().unwrap_or_else(PoisonError::into_inner);
+    let epoch = host
+        .with_session(|epoch, store| store.map(|_| epoch))
+        .ok_or(Code::DatabaseNotOpened)?;
+    let exchange = match step(Some(epoch))? {
+        Resolution::Value(value) => return Ok(value),
+        Resolution::Mint(exchange) => exchange,
+    };
+    let issued = host.mint(&exchange)?;
+    let (token, written) = host.with_vault(Some(epoch), |vault| {
+        let (store, cipher) = vault.map_err(|_| Code::DatabaseNotOpened)?;
+        let mut held = host.agents();
+        let locked = Locked {
+            store,
+            held: &mut held,
+            writer: &writer,
+            now: now_ms(),
+        };
+        minted(
+            locked, cipher, lockbox, client, grant_id, reference, ctx, &exchange, issued,
         )
-    })
+    })?;
+    if written {
+        host.changed(Change::Items);
+    }
+    Ok(token)
 }
 
 // --- what the host does on its own --------------------------------------------------

@@ -113,7 +113,7 @@ pub fn note(store: &SqliteStore, writer_id: &str, draft: Draft, now_ms: i64) {
 fn releases(event: Event) -> bool {
     matches!(
         event,
-        Event::Granted | Event::Used | Event::RuleAdded | Event::KeyUnwrapped
+        Event::Granted | Event::Used | Event::Minted | Event::RuleAdded | Event::KeyUnwrapped
     )
 }
 

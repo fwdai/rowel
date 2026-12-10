@@ -18,7 +18,7 @@ use crate::grant::{GrantReply, GrantRequest, Mode, ResolveContext, State, Target
 use crate::hub::Hub;
 use crate::passkeys::{self, Assertion, Registration};
 use crate::protocol::{Code, NONCE_LEN, VERSION};
-use crate::reference::Reference;
+use crate::reference::{Field, Reference};
 use crate::signal::Signal;
 use rowel_core::crypto::{PayloadCipher, VaultKey};
 use rowel_core::models::Entry;
@@ -36,6 +36,9 @@ pub struct Mock {
     /// writes it): the logins' secrets and an API key, in the one lockbox
     /// this host has open, [`LOCKBOX`].
     pub secrets: HashMap<(String, String), String>,
+    /// What a `token` grant is served in place of an item's key, by item id:
+    /// the access token the real host would mint from it.
+    pub tokens: HashMap<String, String>,
     pub clients: RefCell<Vec<Client>>,
     /// What the user answers an `associate` with.
     pub consent: Option<String>,
@@ -263,6 +266,7 @@ impl Mock {
             .into_iter()
             .map(|(item, field, value)| ((item.into(), field.into()), value.into()))
             .collect(),
+            tokens: HashMap::new(),
             clients: RefCell::new(Vec::new()),
             consent: Some("Chrome".into()),
             associate_busy: Cell::new(0),
@@ -670,8 +674,10 @@ impl Host for Mock {
     }
     // The check as the real host makes it, in one word for every no: the
     // grant exists — anyone's, the id being the capability — and is active,
-    // in this lockbox, for this item, in the mode the target implies, at
-    // this target (or anywhere), and the item has the field. A yes is a use.
+    // in this lockbox, for this item, in a mode the target is served under,
+    // at this target (or anywhere), and the item has the field. A `token`
+    // grant is served the item's access token, and only for its key. A yes
+    // is a use.
     fn resolve(
         &self,
         _client: &Client,
@@ -685,15 +691,23 @@ impl Host for Mock {
         let covered = grant.state == State::Active
             && reference.lockbox == LOCKBOX
             && grant.item == reference.item
-            && grant.mode == ctx.target.mode()
+            && ctx.target.served_under(grant.mode)
             && (grant.targets.is_empty() || grant.targets.iter().any(|t| t.matches(&probe)));
         if !covered {
             return Err(Code::GrantDenied);
         }
-        let value = self
+        let secret = self
             .secrets
             .get(&(reference.item.clone(), reference.field.to_string()))
             .ok_or(Code::GrantDenied)?;
+        let value = match grant.mode {
+            Mode::Token if reference.field != Field::ApiKey => return Err(Code::GrantDenied),
+            Mode::Token => self
+                .tokens
+                .get(&reference.item)
+                .ok_or(Code::TokenNotSetUp)?,
+            _ => secret,
+        };
         if self.audit_fails.get() {
             return Err(Code::AuditUnavailable);
         }

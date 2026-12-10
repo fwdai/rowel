@@ -479,12 +479,11 @@ pub mod defaults {
     /// agent-access switch is on: any client may *ask* to fill or sign in
     /// with any item of the lockbox, anywhere, for the grant's window — and,
     /// since I3, to use one in a request's header or body or a child's
-    /// environment, where the floors keep `env` at least an ask and this
-    /// rule keeps `header` and `body` one. Deny-by-default stays the
-    /// evaluator's rule; this is what makes the first ever fill, or the
-    /// first `rowel run`, ask instead of fail. `token` is not here: nothing
-    /// serves it yet, and a baseline that let an agent ask for it would
-    /// teach the agent to keep asking.
+    /// environment, or a token minted from one in a header, where the floors
+    /// keep `env` at least an ask and this rule keeps `header`, `body` and
+    /// `token` one. Deny-by-default stays the evaluator's rule; this is what
+    /// makes the first ever fill, or the first `rowel run`, ask instead of
+    /// fail.
     pub fn personal() -> Vec<Rule> {
         vec![Rule {
             id: PERSONAL_FILL_RULE.into(),
@@ -496,6 +495,7 @@ pub mod defaults {
                 Mode::Passkey,
                 Mode::Header,
                 Mode::Body,
+                Mode::Token,
                 Mode::Env,
             ],
             approval: Approval::Ask,
@@ -706,9 +706,9 @@ mod tests {
             &Floors::default(),
         );
         assert_eq!(approval_of(&elsewhere), Some(Approval::Ask));
-        // A header, body or env use may be asked for too; a token may not.
+        // A header, body, token or env use may be asked for too.
         let mode_request = |mode| request(ItemSelector::Ids(vec!["gh".into()]), vec![], vec![mode]);
-        for mode in [Mode::Header, Mode::Body, Mode::Env] {
+        for mode in [Mode::Header, Mode::Body, Mode::Token, Mode::Env] {
             let decision = evaluate(
                 &defaults::personal(),
                 &mode_request(mode),
@@ -718,14 +718,6 @@ mod tests {
             );
             assert_eq!(approval_of(&decision), Some(Approval::Ask), "{mode:?}");
         }
-        let token = evaluate(
-            &defaults::personal(),
-            &mode_request(Mode::Token),
-            &gh,
-            &[],
-            &Floors::default(),
-        );
-        assert_eq!(token, Decision::Denied(DenyReason::NoRule));
     }
 
     #[test]
