@@ -366,7 +366,9 @@ yours, and `rowel run` exits with the child's exit code — or 1 when a signal
 ended it. A child that lives on and answers a line at a time, such as a
 stdio MCP server, is heard a line at a time while it runs: the redactor
 passes on every whole line at once unless a value holds a newline
-([`rowel redact`](#rowel-redact)).
+([`rowel redact`](#rowel-redact)). **Secure…** in Settings › Browser & agents ›
+AI agents writes such a launch into an agent's MCP config, for a server that
+kept its keys there in plain text ([agents.md](agents.md#coding-agents)).
 
 Exit codes: 2 for a usage mistake, 1 for denied, unreachable, not resolvable
 or a child a signal ended, otherwise the child's.

@@ -91,6 +91,34 @@ hooks out again, and nothing else. A session of the agent that is already
 open finds them the next time it starts. *Not found* means Rowel did not find the agent's command
 (`claude`, `codex`) or its folder (`~/.cursor`).
 
+**Servers with keys in plain text.** When the section opens, Rowel reads each
+agent's MCP servers, and a connected agent's row says how many keep a key in
+plain text in their `env` (*2 servers keep keys in plain text*). Only stdio
+servers are looked at; an HTTP server's headers are not. **Secure…** lists
+them, each with a box per variable and the exact command line it will have;
+a name with KEY, TOKEN, SECRET, PASSWORD, PAT, AUTH or CREDENTIAL in it starts
+ticked. **Secure** puts the ticked values of each server into one `env` item
+of the open lockbox, titled after the server, and then changes the server to
+start as
+
+```
+rowel run --env GITHUB_TOKEN=rowel://<lockbox>/github/body.GITHUB_TOKEN -- <the command it had>
+```
+
+with the tool's full path, those variables gone from its `env` and the rest
+of its entry as it was. Your values are read by Rowel itself, never shown in
+the window. A secured server starts only while Rowel is unlocked and that
+lockbox is open, and the lockbox's agent access must be on: the dialog says
+so when it is off, with the switch to turn it on. When the command line tool
+has been let in already, securing also allows each server's command line for
+the default length of a standing rule, as **Allow for N days** would;
+otherwise its first start asks, and you can answer **Allow for N days**
+then. Once none is left, the row says how many servers start through Rowel.
+A Codex server is changed through `codex mcp add`, which writes the entry
+anew, so one that holds other settings (a timeout, a working directory) is
+listed as one to secure by hand. Renaming the lockbox or the item breaks the
+placeholders, and there is no undo: the values are in the item.
+
 The rest of this section connects an agent by hand: one Rowel does not list,
 or one it did not find.
 
