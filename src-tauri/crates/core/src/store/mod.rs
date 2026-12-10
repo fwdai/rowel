@@ -17,10 +17,14 @@ pub mod migrate;
 pub mod identity;
 
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod tests;
 
 pub use hash::{audit_fingerprint, record_hash, state_digest, vault_digest};
-pub use sqlite::{create_private_dir, ImageCache, SqliteStore, StoreTx, SYNC_META_PREFIX};
+pub use sqlite::{
+    create_private_dir, ImageCache, SameItem, SqliteStore, StoreTx, SYNC_META_PREFIX, VERSIONS_KEPT,
+};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -126,6 +130,29 @@ pub struct EntryMeta {
     pub doc_country: Option<String>,
     pub url_hosts: Option<String>,
     pub template: Option<String>,
+    /// Whether this device holds a past version of the entry (see
+    /// [`SqliteStore::versions`]). Not a column: worked out by the read.
+    pub has_history: bool,
+}
+
+/// A past version of an entry: what its row's payload held before a write
+/// replaced it with something else, sealed exactly as it was stored. Kept on
+/// the device that held it, never synced (see [`SqliteStore::versions`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryVersion {
+    /// The version's own id, unique within the database.
+    pub id: i64,
+    pub entry_id: String,
+    /// When the write that replaced it landed here, in ms since the epoch.
+    pub replaced_at: i64,
+    pub payload: Vec<u8>,
+}
+
+/// A past version without its payload: what a list of them shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionMeta {
+    pub id: i64,
+    pub replaced_at: i64,
 }
 
 /// A file attached to an entry, without the file: what the entry's list of
@@ -216,8 +243,18 @@ pub trait VaultStore: Send {
     fn list_deleted(&self) -> Result<Vec<EntryMeta>>;
     /// Fetch one live record with its payload (`None` if missing or tombstoned).
     fn get(&self, id: &str) -> Result<Option<Record>>;
-    /// Insert or update a record, stamping `updated_at` to now.
+    /// Insert or update a record, stamping `updated_at` to now. What it
+    /// replaces is kept as a past version unless the payload's bytes are the
+    /// same; [`VaultStore::save`] is for a writer that can unseal.
     fn upsert(&self, rec: &Record) -> Result<()>;
+    /// [`VaultStore::upsert`], with `same` telling a write that only re-seals
+    /// the item it replaces from one that changes it: only the second keeps
+    /// what it replaced as a past version. A backend that keeps no versions
+    /// has nothing to tell apart, and upserts.
+    fn save(&self, rec: &Record, same: SameItem<'_>) -> Result<()> {
+        let _ = same;
+        self.upsert(rec)
+    }
     /// Tombstone a record (`deleted_at = now`); the row is kept for sync.
     fn delete(&self, id: &str) -> Result<()>;
     /// Un-tombstone a record (`deleted_at = NULL`), stamping `updated_at` so the

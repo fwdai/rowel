@@ -250,6 +250,10 @@ fn length_at(bytes: &[u8], at: usize) -> Result<usize> {
 /// file, not a buffer — but it is SQLCipher ciphertext from the first byte, so
 /// an interrupted cleanup leaks nothing beyond a stray encrypted blob. It is
 /// still always removed, on the error paths too, via the [`Scratch`] guard.
+///
+/// Items' past versions are not in it ([`SqliteStore::snapshot_for_pack`]):
+/// they stay on the device that kept them, out of the account, out of every
+/// other device and out of a backup.
 pub fn pack_store(
     store: &SqliteStore,
     key: &[u8],
@@ -260,7 +264,7 @@ pub fn pack_store(
     let scratch = Scratch::new(scratch_dir, "pack")?;
 
     store
-        .snapshot_to(scratch.path(), key)
+        .snapshot_for_pack(scratch.path(), key)
         .map_err(|e| PackError::Store(e.to_string()))?;
 
     let snapshot = fs::read(scratch.path())?;

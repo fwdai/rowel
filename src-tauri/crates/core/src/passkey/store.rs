@@ -105,12 +105,14 @@ impl<'a> SessionVault<'a> {
         Ok(entries)
     }
 
+    // A sign-in's write of a counter that did not move holds the item it
+    // replaces, and is told apart from an edit as a save from the editor is.
     fn save(&self, entry: &Entry) -> Result<()> {
         let payload = self.cipher.seal(entry)?;
         let record = migrate::build_record(entry, payload)?;
         match self.commit {
             Some(commit) => commit(&record),
-            None => self.store.upsert(&record),
+            None => self.store.save(&record, &migrate::same_item(self.cipher)),
         }
         .map_err(store_err)
     }

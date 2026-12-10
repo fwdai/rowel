@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { OsLockStatus } from './app'
+import type { AutoBackupStatus } from './backup'
 import type { AgentGrantAsk, AssociateAsk, PasskeyAsk } from './browser'
 import type { ExchangeHeld } from './imports'
 import type { NearbyStatus } from './nearby'
@@ -154,6 +155,11 @@ export interface EventPayloads {
   'org:changed': void
   /** Whether Rust hears the OS locking, on every change. Desktop only. */
   'oslock:status': OsLockStatus
+  /**
+   * An automatic backup was tried: how they stand now. One that landed also
+   * moved the lockbox's last saved backup. Desktop only.
+   */
+  'backup:auto': AutoBackupStatus
 }
 
 export type EventName = keyof EventPayloads
@@ -192,7 +198,8 @@ export const EVENTS: { [K in EventName as Camel<K>]: K } = {
   agentsChanged: 'agents:changed',
   orgConnect: 'org:connect',
   orgChanged: 'org:changed',
-  oslockStatus: 'oslock:status'
+  oslockStatus: 'oslock:status',
+  backupAuto: 'backup:auto'
 }
 
 // Typed wrapper over Tauri's `listen`.

@@ -12,6 +12,10 @@ pub mod audit;
 pub mod auth;
 // Adding the account's other vaults with the password that just opened one.
 pub mod autojoin;
+// Automatic backups: the switch, the folder, and how the last one went.
+// Desktop only, like the backups.
+#[cfg(desktop)]
+pub mod backup;
 // The browser extension host's switches, for Settings and the consent dialog.
 // Desktop only, like the host; the registration in lib.rs carries the same cfg.
 #[cfg(desktop)]
@@ -29,6 +33,8 @@ pub mod local_agents;
 pub mod e2e;
 pub mod env;
 pub mod generator;
+// An item's past versions on this device: listing, opening and restoring one.
+pub mod history;
 pub mod import;
 // A company's Rowel Server: the sign-in, this device's standing there, and
 // the org lockboxes it hands the member.

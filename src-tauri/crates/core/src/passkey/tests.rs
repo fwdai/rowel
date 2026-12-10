@@ -839,6 +839,20 @@ fn update_replaces_the_passkey_in_place() {
     assert_eq!(found[0].passkey.counter, 7);
 }
 
+// A sign-in writes the passkey back whether or not its counter moved. One that
+// did not is the same item re-sealed, and is no past version of it.
+#[test]
+fn a_sign_in_that_moves_no_counter_keeps_no_version() {
+    let (store, cipher) = session();
+    let vault = SessionVault::new(&store, &cipher);
+    let passkey = imported_passkey(RP_ID);
+    vault.insert(&passkey).unwrap();
+    let entry_id = vault.find(RP_ID).unwrap()[0].entry_id.clone();
+
+    vault.update(&entry_id, &passkey).unwrap();
+    assert!(store.versions(&entry_id).unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_registered_passkey_round_trips_through_a_bitwarden_export() {
     let (store, cipher) = session();

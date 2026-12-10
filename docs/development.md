@@ -264,7 +264,7 @@ is provided to CI via the `TAURI_SIGNING_PRIVATE_KEY` (and
 
 - **New import format:** add an `Importer` adapter and a `Format` variant in `src-tauri/crates/core/src/import/`.
 - **New item type:** add a kind under `src/kinds/`. A build that does not know it lists the item with its title and asks for an update to open it.
-- **New item field:** add it to the payload (`Entry` in `src-tauri/crates/core/src/models.rs`) as an optional, skipped-when-unset member, with no migration. Builds without it keep it through every edit (`Entry::unknown`) and keep syncing. A migration that adds a table, or changes one other than an image cache (an index aside), raises the reader floor (`store/sqlite.rs`) and keeps older builds out of the lockbox's sync until they update.
+- **New item field:** add it to the payload (`Entry` in `src-tauri/crates/core/src/models.rs`) as an optional, skipped-when-unset member, with no migration. Builds without it keep it through every edit (`Entry::unknown`) and keep syncing. A migration that adds a table, or changes one, raises the reader floor (`store/sqlite.rs`) and keeps older builds out of the lockbox's sync until they update; an index, and a table only this device reads (`device_local_tables`: the image caches and items' past versions), do not. A device-local table's rows still ride in every pack unless `SqliteStore::snapshot_for_pack` empties them.
 - **Browser extension:** `bun run extension:install`, then `bun run extension:build`. See [docs/browser-extension.md](./browser-extension.md).
 
 See also [CONTRIBUTING.md](../CONTRIBUTING.md) and [SECURITY.md](../SECURITY.md).

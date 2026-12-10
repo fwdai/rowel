@@ -32,6 +32,7 @@ import {
   CreditCard,
   Download,
   HardDrive,
+  History,
   ExternalLink,
   Eye,
   EyeOff,
@@ -166,6 +167,7 @@ export const FileArchiveGlyph = glyph(FileArchive, 14)
 // Where a file comes from, on a phone: the photo library or the file browser.
 export const ImageGlyph = glyph(Image, 14)
 export const FolderGlyph = glyph(Folder, 14)
+export const HistoryGlyph = glyph(History, 14)
 // Reading a one-time code's QR code into the login editor's code row.
 export const QrGlyph = glyph(ScanQrCode, 14)
 export const CloseGlyph = glyph(X, 14)

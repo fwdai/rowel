@@ -29,6 +29,13 @@ const meta = (id: string, type = 'login', title = '', favorite = false) => ({
 
 const session = { entries: [], syncConfigured: false }
 
+const autoBackup = (enabled: boolean) => ({
+  enabled,
+  folder: '/Users/me/Documents/Rowel Backups',
+  lastAt: null,
+  failed: null
+})
+
 // Rust's session epoch: every open and every lock moves it on.
 let epoch = 0
 const opened = () => ({ ...session, session: ++epoch })
@@ -226,6 +233,10 @@ const DEFAULTS: Record<string, Handler> = {
   restore_entry: ({ id }) => meta(id as string),
   purge_entry: () => undefined,
   set_favorite: ({ id, favorite }) => meta(id as string, 'login', '', favorite as boolean),
+  // No past versions until a spec seeds some.
+  list_entry_versions: () => [],
+  reveal_entry_version: ({ id }) => ({ id, type: 'login', title: '' }),
+  restore_entry_version: ({ id }) => meta(id as string),
 
   import_entries: ({ dryRun }) => ({
     total: 0,
@@ -260,6 +271,11 @@ const DEFAULTS: Record<string, Handler> = {
 
   import_swftx: () => ({ count: 0, entries: [] }),
   export_vault: () => null,
+  // Automatic backups as a fresh install has them: off, into the default
+  // folder, none made.
+  auto_backup_status: () => autoBackup(false),
+  auto_backup_set_enabled: ({ enabled }) => autoBackup(enabled as boolean),
+  auto_backup_choose_folder: () => autoBackup(false),
   save_env_file: () => null,
 
   // Attachments: none until a spec adds one, and a save dialog dismissed.

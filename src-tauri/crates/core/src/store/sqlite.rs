@@ -12,8 +12,8 @@ use zeroize::Zeroizing;
 
 use super::hash::{attachment_hash, audit_fingerprint, derived_rank, record_hash, vault_digest};
 use super::{
-    now_ms, Attachment, AttachmentMeta, AuditCut, AuditRecord, EntryMeta, Record, Result,
-    StoreError, VaultStore,
+    now_ms, Attachment, AttachmentMeta, AuditCut, AuditRecord, EntryMeta, EntryVersion, Record,
+    Result, StoreError, VaultStore, VersionMeta,
 };
 
 // Ordered schema migrations, versioned via SQLite's `user_version` pragma. This
@@ -86,19 +86,33 @@ fn floor_of(list: &[&str]) -> rusqlite::Result<i64> {
     Ok(floor)
 }
 
-// Every table and its definition, the image caches aside: they are this
+// Every table and its definition, the device-local ones aside: they are this
 // device's own and never read out of a snapshot. Any other table counts as
 // carried, so one this function has never heard of raises the floor rather
 // than slipping past older builds unread. Indexes are not tables and are not
 // in here: they change how a row is found, never what it is.
 fn carried_shape(conn: &Connection) -> rusqlite::Result<Vec<(String, Option<String>)>> {
-    let caches = ImageCache::ALL.map(|cache| cache.table().0);
+    let local = device_local_tables();
     let mut stmt =
         conn.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name")?;
     let tables = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
     tables
-        .filter(|table| !matches!(table, Ok((name, _)) if caches.contains(&name.as_str())))
+        .filter(|table| !matches!(table, Ok((name, _)) if local.contains(&name.as_str())))
         .collect()
+}
+
+/// The table of items' past versions (see `migration_list`).
+const VERSIONS: &str = "entry_versions";
+
+/// How many past versions an item keeps: an edit past that drops the oldest.
+pub const VERSIONS_KEPT: usize = 10;
+
+// The tables only this device reads: the image caches, and the past versions
+// of items. Sync never merges them and no other device reads them out of a
+// snapshot, so a change to one does not raise the reader floor.
+fn device_local_tables() -> [&'static str; 3] {
+    let [favicons, emblems] = ImageCache::ALL.map(|cache| cache.table().0);
+    [favicons, emblems, VERSIONS]
 }
 
 // Leave the vault carrying this build's floor. Checked on every open rather
@@ -324,6 +338,19 @@ fn migration_list() -> Vec<&'static str> {
         // `username`.
         "ALTER TABLE entries ADD COLUMN url_hosts TEXT;
              ALTER TABLE entries ADD COLUMN template TEXT;",
+        // An item's past versions, on this device alone: what its row's
+        // payload held before an edit or a sync merge replaced it, as it was
+        // stored — sealed, bound to the item's id, under the lockbox key. Never
+        // merged and emptied from every pack (`SqliteStore::snapshot_for_pack`),
+        // so the reader floor stays where it was. `id` is the rowid, which a
+        // VACUUM keeps.
+        "CREATE TABLE entry_versions (
+           id          INTEGER PRIMARY KEY,
+           entry_id    TEXT NOT NULL,
+           replaced_at INTEGER NOT NULL,
+           payload     BLOB NOT NULL
+         );
+         CREATE INDEX entry_versions_entry ON entry_versions (entry_id, replaced_at);",
     ]
 }
 
@@ -354,7 +381,8 @@ impl ImageCache {
 
 // New columns are appended last so pre-existing column indexes stay put.
 const COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, payload, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country, url_hosts, template";
-const META_COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country, url_hosts, template";
+// The last is not a column: whether the item has a past version on this device.
+const META_COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country, url_hosts, template, EXISTS (SELECT 1 FROM entry_versions v WHERE v.entry_id = entries.id)";
 
 const ATT_META_COLS: &str = "id, entry_id, name, mime, size, created_at, updated_at, deleted_at";
 const ATT_COLS: &str = "id, entry_id, name, mime, size, created_at, updated_at, deleted_at, blob";
@@ -434,6 +462,18 @@ impl DerefMut for Conn<'_> {
     }
 }
 
+/// Whether two sealed payloads of the item `id` hold the same item — `(id,
+/// held, next)` — said by a writer that can unseal them (`migrate::same_item`):
+/// the store cannot, and every seal draws a fresh nonce, so their bytes differ
+/// even when nothing else does. A write that only re-seals what it replaces
+/// keeps no past version of it.
+pub type SameItem<'a> = &'a dyn Fn(&str, &[u8], &[u8]) -> bool;
+
+// The judge of a writer that cannot unseal: equal bytes alone are the same.
+fn by_bytes(_: &str, _: &[u8], _: &[u8]) -> bool {
+    false
+}
+
 /// The writes that may go into [`SqliteStore::commit_with_audit`]'s
 /// transaction, beside its audit row: only these, each the same SQL as the
 /// store's own method of that name, run on the transaction's connection —
@@ -443,7 +483,12 @@ pub struct StoreTx<'c>(&'c Connection);
 impl StoreTx<'_> {
     /// [`VaultStore::upsert`], inside the transaction.
     pub fn upsert(&self, rec: &Record) -> Result<()> {
-        upsert_on(self.0, rec)
+        upsert_on(self.0, rec, &by_bytes)
+    }
+
+    /// [`VaultStore::save`], inside the transaction.
+    pub fn save(&self, rec: &Record, same: SameItem<'_>) -> Result<()> {
+        upsert_on(self.0, rec, same)
     }
 
     /// [`VaultStore::meta_set`], inside the transaction.
@@ -641,6 +686,20 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// [`Self::snapshot_to`] for a pack, which leaves this device: the copy is
+    /// emptied of items' past versions, which stay here, and compacted when it
+    /// held any, so not a page of them is in it. The copy is a scratch file of
+    /// the caller's; the store's own database is not touched.
+    pub fn snapshot_for_pack(&self, dest: &Path, key: &[u8]) -> Result<()> {
+        self.snapshot_to(dest, key)?;
+        let copy = Connection::open(dest)?;
+        copy.execute_batch(&key_pragma("key", key))?;
+        if copy.execute(&format!("DELETE FROM {VERSIONS}"), [])? > 0 {
+            copy.execute_batch("VACUUM;")?;
+        }
+        Ok(())
+    }
+
     /// Re-encrypt the whole database in place under `new_key` (SQLCipher
     /// `PRAGMA rekey`). The open connection stays valid and keyed with the new
     /// key afterwards. Used by change-master-password after the payloads have
@@ -787,7 +846,7 @@ impl SqliteStore {
     /// [`VaultStore::purge`] would leave it, with its files. For a caller
     /// that must not be left between the two — an item that has moved to
     /// another lockbox — where either both are written or the item is still
-    /// here as it was.
+    /// here as it was. Its past versions go with it, as in a purge.
     pub fn delete_for_good(&self, id: &str) -> Result<()> {
         let now = now_ms();
         let mut conn = self.lock()?;
@@ -829,6 +888,13 @@ impl SqliteStore {
     ///
     /// Winners are written verbatim: no timestamp is stamped here, or the
     /// merged row would immediately look newer than its source everywhere else.
+    ///
+    /// A winner that replaces what this device held with something else keeps
+    /// the loser as a past version, here alone (see [`Self::versions`]): the
+    /// edit last-writer-wins would otherwise have dropped without a trace. A
+    /// row under the same `updated_at` is the same edit, re-sealed or
+    /// re-derived, and keeps none. Equal bytes are all this one can tell apart;
+    /// [`Self::merge_judged`] takes a judge that can unseal.
     pub fn merge_records(&self, recs: &[Record]) -> Result<usize> {
         self.merge(recs, &[], &[])
     }
@@ -859,9 +925,35 @@ impl SqliteStore {
         atts: &[Attachment],
         audit: &[AuditRecord],
     ) -> Result<usize> {
+        self.merge_with(recs, atts, audit, &by_bytes, false)
+    }
+
+    /// [`Self::merge`] by a merger that can unseal: `same` tells an entry row
+    /// that only re-seals what it replaces from one that changes it (see
+    /// [`Self::merge_records`] for what the second keeps).
+    pub fn merge_judged(
+        &self,
+        recs: &[Record],
+        atts: &[Attachment],
+        audit: &[AuditRecord],
+        same: SameItem<'_>,
+    ) -> Result<usize> {
+        self.merge_with(recs, atts, audit, same, true)
+    }
+
+    // `judged`: `same` unseals, so it and not the stamp says whether a row is
+    // another edit (see `keep_replaced`).
+    fn merge_with(
+        &self,
+        recs: &[Record],
+        atts: &[Attachment],
+        audit: &[AuditRecord],
+        same: SameItem<'_>,
+        judged: bool,
+    ) -> Result<usize> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
-        let changed = merge_entry_rows(&tx, recs)?
+        let changed = merge_entry_rows(&tx, recs, same, judged)?
             + merge_attachment_rows(&tx, atts)?
             + reconcile_attachments(&tx)?;
         merge_audit_rows(&tx, audit)?;
@@ -926,7 +1018,8 @@ impl SqliteStore {
     ///
     /// Attachment tombstones go by the same cutoff, and so do attachments whose
     /// entry no longer exists at all: with the entry reclaimed there is nothing
-    /// left to list them under. Only entries are counted in the result.
+    /// left to list them under. The past versions of a reclaimed entry go with
+    /// it. Only entries are counted in the result.
     pub fn purge_tombstones_before(&self, cutoff_ms: i64) -> Result<usize> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
@@ -940,11 +1033,91 @@ impl SqliteStore {
                 OR entry_id NOT IN (SELECT id FROM entries)",
             params![cutoff_ms],
         )?;
+        let versions = tx.execute(
+            "DELETE FROM entry_versions WHERE entry_id NOT IN (SELECT id FROM entries)",
+            [],
+        )?;
         tx.commit()?;
-        if reclaimed + files > 0 {
+        if reclaimed + files + versions > 0 {
             drop_wal_history(&conn);
         }
         Ok(reclaimed)
+    }
+
+    /// [`VaultStore::save`] for a write that forgets what the item held: no
+    /// version is kept of what it replaces, and every past version of the item
+    /// goes, in the same transaction. Clearing a login's password history is
+    /// one, since each version still holds the passwords it had.
+    pub fn save_forgetting_versions(&self, rec: &Record) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        upsert_on(&tx, rec, &|_, _, _| true)?;
+        tx.execute(
+            "DELETE FROM entry_versions WHERE entry_id = ?1",
+            params![rec.id],
+        )?;
+        tx.commit()?;
+        drop_wal_history(&conn);
+        Ok(())
+    }
+
+    /// The past versions of item `entry_id` this device holds, newest first,
+    /// without their payloads.
+    pub fn versions(&self, entry_id: &str) -> Result<Vec<VersionMeta>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, replaced_at FROM entry_versions WHERE entry_id = ?1
+             ORDER BY replaced_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![entry_id], |r| {
+            Ok(VersionMeta {
+                id: r.get(0)?,
+                replaced_at: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One past version of item `entry_id`, with its sealed payload: `None`
+    /// when the item has no version `id`.
+    pub fn version(&self, entry_id: &str, id: i64) -> Result<Option<EntryVersion>> {
+        Ok(self
+            .lock()?
+            .query_row(
+                &format!(
+                    "SELECT {VERSION_COLS} FROM entry_versions WHERE entry_id = ?1 AND id = ?2"
+                ),
+                params![entry_id, id],
+                row_to_version,
+            )
+            .optional()?)
+    }
+
+    /// Every past version of every item, with its sealed payload: what a
+    /// re-key re-seals.
+    pub fn all_versions(&self) -> Result<Vec<EntryVersion>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {VERSION_COLS} FROM entry_versions ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([], row_to_version)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Write each version's payload over the one stored under its `id`, in one
+    /// transaction: a re-key's re-seal, which leaves the rest of each row as
+    /// it was.
+    pub fn reseal_versions(&self, versions: &[EntryVersion]) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        {
+            let mut write = tx.prepare("UPDATE entry_versions SET payload = ?1 WHERE id = ?2")?;
+            for version in versions {
+                write.execute(params![version.payload, version.id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// The cached image for `key` in `cache`, if the cache still answers for it:
@@ -1187,9 +1360,10 @@ impl SqliteStore {
     /// existing vault. Keep in step with `migration_list`.
     #[cfg(test)]
     pub(crate) fn drop_favicons_for_test(&self) -> Result<()> {
-        let previous = schema_version() - 10;
+        let previous = schema_version() - 11;
         self.lock()?.execute_batch(&format!(
-            "ALTER TABLE entries DROP COLUMN url_hosts;
+            "DROP TABLE entry_versions;
+             ALTER TABLE entries DROP COLUMN url_hosts;
              ALTER TABLE entries DROP COLUMN template;
              DROP TABLE audit;
              DROP TABLE emblems;
@@ -1265,11 +1439,70 @@ fn checkpoint_truncate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+// What a write of `next` over `held`, the row as it stood, does to the item's
+// past versions — the one place they are kept, whichever write it is: a save, a
+// merge or an import. A write that replaces the item's content with other
+// content keeps what it replaced, and the oldest past `VERSIONS_KEPT` goes; a
+// purge shell takes every one.
+//
+// `edit` says the write may be another edit whatever its stamp: a save, which
+// is stamped now, and a merge whose `same` unseals, since two devices can save
+// different edits in one millisecond and the merge then puts one over the
+// other. Without it a row written as it came is another edit only under another
+// `updated_at`: a re-seal the writer cannot tell from a change (a re-key) and a
+// backfill keep the stamp they had. `same` tells a re-seal from a change where
+// the bytes cannot, and is asked last: it unseals both.
+fn keep_replaced(
+    conn: &Connection,
+    held: Option<&Record>,
+    next: &Record,
+    edit: bool,
+    same: SameItem<'_>,
+) -> rusqlite::Result<()> {
+    if is_purged(next) {
+        conn.execute(
+            "DELETE FROM entry_versions WHERE entry_id = ?1",
+            params![next.id],
+        )?;
+        return Ok(());
+    }
+    let Some(held) = held else {
+        return Ok(());
+    };
+    let replaced = !held.payload.is_empty()
+        && !next.payload.is_empty()
+        && held.payload != next.payload
+        && (edit || held.updated_at != next.updated_at)
+        && !same(&next.id, &held.payload, &next.payload);
+    if replaced {
+        conn.execute(
+            "INSERT INTO entry_versions (entry_id, replaced_at, payload) VALUES (?1, ?2, ?3)",
+            params![next.id, now_ms(), held.payload],
+        )?;
+        conn.execute(
+            "DELETE FROM entry_versions WHERE entry_id = ?1 AND id NOT IN (
+               SELECT id FROM entry_versions WHERE entry_id = ?1
+               ORDER BY replaced_at DESC, id DESC LIMIT ?2)",
+            params![next.id, VERSIONS_KEPT as i64],
+        )?;
+    }
+    Ok(())
+}
+
+// The row stored under `id`, tombstones included.
+fn held_row(conn: &Connection, id: &str) -> rusqlite::Result<Option<Record>> {
+    conn.prepare_cached(&format!("SELECT {COLS} FROM entries WHERE id = ?1"))?
+        .query_row(params![id], row_to_record)
+        .optional()
+}
+
 // The SQL of `upsert`, `meta_set` and `audit_insert`, over a connection the
 // caller already holds: the store's methods run them on their own hold of
-// it, `commit_with_audit` on its transaction's.
+// it, `commit_with_audit` on its transaction's. A caller of `upsert_on` holds
+// a transaction, so the version it keeps goes in with the row or not at all.
 
-fn upsert_on(conn: &Connection, rec: &Record) -> Result<()> {
+fn upsert_on(conn: &Connection, rec: &Record, same: SameItem<'_>) -> Result<()> {
+    keep_replaced(conn, held_row(conn, &rec.id)?.as_ref(), rec, true, same)?;
     let now = now_ms();
     // created_at is set only on insert; updated_at is always stamped to now.
     // `favorite` is deliberately absent from the update set: the star is not
@@ -1403,7 +1636,15 @@ impl VaultStore for SqliteStore {
     }
 
     fn upsert(&self, rec: &Record) -> Result<()> {
-        upsert_on(&*self.lock()?, rec)
+        self.save(rec, &by_bytes)
+    }
+
+    fn save(&self, rec: &Record, same: SameItem<'_>) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        upsert_on(&tx, rec, same)?;
+        tx.commit()?;
+        Ok(())
     }
 
     // The entry's live attachments go with it, in the same step: the reconcile
@@ -1453,7 +1694,8 @@ impl VaultStore for SqliteStore {
     ///
     /// The entry's attachments are emptied the same way, in the same
     /// transaction, into shells [`SqliteStore::merge_attachments`] holds
-    /// absorbing too (see [`reconcile_attachments`]).
+    /// absorbing too (see [`reconcile_attachments`]), and its past versions
+    /// are deleted.
     fn purge(&self, id: &str) -> Result<()> {
         let now = now_ms();
         let mut conn = self.lock()?;
@@ -1500,8 +1742,11 @@ impl VaultStore for SqliteStore {
             // Bulk sync-in: timestamps are preserved verbatim (no stamping), and
             // every incoming row clobbers unconditionally — unlike merge_records,
             // this is a user restoring a file, not a peer proposing changes.
+            // A re-key's re-seal comes through here too, under the stamps the
+            // rows had, and so keeps no past version.
             let mut stmt = tx.prepare(&verbatim_upsert())?;
             for r in recs {
+                keep_replaced(&tx, held_row(&tx, &r.id)?.as_ref(), r, false, &by_bytes)?;
                 exec_record(&mut stmt, r)?;
             }
         }
@@ -1678,9 +1923,11 @@ fn archive_row(tx: &Connection, id: &str, now: i64) -> rusqlite::Result<usize> {
 }
 
 // Empty the archived row `id` to the shell a purge leaves, stamped `now`: no
-// payload and no list metadata. A row that is not archived is left as it is.
+// payload, no list metadata and none of its past versions. A row that is not
+// archived is left as it is, its versions with it. Returns how many rows
+// changed.
 fn empty_row(tx: &Connection, id: &str, now: i64) -> rusqlite::Result<usize> {
-    tx.execute(
+    let emptied = tx.execute(
         "UPDATE entries
          SET payload = x'', title = '', tags = '[]', url_host = '',
              card_brand = NULL, favorite = 0, has_passkey = 0,
@@ -1689,20 +1936,30 @@ fn empty_row(tx: &Connection, id: &str, now: i64) -> rusqlite::Result<usize> {
              template = NULL, updated_at = ?1
          WHERE id = ?2 AND deleted_at IS NOT NULL",
         params![now, id],
-    )
+    )?;
+    if emptied == 0 {
+        return Ok(0);
+    }
+    let versions = tx.execute(
+        "DELETE FROM entry_versions WHERE entry_id = ?1",
+        params![id],
+    )?;
+    Ok(emptied + versions)
 }
 
 // Merge `recs` into the entry table; see `SqliteStore::merge_records`.
-fn merge_entry_rows(tx: &Connection, recs: &[Record]) -> rusqlite::Result<usize> {
+fn merge_entry_rows(
+    tx: &Connection,
+    recs: &[Record],
+    same: SameItem<'_>,
+    judged: bool,
+) -> rusqlite::Result<usize> {
     // Tombstones must be visible here, so this reads the raw row rather than
     // going through `get` (which hides them).
-    let mut find = tx.prepare(&format!("SELECT {COLS} FROM entries WHERE id = ?1"))?;
     let mut write = tx.prepare(&verbatim_upsert())?;
     let mut changed = 0usize;
     for incoming in recs {
-        let local: Option<Record> = find
-            .query_row(params![incoming.id], row_to_record)
-            .optional()?;
+        let local = held_row(tx, &incoming.id)?;
         let wins = match &local {
             None => true,
             // Absorbing in both directions, so the two devices agree: a purge
@@ -1712,6 +1969,7 @@ fn merge_entry_rows(tx: &Connection, recs: &[Record]) -> rusqlite::Result<usize>
             Some(local) => rank(incoming) > rank(local),
         };
         if wins {
+            keep_replaced(tx, local.as_ref(), incoming, judged, same)?;
             exec_record(&mut write, incoming)?;
             changed += 1;
         }
@@ -1975,6 +2233,17 @@ fn row_to_audit(row: &Row) -> rusqlite::Result<AuditRecord> {
     })
 }
 
+const VERSION_COLS: &str = "id, entry_id, replaced_at, payload";
+
+fn row_to_version(row: &Row) -> rusqlite::Result<EntryVersion> {
+    Ok(EntryVersion {
+        id: row.get(0)?,
+        entry_id: row.get(1)?,
+        replaced_at: row.get(2)?,
+        payload: row.get(3)?,
+    })
+}
+
 fn row_to_meta(row: &Row) -> rusqlite::Result<EntryMeta> {
     Ok(EntryMeta {
         id: row.get(0)?,
@@ -1995,6 +2264,7 @@ fn row_to_meta(row: &Row) -> rusqlite::Result<EntryMeta> {
         doc_country: row.get(15)?,
         url_hosts: row.get(16)?,
         template: row.get(17)?,
+        has_history: row.get(18)?,
     })
 }
 
@@ -2157,14 +2427,16 @@ mod migrate_tests {
          CREATE TABLE entries (id TEXT PRIMARY KEY, payload BLOB);";
 
     // What lets an older build keep syncing with a newer one: a migration
-    // that changes nothing sync carries leaves the floor where it was.
+    // that changes nothing sync carries leaves the floor where it was. The
+    // device-local tables are the image caches and items' past versions.
     #[test]
-    fn an_index_or_an_image_cache_leaves_the_reader_floor_alone() {
+    fn an_index_or_a_device_local_table_leaves_the_reader_floor_alone() {
         let list = [
             CARRIED,
             "CREATE INDEX entries_payload ON entries (payload);",
             "CREATE TABLE favicons (host TEXT PRIMARY KEY, uri TEXT);",
             "ALTER TABLE favicons ADD COLUMN fetched_at INTEGER;",
+            "CREATE TABLE entry_versions (id INTEGER PRIMARY KEY, payload BLOB);",
         ];
         assert_eq!(floor_of(&list).unwrap(), 1);
     }
@@ -2245,27 +2517,56 @@ mod migrate_tests {
         assert!(reader_floor() >= at as i64);
     }
 
-    // A build one migration behind this one, handed a snapshot this build
-    // packed, is told the vault needs a newer version — the same refusal an
-    // older phone gets from any newer build that changed what sync carries —
-    // rather than reading the rows without the columns it does not have.
+    // Items' past versions are this device's own, so the migration adding
+    // their table leaves the floor where the website columns put it: at 15,
+    // one below this schema.
     #[test]
-    fn a_build_one_migration_older_refuses_this_builds_snapshot() {
+    fn the_item_history_table_leaves_the_floor_at_15() {
+        let list = migration_list();
+        let at = list
+            .iter()
+            .position(|sql| sql.contains("CREATE TABLE entry_versions"))
+            .expect("the migration that adds entry_versions")
+            + 1;
+        assert_eq!(at, 16);
+        assert_eq!(floor_of(&list[..at - 1]).unwrap(), 15);
+        assert_eq!(floor_of(&list[..at]).unwrap(), 15);
+        assert_eq!(reader_floor(), 15);
+    }
+
+    // A build from before the floor, handed a snapshot this build packed, is
+    // told the vault needs a newer version — the same refusal an older phone
+    // gets from any newer build that changed what sync carries — rather than
+    // reading the rows without the columns it does not have. A build at the
+    // floor, one migration behind this one, reads it: what it lacks is the
+    // history table, which no snapshot is read for.
+    #[test]
+    fn a_build_before_the_floor_refuses_this_builds_snapshot_and_one_at_it_reads_it() {
         let dir = std::env::temp_dir().join(format!("rowel-older-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let key = [0x11; 32];
         let store = SqliteStore::open(&dir.join("vault.db"), &key).unwrap();
-        let snapshot = dir.join("snapshot.db");
-        store.snapshot_to(&snapshot, &key).unwrap();
-
         let list = migration_list();
-        let older = &list[..list.len() - 1];
+        let floor = reader_floor() as usize;
+        let copy = |name: &str| {
+            let snapshot = dir.join(name);
+            store.snapshot_to(&snapshot, &key).unwrap();
+            snapshot
+        };
+
         assert!(matches!(
-            connect_as(&snapshot, &key, Opened::Snapshot, older),
+            connect_as(
+                &copy("before.db"),
+                &key,
+                Opened::Snapshot,
+                &list[..floor - 1]
+            ),
             Err(StoreError::SchemaNewer)
         ));
-        assert!(SqliteStore::open_snapshot(&snapshot, &key).is_ok());
+        assert_eq!(floor, list.len() - 1);
+        assert!(connect_as(&copy("at.db"), &key, Opened::Snapshot, &list[..floor]).is_ok());
+        assert!(SqliteStore::open_snapshot(&copy("this.db"), &key).is_ok());
     }
 
     // A read of one event's recent rows goes by the index that leads with

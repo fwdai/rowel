@@ -100,7 +100,7 @@ use rowel_core::crypto::PayloadCipher;
 use rowel_core::error::Result as CoreResult;
 use rowel_core::passkey::store::{PasskeyVault, SessionVault};
 use rowel_core::passkey::{key, Authenticator, UserConsent};
-use rowel_core::store::{Record, Result as StoreResult, SqliteStore, StoreError};
+use rowel_core::store::{migrate, Record, Result as StoreResult, SqliteStore, StoreError};
 
 /// ES256, the one algorithm the vault's keys are.
 const ES256: i64 = -7;
@@ -322,14 +322,19 @@ impl CeremonyLog {
         cipher: &PayloadCipher,
         op: impl FnOnce(&SessionVault<'_>) -> CoreResult<T>,
     ) -> CoreResult<T> {
-        let commit = |record: &Record| self.commit(store, record);
+        let commit = |record: &Record| self.commit(store, cipher, record);
         op(&SessionVault::new(store, cipher).committing_through(&commit))
     }
 
-    fn commit(&self, store: &SqliteStore, record: &Record) -> StoreResult<()> {
+    fn commit(
+        &self,
+        store: &SqliteStore,
+        cipher: &PayloadCipher,
+        record: &Record,
+    ) -> StoreResult<()> {
         let row = self.row(store, Event::Used);
         let committed = record_with(store, &self.writer_id, row, now_ms(), |tx| {
-            tx.upsert(record)
+            tx.save(record, &migrate::same_item(cipher))
         });
         *self.committed.lock().unwrap_or_else(|e| e.into_inner()) = Some(committed.is_ok());
         committed.map_err(|_| StoreError::Other("the passkey's audit row would not write".into()))

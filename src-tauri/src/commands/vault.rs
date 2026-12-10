@@ -44,7 +44,7 @@ pub fn reveal_entry(id: String, state: State<'_, AppState>) -> Result<Entry> {
 // (metadata + payload), stamping updated_at. No whole-vault rewrite.
 #[tauri::command]
 pub fn save_entry(
-    mut entry: Entry,
+    entry: Entry,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<EntryMetaDto> {
@@ -52,18 +52,33 @@ pub fn save_entry(
     let cipher = session.payload_cipher()?;
     let store = session.store()?;
 
-    merge_stored(&mut entry, store, &cipher, &now())?;
-    let payload = cipher.seal(&entry)?;
-    let record = migrate::build_record(&entry, payload)?;
-    store.upsert(&record).map_err(store_err)?;
+    let id = save_in(store, &cipher, entry, &now())?;
     // Off this thread, so it reads the vault once this lock is let go.
     credential_identities::publish(&app);
 
-    meta_dto_of(store, &record.id)
+    meta_dto_of(store, &id)
+}
+
+/// The write `save_entry` makes: `entry` completed from the row it replaces,
+/// sealed and saved at `now`. What it replaces is kept as a past version
+/// unless it holds the same item. Hands back the id it was saved under.
+pub(crate) fn save_in(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    mut entry: Entry,
+    now: &str,
+) -> Result<String> {
+    merge_stored(&mut entry, store, cipher, now)?;
+    let payload = cipher.seal(&entry)?;
+    let record = migrate::build_record(&entry, payload)?;
+    store
+        .save(&record, &migrate::same_item(cipher))
+        .map_err(store_err)?;
+    Ok(record.id)
 }
 
 // This moment, as the stamps on an entry are written.
-pub(super) fn now() -> String {
+pub(crate) fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
@@ -122,7 +137,9 @@ fn merge_stored(
 
 // Forget a login's previous passwords. The stored row is unsealed, cleared and
 // resealed here rather than sent round the webview, so nothing else on it can
-// move. `updatedAt` moves, so the change wins the sync race like any edit.
+// move. `updatedAt` moves, so the change wins the sync race like any edit. The
+// item's past versions go with them, on this device: each still holds the
+// passwords it had.
 #[tauri::command]
 pub fn clear_password_history(id: String, state: State<'_, AppState>) -> Result<EntryMetaDto> {
     let session = state.session.lock().unwrap();
@@ -143,7 +160,7 @@ fn clear_history_in(
     entry.updated_at = Some(now.to_string());
     let payload = cipher.seal(&entry)?;
     store
-        .upsert(&migrate::build_record(&entry, payload)?)
+        .save_forgetting_versions(&migrate::build_record(&entry, payload)?)
         .map_err(store_err)
 }
 
@@ -262,17 +279,28 @@ pub async fn import_swftx(
         return Err(grants::not_chosen());
     }
 
-    // Merge into the open store (upsert by id).
     let session = state.session.lock().unwrap();
     let store = session.store_at(epoch)?;
-    for record in &records {
-        store.upsert(record).map_err(store_err)?;
-    }
+    merge_into(store, &session.payload_cipher()?, &records)?;
     credential_identities::publish(&app);
     Ok(SwftxReport {
         count: records.len(),
         entries: list_metas(store)?,
     })
+}
+
+/// Merge re-sealed `.swftx` rows into the open store, by id. An item the file
+/// changes keeps what it held as a past version; one it holds as it is here
+/// keeps none.
+pub(crate) fn merge_into(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    records: &[Record],
+) -> Result<()> {
+    let same = migrate::same_item(cipher);
+    records
+        .iter()
+        .try_for_each(|record| store.save(record, &same).map_err(store_err))
 }
 
 /// Open the `.swftx` at `path` under `password`: the legacy cryptor it was
@@ -389,9 +417,6 @@ pub async fn export_vault(
     };
 
     let bytes = if target.open {
-        let kdf_params_json = target.sealed_under.clone();
-        let scratch = storage::sync_scratch_dir(&app)?;
-
         // Proved before the lock is taken, not under it: the Argon2id behind it
         // is hundreds of milliseconds, and the session guard held across one
         // stalls every other command for the duration. The check below is the
@@ -400,33 +425,13 @@ pub async fn export_vault(
             super::vault_password::prove_session_password(&app, &step, password).await?;
         drop(step);
 
-        let (key, source, recovery) = {
+        let pack = {
             let session = state.session.lock().unwrap();
             // Guard: the export key must match the unlocked vault.
             prove_password(&session, &candidate)?;
-            let vault_key = session.key()?;
-            let key = vault_key.sqlcipher_key();
-            // A connection of its own, so the whole-database copy below does not
-            // borrow the session's for its duration.
-            let source = crate::session::open_snapshot_source(&app, &*key)?;
-            let recovery = crate::recovery::held(
-                &crate::recovery::path_in(&target.dir),
-                &kdf_params_json,
-                vault_key,
-            );
-            (key, source, recovery)
+            pack_open(&app, &session, &target)?
         };
-
-        super::blocking(move || {
-            Ok(sync::pack::pack_store(
-                &source,
-                &*key,
-                &kdf_params_json,
-                recovery.as_ref(),
-                &scratch,
-            )?)
-        })
-        .await?
+        super::blocking(pack).await?
     } else {
         // Not the session's lockbox, so not the session's password: its key is
         // sealed under the app key, and the password that opens it is the vault
@@ -477,21 +482,21 @@ fn no_descriptor() -> Error {
 
 /// The lockbox [`export_vault`] saves.
 #[derive(Debug)]
-struct BackupTarget {
-    id: String,
+pub(crate) struct BackupTarget {
+    pub(crate) id: String,
     /// The registry's name for it, for the file name: `None` for a primary
     /// nobody has named.
-    name: Option<String>,
-    dir: PathBuf,
+    pub(crate) name: Option<String>,
+    pub(crate) dir: PathBuf,
     /// Its key descriptor, as its sidecar had it when it was picked: the pack's
     /// header, and what the lockbox is known by once the step is released. The
     /// registry's id is a slot, not a lockbox — `default` names whichever
     /// lockbox is the primary, and a delete of the primary moves a survivor
     /// into it — while the descriptor carries the lockbox's own random salt
     /// and moves with its files.
-    sealed_under: String,
+    pub(crate) sealed_under: String,
     /// The session's own, packed through the session rather than its files.
-    open: bool,
+    pub(crate) open: bool,
 }
 
 /// The lockbox `requested` names — `active`, the open one, when it names none
@@ -504,7 +509,7 @@ struct BackupTarget {
 ///
 /// The caller holds the setup step: a lockbox that is not open is first put
 /// back as an interrupted password change left it (see below).
-fn backup_target(
+pub(crate) fn backup_target(
     root: &Path,
     registry: &Registry,
     active: &str,
@@ -560,6 +565,37 @@ fn backup_target(
     })
 }
 
+/// The session's lockbox `target`, ready to be packed without the session
+/// guard: a connection of its own, keyed as the session is, so the
+/// whole-database copy does not borrow the session's for its duration, and the
+/// recovery slot its header carries. Taken under the guard; the pack the
+/// returned work makes is blocking, and is the one a sync pushes.
+pub(crate) fn pack_open(
+    app: &AppHandle,
+    session: &Session,
+    target: &BackupTarget,
+) -> Result<impl FnOnce() -> Result<Vec<u8>> + Send + 'static> {
+    let vault_key = session.key()?;
+    let key = vault_key.sqlcipher_key();
+    let source = crate::session::open_snapshot_source(app, &*key)?;
+    let sealed_under = target.sealed_under.clone();
+    let recovery = crate::recovery::held(
+        &crate::recovery::path_in(&target.dir),
+        &sealed_under,
+        vault_key,
+    );
+    let scratch = storage::sync_scratch_dir_in(&target.dir);
+    Ok(move || {
+        Ok(sync::pack::pack_store(
+            &source,
+            &*key,
+            &sealed_under,
+            recovery.as_ref(),
+            &scratch,
+        )?)
+    })
+}
+
 /// A lockbox the session does not have open, packed from its own directory and
 /// descriptor with `key`: opened as a sync of it is (`WorkspaceVault::open`)
 /// and copied whole, nothing reclaimed. Blocking — a SQLCipher open and a copy
@@ -585,7 +621,7 @@ pub(crate) fn pack_lockbox(dir: &Path, workspace_id: &str, key: VaultKey) -> Res
 ///
 /// Best effort: the backup is on disk either way. For a caller holding
 /// `workspace_lock` (see [`workspace::record_backup_in`]).
-fn record_saved(
+pub(crate) fn record_saved(
     root: &Path,
     sealed_under: &str,
     dest: Option<PathBuf>,
@@ -607,7 +643,7 @@ fn record_saved(
 /// two lockboxes saved the same day are two files rather than one offered to
 /// overwrite the other. A primary nobody has named has no name to give, and is
 /// the one lockbox without one, so it still reads apart from the rest.
-fn backup_file_name(lockbox: Option<&str>, date: &str) -> String {
+pub(crate) fn backup_file_name(lockbox: Option<&str>, date: &str) -> String {
     match lockbox.map(file_safe).filter(|name| !name.is_empty()) {
         Some(name) => format!("{APP_NAME} backup {name} {date}.{BACKUP_EXTENSION}"),
         None => format!("{APP_NAME} backup {date}.{BACKUP_EXTENSION}"),

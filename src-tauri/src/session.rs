@@ -478,6 +478,7 @@ fn announce_opened(app: &AppHandle) {
         crate::browser::server::hub(app).notify_unlocked();
         crate::org::approvals::start(app);
         crate::nearby::session_opened(app);
+        crate::backup::check_soon(app);
     }
 }
 
@@ -1006,11 +1007,14 @@ pub(crate) mod lock_scope {
             "the export's Argon2id derive belongs before the lock is taken"
         );
         assert!(
-            at(&body, "session.lock()") < at(&body, "pack_store"),
+            at(&body, "session.lock()") < at(&body, "pack_open("),
             "the lock is taken to check the key and open a connection of the \
-             pack's own; the pack itself runs after it is released"
+             pack's own"
         );
-        at(&body, "open_snapshot_source");
+        assert!(
+            at(&body, "pack_open(") < at(&body, "blocking(pack)"),
+            "the pack itself runs after the lock is released"
+        );
         assert!(
             at(&body, "backup_target(") < at(&body, "prove_session_password"),
             "a lockbox this device cannot save is refused before any Argon2id derive"
@@ -1019,6 +1023,31 @@ pub(crate) mod lock_scope {
             at(&body, "save_export(") < at(&body, "record_saved("),
             "a backup is recorded only once the dialog has had its say"
         );
+    }
+
+    // What both a manual and an automatic backup pack the open lockbox with:
+    // the connection is opened under the guard, and the copy is the work
+    // handed back, run by the caller once the guard is gone.
+    #[test]
+    fn the_open_lockbox_is_packed_by_work_handed_back_from_the_guard() {
+        let vault = include_str!("commands/vault.rs");
+        let open = body_of(vault, "pub(crate) fn pack_open(");
+        assert!(
+            at(&open, "open_snapshot_source") < at(&open, "move ||"),
+            "the pack's own connection is opened while the caller holds the guard"
+        );
+        assert!(
+            at(&open, "move ||") < at(&open, "pack_store"),
+            "the whole-database copy is handed back, not run under the guard"
+        );
+        #[cfg(desktop)]
+        {
+            let run = body_of(include_str!("backup.rs"), "fn run(app: &AppHandle)");
+            assert!(
+                at(&run, "pack_open(") < at(&run, "let packed = pack();"),
+                "an automatic backup runs the pack once its guard block has ended"
+            );
+        }
     }
 
     #[test]

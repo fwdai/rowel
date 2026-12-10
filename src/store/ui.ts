@@ -97,6 +97,8 @@ export interface UiState {
   generator: Generator
   /** The entry being shared, or null when the send dialog is closed. */
   sendFor: string | null
+  /** The entry whose past versions are open, or null when none is. */
+  historyFor: string | null
   /**
    * The items about to be moved or copied into another lockbox, while the
    * picker that asks which is up (`Transfer`, mounted once in `Main`).
@@ -210,6 +212,7 @@ export const initialUi: UiState = {
   addPickerKind: null,
   generator: GENERATOR_CLOSED,
   sendFor: null,
+  historyFor: null,
   transfer: null,
   receiveOpen: false,
   orphans: [],
@@ -422,6 +425,8 @@ export const closeGenerator = () => useUi.setState({ generator: GENERATOR_CLOSED
 
 export const openSend = (entryId: string) => useUi.setState({ sendFor: entryId })
 export const closeSend = () => useUi.setState({ sendFor: null })
+export const openHistory = (entryId: string) => useUi.setState({ historyFor: entryId })
+export const closeHistory = () => useUi.setState({ historyFor: null })
 export const openReceive = () => useUi.setState({ receiveOpen: true })
 export const closeReceive = () => useUi.setState({ receiveOpen: false })
 

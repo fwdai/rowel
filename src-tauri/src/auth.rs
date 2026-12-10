@@ -286,11 +286,12 @@ impl RekeyPaths {
 }
 
 /// The whole destructive half of a password change: snapshot, re-seal every
-/// payload under `new_key`, re-key the database, rewrite the KDF sidecar with
-/// `params_json` (written verbatim: an adopted pack header has to match the
-/// account's byte for byte), keep the epoch being left in the retired-keys
-/// list of `workspace_id`, and end the recovery slot, which is the old key's
-/// (`crate::recovery`). Correct even if slow: touches every row once.
+/// payload, attached file and past version of an item under `new_key`, re-key
+/// the database, rewrite the KDF sidecar with `params_json` (written verbatim:
+/// an adopted pack header has to match the account's byte for byte), keep the
+/// epoch being left in the retired-keys list of `workspace_id`, and end the
+/// recovery slot, which is the old key's (`crate::recovery`). Correct even if
+/// slow: touches every row once.
 ///
 /// Crash-consistency: the destructive on-disk steps (import -> rekey -> sidecar)
 /// are guarded by snapshots of *both* files that decide whether the vault opens —
@@ -635,6 +636,7 @@ fn rekey_vault(
     )?;
     store.import(&resealed).map_err(store_err)?;
     reseal_attachments(store, old_key, new_key)?;
+    reseal_versions(store, old_key, new_key)?;
     store.rekey(&*new_key.sqlcipher_key()).map_err(store_err)?;
     record_kdf_meta(store, &params)?;
     let old_kdf = match fs::read_to_string(&paths.sidecar) {
@@ -681,6 +683,23 @@ fn reseal_attachments(store: &SqliteStore, old_key: &VaultKey, new_key: &VaultKe
     }
     reseal_attachment_blobs(&mut atts, old_key, new_key)?;
     store.import_attachments(&atts).map_err(store_err)
+}
+
+// Items' past versions follow the payloads onto the new key, each in place
+// under its own id: one left under the old key would open under no key the
+// vault has. A version that does not open fails the change, as an entry does,
+// and the saga puts the vault back.
+fn reseal_versions(store: &SqliteStore, old_key: &VaultKey, new_key: &VaultKey) -> Result<()> {
+    let mut versions = store.all_versions().map_err(store_err)?;
+    if versions.is_empty() {
+        return Ok(());
+    }
+    let (old, new) = (old_key.payload_cipher(), new_key.payload_cipher());
+    for version in &mut versions {
+        let entry = old.unseal(&version.entry_id, &version.payload)?;
+        version.payload = new.seal(&entry)?;
+    }
+    store.reseal_versions(&versions).map_err(store_err)
 }
 
 /// Every record's payload carried from `old_key` onto `new_key`, metadata

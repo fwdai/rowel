@@ -719,6 +719,10 @@ pub struct EntryMetaDto {
     // Whether the entry holds a passkey. Derived metadata, so the list can mark
     // the row without revealing anything; the passkeys themselves stay sealed.
     pub has_passkey: bool,
+    // Whether this device holds a past version of the entry, so the item's
+    // menu offers its history without asking for the list first.
+    #[serde(default)]
+    pub has_history: bool,
     // An env file's name and variable count, derived at save time like
     // `card_brand`; absent on every other kind and on rows not yet stamped.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -761,6 +765,7 @@ impl From<&crate::store::EntryMeta> for EntryMetaDto {
             card_brand: m.card_brand.clone().filter(|b| b != "none"),
             favorite: m.favorite,
             has_passkey: m.has_passkey,
+            has_history: m.has_history,
             file_name: m.file_name.clone(),
             var_count: m.var_count,
             username: m.username.clone().filter(|u| !u.is_empty()),
@@ -1691,6 +1696,7 @@ mod tests {
             doc_country: None,
             url_hosts: None,
             template: None,
+            has_history: false,
         }
     }
 
