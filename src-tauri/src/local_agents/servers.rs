@@ -1,11 +1,14 @@
 //! The file an agent lists its MCP servers in: read in whichever format the
-//! agent writes, and, for an agent with no command line to do it, written.
+//! agent writes, and written when it is JSON — the server's entry for an
+//! agent with no command line to add it, and any entry given a new launch.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
+
+use super::file;
 
 pub enum Format {
     Json,
@@ -26,17 +29,26 @@ impl Servers {
         home.join(self.file)
     }
 
-    /// Whether the file lists a server called `name`. A file that is missing
-    /// or does not parse lists none.
+    /// Whether the file lists a server called `name`.
     pub fn has(&self, home: &Path, name: &str) -> bool {
+        self.entries(home).contains_key(name)
+    }
+
+    /// Every server the file lists, by name, each entry as JSON — a TOML
+    /// table reads as the object it would be. A file that is missing or does
+    /// not parse lists none.
+    pub fn entries(&self, home: &Path) -> Map<String, Value> {
         let Ok(text) = fs::read_to_string(self.path(home)) else {
-            return false;
+            return Map::new();
         };
-        let file: Option<Value> = match self.format {
+        let mut file: Option<Value> = match self.format {
             Format::Json => serde_json::from_str(&text).ok(),
             Format::Toml => toml::from_str(&text).ok(),
         };
-        file.is_some_and(|file| file[self.key].get(name).is_some())
+        match file.as_mut().and_then(|file| file.get_mut(self.key)) {
+            Some(Value::Object(servers)) => std::mem::take(servers),
+            _ => Map::new(),
+        }
     }
 
     /// List `entry` under `name`, in place of whatever had the name.
@@ -51,9 +63,8 @@ impl Servers {
         self.edit(home, |servers| servers.retain(|key, _| key != name))
     }
 
-    /// Change the servers of a JSON file and write it back whole. A file that
-    /// is not there starts empty; one that does not parse is left as it is
-    /// and the change refused, since writing it back would lose what it held.
+    /// Change the servers of a JSON file and write it back whole
+    /// ([`file::edit`]).
     fn edit(&self, home: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> io::Result<()> {
         if !matches!(self.format, Format::Json) {
             return Err(io::Error::new(
@@ -62,29 +73,15 @@ impl Servers {
             ));
         }
         let path = self.path(home);
-        let unreadable = || {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{} is not the JSON it should be", path.display()),
-            )
-        };
-        let mut file: Value = match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|_| unreadable())?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
-            Err(e) => return Err(e),
-        };
-        let servers = file
-            .as_object_mut()
-            .map(|root| root.entry(self.key).or_insert_with(|| json!({})))
-            .and_then(Value::as_object_mut)
-            .ok_or_else(unreadable)?;
-        change(servers);
-
-        // Moved over the file whole, so the agent never reads half of one,
-        // and readable by its owner only: the entries beside ours may carry
-        // other servers' tokens, whatever the file allowed before.
-        rowel_core::atomic::atomic_write_private(&path, format!("{file:#}\n").as_bytes())
-            .map_err(|e| io::Error::other(e.to_string()))
+        file::edit(&path, |root| {
+            let servers = root
+                .entry(self.key)
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| file::unreadable(&path))?;
+            change(servers);
+            Ok(())
+        })
     }
 }
 
