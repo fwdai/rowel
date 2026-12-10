@@ -151,11 +151,13 @@ pub(crate) fn not_unlocked() -> Error {
     )
 }
 
-/// `target` changed, written with `key`. If it syncs, it runs at once on that
-/// key and under the claim still held (`sync::run_workspace`), as a lockbox
-/// re-keyed beside the open one does; nearby devices are asked last, once the
-/// claim is free for them.
+/// `target` changed, written with `key`, which the page is told: a move or
+/// copy into it, or a login a browser saved in it. If it syncs, it runs at
+/// once on that key and under the claim still held (`sync::run_workspace`), as
+/// a lockbox re-keyed beside the open one does; nearby devices are asked last,
+/// once the claim is free for them.
 pub(crate) fn sync_after(app: &AppHandle, target: Held, key: VaultKey, claim: AsideClaim) {
+    crate::events::workspace_items_changed(app);
     let app = app.clone();
     crate::commands::detached(move || {
         if storage::token_file_in(&target.dir).is_some() {

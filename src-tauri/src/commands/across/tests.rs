@@ -125,6 +125,13 @@ fn run(
     .0
 }
 
+// The id of the one live item in `store`.
+fn only(store: &SqliteStore) -> String {
+    let rows = store.list().unwrap();
+    assert_eq!(rows.len(), 1);
+    rows[0].id.clone()
+}
+
 fn unsealed(store: &SqliteStore, id: &str) -> Entry {
     let record = store.get(id).unwrap().unwrap();
     key(TARGET)
@@ -146,8 +153,8 @@ fn file_of(store: &SqliteStore, entry_id: &str) -> (AttachmentMeta, Vec<u8>) {
 }
 
 // Everything the item holds arrives under the other lockbox's key, under the
-// same id, with a new modification time; the file is sealed afresh under an id
-// of its own.
+// an id of its own, with a new modification time; the file is sealed afresh
+// under an id of its own too.
 #[test]
 fn a_moved_item_arrives_whole_under_the_other_lockboxs_key() {
     let (source_dir, target_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -159,7 +166,11 @@ fn a_moved_item_arrives_whole_under_the_other_lockboxs_key() {
 
     assert_eq!(report.done, ["it1"]);
     assert!(report.failed.is_empty());
-    let entry = unsealed(&target, "it1");
+    // Under an id of its own there: one it shared with the row it left could
+    // lose to an emptied row of that id the other lockbox has yet to pull.
+    let moved = only(&target);
+    assert_ne!(moved, "it1");
+    let entry = unsealed(&target, &moved);
     assert_eq!(entry.password.as_deref(), Some("now"));
     assert_eq!(entry.extra.as_ref().unwrap()[0].value, "1234");
     assert_eq!(
@@ -171,21 +182,21 @@ fn a_moved_item_arrives_whole_under_the_other_lockboxs_key() {
         "the-private-key"
     );
     assert_eq!(entry.tags.as_deref(), Some(&["money".to_string()][..]));
-    let row = target.row_meta("it1").unwrap().unwrap();
+    let row = target.row_meta(&moved).unwrap().unwrap();
     assert!(row.favorite);
     assert!(row.has_passkey);
     assert_eq!(row.username.as_deref(), Some("alice"));
     assert_eq!(row.created_at, 1_748_736_000_000);
     assert!(row.updated_at > 1_748_822_400_000);
-    let (meta, bytes) = file_of(&target, "it1");
+    let (meta, bytes) = file_of(&target, &moved);
     assert_eq!(bytes, b"hello");
     assert_eq!(meta.name, "scan.pdf");
     assert_ne!(meta.id, "f1");
     // Not under the open lockbox's key any more.
-    let record = target.get("it1").unwrap().unwrap();
+    let record = target.get(&moved).unwrap().unwrap();
     assert!(key(SOURCE)
         .payload_cipher()
-        .unseal("it1", &record.payload)
+        .unseal(&moved, &record.payload)
         .is_err());
 }
 
@@ -279,7 +290,7 @@ fn an_item_past_the_other_lockboxs_file_budget_is_refused_and_the_rest_go() {
     assert_eq!(report.failed[0].id, "it1");
     assert!(!report.failed[0].in_both);
     assert!(matches!(report.failed[0].error, Error::VaultFull));
-    assert!(target.row_meta("it1").unwrap().is_none());
+    assert_eq!(target.list().unwrap().len(), 1);
     with_source(&state, |source| {
         assert!(source.get("it1").unwrap().is_some());
         assert_eq!(source.list_attachments("it1").unwrap().len(), 1);
@@ -330,7 +341,7 @@ fn a_move_whose_removal_fails_is_reported_as_in_both() {
 
     assert!(report.done.is_empty());
     assert!(report.failed[0].in_both);
-    assert!(target.get("it1").unwrap().is_some());
+    assert_eq!(target.list().unwrap().len(), 1);
     with_source(&state, |source| {
         assert!(source.get("it1").unwrap().is_some())
     });
@@ -352,10 +363,11 @@ fn an_item_changed_while_it_moves_is_not_removed() {
     });
 }
 
-// The shell a move out of the other lockbox left is final in every merge, so
-// an item moved back takes a new id rather than lose to it.
+// The shell a move out of the other lockbox left is final in every merge.
+// An item moved back has an id of its own, so it does not lose to the shell,
+// here or once another device's copy of it is pulled.
 #[test]
-fn an_item_moved_back_where_it_left_a_shell_takes_a_new_id() {
+fn an_item_moved_back_where_it_left_a_shell_is_not_lost_to_it() {
     let (source_dir, target_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (state, epoch) = open_source(source_dir.path());
     let target = store_in(target_dir.path(), TARGET);
@@ -371,6 +383,34 @@ fn an_item_moved_back_where_it_left_a_shell_takes_a_new_id() {
     assert_eq!(rows.len(), 1);
     assert_ne!(rows[0].id, "it1");
     assert!(target.list_deleted().unwrap().is_empty());
+
+    // The shell arriving again from another device leaves the item alone.
+    let shell = target
+        .export_for_sync()
+        .unwrap()
+        .into_iter()
+        .find(|record| record.id == "it1")
+        .unwrap();
+    target.merge_records(&[shell]).unwrap();
+    assert_eq!(target.list().unwrap().len(), 1);
+}
+
+// The removal is one write: where it cannot be made, the item is still in
+// the open lockbox as it was, live and with its files, not left in its
+// Archive.
+#[test]
+fn a_removal_is_whole_or_not_at_all() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let (state, epoch) = open_source(source_dir.path());
+    let stored = read_stored(&state, epoch, "it1").unwrap();
+
+    remove_moved(&state, epoch, &stored).unwrap();
+
+    with_source(&state, |source| {
+        assert!(source.get("it1").unwrap().is_none());
+        assert!(source.list_deleted().unwrap().is_empty());
+        assert!(source.list_attachments("it1").unwrap().is_empty());
+    });
 }
 
 // What is left of a batch belongs to a session that ended: nothing more moves.

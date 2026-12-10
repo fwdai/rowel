@@ -8,10 +8,12 @@ import type { Workspace } from '@/api/types'
 import {
   clearSession,
   dropOtherLockboxes,
+  initialApp,
   loadOtherLockboxes,
   setApp,
   setFilterQuery,
   setFilterType,
+  setSyncStatus,
   useAcross,
   useApp,
   useVault
@@ -149,25 +151,77 @@ describe('what search holds of the other lockboxes', () => {
     expect(useAcross.getState().entries).toBeNull()
   })
 
-  it('goes when a sync lands', async () => {
+  it('goes when another lockbox’s items change, and stays when the open one’s do', async () => {
     subscribeToEvents()
     await loaded()
 
     emitEvent(EVENTS.vaultMerged, { entries: [] })
+    expect(useAcross.getState().entries).toHaveLength(OTHERS.length)
 
+    emitEvent(EVENTS.workspacesItems, undefined)
     expect(useAcross.getState().entries).toBeNull()
   })
 
-  it('keeps nothing a read brings back after it was dropped', async () => {
+  it('keeps nothing a read brings back after the session ended', async () => {
     const answer = deferred<LockboxEntry[]>()
     mockCommand('other_lockbox_entries', () => answer.promise)
     loadOtherLockboxes()
 
-    dropOtherLockboxes()
+    clearSession()
     answer.resolve(OTHERS)
     await act(() => answer.promise)
 
     expect(useAcross.getState().entries).toBeNull()
+    expect(calls('other_lockbox_entries')).toHaveLength(1)
+  })
+
+  // A search is waiting on the read: its answer is stale, and it is asked
+  // again so the search is not left without the other lockboxes.
+  it('is read again for a search still open when it is dropped while a read is out', async () => {
+    const first = deferred<LockboxEntry[]>()
+    mockCommand('other_lockbox_entries', () => first.promise)
+    render(<Main />)
+    await search('bank')
+    await waitFor(() => expect(calls('other_lockbox_entries')).toHaveLength(1))
+
+    mockCommand('other_lockbox_entries', () => OTHERS)
+    act(() => dropOtherLockboxes())
+    first.resolve([])
+    await act(() => first.promise)
+
+    expect(await screen.findByText('Bank of Work')).toBeInTheDocument()
+  })
+
+  // Rust turns a read away while a sync holds the lockboxes. That is not the
+  // other lockboxes holding no match, and the search does not settle for it.
+  describe('after a read that failed', () => {
+    const busy = () => Promise.reject({ kind: 'syncBusy', message: 'a sync is already running' })
+
+    const turnedAway = async () => {
+      mockCommand('other_lockbox_entries', busy)
+      render(<Main />)
+      await search('ban')
+      await waitFor(() => expect(calls('other_lockbox_entries')).toHaveLength(1))
+      expect(useAcross.getState().entries).toBeNull()
+      mockCommand('other_lockbox_entries', () => OTHERS)
+    }
+
+    it('asks again at the next keystroke', async () => {
+      await turnedAway()
+
+      await search('bank')
+
+      expect(await screen.findByText('Bank of Work')).toBeInTheDocument()
+    })
+
+    it('asks again when the sync ends, with the search as it was', async () => {
+      act(() => setSyncStatus({ ...initialApp.sync, inProgress: true, seq: 1 }))
+      await turnedAway()
+
+      act(() => setSyncStatus({ ...initialApp.sync, inProgress: false, seq: 2 }))
+
+      expect(await screen.findByText('Bank of Work')).toBeInTheDocument()
+    })
   })
 })
 
@@ -233,8 +287,6 @@ describe('moving and copying to another lockbox', () => {
     mockCommand('entries_move', () =>
       report([], [{ id: 'l2', inBoth: true, error: { kind: 'other', message: 'disk' } }])
     )
-    // The other lockboxes' rows as a search before the move read them.
-    useAcross.setState({ entries: [] })
     await openMenu()
     await userEvent.click(screen.getByTestId('move-entry-button'))
 
@@ -246,8 +298,6 @@ describe('moving and copying to another lockbox', () => {
       )
     ).toBeInTheDocument()
     expect(useVault.getState().items.map(entry => entry.id)).toEqual(['l1', 'l2'])
-    // The item was written to the other lockbox: what was read of it is stale.
-    expect(useAcross.getState().entries).toBeNull()
   })
 
   it('says why an item was refused, the attachment limit in words', async () => {

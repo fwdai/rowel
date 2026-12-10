@@ -29,7 +29,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
@@ -206,7 +205,7 @@ fn land_on_lock_screen(app: &AppHandle) -> Option<UnlockResult> {
 /// switch mid-flight would seal one workspace's account under another's
 /// directory, and the next sync from there would publish into the wrong pack.
 fn guard_sync_idle(state: &AppState) -> Result<()> {
-    if state.syncing.load(Ordering::SeqCst) {
+    if super::sync::claim_held(state) {
         return Err(Error::SyncBusy);
     }
     guard_sync_flows_idle(state)
@@ -1694,6 +1693,7 @@ pub(crate) fn discard(root: &Path, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
     use crate::store::{identity, VaultStore};
     use crate::workspace::PRIMARY_ID;
 

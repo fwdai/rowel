@@ -343,27 +343,18 @@ fn read_stored(state: &AppState, epoch: Epoch, id: &str) -> Result<Stored> {
 /// and written there with its files in one transaction. Refused, with nothing
 /// written, when its files do not fit what is left of the other's budget.
 ///
-/// A move keeps the item's id unless the other lockbox already has a row under
-/// it — the shell a move out of it left, which every merge holds final, would
-/// take the item's place at its next sync — and a copy always takes a new one.
-/// The id is new to the other lockbox either way, so the merge writes the rows
-/// as they are.
+/// The item takes a new id there, moved or copied. Its own could meet an
+/// emptied row of the same id in the other lockbox — the shell a move out of
+/// it left, on this device or on one whose copy has yet to be pulled — and
+/// every merge holds a shell final: the item would be lost at the next sync,
+/// after it had been removed here. The id is new to the other lockbox, so the
+/// merge writes the rows as they are.
 fn place(stored: &Stored, from: &Ciphers, to: &mut Destination, mode: Mode) -> Result<()> {
     let size: u64 = stored.files.iter().map(|f| f.meta.size.max(0) as u64).sum();
     if size > to.room {
         return Err(Error::VaultFull);
     }
-    let kept = mode == Mode::Move
-        && to
-            .store
-            .row_meta(&stored.record.id)
-            .map_err(store_err)?
-            .is_none();
-    let id = if kept {
-        stored.record.id.clone()
-    } else {
-        migrate::new_entry_id()
-    };
+    let id = migrate::new_entry_id();
     let (record, files) = resealed(stored, from, &to.ciphers, id, mode)?;
     to.store
         .merge(std::slice::from_ref(&record), &files, &[])
@@ -443,9 +434,9 @@ fn refiled(
 }
 
 /// The moved item out of the open lockbox for good, as "Delete forever" takes
-/// one: archived and emptied in the same breath, so it is not in the Archive to
-/// restore, and the emptied row reaches the lockbox's other devices at its next
-/// sync and is final there. Refused when the item or its files changed since
+/// one, in one write (`SqliteStore::delete_for_good`): it is not in the Archive
+/// to restore, the emptied row reaches the lockbox's other devices at its next
+/// sync and is final there, and a write that fails leaves the item as it was. Refused when the item or its files changed since
 /// they were read, since the change would go with it.
 fn remove_moved(state: &AppState, epoch: Epoch, moved: &Stored) -> Result<()> {
     let session = state.session.lock().unwrap();
@@ -467,15 +458,9 @@ fn remove_moved(state: &AppState, epoch: Epoch, moved: &Stored) -> Result<()> {
             "the item changed while it was being moved".into(),
         ));
     }
-    store.delete(id).map_err(store_err)?;
-    // The archive is what takes the item out of the lockbox, and it is
-    // written. An emptying that then fails leaves it in the Archive, to be
-    // deleted there or reclaimed with the tombstone: the item has moved, and
-    // is told as moved, so the list lets go of it and the lockbox syncs.
-    if let Err(e) = store.purge(id) {
-        log::warn!("item {id} was moved and archived here, but not emptied: {e}");
-    }
-    Ok(())
+    // Archived and emptied in one write: a failure leaves the item here as it
+    // was, live, which is what "in both lockboxes" tells the user.
+    store.delete_for_good(id).map_err(store_err)
 }
 
 #[cfg(test)]

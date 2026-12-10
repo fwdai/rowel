@@ -893,21 +893,27 @@ open lockbox reaches the others while the app is unlocked:
   other lockbox the ring holds a key for, org lockboxes included. The webview
   then holds their list metadata (kind, title, site host, username, tags,
   star, times) beside the open lockbox's, until a lock, a lockbox switch, a
-  lockbox added or removed, a sync of the open lockbox or a move or copy
-  drops it. It never gets another lockbox's secrets or a reveal of its items:
+  lockbox added or removed, or a change to another lockbox's items (a move
+  or copy into it, a sync or nearby exchange that merged rows into it) drops
+  it. A read that fails, as one does while a sync holds the lockboxes, leaves
+  nothing held, and the search asks again. It never gets another lockbox's
+  secrets or a reveal of its items:
   choosing such a row switches lockbox the ordinary way and opens it there. A
   lockbox the ring has no key for, or one that does not open with it, is left
   out.
 - **Move and copy.** An item of the open lockbox is unsealed with its key and
   sealed with the other lockbox's, with its custom fields, password history,
-  passkeys, tags, star and files, and written there in one transaction. A
-  copy gets a new id. A moved item keeps its id unless the other lockbox
-  already has a row under it. Files that would take the other lockbox past
-  its 128 MiB attachment budget refuse that item. A moved item is then
-  deleted and purged from the open lockbox, as Delete forever does: it is not
-  in the Archive, and the emptied row is what reaches the lockbox's other
-  devices and is final there. If that removal fails, the item is in both
-  lockboxes and the user is told. The other lockbox syncs at once on the key
+  passkeys, tags, star and files, and written there in one transaction,
+  under a new id whether it is moved or copied: an id it kept could meet an
+  emptied row of the same id that another device has yet to send, which
+  every merge holds final. Files that would take the other lockbox past its
+  128 MiB attachment budget refuse that item. A moved item is then archived
+  and emptied in the open lockbox in one write, as Delete forever leaves
+  one: it is not in the Archive, and the emptied row is what reaches the
+  lockbox's other devices and is final there. If that write fails, the item
+  is still live in the open lockbox as well as in the other, and the user is
+  told. A lock part way through a batch stops it; the other lockbox still
+  syncs what had crossed. The other lockbox syncs at once on the key
   it was written with, still under the run claim.
 - **Org lockboxes** are refused as the source or the target of a move or a
   copy: their items and key are their server's.
@@ -2648,6 +2654,16 @@ closed as the app leaves the foreground, and each use until it returns opens
 and closes its own (`Session::set_background`, `SqliteStore::park`). The key
 stays in memory as in the foreground. The vault is as unlocked as it was,
 and the auto-lock is what ends that.
+
+A connection the session does not hold cannot be parked: the store while a
+password change or a new lockbox has it out, and a lockbox's database open
+beside the session (a search across lockboxes, a move or copy into another
+lockbox and that lockbox's sync, the connection a sync snapshots the vault
+through). The app asks iOS
+for background time and holds it until the store is back and the run claim,
+which every such database is opened under and closed before, is free
+(`background.rs`). iOS bounds that time. Work that outlasts it is suspended
+with its connection open, as before.
 
 ### The extension
 

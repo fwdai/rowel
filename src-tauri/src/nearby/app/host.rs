@@ -150,8 +150,13 @@ impl Host for AppHost {
         if absorbed.recovered {
             crate::events::recovery_changed(&self.app);
         }
-        if held.is_open && absorbed.merged > 0 {
+        if absorbed.merged == 0 {
+            return;
+        }
+        if held.is_open {
             crate::commands::sync::announce_merged(&self.app);
+        } else {
+            crate::events::workspace_items_changed(&self.app);
         }
     }
 
