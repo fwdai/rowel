@@ -582,21 +582,19 @@ pub fn settle(
     if let Lasting::Days(days) = lasting {
         let days = days.clamp(1, defaults::MAX_STANDING_DAYS);
         let rule = standing_rule(client_key, &grant, days, now);
-        let mut added = about(
-            row(Event::RuleAdded),
-            &grant,
-            Some(&format!(r#"{{"ruleId":"{}","days":{days}}}"#, rule.id)),
-        );
-        added.grant_id = None;
-        added.approval = Some(Approval::Auto);
-        let mut rules = live_rules(store, now);
-        rules.push(rule);
-        // A rule is a release to come, so it is stored only with its row, in
-        // one transaction: one that will not commit leaves neither. The yes
-        // it came with is not the rule's to refuse — its own rows below
-        // decide that, and fail closed as well — so it still goes ahead,
-        // only without the memory of it, and the next visit asks again.
-        if record_with(store, writer, added, now, |tx| write_rules_in(tx, &rules)).is_err() {
+        // The yes the rule came with is not the rule's to refuse — its own
+        // rows below decide that, and fail closed as well — so it still goes
+        // ahead, only without the memory of it, and the next visit asks again.
+        if keep_rule(
+            store,
+            writer,
+            about(row(Event::RuleAdded), &grant, None),
+            rule,
+            days,
+            now,
+        )
+        .is_err()
+        {
             log::warn!("browser host: the standing rule was not kept");
         }
     }
@@ -606,6 +604,29 @@ pub fn settle(
     let reply = reply_for(&grant, items);
     held.grants.push(grant);
     Ok(reply)
+}
+
+/// Keep `rule`, the one a "for N days" answer writes, for `days`, with its
+/// `rule_added` row: `added` says who and what it is for, and becomes the
+/// rule's own row — no grant, the rule's automatic approval, its id and its
+/// length. A rule is a release to come, so it is stored only with its row,
+/// in one transaction: one that will not commit leaves neither, and is
+/// `AuditUnavailable`. The dialog's answer comes here ([`settle`]), and so
+/// does a rule the user wrote from Settings (`stand_in`).
+pub(super) fn keep_rule(
+    store: &SqliteStore,
+    writer: &str,
+    mut added: Draft,
+    rule: policy::Rule,
+    days: u32,
+    now: i64,
+) -> Result<(), Code> {
+    added.grant_id = None;
+    added.approval = Some(Approval::Auto);
+    added.detail = Some(format!(r#"{{"ruleId":"{}","days":{days}}}"#, rule.id));
+    let mut rules = live_rules(store, now);
+    rules.push(rule);
+    record_with(store, writer, added, now, |tx| write_rules_in(tx, &rules))
 }
 
 /// The rule a "for N days" writes: this client, the items the settled
