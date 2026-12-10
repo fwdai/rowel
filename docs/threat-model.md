@@ -2073,7 +2073,10 @@ and, optionally, a client secret, which is kept and obscured like the key.
   row; the refresh token and the client secret never leave the app.
 - A provider that rotates the refresh token gets the new one written into
   the item before the access token is released. The `minted` row and the
-  write are one step, and if either fails nothing is released.
+  write are one step, and if either fails nothing is released. Only the
+  device that minted holds the new refresh token at first: another device
+  of the same lockbox holds the old, spent one, and its exchanges fail,
+  until it syncs.
 - `rowel serve` refuses token mode (`TokenUnsupported`, 51), and
   `rowel admin rules add` will not write a token rule.
 
