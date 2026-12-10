@@ -141,6 +141,19 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<()> {
     atomic_replace_with(path, true, |file| file.write_all(data))
 }
 
+/// Atomically replace a file of the user's own, outside the app's directory,
+/// with the permissions it has now: the temp sibling is given them before it
+/// is renamed over the file, so no one who could read the file gains or loses
+/// access through the replacement. The owner becomes whoever writes, which
+/// for a file of the user's own is the user already.
+pub fn atomic_replace_keeping_permissions(path: &Path, data: &[u8]) -> Result<()> {
+    let permissions = fs::metadata(path)?.permissions();
+    atomic_replace_with(path, false, |file| {
+        file.write_all(data)?;
+        file.set_permissions(permissions)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{atomic_replace_with, atomic_write_file};
@@ -210,5 +223,29 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "complete old bytes");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    // A user's own file keeps the mode it had, however the temp sibling was
+    // created, and nothing is left beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_users_file_is_replaced_with_the_permissions_it_had() {
+        use super::atomic_replace_keeping_permissions;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        fs::write(&path, "A=1\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        atomic_replace_keeping_permissions(&path, b"A=rowel://lb/x/body.A\n").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "A=rowel://lb/x/body.A\n"
+        );
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

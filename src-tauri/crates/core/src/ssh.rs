@@ -84,6 +84,25 @@ pub fn public_half(private_key: &str) -> Option<PublicKey> {
     None
 }
 
+/// The private key in `text` as the `ssh` kind holds it, when no passphrase
+/// stands in front of it: an OpenSSH block that decodes and is not encrypted,
+/// or a plain PKCS#8 block (which is never encrypted) in the OpenSSH form
+/// [`from_pkcs8`] gives it, or as it came for an RSA key. `None` for an
+/// encrypted key and for anything this cannot read.
+pub fn unprotected(text: &str) -> Option<String> {
+    if is_openssh(text) {
+        let key = PrivateKey::from_openssh(text.trim()).ok()?;
+        return (!key.is_encrypted()).then(|| text.to_string());
+    }
+    if is_pkcs8(text) {
+        return Some(match from_pkcs8(text).ok()? {
+            Some(converted) => converted.private_key,
+            None => text.to_string(),
+        });
+    }
+    None
+}
+
 /// A one-line public key (`ssh-ed25519 AAAA… comment`), or `None` when the
 /// text is not one.
 pub fn parse_public(line: &str) -> Option<PublicKey> {
@@ -338,6 +357,24 @@ QyNTUxOQAAACCMsBkG+92FeO1IQ4QRB95kBxqhxtJBCCMO5vK3bPfY0QAAAJAWWxCmFlsQ
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBaV7k4YmJ+7kTHZ/Ih8Noc5QrKCu+Aw+iN38JvW4tIk"
         ));
         assert_eq!(print, "SHA256:j2Jamcs+CkEep3CunOmyaNg7fVBdxKc+rjIq3msTbYM");
+    }
+
+    // What a key file on disk is taken as: a key that opens without a
+    // passphrase, in the form the kind holds, and nothing for one that needs
+    // one or does not read.
+    #[test]
+    fn only_a_key_with_no_passphrase_is_unprotected() {
+        assert_eq!(
+            unprotected(OPENSSH_ED25519).as_deref(),
+            Some(OPENSSH_ED25519)
+        );
+        assert_eq!(unprotected(OPENSSH_RSA).as_deref(), Some(OPENSSH_RSA));
+        assert!(is_openssh(&unprotected(ED25519).unwrap()));
+        assert_eq!(unprotected(RSA).as_deref(), Some(RSA));
+        assert_eq!(unprotected(OPENSSH_ENCRYPTED), None);
+        assert_eq!(unprotected(OPENSSH_TRUNCATED), None);
+        assert_eq!(unprotected("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n"), None);
+        assert_eq!(unprotected(OPENSSH_ED25519_PUBLIC), None);
     }
 
     #[test]
