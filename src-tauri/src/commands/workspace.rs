@@ -1664,9 +1664,9 @@ pub(crate) fn discard(root: &Path, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::Ordering;
     use crate::store::{identity, VaultStore};
     use crate::workspace::PRIMARY_ID;
+    use std::sync::atomic::Ordering;
 
     fn store() -> SqliteStore {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
