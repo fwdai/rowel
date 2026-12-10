@@ -29,9 +29,11 @@ const SKIPPED: [&str; 7] = [
 const TEMPLATES: [&str; 3] = ["example", "sample", "template"];
 
 /// The `.env` files under `root`, in walk order. A folder that cannot be read
-/// is passed by.
+/// is passed by, and a `root` that is itself a link is not gone through, as
+/// no link under it is.
 pub fn env_files(root: &Path) -> Vec<PathBuf> {
     WalkDir::new(root)
+        .follow_root_links(false)
         .max_depth(MAX_DEPTH)
         .into_iter()
         .filter_entry(|entry| {
@@ -146,5 +148,16 @@ mod tests {
         )
         .unwrap();
         assert!(found(root.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn goes_through_no_link_given_as_the_folder_itself() {
+        let root = tempfile::tempdir().unwrap();
+        touch(root.path(), "project/.env");
+        let link = root.path().join("linked");
+        std::os::unix::fs::symlink(root.path().join("project"), &link).unwrap();
+        assert!(env_files(&link).is_empty());
+        assert_eq!(env_files(&root.path().join("project")).len(), 1);
     }
 }

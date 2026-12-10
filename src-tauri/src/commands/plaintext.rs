@@ -22,15 +22,6 @@ use crate::state::AppState;
 use crate::store::{SqliteStore, VaultStore};
 use crate::workspace;
 
-/// The open lockbox as a placeholder names it. Reads the workspace registry
-/// under its own lock, so it is asked before the session lock is taken.
-fn lockbox(app: &AppHandle) -> String {
-    plaintext::lockbox_segment(
-        &workspace::active_id(app),
-        workspace::active_name(app).as_deref(),
-    )
-}
-
 /// Check the listed folders and the home folder's few known files, and keep
 /// what was found for the actions that may follow.
 #[tauri::command]
@@ -41,7 +32,7 @@ pub async fn plaintext_scan(
 ) -> Result<Scan> {
     let epoch = unlocked_epoch(&state)?;
     let check = findings.begin();
-    let lockbox = lockbox(&app);
+    let lockbox = workspace::active_id(&app);
     let home = home(&app)?;
     let folders: Vec<PathBuf> = settings::current(&app)
         .scan_folders
@@ -106,7 +97,7 @@ pub async fn plaintext_move_env(
     let epoch = unlocked_epoch(&state)?;
     let path = PathBuf::from(path);
     let seen = findings.seen(epoch, &path, &[Kind::Env])?;
-    let lockbox = lockbox(&app);
+    let lockbox = workspace::active_id(&app);
     let file = path.clone();
     let moved = write_in(app, epoch, move |store, cipher| {
         plaintext::move_env(&file, &seen, &lockbox, store, cipher)
@@ -171,11 +162,7 @@ pub async fn plaintext_add_folder(app: AppHandle) -> Result<Option<Vec<String>>>
         let folder = answer
             .into_path()
             .map_err(|_| Error::Unsupported("the picked folder has no local path".into()))?;
-        if !plaintext::checkable(&folder, &home) {
-            return Err(Error::Unsupported(
-                "the home folder is too wide to check; pick a project folder in it".into(),
-            ));
-        }
+        plaintext::checkable(&folder, &home)?;
         let folder = folder.to_string_lossy().into_owned();
         let mut folders = settings::current(&app).scan_folders;
         if !folders.contains(&folder) {

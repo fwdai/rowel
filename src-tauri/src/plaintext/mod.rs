@@ -4,7 +4,8 @@
 //! A check looks at three things and nothing else:
 //! - `.env` files under the folders the user listed (`Settings::scan_folders`,
 //!   which only the Rust-run folder picker adds to), walked to a depth cap past
-//!   dependency and build folders and through no link ([`walk`]);
+//!   dependency and build folders and through no link ([`walk`]), the listed
+//!   folder itself included ([`checkable`]);
 //! - the private keys at the top of `~/.ssh` that open without a passphrase
 //!   and are not in the open lockbox already ([`known_keys`]);
 //! - `~/.aws/credentials`, `~/.npmrc` and `~/.netrc`, when one holds a
@@ -24,10 +25,12 @@
 //! A `.env` moves in two steps, both under the session lock so nothing comes
 //! between them ([`move_env`]): the env item is written, holding the file's
 //! text, and then the file is rewritten so each value is its placeholder,
-//! which `rowel run --env-file` resolves. A placeholder names the item by its
-//! id, which no other item can come to answer to. An item that cannot be
-//! written leaves the file untouched, and a file that cannot be rewritten, or
-//! has changed in the meantime, takes the item out again. An SSH key is only imported: nothing serves a
+//! which `rowel run --env-file` resolves. A placeholder names the lockbox and
+//! the item by their ids: a name can be changed, or come to be shared, and
+//! the file would stop resolving. The rewritten file is its owner's alone,
+//! whatever the file it replaces allowed. An item that cannot be written
+//! leaves the file untouched, and a file that cannot be rewritten, or has
+//! changed in the meantime, takes the item out again. An SSH key is only imported: nothing serves a
 //! key from Rowel yet, so the file stays where SSH reads it ([`import_ssh`]).
 //! The three credential files are reported and nothing more.
 
@@ -39,7 +42,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rowel_broker::reference::slug;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -108,7 +110,7 @@ pub struct Seen {
 pub struct Scope<'a> {
     pub home: &'a Path,
     pub folders: &'a [PathBuf],
-    /// The open lockbox as a placeholder names it ([`lockbox_segment`]).
+    /// The open lockbox's id, which a placeholder names it by.
     pub lockbox: &'a str,
     /// The SSH keys already in it ([`known_keys`]).
     pub keys: &'a HashSet<String>,
@@ -210,15 +212,6 @@ impl Findings {
     }
 }
 
-/// How a placeholder names the open lockbox: by its name as a slug, or by
-/// its id where it has no name that slugs to anything. The broker answers to
-/// either (`agents::engine::Lockbox`).
-pub fn lockbox_segment(id: &str, name: Option<&str>) -> String {
-    name.map(slug)
-        .filter(|slug| !slug.is_empty())
-        .unwrap_or_else(|| id.to_string())
-}
-
 /// The file at `path` as text, with a digest of its bytes, when it is a
 /// regular file within the cap that reads as UTF-8. A byte order mark at its
 /// start is left off the text: neither `rowel run` nor the broker reads past
@@ -243,9 +236,12 @@ pub fn check(scope: &Scope) -> (Vec<Finding>, HashMap<PathBuf, Seen>) {
         files.insert(path, seen);
     };
 
+    // Asked again of each folder, which may have become a link, or come to
+    // hold the home folder, since it was listed.
     let mut envs: Vec<PathBuf> = scope
         .folders
         .iter()
+        .filter(|root| checkable(root, scope.home).is_ok())
         .flat_map(|root| walk::env_files(root))
         .collect();
     envs.sort();
@@ -351,6 +347,11 @@ fn insert(store: &SqliteStore, cipher: &PayloadCipher, entry: &Entry) -> Result<
 /// touched, and if the file cannot be rewritten the item is taken out again.
 /// The new item's id.
 ///
+/// The rewritten file is readable by its owner alone (`atomic_write_private`),
+/// whoever could read the one it replaces. A rename cannot carry over what
+/// let them — a group, an access list — and the comments that stay in the
+/// file may hold a secret, so nothing is granted in its place.
+///
 /// A move that fails after the item was written has spent `seen`'s id: what
 /// is left of the item is a tombstone no later write under that id outlasts a
 /// sync. The caller drops the finding, so the next attempt follows a fresh
@@ -375,9 +376,8 @@ pub fn move_env(
     insert(store, cipher, &entry)?;
     // Read once more, at the last moment: an edit saved since the first read
     // is not written over.
-    let replaced = read_unchanged(path, seen).and_then(|_| {
-        rowel_core::atomic::atomic_replace_keeping_permissions(path, rewritten.as_bytes())
-    });
+    let replaced = read_unchanged(path, seen)
+        .and_then(|_| rowel_core::atomic::atomic_write_private(path, rewritten.as_bytes()));
     if let Err(error) = replaced {
         // Into the trash and emptied out of it, as any item is removed: what
         // is left is a tombstone with nothing in it.
@@ -419,12 +419,24 @@ pub fn import_ssh(
     Ok(entry.id)
 }
 
-/// Whether `folder` may be checked: any folder but the home folder and the
-/// ones that hold it. Walking all of the home folder would go through
-/// Documents, Desktop and Downloads, which on macOS asks the user for each,
-/// and through everything else the user keeps.
-pub fn checkable(folder: &Path, home: &Path) -> bool {
-    !home.starts_with(folder)
+/// Whether `folder` may be checked, and why not when it may not: any folder
+/// but a link, the home folder, and the ones that hold it, each as the links
+/// on the way to it resolve. A walk goes through no link, so one listed as a
+/// folder would be a way around that; and walking all of the home folder
+/// would go through Documents, Desktop and Downloads, which on macOS asks the
+/// user for each, and through everything else the user keeps.
+pub fn checkable(folder: &Path, home: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(folder)?.file_type().is_symlink() {
+        return Err(Error::Unsupported(
+            "this is a link to a folder; pick the folder it leads to".into(),
+        ));
+    }
+    if home.canonicalize()?.starts_with(folder.canonicalize()?) {
+        return Err(Error::Unsupported(
+            "the home folder is too wide to check; pick a project folder in it".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -243,10 +243,13 @@ entirely in Rust (`plaintext::move_env`) and nothing passes through an editor:
   proposed as a drop proposes one (`commands/env.rs`, `propose_title`, the
   same rule as `kinds/env/ingest.ts`).
 - Then the file is rewritten so `rowel run --env-file` can read it. Each
-  value becomes `rowel://<lockbox>/<item id>/body.NAME`. The lockbox is named
-  by its slug. The item is named by its id, never by its title: two projects
-  with a `.env` in a folder of the same name give two items one title, and a
-  title two items share names neither. Comments, blank lines, order, line endings and
+  value becomes `rowel://<lockbox id>/<item id>/body.NAME`. Both are named by
+  id, never by name: renaming the lockbox changes the slug it answers to, and
+  two projects with a `.env` in a folder of the same name give two items one
+  title, which then names neither. (A lockbox promoted to primary when the
+  primary is deleted does take a new id.) The rewritten file is readable by
+  its owner alone. A variable whose last assignment is empty is left unset:
+  every assignment of it becomes a comment, without a value. Comments, blank lines, order, line endings and
   `export ` stay as they were. A comment after a value moves to its own line
   above it. A value that is already a placeholder is written without quotes.
   An empty assignment becomes a comment, so the variable is left unset.

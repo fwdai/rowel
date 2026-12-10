@@ -1,11 +1,14 @@
 //! A `.env` file's text as `rowel run --env-file` reads it and the broker
 //! resolves a `body.NAME` out of it (`rowel_broker::lockbox::env_var`): one
 //! `NAME=value` to a line, an `export ` prefix allowed, blank lines and `#`
-//! comments between. What a check reports of a file — the variables that hold
-//! a value — and the file rewritten with each of those values its placeholder.
+//! comments between, and the last assignment of a name the one that counts.
+//! What a check reports of a file — the variables that hold a value — and the
+//! file rewritten with each of those values its placeholder.
 //! The text is taken without a byte order mark (`read_text`), which nothing
 //! that reads these lines sees past: a line led by one is no assignment here
 //! either, and a file holding it is not rewritten.
+
+use std::collections::HashMap;
 
 use rowel_broker::lockbox::env_var;
 use rowel_broker::reference::{Field, Reference};
@@ -103,21 +106,28 @@ fn trailing_comment(value: &str) -> Option<&str> {
 }
 
 /// What a check reports of `text`: the variables whose value is worth moving,
-/// each once, in the order they first hold one. Empty for a file with none —
-/// every value empty or already a placeholder — which is not a finding.
+/// each once, in the order they first appear. A variable's value is its last
+/// assignment's, as it is for whatever reads the file, so one set and then
+/// emptied holds nothing. Empty for a file with none — every value empty or
+/// already a placeholder — which is not a finding.
 pub fn held(text: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<(&str, bool)> = Vec::new();
     for raw in text.lines() {
-        let name = match line(raw) {
-            Line::Assignment { name, .. } if is_secret(&value_of(raw, name)) => name,
-            Line::Opens { name } => name,
+        let (name, secret) = match line(raw) {
+            Line::Assignment { name, .. } => (name, is_secret(&value_of(raw, name))),
+            Line::Opens { name } => (name, true),
             _ => continue,
         };
-        if !names.iter().any(|held| held == name) {
-            names.push(name.to_string());
+        match names.iter_mut().find(|(held, _)| *held == name) {
+            Some(last) => last.1 = secret,
+            None => names.push((name, secret)),
         }
     }
     names
+        .into_iter()
+        .filter(|(_, secret)| *secret)
+        .map(|(name, _)| name.to_string())
+        .collect()
 }
 
 /// The placeholder for variable `name` of the item `item` in `lockbox`.
@@ -138,10 +148,23 @@ pub fn placeholder(lockbox: &str, item: &str, name: &str) -> String {
 /// that is already a placeholder loses any quotes around it, and an empty
 /// assignment is kept as a comment, which leaves the variable unset.
 ///
+/// A variable whose last assignment is empty is left unset altogether: every
+/// earlier assignment of it becomes a comment too, without the value it held.
+/// Left as a placeholder it would name a variable the item's text ends by
+/// emptying, which the broker has nothing to serve for, and `rowel run`
+/// would fail where the file as it was set the variable to nothing.
+///
 /// `None` when a line is one `rowel run` would not read (a value carried over
 /// several lines): rewritten, its other lines would still hold part of the
 /// secret.
 pub fn rewrite(text: &str, lockbox: &str, item: &str) -> Option<String> {
+    // Whether each variable's last assignment is empty.
+    let mut emptied: HashMap<&str, bool> = HashMap::new();
+    for raw in text.lines() {
+        if let Line::Assignment { name, .. } = line(raw) {
+            emptied.insert(name, value_of(raw, name).is_empty());
+        }
+    }
     let mut out = String::with_capacity(text.len());
     for raw in text.split_inclusive('\n') {
         let content = raw.trim_end_matches(['\n', '\r']);
@@ -161,6 +184,17 @@ pub fn rewrite(text: &str, lockbox: &str, item: &str) -> Option<String> {
             out.push_str(indent);
             out.push_str("# ");
             out.push_str(content.trim_start());
+            out.push_str(ending);
+            continue;
+        }
+        if emptied.get(name).copied().unwrap_or(false) {
+            out.push_str(indent);
+            out.push_str("# ");
+            out.push_str(head.trim_start());
+            if let Some(comment) = trailing_comment(value) {
+                out.push(' ');
+                out.push_str(comment);
+            }
             out.push_str(ending);
             continue;
         }
@@ -238,6 +272,28 @@ mod tests {
     fn text_led_by_a_byte_order_mark_is_not_rewritten() {
         assert_eq!(rewrite("\u{feff}A=1\nB=2\n", "lb", "x"), None);
         assert_eq!(held("\u{feff}A=1\nB=2\n"), ["B"]);
+    }
+
+    // `A` ends empty, so nothing is to serve for it: the file leaves it
+    // unset, and the value its first assignment held goes with the line.
+    #[test]
+    fn a_variable_emptied_by_its_last_assignment_is_left_unset() {
+        let text = "A=secret # old\nB=2\nexport A=\n";
+        assert_eq!(held(text), ["B"]);
+        let rewritten = rewrite(text, "lb", "x").unwrap();
+        assert_eq!(
+            rewritten,
+            "# A= # old\nB=rowel://lb/x/body.B\n# export A=\n"
+        );
+        assert_eq!(env_var(&rewritten, "A"), None);
+        assert!(!rewritten.contains("secret"));
+
+        // Emptied first and set after, it holds its last value.
+        assert_eq!(held("A=\nA=secret\n"), ["A"]);
+        assert_eq!(
+            rewrite("A=\nA=secret\n", "lb", "x").unwrap(),
+            "# A=\nA=rowel://lb/x/body.A\n"
+        );
     }
 
     #[test]

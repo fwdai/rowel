@@ -1119,3 +1119,23 @@ pub fn visible_access(held: &AgentState) -> Result<(), Code> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Lockbox;
+
+    // What a placeholder written into a file relies on (a `.env` moved from
+    // Health names the lockbox by id): renaming the lockbox changes the slug
+    // it answers to, and never its id.
+    #[test]
+    fn a_lockbox_answers_to_its_id_whatever_it_is_renamed_to() {
+        let named = |name: &str| Lockbox {
+            id: "b3c9".into(),
+            name: Some(name.into()),
+        };
+        assert!(named("Work").is_named("b3c9"));
+        assert!(named("Work").is_named("work"));
+        assert!(named("Clients").is_named("b3c9"));
+        assert!(!named("Clients").is_named("work"));
+    }
+}

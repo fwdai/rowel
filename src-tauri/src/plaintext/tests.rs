@@ -215,8 +215,9 @@ fn moving_a_file_keeps_its_text_in_an_item_and_leaves_placeholders_that_resolve(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        // The owner's alone, whoever could read the file it replaces.
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o640);
+        assert_eq!(mode, 0o600);
     }
 }
 
@@ -462,17 +463,48 @@ fn of_two_checks_at_once_the_one_begun_last_is_kept() {
 
 #[test]
 fn the_home_folder_and_those_above_it_are_not_checked() {
-    let home = Path::new("/home/me");
-    assert!(checkable(Path::new("/home/me/code"), home));
-    assert!(checkable(Path::new("/srv/projects"), home));
-    assert!(!checkable(Path::new("/home/me"), home));
-    assert!(!checkable(Path::new("/home"), home));
-    assert!(!checkable(Path::new("/"), home));
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home/me");
+    fs::create_dir_all(home.join("code")).unwrap();
+    fs::create_dir_all(root.path().join("srv/projects")).unwrap();
+
+    assert!(checkable(&home.join("code"), &home).is_ok());
+    assert!(checkable(&root.path().join("srv/projects"), &home).is_ok());
+    assert!(checkable(&home, &home).is_err());
+    assert!(checkable(&root.path().join("home"), &home).is_err());
+    assert!(checkable(root.path(), &home).is_err());
+    assert!(checkable(&home.join("gone"), &home).is_err());
 }
 
+// A walk goes through no link, so a link is no folder to check, and a path
+// that reaches the home folder through one is the home folder all the same.
+#[cfg(unix)]
 #[test]
-fn a_lockbox_is_named_by_its_slug_or_its_id() {
-    assert_eq!(lockbox_segment("primary", Some("Work (2026)")), "work-2026");
-    assert_eq!(lockbox_segment("primary", Some("***")), "primary");
-    assert_eq!(lockbox_segment("b3c9", None), "b3c9");
+fn a_link_is_not_a_folder_to_check_and_hides_no_home_folder() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home/me");
+    fs::create_dir_all(home.join("code")).unwrap();
+    symlink(home.join("code"), root.path().join("to-code")).unwrap();
+    symlink(root.path().join("home"), root.path().join("to-home")).unwrap();
+
+    assert!(checkable(&root.path().join("to-code"), &home).is_err());
+    assert!(checkable(&root.path().join("to-home"), &home).is_err());
+    assert!(checkable(&root.path().join("to-home/me"), &home).is_err());
+    assert!(checkable(&root.path().join("to-home/me/code"), &home).is_ok());
+}
+
+// A listed folder that has since been replaced by a link is not gone
+// through, whatever the link leads to.
+#[cfg(unix)]
+#[test]
+fn a_listed_folder_that_became_a_link_is_not_walked() {
+    let home = tempfile::tempdir().unwrap();
+    write(home.path(), "code/api/.env", ENV);
+    let listed = home.path().join("projects");
+    std::os::unix::fs::symlink(home.path().join("code"), &listed).unwrap();
+
+    let (findings, _) = run(home.path(), &[listed]);
+    assert!(findings.is_empty());
 }

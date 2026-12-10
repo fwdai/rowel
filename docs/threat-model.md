@@ -315,7 +315,8 @@ works without grants. Its limits:
   `.sample` and `.template` ones, under the folders the user listed. Each
   folder is walked six levels deep. The walk skips `node_modules`, `target`,
   `dist`, `build`, `vendor` and every dot-folder, and follows no symlink
-  (`plaintext/walk.rs`). A check also reads the regular files at the top of
+  (`plaintext/walk.rs`), the listed folder itself included: one that has
+  become a link, or has come to hold the home folder, is passed by. A check also reads the regular files at the top of
   `~/.ssh`, plus `~/.aws/credentials`, `~/.npmrc` and `~/.netrc`. Each file is
   read whole, up to 1 MiB. A key whose fingerprint matches an ssh item already
   in the open lockbox is not reported. Neither is one whose text an ssh item
@@ -323,7 +324,8 @@ works without grants. Its limits:
   here. The comparison stays in Rust.
 - **The folder list.** It is kept in `settings.json` (`scanFolders`), and only
   Rust adds to it. `plaintext_add_folder` runs the OS folder dialog itself and
-  refuses the home folder and any folder above it. `set_settings` refuses a
+  refuses a link, the home folder and any folder above it, with the links on
+  the way to each resolved. `set_settings` refuses a
   patch that names `scanFolders`, so the webview cannot point a check
   anywhere. `plaintext_remove_folder` can only take a folder off.
 - **What the webview is told.** For each file: its path and kind. For a
@@ -343,9 +345,13 @@ works without grants. Its limits:
   First it writes an `env` item holding the file's text, without the byte
   order mark if it had one. Then it reads the file once more, refuses if it
   changed, and replaces it atomically, with each value swapped for its
-  `rowel://` placeholder (`atomic_replace_keeping_permissions`: a temporary
-  file in the same folder, renamed over the original, with the original's
-  permissions). An edit saved between that last read and the rename is still
+  `rowel://` placeholder (`atomic_write_private`: a temporary file in the
+  same folder, renamed over the original). The new file is readable by its
+  owner alone, `0600` or an owner-and-SYSTEM DACL, whatever the original
+  allowed: a rename cannot carry over the original's group, ACL or extended
+  attributes, and the comments left in the file may hold a secret, so nothing
+  is granted in their place. The placeholders name the lockbox and the item
+  by id. An edit saved between that last read and the rename is still
   written over. No backup is left. If the item cannot be written, the file is
   not touched. If the file cannot be replaced, the item is moved to the trash
   and purged, and the file leaves the kept findings, so a retry follows a
