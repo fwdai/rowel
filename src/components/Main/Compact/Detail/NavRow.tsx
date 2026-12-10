@@ -4,6 +4,7 @@ import { isKnownKind } from '@/kinds'
 import Archived from '../../Body/Aside/Show/Archived'
 import MoreMenu from '../../Body/Aside/Show/MoreMenu'
 import { useListTitle } from '../../Body/ListColumn/useListTitle'
+import { useTransferActions } from '../../Transfer/useTransferActions'
 import BackButton from '../BackButton'
 import NavBar from '../NavBar'
 import { HEADER_ACTION } from '../chrome'
@@ -30,6 +31,7 @@ export default function NavRow({
 }) {
   const from = useListTitle()
   const known = isKnownKind(entry.type)
+  const transfer = useTransferActions([entry.id])
 
   return (
     <NavBar
@@ -50,6 +52,7 @@ export default function NavRow({
             onDelete={onDelete}
             onEdit={known ? () => editEntry() : undefined}
             onShare={known ? () => openSend(entry.id) : undefined}
+            {...(known ? transfer : {})}
             onHistory={known && entry.hasHistory ? () => openHistory(entry.id) : undefined}
             className={HEADER_ACTION}
             menu="right-0 top-full mt-1"

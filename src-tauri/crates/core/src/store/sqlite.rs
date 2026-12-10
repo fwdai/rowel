@@ -841,6 +841,24 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Take the live item `id` out for good in one transaction: archived and
+    /// emptied together, as [`VaultStore::delete`] and then
+    /// [`VaultStore::purge`] would leave it, with its files. For a caller
+    /// that must not be left between the two — an item that has moved to
+    /// another lockbox — where either both are written or the item is still
+    /// here as it was. Its past versions go with it, as in a purge.
+    pub fn delete_for_good(&self, id: &str) -> Result<()> {
+        let now = now_ms();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        archive_row(&tx, id, now)?;
+        empty_row(&tx, id, now)?;
+        reconcile_attachments(&tx)?;
+        tx.commit()?;
+        drop_wal_history(&conn);
+        Ok(())
+    }
+
     /// Merge foreign records into the vault, last-writer-wins per id, in one
     /// transaction. Returns how many rows were written.
     ///
@@ -1635,10 +1653,7 @@ impl VaultStore for SqliteStore {
         let now = now_ms();
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE entries SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
-            params![now, id],
-        )?;
+        archive_row(&tx, id, now)?;
         reconcile_attachments(&tx)?;
         tx.commit()?;
         Ok(())
@@ -1685,29 +1700,12 @@ impl VaultStore for SqliteStore {
         let now = now_ms();
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
-        let purged = tx.execute(
-            "UPDATE entries
-             SET payload = x'', title = '', tags = '[]', url_host = '',
-                 card_brand = NULL, favorite = 0, has_passkey = 0,
-                 file_name = NULL, var_count = NULL, username = NULL,
-                 doc_type = NULL, doc_country = NULL, url_hosts = NULL,
-                 template = NULL, updated_at = ?1
-             WHERE id = ?2 AND deleted_at IS NOT NULL",
-            params![now, id],
-        )?;
+        let purged = empty_row(&tx, id, now)?;
         let files = reconcile_attachments(&tx)?;
-        let versions = if purged > 0 {
-            tx.execute(
-                "DELETE FROM entry_versions WHERE entry_id = ?1",
-                params![id],
-            )?
-        } else {
-            0
-        };
         tx.commit()?;
         // The old payload is zeroed in place by `secure_delete`; this drops the
         // WAL frame that still holds the page as it was before the update.
-        if purged + files + versions > 0 {
+        if purged + files > 0 {
             drop_wal_history(&conn);
         }
         Ok(())
@@ -1914,6 +1912,39 @@ fn reconcile_attachments(conn: &Connection) -> rusqlite::Result<usize> {
         [],
     )?;
     Ok(back + gone + archived)
+}
+
+// Archive the row `id`: the tombstone a delete leaves, stamped `now`.
+fn archive_row(tx: &Connection, id: &str, now: i64) -> rusqlite::Result<usize> {
+    tx.execute(
+        "UPDATE entries SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+        params![now, id],
+    )
+}
+
+// Empty the archived row `id` to the shell a purge leaves, stamped `now`: no
+// payload, no list metadata and none of its past versions. A row that is not
+// archived is left as it is, its versions with it. Returns how many rows
+// changed.
+fn empty_row(tx: &Connection, id: &str, now: i64) -> rusqlite::Result<usize> {
+    let emptied = tx.execute(
+        "UPDATE entries
+         SET payload = x'', title = '', tags = '[]', url_host = '',
+             card_brand = NULL, favorite = 0, has_passkey = 0,
+             file_name = NULL, var_count = NULL, username = NULL,
+             doc_type = NULL, doc_country = NULL, url_hosts = NULL,
+             template = NULL, updated_at = ?1
+         WHERE id = ?2 AND deleted_at IS NOT NULL",
+        params![now, id],
+    )?;
+    if emptied == 0 {
+        return Ok(0);
+    }
+    let versions = tx.execute(
+        "DELETE FROM entry_versions WHERE entry_id = ?1",
+        params![id],
+    )?;
+    Ok(emptied + versions)
 }
 
 // Merge `recs` into the entry table; see `SqliteStore::merge_records`.

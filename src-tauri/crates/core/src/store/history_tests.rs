@@ -158,6 +158,26 @@ fn a_purge_deletes_the_versions_and_an_archive_keeps_them() {
     assert!(store.versions("1").unwrap().is_empty());
 }
 
+// An item that moved to another lockbox is taken out in one write, and its
+// history here goes with it.
+#[test]
+fn an_item_taken_out_for_good_takes_its_versions() {
+    let (_dir, store) = store();
+    for (id, payload) in [("0", b"a"), ("0", b"b"), ("1", b"c"), ("1", b"d")] {
+        store
+            .upsert(&Record {
+                id: id.into(),
+                ..row(payload, 0)
+            })
+            .unwrap();
+    }
+
+    store.delete_for_good("0").unwrap();
+
+    assert!(store.versions("0").unwrap().is_empty());
+    assert_eq!(store.versions("1").unwrap().len(), 1);
+}
+
 // The sync merge's loser is kept: what this device held, replaced by a later
 // edit from another. A judge that unseals says when a row holds the same item,
 // under the same stamp (that edit re-sealed) or a later one, and those keep
