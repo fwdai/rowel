@@ -616,6 +616,13 @@ there the dialog is the gate. A platform whose hook cannot rewrite a command
 gets the MCP tool plus `rowel run` by hand: the agent calls
 `rowel_request_secret` and runs the `use` line.
 
+**Connect** in Settings › Browser & agents › AI agents writes these hooks
+into the user-level file of each platform below, the tool by its full path
+and `--platform` given, beside any hooks already there; **Disconnect** takes
+out those two and nothing else. A hook written by hand whose command ends in
+`hook pre --platform <platform>` or `hook post --platform <platform>` counts
+as one of those: Connect replaces it and Disconnect takes it out.
+
 Claude Code, in `~/.claude/settings.json` or the project's `.claude/settings.json`:
 
 ```json
@@ -667,8 +674,8 @@ Agents off, every tool call answers *Turn on Agents in Rowel › Settings ›
 Browser & agents*.
 
 For Claude Code, Codex and Cursor, **Connect** in Settings › Browser & agents
-› AI agents writes the configuration below for you
-([agents.md](agents.md#coding-agents)).
+› AI agents writes the configuration below for you, and the
+[hooks](#rowel-hook) with it ([agents.md](agents.md#coding-agents)).
 
 A login is filled by the Rowel browser extension, so for `rowel_request_login`
 the agent must drive a browser profile that has the extension installed and

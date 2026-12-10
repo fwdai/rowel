@@ -2175,9 +2175,18 @@ says about that agent.
 | `~/.claude.json` | Whether `rowel` is listed; servers with values in plain text | A server secured |
 | `~/.codex/config.toml` | The same | Never by the app: Codex's `codex mcp add` writes it |
 | `~/.cursor/mcp.json` | The same | Connect, Disconnect, a server secured |
+| `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.cursor/hooks.json` | Only to be changed | Connect, Disconnect |
 
 - **Connect and Disconnect** add and remove the `rowel` server through
-  `claude mcp` and `codex mcp`, and in Cursor's file by the app.
+  `claude mcp` and `codex mcp`, and in Cursor's file by the app. They also
+  add and remove the two `rowel hook` entries in the agent's hooks file,
+  known by their command's ending (`hook pre --platform <id>`). Every other
+  hook stays, and a file with none of Rowel's is not written. A hooks file
+  runs commands with the user's rights whenever the agent uses its shell,
+  so the app writes in it only the tool's own full path.
+- **Every JSON file** the app writes is parsed, changed and written back
+  whole, moved over the old one and readable by the user alone. One that
+  does not parse is left as it is, and the change is refused.
 - **The scan** runs when the section opens. It lists each stdio server whose
   `env` holds a value that is not a placeholder or a `${…}` the agent
   expands itself. The webview is given the server's name, its variables'
@@ -2187,8 +2196,7 @@ says about that agent.
   item of the open lockbox, written as the editor writes one, and only then
   is the server's entry rewritten. Its command becomes `rowel run`, a
   `--env NAME=rowel://…` per variable, `--` and the launch it had, and the
-  variables leave its `env`. A JSON file is parsed, changed and written back
-  whole, moved over the old one and readable by the user alone. A Codex
+  variables leave its `env`, the rest of the entry as it was. A Codex
   server goes through `codex mcp add`, which replaces the entry under its
   name. A Codex entry holding anything that command would not write again
   (a timeout, a working directory) is listed but not offered. Variables left

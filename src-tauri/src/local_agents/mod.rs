@@ -4,8 +4,9 @@
 //! An agent lists its MCP servers in a file of its own, and that file is
 //! where the app reads whether it is connected and which of its servers keep
 //! keys in plain text ([`servers`], [`plaintext`]). Connecting gives it the
-//! tool's MCP server (`rowel mcp`). The server goes in through the agent's
-//! own command line where it has one ([`Register::Cli`], [`vendor`]): the file is the agent's, and
+//! tool's MCP server (`rowel mcp`) and its tool hooks (`rowel hook`,
+//! [`hooks`]). The server goes in through the agent's own command line where
+//! it has one ([`Register::Cli`], [`vendor`]): the file is the agent's, and
 //! it rewrites it itself. An agent with no such command gets one entry merged
 //! into the file ([`Register::File`]). A server secured is given its new
 //! launch in the file itself when the file is JSON, so that nothing else in
@@ -20,10 +21,12 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 mod file;
+mod hooks;
 mod plaintext;
 mod servers;
 mod vendor;
 
+use hooks::{Hooks, Shape};
 use plaintext::Found;
 use servers::{Format, Servers};
 
@@ -33,14 +36,15 @@ pub use plaintext::{Destination, PlaintextServer};
 const SERVER: &str = "rowel";
 
 struct Agent {
-    /// Also what `rowel mcp --platform` is told, so the agent keeps one key
-    /// whatever its MCP client calls itself.
+    /// Also what `rowel mcp --platform` and `rowel hook --platform` are told,
+    /// so the agent keeps one key whatever its MCP client calls itself.
     id: &'static str,
     /// Also what `rowel mcp --name` is told: what the agent introduces itself
     /// as in the app's dialog.
     label: &'static str,
     servers: Servers,
     register: Register,
+    hooks: Hooks,
 }
 
 /// How a server is added to an agent, and taken away again.
@@ -70,6 +74,13 @@ const AGENTS: &[Agent] = &[
             add: &["mcp", "add", "--scope", "user"],
             remove: &["mcp", "remove", "--scope", "user"],
         },
+        hooks: Hooks {
+            file: ".claude/settings.json",
+            pre: "PreToolUse",
+            post: "PostToolUse",
+            matcher: "Bash",
+            shape: Shape::Grouped,
+        },
     },
     Agent {
         id: "codex",
@@ -84,6 +95,13 @@ const AGENTS: &[Agent] = &[
             add: &["mcp", "add"],
             remove: &["mcp", "remove"],
         },
+        hooks: Hooks {
+            file: ".codex/hooks.json",
+            pre: "PreToolUse",
+            post: "PostToolUse",
+            matcher: "Bash",
+            shape: Shape::Grouped,
+        },
     },
     Agent {
         id: "cursor",
@@ -94,6 +112,13 @@ const AGENTS: &[Agent] = &[
             key: "mcpServers",
         },
         register: Register::File,
+        hooks: Hooks {
+            file: ".cursor/hooks.json",
+            pre: "preToolUse",
+            post: "postToolUse",
+            matcher: "Shell",
+            shape: Shape::Flat,
+        },
     },
 ];
 
@@ -135,14 +160,19 @@ pub fn status(home: &Path, tool: &Path, destination: &Destination) -> Vec<AgentS
         .collect()
 }
 
-/// Give the agent `id` the MCP server of the command line tool at `tool`.
+/// Give the agent `id` the MCP server and the hooks of the command line tool
+/// at `tool`.
 pub fn connect(home: &Path, id: &str, tool: &Path) -> io::Result<()> {
-    agent(id)?.connect(home, tool)
+    let agent = agent(id)?;
+    agent.connect(home, tool)?;
+    agent.hooks.install(home, agent.id, tool)
 }
 
-/// Take the server away from the agent `id` again.
+/// Take the hooks and the server away from the agent `id` again.
 pub fn disconnect(home: &Path, id: &str) -> io::Result<()> {
-    agent(id)?.disconnect(home)
+    let agent = agent(id)?;
+    agent.hooks.remove(home, agent.id)?;
+    agent.disconnect(home)
 }
 
 /// Secure the server `name` of the agent `id`. The values of its variables
@@ -397,10 +427,10 @@ mod tests {
         assert_eq!(connected(home.path()), ["claude-code", "codex"]);
     }
 
-    // The agent with no command of its own gets one entry in its file, and
-    // loses only that entry again.
+    // The agent with no command of its own gets one entry in its file and
+    // its hooks beside, and loses only those again.
     #[test]
-    fn a_file_agent_gains_and_loses_one_entry() {
+    fn a_file_agent_gains_and_loses_one_entry_and_its_hooks() {
         let home = tempfile::tempdir().unwrap();
         let file = ".cursor/mcp.json";
         write(
@@ -417,12 +447,20 @@ mod tests {
                 "rowel": { "command": "/bin/rowel-cli", "args": ["mcp", "--platform", "cursor", "--name", "Cursor"] },
             })
         );
+        assert_eq!(
+            read(home.path(), ".cursor/hooks.json")["hooks"]["preToolUse"],
+            json!([{ "command": "/bin/rowel-cli hook pre --platform cursor", "matcher": "Shell" }])
+        );
         assert_eq!(connected(home.path()), ["cursor"]);
 
         disconnect(home.path(), "cursor").unwrap();
         assert_eq!(
             read(home.path(), file)["mcpServers"],
             json!({ "other": { "url": "https://example.com/mcp" } })
+        );
+        assert_eq!(
+            read(home.path(), ".cursor/hooks.json"),
+            json!({ "version": 1 })
         );
     }
 
@@ -452,6 +490,13 @@ mod tests {
                 binary: "rowel-test-agent",
                 add: &["mcp", "add"],
                 remove: &["mcp", "remove"],
+            },
+            hooks: Hooks {
+                file: ".test/hooks.json",
+                pre: "PreToolUse",
+                post: "PostToolUse",
+                matcher: "Bash",
+                shape: Shape::Grouped,
             },
         };
         assert!(agent.detected(home.path()));
@@ -610,6 +655,13 @@ mod tests {
                 binary: "rowel-test-agent",
                 add: &["mcp", "add"],
                 remove: &["mcp", "remove"],
+            },
+            hooks: Hooks {
+                file: ".test/hooks.json",
+                pre: "PreToolUse",
+                post: "PostToolUse",
+                matcher: "Bash",
+                shape: Shape::Grouped,
             },
         };
         write(

@@ -83,9 +83,12 @@ connect under **AI agents**: Claude Code, Codex and Cursor. **Connect** register
 server with that agent, under the name `rowel` and by the tool's full path, so
 nothing has to be on your `PATH`. Claude Code and Codex are asked to add it
 through their own `mcp add` commands; for Cursor, which has no such command,
-one entry is written to `~/.cursor/mcp.json`. **Disconnect** takes it out
-again. A session of the agent that is already open finds the server the next
-time it starts. *Not found* means Rowel did not find the agent's command
+one entry is written to `~/.cursor/mcp.json`. Connect also adds Rowel's
+[hooks](#api-keys-and-env-values) to the agent's hooks file
+(`~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.cursor/hooks.json`),
+beside any hooks already there. **Disconnect** takes the server and those
+hooks out again, and nothing else. A session of the agent that is already
+open finds them the next time it starts. *Not found* means Rowel did not find the agent's command
 (`claude`, `codex`) or its folder (`~/.cursor`).
 
 The rest of this section connects an agent by hand: one Rowel does not list,
@@ -186,8 +189,9 @@ slug; the exact rules and the field names per kind are in
 - **Hooks**: with `rowel hook pre` and `rowel hook post` configured as the
   agent's shell hooks, a command the agent writes as `STRIPE_KEY=rowel://… cmd`
   is rewritten into the `rowel run` form before it runs, and a command whose
-  output shows a released value ends its grant. The configuration for each
-  platform is in [`rowel hook`](./cli.md#rowel-hook).
+  output shows a released value ends its grant. **Connect** configures them
+  for Claude Code, Codex and Cursor; the configuration for each platform, to
+  write by hand, is in [`rowel hook`](./cli.md#rowel-hook).
 
 Either way the dialog shows the exact place the secret goes: the full command
 line, or the host, path and methods and whether the value goes in a header or
