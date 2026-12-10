@@ -24,6 +24,21 @@ fn atomic_replace_with<F>(path: &Path, private: bool, write: F) -> Result<()>
 where
     F: FnOnce(&mut fs::File) -> std::io::Result<()>,
 {
+    stage_then(path, private, write, Publish::Replace(Box::new(|| Ok(()))))
+}
+
+/// How staged bytes take their place at the destination.
+enum Publish<'a> {
+    /// Over whatever is there, once the check has passed.
+    Replace(Box<dyn FnOnce() -> Result<()> + 'a>),
+    /// Only where nothing is: `AlreadyExists` otherwise.
+    Create,
+}
+
+fn stage_then<F>(path: &Path, private: bool, write: F, publish: Publish<'_>) -> Result<()>
+where
+    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+{
     let parent = path
         .parent()
         .ok_or_else(|| Error::Other("destination has no parent directory".into()))?;
@@ -33,8 +48,15 @@ where
     write(staged.file())?;
     staged.file().sync_all()?;
     staged.close();
-    fs::rename(&staged.path, path)?;
-    staged.keep();
+    match publish {
+        Publish::Replace(check) => {
+            check()?;
+            fs::rename(&staged.path, path)?;
+            staged.keep();
+        }
+        // The sibling goes on drop: the link is the file now.
+        Publish::Create => link_new(&staged.path, path)?,
+    }
 
     // Persist the directory entry for the rename where the platform supports it
     // (opening a directory as a file fails on Windows — best-effort there).
@@ -42,6 +64,21 @@ where
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+// Give the complete file at `staged` the name `path`, never over a file
+// already there. A hard link is that in one step. A file system without hard
+// links (FAT, exFAT, some network shares) gets a look and then a rename, which
+// a writer landing between the two can still be replaced by.
+fn link_new(staged: &Path, path: &Path) -> std::io::Result<()> {
+    match fs::hard_link(staged, path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if fs::symlink_metadata(path).is_ok() => {
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        }
+        Err(_) => fs::rename(staged, path),
+    }
 }
 
 // A temp sibling that is removed unless the replacement it was staged for goes
@@ -141,9 +178,36 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<()> {
     atomic_replace_with(path, true, |file| file.write_all(data))
 }
 
+/// Atomically replace `path` with `data` as a plain file, as
+/// [`atomic_write_file`] writes one, asking `check` once the new bytes are
+/// complete on disk and just before they take the old ones' place. An error
+/// from it is returned and leaves the old file as it was.
+pub fn atomic_replace_checked(
+    path: &Path,
+    data: &[u8],
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    stage_then(
+        path,
+        false,
+        |file| file.write_all(data),
+        Publish::Replace(Box::new(check)),
+    )
+}
+
+/// Atomically create `path` holding `data` as a plain file, never over one
+/// already there: that is an `AlreadyExists` I/O error, and the file is left
+/// as it is. One step where the file system has hard links; a look and then
+/// a rename where it has none ([`link_new`]), which two writers creating the
+/// same name in the same instant can cross.
+pub fn atomic_create(path: &Path, data: &[u8]) -> Result<()> {
+    stage_then(path, false, |file| file.write_all(data), Publish::Create)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{atomic_replace_with, atomic_write_file};
+    use super::{atomic_create, atomic_replace_checked, atomic_replace_with, atomic_write_file};
+    use crate::error::Error;
     use std::fs;
     use std::io::{self, Write};
     use std::path::{Path, PathBuf};
@@ -195,6 +259,35 @@ mod tests {
 
         // Reading the sidecar (the target path) is unaffected by the temp file.
         assert_eq!(fs::read_to_string(&path).unwrap(), "real");
+    }
+
+    #[test]
+    fn a_failed_check_keeps_the_old_file_and_leaves_no_temp() {
+        let path = tmp_sidecar();
+        fs::write(&path, "old").unwrap();
+
+        let refused = atomic_replace_checked(&path, b"new", || Err(Error::Other("moved".into())));
+        assert!(refused.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+
+        atomic_replace_checked(&path, b"new", || Ok(())).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_create_never_replaces_a_file_already_there() {
+        let path = tmp_sidecar();
+        atomic_create(&path, b"first").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+
+        match atomic_create(&path, b"second") {
+            Err(Error::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::AlreadyExists),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]

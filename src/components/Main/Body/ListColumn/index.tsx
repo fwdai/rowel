@@ -5,6 +5,7 @@ import { cx } from '@/utils/cx'
 import ActiveTag from './ActiveTag'
 import { onCopyKey } from './copyKeys'
 import List from '../List'
+import OtherLockboxes from './OtherLockboxes'
 import Search from './Search'
 import Title from './Title'
 import { useListKeys } from './useListKeys'
@@ -117,6 +118,9 @@ export default function ListColumn({
         >
           <List />
         </div>
+        {/* Another lockbox's rows are not options of this one's list: picking
+            one switches lockbox rather than selecting a row. */}
+        <OtherLockboxes />
         {footer}
       </div>
     </div>
