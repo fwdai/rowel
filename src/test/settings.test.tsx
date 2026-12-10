@@ -2045,7 +2045,8 @@ describe('Settings › import', () => {
 
   // Six tiles, three to a row: the apps most people are leaving, in order, and
   // a sixth whose menu holds the rest, so they are on offer without being
-  // advertised on the same level.
+  // advertised on the same level. The authenticator apps follow the backup,
+  // in a row of their own.
   it('offers five app tiles and the rest behind a sixth', async () => {
     await open()
     await go('import')
@@ -2057,7 +2058,10 @@ describe('Settings › import', () => {
       'import-tile-bitwarden',
       'import-tile-keepass',
       'import-tile-other',
-      'import-tile-swftx'
+      'import-tile-swftx',
+      'import-tile-google',
+      'import-tile-aegis',
+      'import-tile-2fas'
     ])
 
     await userEvent.click(screen.getByTestId('import-tile-other'))

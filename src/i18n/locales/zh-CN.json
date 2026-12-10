@@ -1110,5 +1110,21 @@
   "I’ve written it down": "我已记下",
   "This code opens your vault if you forget your master password.": "忘记主密码时，此代码可以打开你的保险库。",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "不要存放在设备上：写在纸上，或放在只有你能拿到的地方。",
-  "Anyone with this code and a copy of your vault can open it.": "任何拥有此代码和保险库副本的人都能打开它。"
+  "Anyone with this code and a copy of your vault can open it.": "任何拥有此代码和保险库副本的人都能打开它。",
+  "Scan QR code": "扫描二维码",
+  "Take a photo of the QR code or choose a screenshot of it. It is read on this device.": "拍摄二维码，或选择它的截图。识别在本设备上完成。",
+  "Paste secret, link or QR screenshot": "粘贴密钥、链接或二维码截图",
+  "No QR code in that picture": "这张图片中没有二维码",
+  "That QR code is not a one-time code link": "这个二维码不是一次性验证码链接",
+  "This export is encrypted. Export again without encryption, then import that file.": "此导出文件已加密。请在不加密的情况下重新导出，然后导入该文件。",
+  "Or from an authenticator app": "或从身份验证器应用导入",
+  "Google Authenticator": "Google 身份验证器",
+  "Aegis": "Aegis",
+  "2FAS": "2FAS",
+  "Screenshots of its transfer QR codes": "其转移二维码的截图",
+  ".json export, unencrypted": ".json 导出，未加密",
+  ".2fas backup, no password": ".2fas 备份，无密码",
+  "No QR code with one-time codes in these pictures": "这些图片中没有包含一次性验证码的二维码",
+  "{{count}} codes to add to existing logins_other": "{{count}} 个验证码将添加到现有登录项",
+  "{{count}} codes added to existing logins_other": "已将 {{count}} 个验证码添加到现有登录项"
 }
