@@ -230,12 +230,16 @@ const DEFAULTS: Record<string, Handler> = {
   import_entries: ({ dryRun }) => ({
     total: 0,
     imported: 0,
+    attached: 0,
     skipped: 0,
+    duplicates: 0,
     dryRun: dryRun as boolean,
     errors: [],
     warnings: [],
     entries: []
   }),
+  // Pictures with no authenticator's QR code in them.
+  import_qr_images: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   // The desktop's answers: no other app can hand its data over, so none has,
   // and an import of it finds nothing held. A spec about a transfer answers as
   // an iPhone that received one would.
@@ -311,8 +315,13 @@ const DEFAULTS: Record<string, Handler> = {
   hide_window: () => undefined,
   scan_image: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   scan_image_bytes: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
+  // A picture with no QR code in it, wherever it came from.
+  scan_otp_qr: () => ({ status: 'none' }),
+  scan_otp_qr_bytes: () => ({ status: 'none' }),
+  scan_otp_qr_clipboard: () => ({ status: 'none' }),
   // The dialog Rust opens: nothing picked unless a test says otherwise.
   pick_file: () => null,
+  pick_files: () => [],
 
   set_settings: ({ patch }) => {
     settings = { ...settings, ...(patch as Partial<Settings>) }

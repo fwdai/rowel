@@ -14,6 +14,9 @@ export type ImportFormat =
   | 'lastpass'
   | 'keepass'
   | '1password'
+  | 'google'
+  | 'aegis'
+  | '2fas'
 
 export type ExportFormat = 'bitwarden' | 'cxf' | 'csv'
 
@@ -25,6 +28,11 @@ export interface RowError {
 export interface ImportReport {
   total: number // parsed entries (would-be import on a dry run)
   imported: number // entries written (0 on a dry run)
+  /**
+   * An authenticator's codes that go onto logins the vault already holds,
+   * rather than in as new ones: counted on a dry run too.
+   */
+  attached: number
   skipped: number // rows that failed to parse
   duplicates: number // rows identical to an entry already in the vault
   dryRun: boolean
@@ -40,6 +48,16 @@ export const importEntries = (
   format: ImportFormat,
   dryRun: boolean
 ): Promise<ImportReport> => call('import_entries', { path, format, dryRun })
+
+/**
+ * `importEntries` for pictures of an authenticator's QR codes — Google
+ * Authenticator's transfer codes, or a site's own: the codes are read off the
+ * pictures in Rust and nothing of a picture comes back. Each path has to be one
+ * the user chose for this (`pickImportImages`, or a drop). Rejects as
+ * `unrecognized` when the pictures hold no such code.
+ */
+export const importQrImages = (paths: string[], dryRun: boolean): Promise<ImportReport> =>
+  call('import_qr_images', { paths, dryRun })
 
 /**
  * Whether this device can be handed another password manager's data by the
