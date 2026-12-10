@@ -22,7 +22,8 @@ export function useQrScan(name: string) {
   const [problem, setProblem] = useState<{ value: string; text: TKey } | null>(null)
 
   // The draft as it is when the read comes back, not as it was when it began:
-  // a title typed meanwhile is the user's, and is not overwritten.
+  // a title typed meanwhile is the user's, and is not overwritten; a code
+  // typed meanwhile is the answer, and the picture's is let go.
   const latest = useRef(entry)
   useEffect(() => {
     latest.current = entry
@@ -38,6 +39,7 @@ export function useQrScan(name: string) {
     setProblem(null)
     try {
       const result = await read()
+      if (latest.current[name] !== entry[name]) return
       if (result.status === 'found') {
         for (const [key, filled] of Object.entries(qrFill(result, latest.current, name)))
           set?.(key, filled)

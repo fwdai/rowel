@@ -167,6 +167,21 @@ describe('the one-time-code row reading a QR code', () => {
     expect(screen.queryByTestId('otp-qr-error')).not.toBeInTheDocument()
   })
 
+  it('lets a picture go when the row was typed into while it was read', async () => {
+    let answer: (value: unknown) => void = () => {}
+    mockCommand('scan_otp_qr', () => new Promise(resolve => (answer = resolve)))
+    render(<Show type="login" editing />)
+    await scanFromDialog()
+    await screen.findByTestId('otp-qr-status')
+
+    await userEvent.type(input('otp'), 'GEZDGNBVGY3TQOJQ')
+    await act(async () => answer(FOUND))
+
+    expect(input('otp').value).toBe('GEZDGNBVGY3TQOJQ')
+    expect(input('title').value).toBe('')
+    expect(screen.queryByTestId('otp-qr-status')).not.toBeInTheDocument()
+  })
+
   it('offers nothing while the entry is only read', () => {
     render(<Show type="login" />)
     expect(screen.queryByTestId('otp-scan')).not.toBeInTheDocument()
