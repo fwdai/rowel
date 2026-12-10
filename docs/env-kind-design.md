@@ -232,6 +232,28 @@ Dropping a file onto the app window while nothing is being edited:
 The Add picker also gets a link under the tiles, next to the scan action:
 **Drop a .env file** on desktop, **Choose a .env file** on mobile.
 
+**From Health, on the desktop.** Health's "On this computer" lists the `.env`
+files a check found under the folders the user listed (see the threat model,
+"Secrets in plain text on this computer"). **Move into Rowel** is done
+entirely in Rust (`plaintext::move_env`) and nothing passes through an editor:
+
+- The item is created first, in the open lockbox. Its body is the file's text
+  exactly as it was, its `fileName` is the file's name, and its title is
+  proposed as a drop proposes one (`commands/env.rs`, `propose_title`, the
+  same rule as `kinds/env/ingest.ts`).
+- Then the file is rewritten so `rowel run --env-file` can read it. Each
+  value becomes `rowel://<lockbox>/<item>/body.NAME`. The lockbox is named by
+  its slug, and the item by its title's slug, or by its id where another item
+  already answers to that slug. Comments, blank lines, order, line endings and
+  `export ` stay as they were. A comment after a value moves to its own line
+  above it. A value that is already a placeholder is written without quotes.
+  An empty assignment becomes a comment, so the variable is left unset.
+- A file with a value over several lines is listed but not moved: `rowel run`
+  reads one line per variable.
+- The confirm sheet shows the file as it will read (placeholders only), and
+  the `rowel run --env-file <path> -- <your command>` line, with a copy
+  button.
+
 ## 7. Compact shell
 
 Below the 420px container fold, rows stack the way `FieldRow` already does:

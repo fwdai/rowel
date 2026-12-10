@@ -300,6 +300,52 @@ extension against a fixed image list (`scan/mod.rs`), the `.env`
 name-or-parse check and a 1 MiB cap (`commands/env.rs`). This is a sanity
 check on a file the user chose. The grant is the authorization.
 
+### Secrets in plain text on this computer
+
+Desktop only. Health's "On this computer" (`plaintext/`,
+`commands/plaintext.rs`) reads files the user never picks one by one, so it
+works without grants. Its limits:
+
+- **When.** A check (`plaintext_scan`) runs when the user asks for one, and
+  when Health opens with at least one folder listed. Nothing is scheduled. It
+  runs only while a lockbox is open.
+- **What a check reads.** `.env` and `.env.*` files, except `.example`,
+  `.sample` and `.template` ones, under the folders the user listed. Each
+  folder is walked six levels deep. The walk skips `node_modules`, `target`,
+  `dist`, `build`, `vendor` and every dot-folder, and follows no symlink
+  (`plaintext/walk.rs`). A check also reads the regular files at the top of
+  `~/.ssh`, plus `~/.aws/credentials`, `~/.npmrc` and `~/.netrc`. Each file is
+  read whole, up to 1 MiB.
+- **The folder list.** It is kept in `settings.json` (`scanFolders`), and only
+  Rust adds to it. `plaintext_add_folder` runs the OS folder dialog itself and
+  refuses the home folder and any folder above it. `set_settings` refuses a
+  patch that names `scanFolders`, so the webview cannot point a check
+  anywhere. `plaintext_remove_folder` can only take a folder off.
+- **What the webview is told.** For each file: its path and kind. For a
+  `.env`, also the names of the variables that hold a value, and the
+  placeholder lines the file would hold after a move. It is never told a
+  value, a comment or any key material.
+- **Acting on a finding.** `plaintext_move_env`, `plaintext_import_ssh` and
+  `plaintext_reveal` take a path from the webview. Each acts only on a file
+  the last check found in this session, and only for the action that fits its
+  kind (`Findings`, keyed by the session epoch, so a lock or a switch voids
+  it). Before acting, the file is read again. The action is refused if the
+  file is no longer a regular file, or if its bytes differ from what the
+  check read.
+- **Writes.** `plaintext_move_env` is the only command that writes a file
+  outside the app's data directory. It holds the session lock throughout.
+  First it writes an `env` item holding the file's text exactly as it was.
+  Then it replaces the file atomically, with each value swapped for its
+  `rowel://` placeholder (`atomic_replace_keeping_permissions`: a temporary
+  file in the same folder, renamed over the original, with the original's
+  permissions). No backup is left. If the item cannot be written, the file is
+  not touched. If the file cannot be replaced, the item is moved to the trash
+  and purged. Comments and other non-assignment lines stay in the file as
+  they were, so a secret kept in a comment stays in plain text.
+  `plaintext_import_ssh` writes an `ssh` item and leaves the key file in
+  place. The three credential files are only reported: `plaintext_reveal`
+  asks the OS file manager to show one.
+
 ### Bytes without a path
 
 `scan_image_bytes` and `attachment_add_bytes` read no path. They take bytes
