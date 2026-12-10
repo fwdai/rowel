@@ -928,8 +928,9 @@ async fn the_grant_names_the_host_with_its_port_by_the_one_rule() {
     assert!(without_port.seen.lock().unwrap().is_empty());
 }
 
-/// An event longer than the redactor's lag, so most of it is released
-/// before anything more comes.
+/// An event released before anything more comes: it is longer than the
+/// redactor's lag, and it ends in a newline, which settles it whole since
+/// no released value holds one.
 const FIRST_EVENT: &str = "data: the first event, long enough to outrun the redactor's lag\n\n";
 
 // An answer streams: what the upstream sends reaches the client while the
@@ -1087,11 +1088,13 @@ async fn an_upstream_that_cannot_be_connected_to_in_time_is_a_gateway_timeout() 
 // An answer cut short — the upstream gone mid-body, or silent past the
 // idle timeout — reaches the client as what came before it and then a
 // broken body, never as a clean end it would take for the whole answer.
+// What the redactor still held when it broke, the start of an event shorter
+// than its lag, is not sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_cut_short_is_a_broken_body_not_a_short_one() {
     let upstream = scripted_upstream(|head, mut stream| async move {
         let _ = stream.write_all(STREAM_HEAD).await;
-        send_chunk(&mut stream, FIRST_EVENT.as_bytes()).await;
+        send_chunk(&mut stream, format!("{FIRST_EVENT}data: cut").as_bytes()).await;
         if head.starts_with("GET /stall ") {
             std::future::pending::<()>().await;
         }
@@ -1121,10 +1124,10 @@ async fn an_answer_cut_short_is_a_broken_body_not_a_short_one() {
             }
         };
         assert!(ended.is_err(), "{path}: a clean end");
-        assert!(got.starts_with(b"data: the first event"), "{path}");
-        assert!(
-            got.len() < FIRST_EVENT.len(),
-            "{path}: the held tail is withheld"
+        assert_eq!(
+            got,
+            FIRST_EVENT.as_bytes(),
+            "{path}: the whole event, and the held tail withheld"
         );
         if path == "/stall" {
             assert!(started.elapsed() >= short_timeouts().idle);

@@ -363,7 +363,10 @@ the grant does not cover is named on stderr (never its value) and exit 1. The
 child runs with those variables set and the rest of the environment inherited,
 stdin passed through, stdout and stderr piped through the redactor (below) to
 yours, and `rowel run` exits with the child's exit code — or 1 when a signal
-ended it.
+ended it. A child that lives on and answers a line at a time, such as a
+stdio MCP server, is heard a line at a time while it runs: the redactor
+passes on every whole line at once unless a value holds a newline
+([`rowel redact`](#rowel-redact)).
 
 Exit codes: 2 for a usage mistake, 1 for denied, unreachable, not resolvable
 or a child a signal ended, otherwise the child's.
@@ -475,13 +478,13 @@ X-Rowel-Grant: <grant id from rowel_request_secret>
   and on to you, so a server-sent event stream reaches you while it runs and
   a large download is never held whole. Redacting can change the length
   before the end is known, so `Content-Length` is dropped and the body comes
-  chunked. The redactor's constant lag applies ([`rowel redact`](#rowel-redact)):
+  chunked. The redactor's lag applies ([`rowel redact`](#rowel-redact)):
   the last bytes read, one fewer than the longest form of a released value
   (55 for a key of 40 letters and digits, whose base64 is 56), wait until more arrives
-  or the body ends, and nothing flushes them on a timer. For server-sent
-  events that is the tail of each event, its closing blank line included:
-  your client sees an event when the next one starts arriving, and the last
-  when the stream ends. An upstream that fails or falls silent mid-body
+  or the body ends, and nothing flushes them on a timer — except what comes
+  before the last newline read, which goes on at once when no released
+  value holds a newline. A server-sent event therefore reaches your client
+  as soon as its closing blank line does. An upstream that fails or falls silent mid-body
   (`--idle-timeout`) cannot be answered with a status any more, since `200`
   went out with the headers: the proxy closes the connection before the
   body's end, so your client reports an incomplete body (curl exits 18)
@@ -548,13 +551,17 @@ The redactor replaces every occurrence of a released value with its
 placeholder, in the value's exact bytes and in the forms a program commonly
 prints it: standard and URL-safe base64 (padded or not), percent-encoded
 (RFC 3986, upper-case hex) and JSON-escaped. It streams at a constant lag:
-the last bytes it has read, one fewer than the longest form, are always held
+the last bytes it has read, one fewer than the longest form, are held
 until more output comes or the stream ends, whatever they are, so a value
 split across two reads is still caught and how soon output appears never
 says whether it began like a value. Output therefore trails by up to that
-many bytes (a prompt the program prints may wait for the next line or for
+many bytes (a prompt the program prints may wait for more or for
 the end), and there is no flush on a timer: one would print a slowly printed
-value in pieces. It is a safety net, not a guarantee: a value
+value in pieces. The one exception is a newline: when no released value
+holds one, no match can span one, so everything up to the last newline read
+is settled and goes out at once. Line-by-line output, such as a stdio MCP
+server's replies, is then passed on a line at a time; a value that holds a
+newline (a PEM key, say) keeps the constant lag for the whole stream. It is a safety net, not a guarantee: a value
 hashed, truncated, printed in parts, or transformed any other way passes.
 **Values shorter than 6 bytes are not matched at all** — a needle that short
 would redact ordinary text.

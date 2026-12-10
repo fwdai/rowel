@@ -2120,7 +2120,13 @@ row naming the sidecar, the field and the place, never the value.
 - **`rowel run`** sets the value in one child's environment and passes the
   child's output through a redactor that replaces the value and its common
   encodings (base64 in both alphabets, percent-encoding, JSON escaping) with
-  the placeholder.
+  the placeholder. The redactor holds back the last bytes it read, one fewer
+  than the longest form of a value, whatever they are, so how soon output
+  appears says nothing about a partial match. When no form of a value holds
+  a newline, a match cannot span one, and everything up to the last newline
+  read is settled and released at once; how far that reaches depends on
+  where the output put its newlines, not on the values. This is what lets
+  a stdio MCP server run under `rowel run`.
 - **`rowel proxy`** listens on the loopback address only. It puts the value
   into the outgoing request's headers under a `header` grant, or its JSON or
   form body under a `body` grant, and never into the URL. It sends the
