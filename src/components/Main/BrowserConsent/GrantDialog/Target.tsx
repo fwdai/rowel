@@ -12,7 +12,9 @@ import type { AgentGrantAsk } from '@/api/browser'
  * since that is what the grant covers: a header, which the API reads as the
  * caller's credential, or the body, which it takes as data it may keep or pass
  * on. For a token it says what goes in the header instead: a short-lived
- * token from the item's token URL, the key itself staying in the app.
+ * token from the item's token URL, the key itself staying in the app — or,
+ * for an ask a Rowel Server routed, where the server holds the key, only
+ * that the agent sees neither.
  */
 export default function Target({ ask }: { ask: AgentGrantAsk }) {
   const { t } = useTranslation()
@@ -47,9 +49,13 @@ export default function Target({ ask }: { ask: AgentGrantAsk }) {
   if (ask.mode === 'token') {
     return (
       <p className="mt-1.5 text-base text-text2" data-testid="agent-grant-placement">
-        {t(
-          "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the key stays in {{appName}}, and the agent never sees either."
-        )}
+        {ask.server
+          ? t(
+              "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the agent never sees it or the key."
+            )
+          : t(
+              "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the key stays in {{appName}}, and the agent never sees either."
+            )}
       </p>
     )
   }

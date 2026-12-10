@@ -1173,5 +1173,6 @@
   "Not an HTTPS address": "Це не адреса HTTPS",
   "{{client}} wants to send a token in requests to {{target}}": "{{client}} хоче надсилати токен у запитах до {{target}}",
   "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the key stays in {{appName}}, and the agent never sees either.": "Проксі підставляє короткочасний токен з URL токена запису в заголовок запиту під час надсилання; ключ залишається в {{appName}}, і агент не бачить жодного з них.",
-  "as a short-lived token in a request header": "як короткочасний токен у заголовку запиту"
+  "as a short-lived token in a request header": "як короткочасний токен у заголовку запиту",
+  "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the agent never sees it or the key.": "Проксі підставляє короткочасний токен з URL токена запису в заголовок запиту під час надсилання; агент не бачить ні токена, ні ключа."
 }

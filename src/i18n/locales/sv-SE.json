@@ -1115,5 +1115,6 @@
   "Not an HTTPS address": "Inte en HTTPS-adress",
   "{{client}} wants to send a token in requests to {{target}}": "{{client}} vill skicka en token i förfrågningar till {{target}}",
   "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the key stays in {{appName}}, and the agent never sees either.": "Proxyn lägger in en kortlivad token från objektets token-URL i en header i förfrågan på vägen ut; nyckeln stannar i {{appName}}, och agenten ser ingen av dem.",
-  "as a short-lived token in a request header": "som en kortlivad token i en header i förfrågan"
+  "as a short-lived token in a request header": "som en kortlivad token i en header i förfrågan",
+  "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the agent never sees it or the key.": "Proxyn lägger in en kortlivad token från objektets token-URL i en header i förfrågan på vägen ut; agenten ser varken token eller nyckeln."
 }

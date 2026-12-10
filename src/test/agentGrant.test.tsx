@@ -191,6 +191,15 @@ describe('the agent grant dialog', () => {
     ])
   })
 
+  // A token ask a Rowel Server routed is for a key the server holds, so the
+  // dialog does not say the key stays in the app.
+  it('says only that the agent sees neither for a token ask a server routed', async () => {
+    await ask({ ...TOKEN_ASK, id: 'ask-ts', server: 'Acme' })
+    const placement = screen.getByTestId('agent-grant-placement')
+    expect(placement).toHaveTextContent('the agent never sees it or the key')
+    expect(placement).not.toHaveTextContent('stays in')
+  })
+
   // A body ask says in plain words that the API takes the value as data it
   // may keep or pass on, and offers no days: a yes for the body is never a
   // rule, so the only answers are once, the run when there is one, and no.
