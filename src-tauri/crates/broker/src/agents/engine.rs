@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use rowel_core::crypto::PayloadCipher;
-use rowel_core::store::{EntryMeta, SqliteStore, VaultStore};
+use rowel_core::store::{identity, EntryMeta, SqliteStore, VaultStore};
 
 use crate::actions::{self, Client, ClientKind, VisibleRef};
 use crate::audit::{Draft, Event};
@@ -124,7 +124,10 @@ pub struct Candidate {
 }
 
 /// The open lockbox as a placeholder may name it: by its id, or by the slug
-/// of its registry name when it has one.
+/// of its registry name when it has one. Both are this device's and may
+/// change — the name by a rename, the id when the lockbox is promoted to
+/// primary — so a placeholder that has to last names the vault id of the
+/// lockbox's data instead ([`names_vault`]).
 pub struct Lockbox {
     pub id: String,
     pub name: Option<String>,
@@ -138,6 +141,17 @@ impl Lockbox {
                 .as_deref()
                 .is_some_and(|registered| reference::slug(registered) == name)
     }
+}
+
+/// Whether `name` is the vault id of the data in `store`
+/// (`rowel_core::store::identity`): the one name for a lockbox that stays
+/// with it through a rename, a promotion to primary and a restore on another
+/// device. What a `.env` moved in from Health is written with.
+fn names_vault(store: &SqliteStore, name: &str) -> bool {
+    identity::vault_id(store)
+        .ok()
+        .flatten()
+        .is_some_and(|id| id == name)
 }
 
 /// Everything a grant request decides before anyone is asked: the rate, a
@@ -859,7 +873,7 @@ pub fn resolved(
     let grant = held.find_mut(grant_id).ok_or(Code::GrantDenied)?;
     if !grant.is_active(now)
         || grant.lockbox_id != lockbox.id
-        || !lockbox.is_named(&reference.lockbox)
+        || !(lockbox.is_named(&reference.lockbox) || names_vault(store, &reference.lockbox))
     {
         return Err(Code::GrantDenied);
     }
@@ -1118,24 +1132,4 @@ pub fn visible_access(held: &AgentState) -> Result<(), Code> {
         Err(_) => return Err(Code::AgentsDisabled),
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Lockbox;
-
-    // What a placeholder written into a file relies on (a `.env` moved from
-    // Health names the lockbox by id): renaming the lockbox changes the slug
-    // it answers to, and never its id.
-    #[test]
-    fn a_lockbox_answers_to_its_id_whatever_it_is_renamed_to() {
-        let named = |name: &str| Lockbox {
-            id: "b3c9".into(),
-            name: Some(name.into()),
-        };
-        assert!(named("Work").is_named("b3c9"));
-        assert!(named("Work").is_named("work"));
-        assert!(named("Clients").is_named("b3c9"));
-        assert!(!named("Clients").is_named("work"));
-    }
 }

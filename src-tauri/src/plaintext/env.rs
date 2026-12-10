@@ -8,7 +8,7 @@
 //! that reads these lines sees past: a line led by one is no assignment here
 //! either, and a file holding it is not rewritten.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use rowel_broker::lockbox::env_var;
 use rowel_broker::reference::{Field, Reference};
@@ -105,29 +105,41 @@ fn trailing_comment(value: &str) -> Option<&str> {
     rest.starts_with('#').then_some(rest)
 }
 
-/// What a check reports of `text`: the variables whose value is worth moving,
-/// each once, in the order they first appear. A variable's value is its last
-/// assignment's, as it is for whatever reads the file, so one set and then
-/// emptied holds nothing. Empty for a file with none — every value empty or
-/// already a placeholder — which is not a finding.
+/// What a check reports of `text`: the variables with a value worth moving on
+/// any line, each once, in the order they first hold one. Any line, and not
+/// only a variable's last: a value a later assignment empties or replaces is
+/// in the file in plain text all the same. Empty for a file with none — every
+/// value empty or already a placeholder — which is not a finding.
 pub fn held(text: &str) -> Vec<String> {
-    let mut names: Vec<(&str, bool)> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     for raw in text.lines() {
-        let (name, secret) = match line(raw) {
-            Line::Assignment { name, .. } => (name, is_secret(&value_of(raw, name))),
-            Line::Opens { name } => (name, true),
+        let name = match line(raw) {
+            Line::Assignment { name, .. } if is_secret(&value_of(raw, name)) => name,
+            Line::Opens { name } => name,
             _ => continue,
         };
-        match names.iter_mut().find(|(held, _)| *held == name) {
-            Some(last) => last.1 = secret,
-            None => names.push((name, secret)),
+        if !names.iter().any(|held| held == name) {
+            names.push(name.to_string());
         }
     }
     names
-        .into_iter()
-        .filter(|(_, secret)| *secret)
-        .map(|(name, _)| name.to_string())
-        .collect()
+}
+
+/// The variables of `text` whose last assignment is empty: what the file sets
+/// to nothing, whatever an earlier line gave them, and what [`rewrite`]
+/// leaves unset.
+pub fn emptied(text: &str) -> HashSet<&str> {
+    let mut emptied = HashSet::new();
+    for raw in text.lines() {
+        if let Line::Assignment { name, .. } = line(raw) {
+            if value_of(raw, name).is_empty() {
+                emptied.insert(name);
+            } else {
+                emptied.remove(name);
+            }
+        }
+    }
+    emptied
 }
 
 /// The placeholder for variable `name` of the item `item` in `lockbox`.
@@ -158,13 +170,7 @@ pub fn placeholder(lockbox: &str, item: &str, name: &str) -> String {
 /// several lines): rewritten, its other lines would still hold part of the
 /// secret.
 pub fn rewrite(text: &str, lockbox: &str, item: &str) -> Option<String> {
-    // Whether each variable's last assignment is empty.
-    let mut emptied: HashMap<&str, bool> = HashMap::new();
-    for raw in text.lines() {
-        if let Line::Assignment { name, .. } = line(raw) {
-            emptied.insert(name, value_of(raw, name).is_empty());
-        }
-    }
+    let emptied = emptied(text);
     let mut out = String::with_capacity(text.len());
     for raw in text.split_inclusive('\n') {
         let content = raw.trim_end_matches(['\n', '\r']);
@@ -187,7 +193,7 @@ pub fn rewrite(text: &str, lockbox: &str, item: &str) -> Option<String> {
             out.push_str(ending);
             continue;
         }
-        if emptied.get(name).copied().unwrap_or(false) {
+        if emptied.contains(name) {
             out.push_str(indent);
             out.push_str("# ");
             out.push_str(head.trim_start());
@@ -279,7 +285,8 @@ mod tests {
     #[test]
     fn a_variable_emptied_by_its_last_assignment_is_left_unset() {
         let text = "A=secret # old\nB=2\nexport A=\n";
-        assert_eq!(held(text), ["B"]);
+        assert_eq!(held(text), ["A", "B"]);
+        assert_eq!(emptied(text), HashSet::from(["A"]));
         let rewritten = rewrite(text, "lb", "x").unwrap();
         assert_eq!(
             rewritten,
@@ -289,10 +296,32 @@ mod tests {
         assert!(!rewritten.contains("secret"));
 
         // Emptied first and set after, it holds its last value.
+        assert!(emptied("A=\nA=secret\n").is_empty());
         assert_eq!(held("A=\nA=secret\n"), ["A"]);
         assert_eq!(
             rewrite("A=\nA=secret\n", "lb", "x").unwrap(),
             "# A=\nA=rowel://lb/x/body.A\n"
+        );
+    }
+
+    // A value a later line empties or replaces is in the file all the same:
+    // the file is still one to move, on its own, and the rewrite takes the
+    // value out.
+    #[test]
+    fn a_value_shadowed_by_a_later_assignment_is_still_held_and_taken_out() {
+        for text in ["A=secret\nA=\n", "A=secret\nA=rowel://lb/y/apiKey\n"] {
+            assert_eq!(held(text), ["A"], "{text}");
+            let rewritten = rewrite(text, "lb", "x").unwrap();
+            assert!(!rewritten.contains("secret"), "{rewritten}");
+            assert!(held(&rewritten).is_empty(), "{rewritten}");
+        }
+        assert_eq!(
+            rewrite("A=secret\nA=\n", "lb", "x").unwrap(),
+            "# A=\n# A=\n"
+        );
+        assert_eq!(
+            rewrite("A=secret\nA=rowel://lb/y/apiKey\n", "lb", "x").unwrap(),
+            "A=rowel://lb/x/body.A\nA=rowel://lb/y/apiKey\n"
         );
     }
 

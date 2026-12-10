@@ -25,9 +25,10 @@
 //! A `.env` moves in two steps, both under the session lock so nothing comes
 //! between them ([`move_env`]): the env item is written, holding the file's
 //! text, and then the file is rewritten so each value is its placeholder,
-//! which `rowel run --env-file` resolves. A placeholder names the lockbox and
-//! the item by their ids: a name can be changed, or come to be shared, and
-//! the file would stop resolving. The rewritten file is its owner's alone,
+//! which `rowel run --env-file` resolves. A placeholder names the lockbox by
+//! its vault id ([`lockbox_segment`]) and the item by its id: a name can be
+//! changed, or come to be shared, and the slot a lockbox is open in changes
+//! when it is promoted to primary, and the file would stop resolving. The rewritten file is its owner's alone,
 //! whatever the file it replaces allowed. An item that cannot be written
 //! leaves the file untouched, and a file that cannot be rewritten, or has
 //! changed in the meantime, takes the item out again. An SSH key is only imported: nothing serves a
@@ -52,7 +53,7 @@ use crate::error::{Error, Result};
 use crate::models::Entry;
 use crate::session::{store_err, Epoch};
 use crate::storage::read_regular_file_capped;
-use crate::store::{migrate, EntryMeta, SqliteStore, VaultStore};
+use crate::store::{identity, migrate, EntryMeta, SqliteStore, VaultStore};
 
 /// What a file found is.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +80,8 @@ pub struct Finding {
     /// every other kind.
     pub names: Vec<String>,
     /// Each of those as the file would hold it after a move:
-    /// `NAME=rowel://<lockbox>/<item id>/body.NAME`. Empty for every other kind,
+    /// `NAME=rowel://<lockbox>/<item id>/body.NAME`, or `# NAME=` for one the
+    /// file goes on to empty, which is left unset. Empty for every other kind,
     /// and for a `.env` with a line `rowel run` would not read, which is not
     /// moved.
     pub placeholders: Vec<String>,
@@ -110,7 +112,7 @@ pub struct Seen {
 pub struct Scope<'a> {
     pub home: &'a Path,
     pub folders: &'a [PathBuf],
-    /// The open lockbox's id, which a placeholder names it by.
+    /// The open lockbox as a placeholder names it ([`lockbox_segment`]).
     pub lockbox: &'a str,
     /// The SSH keys already in it ([`known_keys`]).
     pub keys: &'a HashSet<String>,
@@ -212,6 +214,17 @@ impl Findings {
     }
 }
 
+/// How a placeholder names the lockbox `store` is the data of, open in the
+/// slot `slot` (`workspace::active_id`): by its vault id, which stays with
+/// the data through a rename, a promotion to primary and a restore on
+/// another device (`agents::engine`, `names_vault`). A vault from before ids
+/// existed has none until it first syncs, and is named by its slot.
+pub fn lockbox_segment(store: &SqliteStore, slot: &str) -> Result<String> {
+    Ok(identity::vault_id(store)
+        .map_err(store_err)?
+        .unwrap_or_else(|| slot.to_string()))
+}
+
 /// The file at `path` as text, with a digest of its bytes, when it is a
 /// regular file within the cap that reads as UTF-8. A byte order mark at its
 /// start is left off the text: neither `rowel run` nor the broker reads past
@@ -256,10 +269,14 @@ pub fn check(scope: &Scope) -> (Vec<Finding>, HashMap<PathBuf, Seen>) {
         }
         let title = propose_title(&path);
         let item_id = migrate::new_entry_id();
+        let emptied = env::emptied(&text);
         let placeholders = match env::rewrite(&text, scope.lockbox, &item_id) {
             Some(_) => names
                 .iter()
                 .map(|name| {
+                    if emptied.contains(name.as_str()) {
+                        return format!("# {name}=");
+                    }
                     let placeholder = env::placeholder(scope.lockbox, &item_id, name);
                     format!("{name}={placeholder}")
                 })
@@ -343,7 +360,7 @@ fn insert(store: &SqliteStore, cipher: &PayloadCipher, entry: &Entry) -> Result<
 
 /// Move the `.env` at `path`, as the check saw it, into `store`: an env item
 /// holding its text, then the file rewritten with each value its placeholder
-/// in `lockbox`. All or nothing: if the item cannot be written the file is not
+/// in the lockbox open in `slot` ([`lockbox_segment`]). All or nothing: if the item cannot be written the file is not
 /// touched, and if the file cannot be rewritten the item is taken out again.
 /// The new item's id.
 ///
@@ -359,16 +376,17 @@ fn insert(store: &SqliteStore, cipher: &PayloadCipher, entry: &Entry) -> Result<
 pub fn move_env(
     path: &Path,
     seen: &Seen,
-    lockbox: &str,
+    slot: &str,
     store: &SqliteStore,
     cipher: &PayloadCipher,
 ) -> Result<String> {
+    let lockbox = lockbox_segment(store, slot)?;
     let text = read_unchanged(path, seen)?;
     let entry = Entry {
         id: seen.item_id.clone(),
         ..new_entry(path, text.to_string())
     };
-    let rewritten = env::rewrite(&text, lockbox, &entry.id).ok_or_else(|| {
+    let rewritten = env::rewrite(&text, &lockbox, &entry.id).ok_or_else(|| {
         Error::Unsupported(
             "a value in this file runs over several lines, which rowel run cannot read".into(),
         )

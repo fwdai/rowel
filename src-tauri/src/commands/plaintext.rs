@@ -32,7 +32,7 @@ pub async fn plaintext_scan(
 ) -> Result<Scan> {
     let epoch = unlocked_epoch(&state)?;
     let check = findings.begin();
-    let lockbox = workspace::active_id(&app);
+    let slot = workspace::active_id(&app);
     let home = home(&app)?;
     let folders: Vec<PathBuf> = settings::current(&app)
         .scan_folders
@@ -41,14 +41,17 @@ pub async fn plaintext_scan(
         .collect();
     let walked = home.clone();
     let (found, files) = blocking(move || {
-        // The lockbox's keys, read under the lock and let go of before the
-        // walk.
-        let keys = {
+        // The lockbox's keys and the name a placeholder gives it, read under
+        // the lock and let go of before the walk.
+        let (keys, lockbox) = {
             let state = app.state::<AppState>();
             let session = state.session.lock().unwrap();
             let store = session.store_at(epoch)?;
             let metas = store.list().map_err(store_err)?;
-            plaintext::known_keys(store, &session.payload_cipher()?, &metas)
+            (
+                plaintext::known_keys(store, &session.payload_cipher()?, &metas),
+                plaintext::lockbox_segment(store, &slot)?,
+            )
         };
         Ok(plaintext::check(&Scope {
             home: &walked,
@@ -97,10 +100,10 @@ pub async fn plaintext_move_env(
     let epoch = unlocked_epoch(&state)?;
     let path = PathBuf::from(path);
     let seen = findings.seen(epoch, &path, &[Kind::Env])?;
-    let lockbox = workspace::active_id(&app);
+    let slot = workspace::active_id(&app);
     let file = path.clone();
     let moved = write_in(app, epoch, move |store, cipher| {
-        plaintext::move_env(&file, &seen, &lockbox, store, cipher)
+        plaintext::move_env(&file, &seen, &slot, store, cipher)
     })
     .await;
     findings.forget(&path);

@@ -274,6 +274,60 @@ fn a_file_with_a_byte_order_mark_moves_without_it() {
     assert_eq!(field.as_str(), "first");
 }
 
+// A value a later line empties or replaces is in the file in plain text all
+// the same: the file is found on that value alone, and the move takes it
+// out of the file and keeps it in the item.
+#[test]
+fn a_file_whose_only_value_is_shadowed_is_still_found_and_moved() {
+    for (text, shown) in [
+        ("A=secret\nA=\n", "# A=".to_string()),
+        ("A=secret\nA=rowel://work/other/apiKey\n", String::new()),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let path = write(home.path(), "code/api/.env", text);
+        let (findings, files) = run(home.path(), &[home.path().join("code")]);
+        assert_eq!(findings.len(), 1, "{text}");
+        assert_eq!(findings[0].names, ["A"]);
+        let id = &files[&path].item_id;
+        let shown = if shown.is_empty() {
+            format!("A=rowel://work/{id}/body.A")
+        } else {
+            shown
+        };
+        assert_eq!(findings[0].placeholders, [shown]);
+        let (store, cipher) = vault(home.path());
+
+        let id = move_env(&path, &files[&path], "work", &store, &cipher).unwrap();
+
+        assert!(!fs::read_to_string(&path).unwrap().contains("secret"));
+        assert_eq!(unsealed(&store, &cipher, &id).body.as_deref(), Some(text));
+        let (findings, _) = run(home.path(), &[home.path().join("code")]);
+        assert!(findings.is_empty(), "{text}");
+    }
+}
+
+// The vault id stays with the lockbox's data through a rename and a
+// promotion to primary, so it is what a placeholder names the lockbox by;
+// the slot stands in for a vault that has none yet.
+#[test]
+fn a_lockbox_is_named_by_its_vault_id_or_else_its_slot() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, cipher) = vault(home.path());
+    assert_eq!(lockbox_segment(&store, "b3c9").unwrap(), "b3c9");
+
+    let vault_id = identity::assign_vault_id(&store).unwrap();
+    assert_eq!(lockbox_segment(&store, "b3c9").unwrap(), vault_id);
+    assert_eq!(lockbox_segment(&store, "default").unwrap(), vault_id);
+
+    let path = write(home.path(), "code/api/.env", "A=1\n");
+    let (_, files) = run(home.path(), &[home.path().join("code")]);
+    let id = move_env(&path, &files[&path], "b3c9", &store, &cipher).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("A=rowel://{vault_id}/{id}/body.A\n")
+    );
+}
+
 #[test]
 fn a_file_changed_since_the_check_is_not_moved() {
     let home = tempfile::tempdir().unwrap();

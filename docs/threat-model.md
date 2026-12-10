@@ -350,8 +350,9 @@ works without grants. Its limits:
   owner alone, `0600` or an owner-and-SYSTEM DACL, whatever the original
   allowed: a rename cannot carry over the original's group, ACL or extended
   attributes, and the comments left in the file may hold a secret, so nothing
-  is granted in their place. The placeholders name the lockbox and the item
-  by id. An edit saved between that last read and the rename is still
+  is granted in their place. The placeholders name the item by its id and
+  the lockbox by its vault id, which a resolve accepts for the lockbox whose
+  data carries it and for no other (`agents::engine`, `names_vault`). An edit saved between that last read and the rename is still
   written over. No backup is left. If the item cannot be written, the file is
   not touched. If the file cannot be replaced, the item is moved to the trash
   and purged, and the file leaves the kept findings, so a retry follows a
