@@ -24,6 +24,7 @@ const status = (overrides: Partial<BrowserStatus> = {}): BrowserStatus => ({
   enabled: false,
   keepassxcCompat: true,
   agents: { enabled: false, defaultStandingDays: 7 },
+  sshAgent: { enabled: false, socket: '/tmp/ssh-agent.sock' },
   browsers: [
     { id: 'chrome', label: 'Google Chrome', detected: true, installed: false, conflict: false },
     { id: 'edge', label: 'Microsoft Edge', detected: true, installed: false, conflict: true },

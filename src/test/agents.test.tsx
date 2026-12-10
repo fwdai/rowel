@@ -10,10 +10,13 @@ import { appStatusDefault, calls, mockCommand } from './ipc'
 import { emitEvent } from './events'
 import { seedApp } from './utils'
 
+const SOCKET = '/Users/me/Library/Application Support/app.rowel.desktop/ssh-agent.sock'
+
 const status = (overrides: Partial<BrowserStatus> = {}): BrowserStatus => ({
   enabled: true,
   keepassxcCompat: true,
   agents: { enabled: false, defaultStandingDays: 7 },
+  sshAgent: { enabled: false, socket: SOCKET },
   browsers: [],
   clients: [
     {

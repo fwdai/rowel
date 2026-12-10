@@ -95,6 +95,15 @@ impl Default for AgentsSettings {
     }
 }
 
+/// The SSH agent (`ssh_agent`): whether it listens, on its own socket in the
+/// data directory. Off by default, and independent of the Agents switch and
+/// of each lockbox's agent access: every signature is still a grant.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SshAgentSettings {
+    pub enabled: bool,
+}
+
 /// The browser extension host: whether it listens at all. Off until the user
 /// turns it on in Settings, which is also what writes the native messaging
 /// manifests a browser finds the app by. Which extensions may talk to it is
@@ -102,13 +111,16 @@ impl Default for AgentsSettings {
 ///
 /// `keepassxc_compat` also registers under KeePassXC's host name, for the
 /// stock KeePassXC-Browser extension (`browser::manifest::KEEPASSXC`). On by
-/// default while the Rowel extension is not in the stores yet.
+/// default while the Rowel extension is not in the stores yet. The SSH
+/// agent's switch is kept beside these, since Settings shows it in the same
+/// section.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BrowserSettings {
     pub enabled: bool,
     pub keepassxc_compat: bool,
     pub agents: AgentsSettings,
+    pub ssh_agent: SshAgentSettings,
 }
 
 impl Default for BrowserSettings {
@@ -117,6 +129,7 @@ impl Default for BrowserSettings {
             enabled: false,
             keepassxc_compat: true,
             agents: AgentsSettings::default(),
+            ssh_agent: SshAgentSettings::default(),
         }
     }
 }
@@ -304,7 +317,9 @@ pub fn boot(app: &AppHandle) {
 /// `agents::change_access`'s section, under the session and agents locks,
 /// where the switch the session holds follows the file in the same breath
 /// and the change is acted on; every other patch is written as it always
-/// was.
+/// was. The SSH agent's switch is in the same group and is acted on the same
+/// way: a change of it moves the epoch, so the SSH agent's ask up on screen
+/// settles as a no.
 ///
 /// A patch naming `scanFolders` is refused: those are written only by
 /// `set_scan_folders`.
@@ -317,7 +332,7 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
             if let Some(access) = access {
                 access.enabled = written.settings.browser.agents.enabled;
             }
-            let changed = written.agents_changed;
+            let changed = written.agents_changed || written.ssh_agent_changed;
             Ok((written, changed))
         })?
     } else {
@@ -375,6 +390,8 @@ struct Written {
     locale_changed: bool,
     #[cfg_attr(not(desktop), allow(dead_code))]
     agents_changed: bool,
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    ssh_agent_changed: bool,
     screenshots_changed: bool,
 }
 
@@ -391,6 +408,7 @@ fn write(app: &AppHandle, patch: &Value) -> Result<Written> {
     }
     let locale_changed = merged.locale != guard.locale;
     let agents_changed = merged.browser.agents.enabled != guard.browser.agents.enabled;
+    let ssh_agent_changed = merged.browser.ssh_agent.enabled != guard.browser.ssh_agent.enabled;
     let screenshots_changed = merged.allow_screenshots != guard.allow_screenshots;
     *guard = merged.clone();
     Ok(Written {
@@ -398,6 +416,7 @@ fn write(app: &AppHandle, patch: &Value) -> Result<Written> {
         autolock_changed,
         locale_changed,
         agents_changed,
+        ssh_agent_changed,
         screenshots_changed,
     })
 }
@@ -494,6 +513,25 @@ mod tests {
         assert!(merged.browser.agents.enabled);
         assert!(merged.browser.enabled);
         assert_eq!(merged.browser.agents.default_standing_days, 7);
+    }
+
+    // A file from before the SSH agent existed reads it as off, and turning
+    // it on leaves the rest of the group as it was.
+    #[test]
+    fn an_older_browser_group_reads_the_ssh_agent_as_off() {
+        let stored: Settings =
+            serde_json::from_str(r#"{"browser":{"enabled":true,"agents":{"enabled":true}}}"#)
+                .unwrap();
+        assert!(!stored.browser.ssh_agent.enabled);
+
+        let mut group = stored.browser.clone();
+        group.ssh_agent.enabled = true;
+        let merged = merge(&stored, &serde_json::json!({ "browser": group })).unwrap();
+        assert!(merged.browser.ssh_agent.enabled);
+        assert!(merged.browser.agents.enabled);
+        assert!(serde_json::to_string(&merged)
+            .unwrap()
+            .contains(r#""sshAgent":{"enabled":true}"#));
     }
 
     // The dialog offers 1 to 90 days; a file saying otherwise is brought back

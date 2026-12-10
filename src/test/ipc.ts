@@ -134,6 +134,10 @@ const BROWSER_OFF: BrowserStatus = {
   enabled: false,
   keepassxcCompat: true,
   agents: { enabled: false, defaultStandingDays: 7 },
+  sshAgent: {
+    enabled: false,
+    socket: '/Users/me/Library/Application Support/app.rowel.desktop/ssh-agent.sock'
+  },
   browsers: [
     { id: 'chrome', label: 'Google Chrome', detected: true, installed: false, conflict: false }
   ],
@@ -397,6 +401,10 @@ const DEFAULTS: Record<string, Handler> = {
   browser_set_agents_standing_days: ({ days }) => ({
     ...BROWSER_OFF,
     agents: { ...BROWSER_OFF.agents, defaultStandingDays: days as number }
+  }),
+  browser_set_ssh_agent_enabled: ({ enabled }) => ({
+    ...BROWSER_OFF,
+    sshAgent: { ...BROWSER_OFF.sshAgent, enabled: enabled as boolean }
   }),
   agent_grant_respond: () => undefined,
   agent_rules: () => [],

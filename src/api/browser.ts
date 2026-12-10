@@ -14,6 +14,11 @@ export interface BrowserStatus {
   /** Agents through the extension: the switch, and the grant dialog's default. */
   agents: AgentsSettings
   /**
+   * The SSH agent: its switch, and the socket (a named pipe on Windows) an SSH
+   * client is pointed at.
+   */
+  sshAgent: { enabled: boolean; socket: string }
+  /**
    * Every browser Rust knows how to register with. `detected` is its profile
    * directory being there; `installed` is Rowel's own manifest, which is
    * written on enabling and only for a detected browser; `conflict` — only
@@ -81,6 +86,13 @@ export const browserSetKeepassxcCompat = (enabled: boolean): Promise<BrowserStat
 /** Turn agents on or off. Off ends every grant that is up. */
 export const browserSetAgentsEnabled = (enabled: boolean): Promise<BrowserStatus> =>
   call('browser_set_agents_enabled', { enabled })
+
+/**
+ * Turn the SSH agent on or off. Off answers every SSH connection with
+ * nothing; it answers to this switch alone, not to the Agents one.
+ */
+export const browserSetSshAgentEnabled = (enabled: boolean): Promise<BrowserStatus> =>
+  call('browser_set_ssh_agent_enabled', { enabled })
 
 /** The grant dialog's default for "allow for N days"; Rust refuses outside 1–90. */
 export const browserSetAgentsStandingDays = (days: number): Promise<BrowserStatus> =>
@@ -166,21 +178,27 @@ export interface GrantCandidate {
  * How a secret is put to use without being handed over. `header` and `body`
  * are two places in an HTTP request, and a grant for one never covers the
  * other: an API reads a header as the caller's credential, and takes a body
- * as data it may keep or pass on.
+ * as data it may keep or pass on. `sign` is an SSH key's signature, made by
+ * the SSH agent; the key itself never leaves.
  */
-export type GrantMode = 'fill' | 'passkey' | 'header' | 'body' | 'token' | 'env'
+export type GrantMode = 'fill' | 'passkey' | 'header' | 'body' | 'token' | 'env' | 'sign'
 
 /**
  * Where a grant would let the item be used, as the dialog names it: the site
  * for a fill (its origin, never the page's path), the request pattern the
  * agent wrote for a header or a body (`methods` empty is any), the full
  * command line for `env` — shown verbatim, since it is the one process the
- * value goes to.
+ * value goes to. An SSH signature is for a sign-in to a host as a user, for
+ * a namespace (`git` for a commit), or for neither that the agent could
+ * vouch for — which is asked every time.
  */
 export type AskTarget =
   | { kind: 'origin'; origin: string }
   | { kind: 'http'; host: string; path: string; methods: string[] }
   | { kind: 'command'; line: string }
+  | { kind: 'sshLogin'; user: string; host: string }
+  | { kind: 'sshNamespace'; namespace: string }
+  | { kind: 'sshUnverified' }
 
 /**
  * A client asking to use an item somewhere: the extension in agent mode, an

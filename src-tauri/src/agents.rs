@@ -65,8 +65,9 @@ pub fn initialise(app: &AppHandle) {
 }
 
 /// The one path a change of either switch goes through: `settings::set` for
-/// the app's, `workspace::set_agents` for a lockbox's (under its
-/// `workspace_lock`). Under the session and agents locks, `persist` writes
+/// the app's — and for the SSH agent's, which moves the epoch the same way —
+/// `workspace::set_agents` for a lockbox's (under its `workspace_lock`).
+/// Under the session and agents locks, `persist` writes
 /// the file and applies the change to the switches the session holds (left
 /// alone until a request has read them), and says whether the switch
 /// changed at all; if it did, in that same section, the epoch moves — any
