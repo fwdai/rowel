@@ -237,6 +237,10 @@ async fn transfer(
     if stopped {
         return Err(Error::Locked);
     }
+    // A moved login is no longer the open lockbox's to suggest.
+    if mode == Mode::Move {
+        crate::credential_identities::publish(&app);
+    }
     Ok(report)
 }
 
@@ -518,13 +522,15 @@ fn remove_moved(state: &AppState, epoch: Epoch, moved: &Stored) -> Result<()> {
     store.delete_for_good(id).map_err(store_err)
 }
 
-/// The other lockbox changed. If it syncs, it runs at once on the key it was
-/// written with and under the claim still held (`sync::run_workspace`), as a
-/// lockbox re-keyed beside the open one does; nearby devices are asked last,
-/// once the claim is free for them. The open one, which a move changed too,
-/// syncs as after any write: the webview schedules it, and a run asked for
-/// while the claim is held starts when it is let go.
+/// The other lockbox changed, which the page is told. If it syncs, it runs at
+/// once on the key it was written with and under the claim still held
+/// (`sync::run_workspace`), as a lockbox re-keyed beside the open one does;
+/// nearby devices are asked last, once the claim is free for them. The open
+/// one, which a move changed too, syncs as after any write: the webview
+/// schedules it, and a run asked for while the claim is held starts when it
+/// is let go.
 fn sync_after(app: &AppHandle, target: Held, key: VaultKey, claim: AsideClaim) {
+    crate::events::workspace_items_changed(app);
     let app = app.clone();
     super::detached(move || {
         if storage::token_file_in(&target.dir).is_some() {

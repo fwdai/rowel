@@ -67,6 +67,12 @@ export interface EventPayloads {
    */
   'workspaces:renamed': void
   /**
+   * The items of a lockbox that is not the open one changed: some were moved
+   * or copied into it, or a sync or a nearby exchange merged rows into it. No
+   * payload: the page holds those rows only for search, and reads them again.
+   */
+  'workspaces:items': void
+  /**
    * A lockbox's recovery slot changed without the user's doing it here: a
    * sync or a nearby exchange brought in a newer one (a kit made or replaced
    * on another device), or adopting a password changed elsewhere ended it. No
@@ -168,6 +174,7 @@ export const EVENTS: { [K in EventName as Camel<K>]: K } = {
   workspacesRemote: 'workspaces:remote',
   workspacesAdded: 'workspaces:added',
   workspacesRenamed: 'workspaces:renamed',
+  workspacesItems: 'workspaces:items',
   recoveryChanged: 'recovery:changed',
   fileOpened: 'file:opened',
   exchangeHeld: 'exchange:held',

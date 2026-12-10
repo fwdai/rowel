@@ -11,7 +11,7 @@ import { checkForUpdate, type UpdateCheckResult } from '@/api/autoUpdate'
 import { resetEmblems } from '@/hooks/useEmblem'
 import { resetFavicons } from '@/hooks/useFavicon'
 import { setEntries, resetVault } from './vault'
-import { dropOtherLockboxes, forgetOtherLockboxes } from './across'
+import { dropOtherLockboxes } from './across'
 import { isMobile } from '@/lib/platform'
 import { focusSearch, openPasswordConfirm, openSettings, resetUi } from './ui'
 import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs } from './prefs'
@@ -348,7 +348,7 @@ export const setSwitching = (switching: boolean) => useApp.setState({ switching 
 export const clearSession = () => {
   resetVault()
   resetUi()
-  forgetOtherLockboxes()
+  dropOtherLockboxes()
   resetFavicons()
   resetEmblems()
   cancelScheduledSync()

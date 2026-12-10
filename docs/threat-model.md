@@ -859,8 +859,11 @@ open lockbox reaches the others while the app is unlocked:
   other lockbox the ring holds a key for, org lockboxes included. The webview
   then holds their list metadata (kind, title, site host, username, tags,
   star, times) beside the open lockbox's, until a lock, a lockbox switch, a
-  lockbox added or removed, a sync of the open lockbox or a move or copy
-  drops it. It never gets another lockbox's secrets or a reveal of its items:
+  lockbox added or removed, or a change to another lockbox's items (a move
+  or copy into it, a sync or nearby exchange that merged rows into it) drops
+  it. A read that fails, as one does while a sync holds the lockboxes, leaves
+  nothing held, and the search asks again. It never gets another lockbox's
+  secrets or a reveal of its items:
   choosing such a row switches lockbox the ordinary way and opens it there. A
   lockbox the ring has no key for, or one that does not open with it, is left
   out.

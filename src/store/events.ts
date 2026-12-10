@@ -68,9 +68,10 @@ export const subscribeToEvents = (): (() => void) => {
     on(EVENTS.vaultMerged, payload => {
       setEntries(payload.entries)
       refreshOpenArchive()
-      // A sync landed: search reads the other lockboxes afresh as well.
-      dropOtherLockboxes()
     }),
+    // The same for a lockbox that is not open, whose rows the page holds only
+    // for search: they are let go of, and a search still open reads them again.
+    on(EVENTS.workspacesItems, () => dropOtherLockboxes()),
     // The first run's own consent flow: the same pending/result/error trio as
     // sync, against an account there is no vault behind yet.
     on(EVENTS.setupAccountPending, () => setupAccountPending()),
