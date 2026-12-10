@@ -334,8 +334,9 @@ works without grants. Its limits:
   `~/.ssh`, plus `~/.aws/credentials`, `~/.npmrc` and `~/.netrc`. Each file is
   read whole, up to 1 MiB. A key whose fingerprint matches an ssh item already
   in the open lockbox is not reported. Neither is one whose text an ssh item
-  holds, which is how an RSA key in PKCS#8 is known, having no fingerprint
-  here. The comparison stays in Rust.
+  holds, which is how an RSA key in PKCS#8 is known, and a key in one of the
+  older PEM forms (`BEGIN RSA PRIVATE KEY` and its EC and DSA kin), having no
+  fingerprint here. The comparison stays in Rust.
 - **The folder list.** It is kept in `settings.json` (`scanFolders`), and only
   Rust adds to it. `plaintext_add_folder` runs the OS folder dialog itself and
   refuses a link, the home folder and any folder above it, with the links on

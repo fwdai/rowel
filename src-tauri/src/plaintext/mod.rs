@@ -269,20 +269,9 @@ pub fn check(scope: &Scope) -> (Vec<Finding>, HashMap<PathBuf, Seen>) {
         }
         let title = propose_title(&path);
         let item_id = migrate::new_entry_id();
-        let emptied = env::emptied(&text);
-        let placeholders = match env::rewrite(&text, scope.lockbox, &item_id) {
-            Some(_) => names
-                .iter()
-                .map(|name| {
-                    if emptied.contains(name.as_str()) {
-                        return format!("# {name}=");
-                    }
-                    let placeholder = env::placeholder(scope.lockbox, &item_id, name);
-                    format!("{name}={placeholder}")
-                })
-                .collect(),
-            None => Vec::new(),
-        };
+        let placeholders = env::rewrite(&text, scope.lockbox, &item_id)
+            .map(|rewritten| env::preview(&rewritten, &names))
+            .unwrap_or_default();
         let finding = Finding {
             path: path.to_string_lossy().into_owned(),
             kind: Kind::Env,

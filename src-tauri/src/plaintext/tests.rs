@@ -276,24 +276,22 @@ fn a_file_with_a_byte_order_mark_moves_without_it() {
 
 // A value a later line empties or replaces is in the file in plain text all
 // the same: the file is found on that value alone, and the move takes it
-// out of the file and keeps it in the item.
+// out of the file and keeps it in the item. What the finding shows for the
+// variable is its last assignment, the one `rowel run` reads.
 #[test]
 fn a_file_whose_only_value_is_shadowed_is_still_found_and_moved() {
     for (text, shown) in [
-        ("A=secret\nA=\n", "# A=".to_string()),
-        ("A=secret\nA=rowel://work/other/apiKey\n", String::new()),
+        ("A=secret\nA=\n", "# A="),
+        (
+            "A=secret\nA=rowel://work/other/apiKey\n",
+            "A=rowel://work/other/apiKey",
+        ),
     ] {
         let home = tempfile::tempdir().unwrap();
         let path = write(home.path(), "code/api/.env", text);
         let (findings, files) = run(home.path(), &[home.path().join("code")]);
         assert_eq!(findings.len(), 1, "{text}");
         assert_eq!(findings[0].names, ["A"]);
-        let id = &files[&path].item_id;
-        let shown = if shown.is_empty() {
-            format!("A=rowel://work/{id}/body.A")
-        } else {
-            shown
-        };
         assert_eq!(findings[0].placeholders, [shown]);
         let (store, cipher) = vault(home.path());
 
@@ -458,6 +456,51 @@ fn an_imported_key_with_no_fingerprint_is_not_found_again() {
     let other = RSA_KEY.replace("qpISp+duEkL5pHQ=", "qpISp+duEkL5pHA=");
     write(home.path(), ".ssh/id_other", &other);
     assert_eq!(again(home.path()).len(), 1);
+}
+
+// A throwaway key `ssh-keygen -m PEM` wrote (rowel-core's `ssh.rs` tests):
+// the form an old `~/.ssh/id_rsa` is in.
+const LEGACY_RSA_KEY: &str = "-----BEGIN RSA PRIVATE KEY-----
+MIICXgIBAAKBgQDPNbJnrj0N2H4uSpeJyYBZ8P0kc6eTdEeB1Il8bhtItYhQjEFC
+D4V1u6EqAPBpGx7ruiYeYCBgEty6i+IxlYMI5TmhytsuDMrE2QJL8cQVjkfeUZ+I
+RH2rbkHC3kX0duQu3YJjAnTcqFfKImNj4uSNPcDqXcwsASYhX/IAXrSLxQIDAQAB
+AoGANzaQtk3YWPMiFEWuAXoe6Fhtq6PhuEnYsACpLe3M+V/d1dC5ptep8Ugw1pdv
+eCJQ5/EvLRLiLZd5F4Akop+7TU2n7AaWM2tUGZBoLvV3FvVnqHySHqOYeLUZZDtT
+GKEFS+X3SAXql/xaZcolcI+58fmufczAIpeN0TKN8WlQhJUCQQDvwAd5esSDiVGA
+GanrGn5BnOV3+F7DyugzSvBgaAcvvlPmZGGY23bcwI9V9GQoooa6GbfFQgjAYcy2
+XGctmPcbAkEA3UENBYKRptD/pYX3+u8hOV3oh99+6d1JG5dasqa0eGt1y7jmDgqK
+pnPTIf+EaKuFImjMqhLKBlexO24qKBBWnwJBAOBC2PsKGn4L2d+goe/YFVfcok0J
+V+N/jppEM/uJ84b2Wta8+QoZ5+JwgONfOr1D4hB8dAkhTrxd/zZp0t21IxcCQQCS
+l+0mv3H9kvAvHWpGSnY66iuNCtmt3b34l/mx8J4WQyzTA/j5SKbAznEPT5rNNweI
+2uLvtG9CcIuvEri/vsOFAkEA5VkWn7WiTIlEsm5c/qAxi9dyDPwl6Xz1g53CAFnI
+9ZKXZ5ny0sLPFUOo1hmQhP/3/pZuHLWKCzx745xZP21vUg==
+-----END RSA PRIVATE KEY-----
+";
+
+// A key in the PEM form older `ssh-keygen`s wrote is a key with no
+// passphrase like any other: found, kept as it came, and known again by its
+// text, having no fingerprint to give here.
+#[test]
+fn a_key_in_an_older_pem_form_is_found_and_imported_as_it_came() {
+    let home = tempfile::tempdir().unwrap();
+    let path = write(home.path(), ".ssh/id_rsa", LEGACY_RSA_KEY);
+    let (findings, files) = run(home.path(), &[]);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].kind, Kind::Ssh);
+
+    let (store, cipher) = vault(home.path());
+    let id = import_ssh(&path, &files[&path], &store, &cipher).unwrap();
+    let item = unsealed(&store, &cipher, &id);
+    assert_eq!(item.private_key.as_deref(), Some(LEGACY_RSA_KEY));
+
+    let keys = known_keys(&store, &cipher, &store.list().unwrap());
+    let (again, _) = check(&Scope {
+        home: home.path(),
+        folders: &[],
+        lockbox: "work",
+        keys: &keys,
+    });
+    assert!(again.is_empty());
 }
 
 // An action names a file by path, and only one the last check of the same

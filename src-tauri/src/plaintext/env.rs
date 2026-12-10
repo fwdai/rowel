@@ -128,7 +128,7 @@ pub fn held(text: &str) -> Vec<String> {
 /// The variables of `text` whose last assignment is empty: what the file sets
 /// to nothing, whatever an earlier line gave them, and what [`rewrite`]
 /// leaves unset.
-pub fn emptied(text: &str) -> HashSet<&str> {
+fn emptied(text: &str) -> HashSet<&str> {
     let mut emptied = HashSet::new();
     for raw in text.lines() {
         if let Line::Assignment { name, .. } = line(raw) {
@@ -218,6 +218,20 @@ pub fn rewrite(text: &str, lockbox: &str, item: &str) -> Option<String> {
         out.push_str(ending);
     }
     Some(out)
+}
+
+/// What the move sheet shows of `rewritten`, the text [`rewrite`] gave, for
+/// each of `names`: the assignment `rowel run` will read, which is the
+/// variable's last and may be a placeholder that was there before, or the
+/// variable commented out when the file leaves it unset.
+pub fn preview(rewritten: &str, names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| match env_var(rewritten, name) {
+            Some(value) => format!("{name}={value}"),
+            None => format!("# {name}="),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -322,6 +336,26 @@ mod tests {
         assert_eq!(
             rewrite("A=secret\nA=rowel://lb/y/apiKey\n", "lb", "x").unwrap(),
             "A=rowel://lb/x/body.A\nA=rowel://lb/y/apiKey\n"
+        );
+    }
+
+    // The sheet names what the command will read: a placeholder that was
+    // already the variable's last assignment, not the one the moved value
+    // above it was given.
+    #[test]
+    fn the_preview_shows_each_variable_as_its_last_assignment() {
+        let text = "A=secret\nB=2\nA=rowel://work/other/apiKey\n";
+        let rewritten = rewrite(text, "lb", "x").unwrap();
+        assert_eq!(
+            preview(&rewritten, &held(text)),
+            ["A=rowel://work/other/apiKey", "B=rowel://lb/x/body.B"]
+        );
+
+        let text = "A=secret\nB=2\nA=\n";
+        let rewritten = rewrite(text, "lb", "x").unwrap();
+        assert_eq!(
+            preview(&rewritten, &held(text)),
+            ["# A=", "B=rowel://lb/x/body.B"]
         );
     }
 
