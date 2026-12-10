@@ -1022,6 +1022,7 @@ mod tests {
     // missing here fails the test rather than going unread.
     fn registered_commands() -> Vec<(&'static str, &'static str)> {
         let sources = [
+            ("across", include_str!("across.rs")),
             ("activity", include_str!("activity.rs")),
             ("app", include_str!("app.rs")),
             ("attachments", include_str!("attachments.rs")),

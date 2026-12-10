@@ -20,6 +20,7 @@ import {
 import { osLockStatus } from '@/api/app'
 import { nearbyStatus } from '@/api/nearby'
 import { setEntries, loadArchive } from './vault'
+import { dropOtherLockboxes } from './across'
 import {
   useUi,
   showNotice,
@@ -68,6 +69,9 @@ export const subscribeToEvents = (): (() => void) => {
       setEntries(payload.entries)
       refreshOpenArchive()
     }),
+    // The same for a lockbox that is not open, whose rows the page holds only
+    // for search: they are let go of, and a search still open reads them again.
+    on(EVENTS.workspacesItems, () => dropOtherLockboxes()),
     // The first run's own consent flow: the same pending/result/error trio as
     // sync, against an account there is no vault behind yet.
     on(EVENTS.setupAccountPending, () => setupAccountPending()),

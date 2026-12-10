@@ -248,6 +248,12 @@ const DEFAULTS: Record<string, Handler> = {
   export_entries: () => null,
   read_env_file: reject({ kind: 'fileNotText', message: 'the file is not text' }),
 
+  // Items across lockboxes: the others hold nothing a search could find, and
+  // every move or copy lands whole. A spec about either seeds its own answer.
+  other_lockbox_entries: () => [],
+  entries_move: ({ ids }) => ({ done: ids, failed: [] }),
+  entries_copy: ({ ids }) => ({ done: ids, failed: [] }),
+
   import_swftx: () => ({ count: 0, entries: [] }),
   export_vault: () => null,
   save_env_file: () => null,
