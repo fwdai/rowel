@@ -107,6 +107,18 @@ describe('the On this computer card', () => {
     expect(within(card()).queryByTestId('health-plaintext-folder')).not.toBeInTheDocument()
   })
 
+  // A new vault has no password to score, and is where these files move in.
+  it('stands under the empty state of a vault with no passwords, and leads to the files', async () => {
+    usePrefs.setState({ scanFolders: ['/home/me/code'] })
+    mockCommand('plaintext_scan', () => SCAN)
+    withEntries([], {})
+    setView('health')
+    render(<Main />)
+    expect(screen.getByTestId('empty-health')).toBeInTheDocument()
+    await userEvent.click(await within(card()).findByTestId('health-plaintext-review'))
+    expect(rows()).toHaveLength(3)
+  })
+
   it('is forgotten with the session', async () => {
     open()
     await within(card()).findByText('3 files keep secrets in plain text')
