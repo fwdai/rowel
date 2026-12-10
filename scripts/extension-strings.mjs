@@ -119,10 +119,13 @@ const ROWEL_MESSAGES = {
     "Unlock Rowel to fill and save passwords. Nothing can be read from it while it's locked.",
     'Rowel: text of the popup screen shown while Rowel is locked.'
   ],
-  rowelUnlockButton: ['Unlock Rowel', 'Rowel: button that brings Rowel forward to be unlocked.'],
+  rowelUnlockButton: [
+    'Unlock Rowel',
+    'Rowel: button that unlocks Rowel with Touch ID, Rowel staying where it is, when that is on in Rowel, and otherwise brings Rowel forward to be unlocked.'
+  ],
   rowelUnlockButtonTitle: [
-    'Bring Rowel forward to unlock it',
-    'Rowel: hover text of the button that brings Rowel forward to be unlocked.'
+    'Unlock with Touch ID if it is on in Rowel, otherwise bring Rowel forward',
+    'Rowel: hover text of the Unlock Rowel button.'
   ],
   rowelNotRunningTitle: [
     "Rowel isn't running",
@@ -139,6 +142,34 @@ const ROWEL_MESSAGES = {
   rowelTryAgainButton: [
     'Try again',
     'Rowel: button that looks for Rowel again, finishing "Open the Rowel app and" above it.'
+  ],
+  rowelPasskeyRow: [
+    'Sign in with a passkey',
+    "Rowel: the first row of a sign-in field's list of logins, which signs in with the site's passkey from Rowel. The site's domain is shown under it."
+  ],
+  rowelAutofillCard: [
+    'Fill a card from Rowel…',
+    "Rowel: the row in a payment card field's dropdown. Picking it asks Rowel, which shows its own dialog to choose the card. The site's domain is shown under it."
+  ],
+  rowelAutofillAddress: [
+    'Fill an address from Rowel…',
+    "Rowel: the row in an address field's dropdown. Picking it asks Rowel, which shows its own dialog to choose the address. The site's domain is shown under it."
+  ],
+  rowelAutofillUnlockCard: [
+    'Unlock Rowel to fill a card',
+    "Rowel: the row in a payment card field's dropdown while Rowel is locked. Picking it brings Rowel forward to be unlocked."
+  ],
+  rowelAutofillUnlockAddress: [
+    'Unlock Rowel to fill an address',
+    "Rowel: the row in an address field's dropdown while Rowel is locked. Picking it brings Rowel forward to be unlocked."
+  ],
+  rowelAutofillBusy: [
+    'Rowel is busy with another request. Try again in a moment.',
+    "Rowel: notification when a card or address fill could not be asked about: Rowel's dialog was taken, or a fill was just declined."
+  ],
+  rowelAutofillUnsupported: [
+    'Update Rowel to fill cards and addresses.',
+    'Rowel: notification when the Rowel app is too old to fill a card or an address.'
   ],
   errorMessageGrantDenied: ['Grant denied', 'Rowel: error code 40.'],
   errorMessageGrantPending: ['Grant pending approval', 'Rowel: error code 41.'],

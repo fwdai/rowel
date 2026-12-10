@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
+use super::autofill::{self, Fill};
 use super::grant::{
     hides_text, GrantReply, GrantRequest, ItemSelector, Mode, ResolveContext, State, Target,
 };
@@ -64,7 +65,9 @@ impl ClientKind {
         match action {
             "get-databasehash" | "generate-password" | "lock-database" => true,
             "get-logins" | "get-totp" | "set-login" | "passkeys-register" | "passkeys-get"
-            | "get-signals" | "report-exposure" => self == ClientKind::Extension,
+            | "has-passkey" | "request-autofill" | "get-signals" | "report-exposure" => {
+                self == ClientKind::Extension
+            }
             "request-grant" | "wait-grant" | "end-grant" | "grant-status" | "list-visible"
             | "withdraw-request" => self != ClientKind::Extension,
             "resolve" => self == ClientKind::Sidecar,
@@ -158,7 +161,13 @@ impl std::fmt::Debug for Proof {
 /// so this is the one place a client learns the agent actions exist; an
 /// action added later adds a word here, so a client can tell a host that
 /// serves it from one that will refuse it.
-pub const BROKER_CAPABILITIES: [&str; 3] = ["grants", "signals", "resolve"];
+pub const BROKER_CAPABILITIES: [&str; 5] = [
+    "grants",
+    "signals",
+    "resolve",
+    "has-passkey",
+    "request-autofill",
+];
 
 /// An item as an agent may see it: a name to ask for it by, enough to tell the
 /// user which account it is, and which fields a grant could cover. Never a
@@ -248,9 +257,42 @@ pub trait Host {
     fn passkey_register(&self, client: &Client, registration: Registration) -> Result<Value, Code>;
     /// Sign in with a passkey from the open vault, asking the user first.
     fn passkey_get(&self, client: &Client, assertion: Assertion) -> Result<Value, Code>;
+    /// Whether the open vault holds at least one passkey for `rp_id`, an rpId
+    /// already checked against the page's origin: yes or no, and nothing
+    /// about which accounts. Not a use — nothing is signed and nobody is
+    /// asked — so it leaves no row. The default says no, so a host that has
+    /// not implemented it offers nothing by omission.
+    fn has_passkey(&self, _rp_id: &str) -> Result<bool, Code> {
+        Ok(false)
+    }
+    /// A card or an address for the form at `request.origin`, picked by a
+    /// person in the host's own window from the open lockbox's items of
+    /// `request.kind` — a card only once the person is verified as for a
+    /// step-up grant — with the values the form's fields ask for and no
+    /// others. A no, no answer, a lock or a lockbox switch while they
+    /// decide releases nothing, and a no or no answer holds the client off
+    /// for a while (`autofill::serve`); another ask in the dialog is
+    /// `ActionCancelledOrDenied` with a `retry_after_ms`. Not a use of a
+    /// grant, and not logged: it is the person's own fill. The default
+    /// refuses as a host that does not know the action, so a host with no
+    /// window to ask in releases nothing by omission.
+    fn request_autofill(
+        &self,
+        _client: &Client,
+        _request: &autofill::Request,
+    ) -> Result<Fill, Refusal> {
+        Err(Code::IncorrectAction.into())
+    }
     fn lock(&self);
     /// The extension wants the vault open: bring the app forward.
     fn unlock_requested(&self);
+    /// A person clicked Unlock in the extension's own popup: unlock with
+    /// biometrics, the app left where it is, where the host can; otherwise
+    /// as [`Host::unlock_requested`], which is all the default does and all
+    /// a host without biometric unlock needs.
+    fn biometric_unlock_requested(&self) {
+        self.unlock_requested();
+    }
     /// A client asks to use items at targets in modes. Blocks for the user's
     /// answer in Tier 1, like `associate`; `pending` with `retry_after_ms`
     /// when another ask holds the dialog.
@@ -392,7 +434,7 @@ impl<H: Host> Connection<H> {
         // outside of the request for exactly this case.
         let Some(hash) = self.host.database_hash() else {
             if action == "get-databasehash" && str_of(&request, "triggerUnlock") == "true" {
-                self.host.unlock_requested();
+                self.unlock_requested(&request);
             }
             return protocol::error_reply(&action, Code::DatabaseNotOpened);
         };
@@ -625,6 +667,34 @@ impl<H: Host> Connection<H> {
                     passkeys::assertion(message).and_then(|a| self.host.passkey_get(&client, a));
                 Ok(passkeys::reply(outcome))
             }
+            // Whether to offer the site's passkey in the field's dropdown: a
+            // yes or a no for an rpId checked as a sign-in checks it, never
+            // which accounts. Refused in agent mode, where the extension
+            // draws nothing in the page.
+            "has-passkey" => {
+                let client = self.admit(action, message)?;
+                if agent_mode(&client, message) {
+                    return Err(Code::NotPermittedForKind.into());
+                }
+                let rp_id = passkeys::relying_party(message)?;
+                let held = self.host.has_passkey(&rp_id)?;
+                Ok(params(json!({ "hasPasskey": held })))
+            }
+            // A card or an address for the form a person is filling: the host
+            // asks them to pick one, and the reply carries the picked item's
+            // values for the form's fields alone. Refused in agent mode: a
+            // browser an agent drives is given no card or address this way.
+            "request-autofill" => {
+                let client = self.admit(action, message)?;
+                if agent_mode(&client, message) {
+                    return Err(Code::NotPermittedForKind.into());
+                }
+                let request = autofill::Request::read(message)?;
+                let fill = self.host.request_autofill(&client, &request)?;
+                // As for `resolve`: the values live in the reply's
+                // `serde_json::Value` from here, as long as a fill's password.
+                Ok(autofill::reply(&request, &fill))
+            }
             // Locking takes no secret, but it is the user's session to end:
             // a client that was never let in does not get to end it.
             "lock-database" => {
@@ -742,6 +812,24 @@ impl<H: Host> Connection<H> {
             // has none, and this is the code it takes for "put it at the root".
             "get-database-groups" => Err(Code::NoGroupsFound.into()),
             _ => Err(Code::IncorrectAction.into()),
+        }
+    }
+
+    /// A locked vault asked to open. `biometricUnlock` beside `triggerUnlock`
+    /// is the extension saying a person clicked Unlock in its own popup,
+    /// which may put up the host's biometric prompt. Who asks cannot be
+    /// proved while the vault is locked — the clients are inside it — so a
+    /// connection that last proved itself as anything but an extension no
+    /// agent drives brings the app forward instead, whatever it says.
+    fn unlock_requested(&self, request: &Map<String, Value>) {
+        let person = self
+            .associated
+            .as_ref()
+            .is_none_or(|client| client.kind == ClientKind::Extension && !client.driven_by_agent);
+        if person && flag_of(request, "biometricUnlock") {
+            self.host.biometric_unlock_requested();
+        } else {
+            self.host.unlock_requested();
         }
     }
 

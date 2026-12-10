@@ -1,9 +1,14 @@
+import type { ReactNode } from 'react'
 import { cx } from '@/utils/cx'
 import { useRadioNav } from '@/hooks/useRadioNav'
 import { CARD, META, ROW_HAIRLINE } from './tokens'
 
 interface Props {
-  options: { value: string; label: string; meta?: string }[]
+  /**
+   * `content` draws the option in place of its label — an item's list row, a
+   * tile and two lines, laid out in the option as in the list.
+   */
+  options: { value: string; label: string; meta?: string; content?: ReactNode }[]
   value: string
   onChange: (value: string) => void
   name?: string
@@ -12,7 +17,8 @@ interface Props {
 
 // A single-choice list on the card surface — the long-form alternative to
 // Segmented, when options need room or a meta value on the right (languages,
-// timeouts, sort orders).
+// timeouts, sort orders). With nothing chosen yet the first option holds the
+// group's one tab stop, so the keyboard can reach it.
 export default function RadioList({
   options,
   value,
@@ -27,6 +33,7 @@ export default function RadioList({
     value,
     onChange
   )
+  const unset = !options.some(option => option.value === value)
 
   return (
     <div
@@ -36,7 +43,7 @@ export default function RadioList({
       onKeyDown={onKeyDown}
       className={CARD}
     >
-      {options.map(option => {
+      {options.map((option, index) => {
         const selected = option.value === value
         return (
           <button
@@ -45,7 +52,7 @@ export default function RadioList({
             role="radio"
             name={name}
             aria-checked={selected}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={selected || (unset && index === 0) ? 0 : -1}
             data-testid={testidPrefix && `${testidPrefix}-${option.value}`}
             onClick={() => onChange(option.value)}
             className={cx(
@@ -64,7 +71,9 @@ export default function RadioList({
             >
               {selected && <span className="h-1.5 w-1.5 rounded-full bg-accent" />}
             </span>
-            <span className="min-w-0 flex-1 truncate text-base text-text">{option.label}</span>
+            {option.content ?? (
+              <span className="min-w-0 flex-1 truncate text-base text-text">{option.label}</span>
+            )}
             {option.meta && (
               <span className={`flex-none ${META}`}>{option.meta}</span>
             )}

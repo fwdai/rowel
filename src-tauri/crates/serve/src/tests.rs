@@ -1092,6 +1092,112 @@ fn a_passkey_whose_row_will_not_write_is_not_kept() {
     assert!(data.rows().is_empty());
 }
 
+// Whether to offer a site's passkey, read off the lockbox itself: yes where a
+// login holds one for the rpId, no elsewhere, and nothing on the log, since
+// nothing was used.
+#[test]
+fn has_passkey_reads_the_lockbox_and_leaves_no_row() {
+    let data = seeded();
+    let opened = data.open();
+    rowel_broker::testing::seed(
+        &opened.store,
+        &opened.cipher,
+        &rowel_core::models::Entry {
+            id: "site".into(),
+            kind: "login".into(),
+            title: "Example".into(),
+            website: Some("https://example.com".into()),
+            passkeys: Some(vec![rowel_core::models::Passkey {
+                credential_id: "Y3JlZC0x".into(),
+                rp_id: "example.com".into(),
+                rp_name: None,
+                user_handle: "YWxpY2U".into(),
+                user_name: "alice".into(),
+                user_display_name: String::new(),
+                private_key: String::new(),
+                counter: 0,
+                created_at: None,
+            }]),
+            ..Default::default()
+        },
+    );
+    testing::let_in(
+        &opened,
+        &[testing::client(
+            "Chrome",
+            "ext-key",
+            ClientKind::Extension,
+            "browser",
+        )],
+    );
+    drop(opened);
+    let host = data.host(&Notices::default());
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(host);
+    extension.exchange(&mut connection);
+    let mut ask = |origin: &str, rp_id: &str| {
+        extension.send(
+            &mut connection,
+            "has-passkey",
+            json!({ "origin": origin, "rpId": rp_id, "keys": [{ "id": "Chrome", "key": "ext-key" }] }),
+        )["hasPasskey"]
+            .clone()
+    };
+    assert_eq!(ask("https://login.example.com", "example.com"), true);
+    assert_eq!(ask("https://github.com", "github.com"), false);
+    assert!(data.rows().is_empty());
+}
+
+// A card or an address is released only for an item a person picks in a
+// window, and the headless broker has none to ask in: it refuses, with the
+// card in the lockbox, as a host that does not know the action.
+#[test]
+fn request_autofill_is_refused_with_no_window_to_ask_in() {
+    let data = seeded();
+    let opened = data.open();
+    rowel_broker::testing::seed(
+        &opened.store,
+        &opened.cipher,
+        &rowel_core::models::Entry {
+            id: "visa".into(),
+            kind: "card".into(),
+            title: "Visa".into(),
+            number: Some("4242424242424242".into()),
+            cvc: Some("123".into()),
+            ..Default::default()
+        },
+    );
+    testing::let_in(
+        &opened,
+        &[testing::client(
+            "Chrome",
+            "ext-key",
+            ClientKind::Extension,
+            "browser",
+        )],
+    );
+    drop(opened);
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(data.host(&Notices::default()));
+    extension.exchange(&mut connection);
+    let reply = extension.send(
+        &mut connection,
+        "request-autofill",
+        json!({
+            "origin": "https://shop.example",
+            "kind": "card",
+            "fields": ["cc-number", "cc-csc"],
+            "keys": [{ "id": "Chrome", "key": "ext-key" }],
+        }),
+    );
+    assert_eq!(
+        rowel_broker::testing::error_code(&reply),
+        Code::IncorrectAction as u8
+    );
+    assert!(!serde_json::to_string(&reply).unwrap().contains("4242"));
+    assert!(data.rows().is_empty());
+}
+
 // --- the control socket -----------------------------------------------------------------
 
 #[test]

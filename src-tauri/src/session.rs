@@ -493,6 +493,7 @@ fn announce_ended(app: &AppHandle) -> Ended {
         crate::browser::server::hub(app).notify_locked();
         crate::org::approvals::stop();
         crate::agents::clear(app);
+        crate::browser::end_fill_ask();
         crate::nearby::session_ended(app);
     }
     Ended {

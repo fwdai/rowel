@@ -122,10 +122,17 @@ Each of these is described in the section named.
   until the file is deleted. The 24-hour expiry is enforced by Rowel clients.
   The key in the link still decrypts the file for as long as it exists.
   ([Sharing a secret](#sharing-a-secret))
-- **The browser extension has no per-site prompt** while a person drives the
-  browser. A compromised browser profile or a malicious extension holding the
-  association key can request logins URL by URL.
+- **The browser extension has no per-site prompt for logins** while a person
+  drives the browser. A compromised browser profile or a malicious extension
+  holding the association key can request logins URL by URL. It can also put
+  Rowel's card and address dialog up, one at a time with a pause after each
+  no, but a card or an address leaves only for the item a person picks there,
+  and a card only after Touch ID, Windows Hello or the master password.
   ([The browser extension](#the-browser-extension))
+- **Anything that reaches the extension host can put up the biometric
+  prompt** while the vault is locked, on macOS: one at a time, with a pause
+  after each dismissal. Passing it unlocks the vault as an unlock in the app
+  does. ([Unlocking from the browser](#unlocking-from-the-browser))
 - **Agent modes that hand the value on.** In `env` mode the approved command
   receives the real value. In `body` mode the approved endpoint receives it as
   data. Output redaction is best effort. ([Agents](#agents))
@@ -560,6 +567,10 @@ counts. An I/O error or a schema-too-new refusal does not.
   one.
 - **Each lockbox has its own counter**, and one master password opens them
   all. A device with several lockboxes allows that many times the tries.
+- **A biometric unlock is not counted.** It guesses at nothing; the OS gate
+  limits it. The one the browser extension can ask for is limited instead to
+  one prompt at a time and a pause after a cancel
+  ([Unlocking from the browser](#unlocking-from-the-browser)).
 
 The throttle limits guessing through this app and nothing else. See
 [Offline guessing](#offline-guessing).
@@ -902,6 +913,11 @@ a new proof.
 - **Not a gate on the vault.** Whoever passes the biometric check still
   reaches the vault through the iOS AutoFill extension, which has no password
   field and is exempt (see [The extension](#the-extension)).
+
+**From the browser.** On macOS the browser extension's Unlock button can have
+the lock screen run this same unlock with the window left behind the browser,
+refused the same way when the password is due. Who can ask for it, and how
+often, is in [Unlocking from the browser](#unlocking-from-the-browser).
 
 ### One master password for every lockbox
 
@@ -1894,14 +1910,29 @@ What the user could copy out of the app for the site in front of them:
   generated to the Settings defaults, the lock action, and saving a login (a
   new one for the page, or a new username and password over a login it was
   handed).
+- **Whether the vault holds a passkey for the page's site** (`has-passkey`):
+  a yes or a no for the rpId the page may claim, checked as a sign-in checks
+  it ([Passkeys in the browser](#passkeys-in-the-browser)), never which
+  accounts or how many. Refused to agents and sidecars, and in agent mode.
+  Nothing is used, so nothing is logged.
+- **A card or an address a person picks in Rowel** (`request-autofill`), for
+  the form in front of them: the extension names the page's origin, `card`
+  or `address` and the form's fields, Rowel asks the person every time, and
+  the reply carries the picked item's values for those fields alone
+  ([Cards and addresses in the browser](#cards-and-addresses-in-the-browser)).
+  The extension is never told whether the lockbox holds any.
 - **Association required.** Every one of these except a generated password
   needs an association, the lock included, so a stranger on the socket
   cannot end the user's session.
-- **Not reachable:** a list of the vault, or any other kind of item.
+- **Not reachable:** a list of the vault, or of its cards or addresses;
+  whether it holds any; a card or an address nobody picked in the app; any
+  other kind of item.
 - **Nothing while locked.** Every request except the key exchange is refused
   before it is opened. A locked vault does one thing for the extension: it
-  brings the app forward to be unlocked. Lock and unlock are pushed to every
-  connected extension.
+  brings the app forward to be unlocked, or, for a person's click in the
+  extension's popup, puts up the biometric prompt with the app left where it
+  is ([Unlocking from the browser](#unlocking-from-the-browser)). Lock and
+  unlock are pushed to every connected extension.
 
 ### Passkeys in the browser
 
@@ -1912,7 +1943,8 @@ the WebAuthn client (`browser::passkeys`):
 - The origin must be `https://` (or `http://localhost`).
 - The rpId the page claims must be the origin's host or a registrable suffix
   of it: `login.example.com` may claim `example.com`, not `co.uk` and not
-  `other.example.com`.
+  `other.example.com`. The `relatedOrigins` the extension sends are not read,
+  so a related origin is refused as any other.
 - `clientDataJSON` is written by the host, so the page does not choose what
   is signed.
 - The authenticator is the vault's own (see [Passkeys](#passkeys)). The
@@ -1937,6 +1969,137 @@ parent's passkey is visible. An unanswered dialog is refused after a minute.
   login when there is none or several.
 - **Session pinning.** The write is pinned to the session the ceremony began
   in. A lock or a lockbox switch while the user decides fails it.
+
+A page's conditional request (`mediation: 'conditional'`, passkey autofill)
+is offered in the page's login dropdown when the vault holds a passkey for it:
+
+- **Asked first, by a yes or a no.** The extension asks `has-passkey` for the
+  rpId the page claims and the asking frame's own origin, checked as above,
+  and only from a frame of the top page's origin, outside agent mode. The
+  answer names no account.
+- **Picked by the person.** The row is in the extension's closed shadow root
+  and is taken only from a trusted click or key. Picking it lets the page's
+  request go on as the sign-in above, so the dialog still asks and picks the
+  account. A page could make the same request without a conditional one, so
+  this lets it ask for nothing new.
+- **What the page learns.** A request Rowel cannot serve goes to the browser
+  at once, and a page script that watches the browser's
+  `CredentialsContainer.get` sees that. So a page can tell whether Rowel,
+  connected and unlocked, holds a passkey for its own rpId or a parent domain
+  it may claim, though not for whom, and nothing about any other site.
+
+### Cards and addresses in the browser
+
+A field the extension recognises as a payment card's or an address's, by
+its `autocomplete` token or, for a card's number, expiry and security code,
+by its name or id, shows one row in the field's dropdown. Nothing is asked
+to draw it. Picking the row sends `request-autofill` with the asking frame's
+origin, the kind and the tokens of the form's visible fields of that kind
+(`rowel_broker::autofill`, `browser::autofill`).
+
+- **Refused before anyone is asked:** to an agent or a sidecar, by its
+  kind; in agent mode, said by the extension or marked in Rowel; without an
+  association; while locked; for an origin that is not `https`, other than
+  this machine's own (`localhost`, `127.0.0.0/8`, `[::1]`); for a kind or
+  fields that do not read.
+- **A person picks, in Rowel's window, every time.** The consent dialog
+  names the page's origin and the extension it came through, and lists the
+  open lockbox's cards (title, network, last four digits) or its custom
+  items made from the address template (title), with none picked; Allow
+  waits for a pick. A lockbox with none says so and offers only Close. The
+  answer reaches Rust only through the app's own command, under an id Rust
+  gave this ask alone, which the extension never learns. Nothing is
+  remembered for next time: there is no "always on this site".
+- **A card takes the step-up.** Before the yes counts, Rust runs the
+  biometric prompt (Touch ID, Windows Hello) or proves the master password
+  against the open lockbox, as for an agent's card grant. A check that fails
+  leaves the dialog up, and wrong passwords count toward the lock screen's
+  backoff. An address takes the click alone.
+- **Only what the form asks for.** The reply carries the picked item's
+  values for the fields named: a card's cardholder name, number, expiry
+  month and year, and its security code only for a form with a field for
+  one, never its PIN or note; an address by its template's keys, `name`
+  being both halves and `street-address` both lines. The item is read from
+  its sealed payload, which has to be of the kind asked for whatever the
+  plaintext columns listed, and the reply is cut to the fields named once
+  more in the broker. A field the person cannot see is not named by the
+  extension.
+- **Anything else releases nothing.** Deny, Close, the dialog's minute
+  running out, a lock, an auto-lock or a lockbox switch while the person
+  decides: a pick is honoured only in the session that listed it, and every
+  seal takes the ask down at once.
+- **One at a time, and a pause after a no.** The ask waits in the consent
+  slot; one made while another is up is told to ask again shortly. A no or
+  an unanswered ask holds that extension off for ten seconds
+  (`RateLimited`), so something asking in a loop gets one dialog each time
+  the person dismisses one and ten seconds pass.
+- **Not logged.** The audit log records what agents are granted and use. A
+  person's fill through their own extension is not an agent's use, any more
+  than a login filled from the dropdown is, so nothing is written for it.
+
+Where a card's values are, from unseal to the page:
+
+1. Rust opens the picked item under the session lock and copies only the
+   values the request names into `Zeroizing` strings (`autofill::Fill`),
+   wiped once the reply is built. The dialog was given each card's title,
+   network and last four digits, and nothing more of it.
+2. The reply is built as JSON in memory and sealed under the extension's
+   session keys, as a login's password is. That JSON copy is not wiped, the
+   same as a login fill's.
+3. The native messaging relay passes the sealed frame through; it holds no
+   key.
+4. The extension's background script opens it and hands the values to the
+   frame that asked, keeping nothing.
+5. The content script sets each field with the events a login fill fires,
+   and keeps nothing. From there the page holds them, as if typed.
+
+Frames follow the login fill's rule (`isIframeAllowed`). A frame of the top
+page's origin, or of its registrable domain, gets the row and asks for its
+own origin, which the dialog names. A payment processor's frame on another
+domain (Stripe, Adyen, Braintree) gets no row, and its fields are typed by
+hand.
+
+### Unlocking from the browser
+
+The popup's **Unlock Rowel** sends the extension's unlock request
+(`get-databasehash` with `triggerUnlock`, outside the sealed message) with
+`biometricUnlock` beside it. On macOS, with biometric unlock enrolled,
+offered for the lockbox in front and not refused for the master password
+falling due, the app has its lock screen run the biometric unlock it already
+has, and does not bring the window forward (`browser::unlock`). Anything else
+brings the window forward as a plain unlock request does: no enrollment,
+Windows (Hello's prompt for an app behind the browser has not been verified
+to come up in front of it), Linux, the password due, a cancelled or failed
+prompt, a lock screen busy with an attempt of its own. `rowel serve` has no
+biometrics and treats the request as before.
+
+- **One unlock.** The lock screen runs the attempt its own Touch ID button
+  runs (`unlock_biometric`): the keychain's gate, the re-entry rule, sync on
+  unlock and the way into the vault are that path's. Rust has no second way
+  in, and the lock screen tells Rust only how the attempt ended
+  (`browser_unlock_finished`, under the id Rust gave the ask).
+- **Who can put the prompt up.** While the vault is locked the host cannot
+  tell who asks: the association keys are inside the vault. Any process that
+  reaches the socket, any extension the browser launches the host for, and a
+  compromised browser profile can ask. The Rowel extension asks only for a
+  click on one of its own popup pages, which no page and no content script
+  can send as, and never in agent mode; its in-page icons, its keyboard
+  shortcut and a field a page focuses send the plain request. A connection
+  that last proved itself as an agent, a sidecar or an extension marked
+  **Used by an AI agent** brings the window forward whatever it sends. A
+  connection that has proved nothing yet, as after the app started locked,
+  is taken at its word.
+- **How often.** One prompt per request, and none while one stands: every
+  request until the lock screen answers, or for a minute with no answer, is
+  ignored. After a cancelled prompt, requests bring the window forward for
+  ten seconds instead. Something asking in a loop gets a prompt each time the
+  person dismisses one and ten seconds pass, and nothing more.
+- **What passing it gives.** The vault unlocked, exactly as an unlock in the
+  app leaves it: an associated extension then gets what it gets from any
+  unlocked vault ([What an extension can reach](#what-an-extension-can-reach)),
+  and anything without an association gets nothing it did not get before. The
+  prompt is the lock screen's own and says it is Rowel unlocking; it does not
+  say who asked.
 
 ### Association
 
@@ -1989,7 +2152,20 @@ only if the user gives it a name.
   is a grant and needs a dialog or a standing rule (see [Agents](#agents)).
 - **With passkeys it gets less.** It can ask for a registration or an
   assertion for any site, but each needs a click in the app's dialog, which
-  names the site, and nothing it can ask for returns a private key.
+  names the site, and nothing it can ask for returns a private key. It can
+  also learn, site by site, whether the vault holds a passkey there
+  (`has-passkey`).
+- **With cards and addresses it gets less again.** It can put Rowel's card
+  and address dialog up for any https page, one at a time and ten seconds
+  after each no, and so bring Rowel's window forward. It cannot list the
+  cards or addresses, learn whether there are any, or read one: a card or
+  an address leaves only for the item the person picks, a card only after
+  the step-up, and with only the fields the request names. It can name
+  every field of the kind, as a page's form can, so the person's pick is
+  the guard, not the form.
+- **It can put up the biometric prompt** while the vault is locked, on macOS,
+  one at a time and with a pause after each dismissal; only a person passing
+  it unlocks anything ([Unlocking from the browser](#unlocking-from-the-browser)).
 - **The association key is stored in the clear** in the browser profile. A
   process running as the same user can read it and present it.
 - **A local process running as the same user** can connect to the socket
@@ -2051,7 +2227,7 @@ For a device-held lockbox with agent access on:
 | Client | Reads |
 | --- | --- |
 | The app | Plaintext, while unlocked |
-| The browser extension (kind `extension`) | The logins for the page in front of it, after URL match; under a grant, the one item the grant admits |
+| The browser extension (kind `extension`) | The logins for the page in front of it, after URL match; a card or an address a person picked in the app for the form in front of it, never in agent mode; under a grant, the one item the grant admits |
 | A local agent (`rowel mcp`, kind `agent`) | No value. Grant ids and states, and the title and username of the items a grant admits |
 | A local sidecar (`rowel run`, `rowel proxy`, `rowel redact`, `rowel hook post`, kind `sidecar`) | The value of one field per `resolve`, for a grant that is active and covers that item at that place in that mode |
 
@@ -2135,8 +2311,9 @@ no dialog.
 
 ### The consent slot
 
-A grant ask uses the same slot as an `associate` and a passkey ceremony: one
-security decision on screen at a time, given up after a minute unanswered.
+A grant ask uses the same slot as an `associate`, a passkey ceremony and a
+card or address fill: one security decision on screen at a time, given up
+after a minute unanswered.
 
 - **Unanswered is not refused.** The client is told `GrantUnanswered`, and
   it does not count toward the denial cool-down. Three dialogs missed while

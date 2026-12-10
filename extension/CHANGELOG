@@ -1,3 +1,11 @@
+Rowel (unreleased)
+=========================
+- Unlock Rowel in the popup unlocks with Touch ID while Rowel stays behind the browser, where Touch ID is on in Rowel (macOS); elsewhere it brings Rowel forward as before
+- Passkeys: offer a site's passkey from Rowel in the sign-in field's dropdown for conditional (autofill) requests, above the page's logins; isConditionalMediationAvailable() reports true
+- Passkeys: a conditional request Rowel has no passkey for, or made while Rowel is locked or not running, goes to the browser as before
+- Fill a payment card or an address from Rowel: a field marked with a card or address autocomplete token (or a card number, expiry or security code field named as one) offers "Fill a card from Rowel…" or "Fill an address from Rowel…" in its dropdown; Rowel asks which card or address in its own window every time, a card also takes Touch ID, Windows Hello or the master password, and only the form's visible fields are asked for and filled
+- Cards and addresses: no row on plain-http pages (localhost aside), in agent mode, or in a cross-origin frame the login fill would not fill; while Rowel is locked the row offers to unlock it
+
 1.10.4 (2026-09-16)
 =========================
 - Add keyboard shortcut support for lock database (thanks a2kolbasov)

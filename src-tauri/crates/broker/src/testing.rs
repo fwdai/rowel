@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 use crate::actions::{Client, ClientKind, Connection, Hello, Host, Login, Refusal, VisibleRef};
+use crate::autofill::{self, Asked, CoolDowns, Fill};
 use crate::client::{Channel, ChannelError, Transport};
 use crate::grant::{GrantReply, GrantRequest, Mode, ResolveContext, State, Target, VisibleItem};
 use crate::hub::Hub;
@@ -22,7 +23,7 @@ use crate::reference::Reference;
 use crate::signal::Signal;
 use rowel_core::crypto::{PayloadCipher, VaultKey};
 use rowel_core::models::Entry;
-use rowel_core::passkey::store::MemoryVault;
+use rowel_core::passkey::store::{MemoryVault, PasskeyVault};
 use rowel_core::passkey::{Ceremony, UserConsent};
 use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
@@ -51,6 +52,8 @@ pub struct Mock {
     pub totp: Option<String>,
     pub locks: Cell<u32>,
     pub raises: Cell<u32>,
+    /// How many unlock requests asked for the biometric unlock.
+    pub biometric_unlocks: Cell<u32>,
     /// Every `save_login`: id, url, host, username, password.
     pub saves: RefCell<Vec<Save>>,
     /// Whether a save fails as a write, not as an unknown id.
@@ -64,6 +67,8 @@ pub struct Mock {
     pub passkey_asks: Arc<Mutex<Vec<String>>>,
     /// Which client each passkey ceremony was asked for.
     pub passkey_requests: RefCell<Vec<Client>>,
+    /// Every rpId `has_passkey` was asked about.
+    pub passkey_lookups: RefCell<Vec<String>>,
     /// What the host answers a grant request with.
     pub grant_answer: GrantAnswer,
     /// The dialog a grant request waits on before `grant_answer` is given,
@@ -86,8 +91,31 @@ pub struct Mock {
     /// The log will not take a row: every use a grant would allow is
     /// refused with `AuditUnavailable`, as the real host refuses it.
     pub audit_fails: Cell<bool>,
+    /// The open lockbox's cards and addresses, which a fill is picked from.
+    pub fill_items: Vec<Entry>,
+    /// How the person answers a fill ask.
+    pub fill_answer: FillAnswer,
+    /// Every fill ask put to the person: the client key and the request.
+    pub fill_asks: RefCell<Vec<(String, autofill::Request)>>,
+    /// When each client may ask for a fill again, as the app keeps it.
+    pub cool_downs: Mutex<CoolDowns>,
     /// The connections serving this host, and no other.
     pub hub: Hub,
+}
+
+/// How the scripted person answers a fill ask.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FillAnswer {
+    /// Picks the item with this id and allows it.
+    Pick(String),
+    /// Says no.
+    Deny,
+    /// Leaves the ask until it comes down.
+    Unanswered,
+    /// Another ask holds the dialog: nobody is asked.
+    Busy,
+    /// Picks the item with this id, and the vault locks before it is read.
+    PickThenLock(String),
 }
 
 pub type Save = (Option<String>, String, String, String, String);
@@ -272,6 +300,7 @@ impl Mock {
             totp: Some("654321".into()),
             locks: Cell::new(0),
             raises: Cell::new(0),
+            biometric_unlocks: Cell::new(0),
             saves: RefCell::new(Vec::new()),
             read_only: false,
             passkeys: MemoryVault::new(),
@@ -279,6 +308,7 @@ impl Mock {
             passkey_choice: 0,
             passkey_asks: Arc::default(),
             passkey_requests: RefCell::new(Vec::new()),
+            passkey_lookups: RefCell::new(Vec::new()),
             grant_answer: GrantAnswer::Disabled,
             dialog: None,
             grant_requests: RefCell::new(Vec::new()),
@@ -288,6 +318,10 @@ impl Mock {
             signals: RefCell::new(HashMap::new()),
             exposures: RefCell::new(Vec::new()),
             audit_fails: Cell::new(false),
+            fill_items: Vec::new(),
+            fill_answer: FillAnswer::Deny,
+            fill_asks: RefCell::new(Vec::new()),
+            cool_downs: Mutex::default(),
             hub: Hub::default(),
         }
     }
@@ -512,11 +546,59 @@ impl Host for Mock {
         self.passkey_requests.borrow_mut().push(client.clone());
         passkeys::assert(&self.passkeys, self.answer(), assertion)
     }
+    fn has_passkey(&self, rp_id: &str) -> Result<bool, Code> {
+        self.passkey_lookups.borrow_mut().push(rp_id.to_string());
+        Ok(!self.passkeys.find(rp_id).unwrap().is_empty())
+    }
+    // Through `autofill::serve`, as the app's host goes: the cool-down, the
+    // person, then the item picked read out for the request.
+    fn request_autofill(
+        &self,
+        client: &Client,
+        request: &autofill::Request,
+    ) -> Result<Fill, Refusal> {
+        autofill::serve(
+            &self.cool_downs,
+            client,
+            || {
+                if self.fill_answer == FillAnswer::Busy {
+                    return Asked::Refused(Refusal {
+                        code: Code::ActionCancelledOrDenied,
+                        retry_after_ms: Some(crate::agents::host::BUSY_RETRY_MS),
+                    });
+                }
+                self.fill_asks
+                    .borrow_mut()
+                    .push((client.key.clone(), request.clone()));
+                match &self.fill_answer {
+                    FillAnswer::Pick(id) => Asked::Picked(id.clone()),
+                    FillAnswer::PickThenLock(id) => {
+                        self.locked.set(true);
+                        Asked::Picked(id.clone())
+                    }
+                    _ => Asked::Declined,
+                }
+            },
+            |id| {
+                if self.locked.get() {
+                    return Err(Code::ActionCancelledOrDenied);
+                }
+                self.fill_items
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .and_then(|entry| Fill::from_entry(entry, request))
+                    .ok_or(Code::ActionCancelledOrDenied)
+            },
+        )
+    }
     fn lock(&self) {
         self.locks.set(self.locks.get() + 1);
     }
     fn unlock_requested(&self) {
         self.raises.set(self.raises.get() + 1);
+    }
+    fn biometric_unlock_requested(&self) {
+        self.biometric_unlocks.set(self.biometric_unlocks.get() + 1);
     }
     fn request_grant(&self, client: &Client, req: GrantRequest) -> Result<GrantReply, Code> {
         let mode = req.modes.first().copied().unwrap_or(Mode::Fill);

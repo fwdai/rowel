@@ -1,7 +1,8 @@
 //! The consent slot.
 //!
-//! One security decision at a time: an `associate` or a passkey ceremony
-//! waits on the user in the one slot, and a second ask of either kind while
+//! One security decision at a time: an `associate`, a passkey ceremony, a
+//! grant or a card or address fill waits on the user in the one slot, and a
+//! second ask of any kind while
 //! one is up is refused, not queued, so two connections cannot put two dialogs
 //! on screen — a grant request or an `associate` is told to ask again
 //! shortly. The connection thread parks on the receiving end; the frontend's
@@ -41,6 +42,11 @@ pub(super) enum AskKind {
     /// A grant ask, and whether its yes takes a verified person first — the
     /// biometric prompt or the master password (`agent_grant_respond`).
     Grant {
+        step_up: bool,
+    },
+    /// A card or an address for a page's form, and whether its yes takes a
+    /// verified person first, as a card's does (`browser_fill_respond`).
+    Fill {
         step_up: bool,
     },
 }
@@ -175,12 +181,16 @@ impl<T> Pending<T> {
         Ok((serial, receiver))
     }
 
-    /// Whether the ask up under `tag` is a grant ask whose yes takes a
-    /// verified person first.
+    /// Whether the ask up under `tag` is a grant or fill ask whose yes takes
+    /// a verified person first.
     pub(super) fn needs_step_up(&self, tag: &str) -> bool {
-        self.slot()
-            .as_ref()
-            .is_some_and(|ask| ask.tag == tag && ask.kind == AskKind::Grant { step_up: true })
+        self.slot().as_ref().is_some_and(|ask| {
+            ask.tag == tag
+                && matches!(
+                    ask.kind,
+                    AskKind::Grant { step_up: true } | AskKind::Fill { step_up: true }
+                )
+        })
     }
 
     /// Give the slot back after ask `serial` — if it is still that ask's. An
@@ -220,6 +230,21 @@ impl Pending<Answer> {
         Some(ask.tag)
     }
 
+    /// Take down the fill ask up, if the ask up is one: it is told
+    /// [`Answer::Withdrawn`], nobody's answer. Whether one was.
+    pub(super) fn end_fill(&self) -> bool {
+        let mut slot = self.slot();
+        if !matches!(
+            slot.as_ref().map(|ask| ask.kind),
+            Some(AskKind::Fill { .. })
+        ) {
+            return false;
+        }
+        let ask = slot.take().expect("checked above");
+        let _ = ask.sender.send(Answer::Withdrawn);
+        true
+    }
+
     /// Take down the ask up for client key `client_key`'s run `run_id`, if
     /// it is the one up: it is told [`Answer::Withdrawn`], and its tag comes
     /// back for its dialog to be told it is over. Any other ask is left up.
@@ -250,7 +275,10 @@ pub(super) enum Answer {
     Account(Option<usize>),
     /// The item an agent may use, and for how long, or `None` for a refusal.
     Grant(Option<GrantAnswer>),
-    /// No answer: the client withdrew the grant request it asked with.
+    /// The card or address picked for a page's form, or `None` for a refusal.
+    Fill(Option<String>),
+    /// No answer: the client withdrew the grant request it asked with, or
+    /// the session ended under a fill ask.
     Withdrawn,
 }
 
@@ -292,12 +320,12 @@ impl StepUp {
     }
 }
 
-/// Whether the grant ask up under `id` takes a verified person before its
-/// yes counts, so the answering command (`agent_grant_respond`) runs the
-/// biometric prompt or checks the password first: a dialog cannot say yes
-/// to a step-up ask with a bare click. Read off the slot, the one record of
-/// what is up.
-pub fn grant_ask_needs_step_up(id: &str) -> bool {
+/// Whether the grant or fill ask up under `id` takes a verified person
+/// before its yes counts, so the answering command (`agent_grant_respond`,
+/// `browser_fill_respond`) runs the biometric prompt or checks the password
+/// first: a dialog cannot say yes to a step-up ask with a bare click. Read
+/// off the slot, the one record of what is up.
+pub fn ask_needs_step_up(id: &str) -> bool {
     CONSENT.needs_step_up(id)
 }
 

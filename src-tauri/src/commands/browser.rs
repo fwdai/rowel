@@ -137,6 +137,16 @@ pub fn browser_passkey_respond(id: String, allow: bool, account: Option<usize>) 
     Ok(())
 }
 
+/// How the lock screen's biometric unlock for the extension's Unlock button,
+/// asked under `id` (`browser:unlock`), ended: `unlocked`, `cancelled` or
+/// `failed`. Anything but `unlocked` brings the window forward, and
+/// `cancelled` keeps the prompt off for a while; an answer to an ask that is
+/// not the one standing does nothing (`browser::unlock`).
+#[tauri::command]
+pub fn browser_unlock_finished(id: String, outcome: browser::UnlockOutcome, app: AppHandle) {
+    browser::unlock_finished(&app, &id, outcome);
+}
+
 /// The user's answer to the grant ask up under `id`: the item the agent may
 /// use and how long — for "allow for N days", how many; for "allow for this
 /// run", `forRun` — or `null` to refuse. For a
@@ -156,10 +166,33 @@ pub async fn agent_grant_respond(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    if answer.is_some() && browser::grant_ask_needs_step_up(&id) {
+    if answer.is_some() && browser::ask_needs_step_up(&id) {
         verify_person(&app, &state, password).await?;
     }
     browser::respond_grant(&id, answer);
+    Ok(())
+}
+
+/// The user's answer to the extension's card or address ask up under `id`:
+/// the item picked for the page's form, or `null` to refuse. A card's yes
+/// counts only once the person is verified, as a step-up grant's does: the
+/// biometric prompt where the device has one, else the master `password`,
+/// each wrong one counted against the lock screen's backoff. A verification
+/// that fails is this command's error and answers nothing, so the dialog
+/// stays up for another try until the ask's minute runs out. Nothing happens
+/// when no ask is up under `id`.
+#[tauri::command]
+pub async fn browser_fill_respond(
+    id: String,
+    item_id: Option<String>,
+    password: Option<Zeroizing<String>>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    if item_id.is_some() && browser::ask_needs_step_up(&id) {
+        verify_person(&app, &state, password).await?;
+    }
+    browser::respond_fill(&id, item_id);
     Ok(())
 }
 

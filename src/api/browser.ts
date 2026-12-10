@@ -238,15 +238,60 @@ export interface GrantAnswer {
 }
 
 /**
+ * A card or an address the person may pick for a page's form, as Rust lists
+ * it: the item's title, and for a card its network and last four digits —
+ * never a value the form would be filled with.
+ */
+export interface FillCandidate {
+  id: string
+  title: string
+  cardBrand?: string
+  last4?: string
+}
+
+/**
+ * A page asking, through the extension, for a card or an address for its
+ * form. `origin` is the page's, `candidates` the open lockbox's items of that
+ * kind (none is an answer too: the dialog says so). A card's ask is a
+ * `stepUp` one, and `verify` says whether Rust runs the biometric prompt or
+ * needs the master password sent with the answer.
+ */
+export interface FillAsk {
+  /** Names this ask; the answer carries it, and Rust honours it for this ask alone. */
+  id: string
+  kind: 'card' | 'address'
+  origin: string
+  /** The extension the ask came in through, by the name the user gave it. */
+  requestedBy: { kind: ClientKind; name: string }
+  candidates: FillCandidate[]
+  stepUp: boolean
+  verify?: 'biometric' | 'password'
+}
+
+/**
  * The one decision the extension host has put to the user: an extension
  * asking to connect (`key` is its identification public key), a page's
- * passkey ceremony, or an agent's grant. Rust holds one at a time, in one
- * slot, whichever kind.
+ * passkey ceremony, an agent's grant, or a page's card or address. Rust holds
+ * one at a time, in one slot, whichever kind.
  */
 export type BrowserConsent =
   | { kind: 'associate'; ask: AssociateAsk }
   | { kind: 'passkey'; ask: PasskeyAsk }
   | { kind: 'grant'; ask: AgentGrantAsk }
+  | { kind: 'fill'; ask: FillAsk }
+
+/**
+ * Answer the `browser:fill` ask `id`: the item picked, or null to refuse.
+ * For a card Rust verifies the person before the yes counts — the biometric
+ * prompt, or `password` where the device has none — and a check that fails
+ * rejects here and leaves the ask up, for the dialog to say so and the person
+ * to try again. Rust honours the answer only for the ask up under that id.
+ */
+export const browserFillRespond = (
+  id: string,
+  itemId: string | null,
+  password?: string
+): Promise<void> => call('browser_fill_respond', { id, itemId, password })
 
 /**
  * Answer the `browser:passkey` ask `id`, with which of its accounts a sign-in
@@ -258,6 +303,17 @@ export const browserPasskeyRespond = (
   allow: boolean,
   account?: number
 ): Promise<void> => call('browser_passkey_respond', { id, allow, account })
+
+/** How the biometric unlock a `browser:unlock` asked for ended. */
+export type BrowserUnlockOutcome = 'unlocked' | 'cancelled' | 'failed'
+
+/**
+ * Answer the `browser:unlock` ask `id`. Rust brings the window forward for
+ * anything but `unlocked`, and honours the answer only for the ask standing
+ * under that id.
+ */
+export const browserUnlockFinished = (id: string, outcome: BrowserUnlockOutcome): Promise<void> =>
+  call('browser_unlock_finished', { id, outcome })
 
 /**
  * Answer the `agent:grant` ask `id`: the pick, or null to refuse. For a

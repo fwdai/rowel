@@ -1,7 +1,13 @@
 import { create } from 'zustand'
 import type { EntryMeta, EntryType } from '@/api/types'
 import type { SshKeyPair } from '@/api/tools'
-import type { AgentGrantAsk, AssociateAsk, BrowserConsent, PasskeyAsk } from '@/api/browser'
+import type {
+  AgentGrantAsk,
+  AssociateAsk,
+  BrowserConsent,
+  FillAsk,
+  PasskeyAsk
+} from '@/api/browser'
 import type { KitDraft } from '@/api/recovery'
 import type { TransferMode } from './across'
 import { inFilter, type HealthFilter } from '@/health/rows'
@@ -135,8 +141,9 @@ export interface UiState {
   notice: string | null
   /**
    * The one security decision the browser extension has put to the user —
-   * an extension asking to connect, a page's passkey ceremony, or an agent's
-   * grant — while its dialog is up. One field for every kind: Rust holds one
+   * an extension asking to connect, a page's passkey ceremony, an agent's
+   * grant, or a page's card or address — while its dialog is up. One field
+   * for every kind: Rust holds one
    * ask at a time in one slot and gives up on it by itself after a minute,
    * and a newer ask of any kind replaces whatever dialog was left up, so two
    * decisions are never on screen together.
@@ -446,6 +453,7 @@ export const askPasskey = (ask: PasskeyAsk) =>
   useUi.setState({ consentAsk: { kind: 'passkey', ask } })
 export const askGrant = (ask: AgentGrantAsk) =>
   useUi.setState({ consentAsk: { kind: 'grant', ask } })
+export const askFill = (ask: FillAsk) => useUi.setState({ consentAsk: { kind: 'fill', ask } })
 /** Close the dialog up for ask `id`, whichever kind — and only that one, not a later ask's. */
 export const closeConsentAsk = (id: string) =>
   useUi.setState(state => (state.consentAsk?.ask.id === id ? { consentAsk: null } : {}))
