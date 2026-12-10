@@ -376,7 +376,11 @@ pub(super) async fn sync_before_rekey(app: &AppHandle) -> Option<RunClaim> {
 /// run beside them. Blocking — it sleeps between tries — so only ever called
 /// on the blocking pool. `None` when the wait ran out.
 pub(super) fn wait_for_claim(state: &AppState) -> Option<RunClaim> {
-    let deadline = std::time::Instant::now() + PRE_REKEY_WAIT;
+    wait_for_claim_within(state, PRE_REKEY_WAIT)
+}
+
+fn wait_for_claim_within(state: &AppState, wait: std::time::Duration) -> Option<RunClaim> {
+    let deadline = std::time::Instant::now() + wait;
     loop {
         if let Some(claim) = claim_run(&state.syncing) {
             return Some(claim);
@@ -946,6 +950,58 @@ fn claim_run(syncing: &Arc<AtomicBool>) -> Option<RunClaim> {
 /// [`claim_and_settle`]): this holder is not a run and serves nobody's request.
 pub(crate) fn claim_or_busy(state: &AppState) -> Result<RunClaim> {
     claim_run(&state.syncing).ok_or(Error::SyncBusy)
+}
+
+/// Whether the run claim is held: a run is in flight, or a lockbox's database
+/// is open beside the session ([`AsideClaim`]). What a switch is refused on
+/// (`commands::workspace`), and what iOS's background parking waits out
+/// (`crate::background`): either way a database is open that the session
+/// does not hold.
+pub(crate) fn claim_held(state: &AppState) -> bool {
+    state.syncing.load(Ordering::SeqCst)
+}
+
+/// The run claim, held by something that is not a run and opens a lockbox's
+/// database beside the session: a nearby step, a read of another lockbox.
+/// Its release answers a cloud run asked for meanwhile (`AppState::sync_rerun`),
+/// which takes `workspace_lock`: never dropped under it.
+pub(crate) struct AsideClaim {
+    _held: RunClaim,
+    _then: Rerun,
+}
+
+struct Rerun(AppHandle);
+
+impl Drop for Rerun {
+    fn drop(&mut self) {
+        let state = self.0.state::<AppState>();
+        if rerun_requested(&state) {
+            request_run_if_ready(&self.0, &state);
+        }
+    }
+}
+
+/// [`claim_or_busy`], as an [`AsideClaim`].
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub(crate) fn claim_aside(app: &AppHandle) -> Result<AsideClaim> {
+    let state = app.state::<AppState>();
+    Ok(AsideClaim {
+        _held: claim_or_busy(&state)?,
+        _then: Rerun(app.clone()),
+    })
+}
+
+/// How long a read or a move between lockboxes waits for a run in flight.
+const ASIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// An [`AsideClaim`], waiting up to [`ASIDE_WAIT`] for a run in flight to
+/// release it; `SyncBusy` when it does not. Blocking, like [`wait_for_claim`].
+pub(crate) fn wait_aside(app: &AppHandle) -> Result<AsideClaim> {
+    let state = app.state::<AppState>();
+    Ok(AsideClaim {
+        _held: wait_for_claim_within(&state, ASIDE_WAIT).ok_or(Error::SyncBusy)?,
+        _then: Rerun(app.clone()),
+    })
 }
 
 // Releases the claim however the run ends, panics included — a wedged flag
