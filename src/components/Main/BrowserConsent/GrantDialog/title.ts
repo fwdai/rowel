@@ -3,8 +3,9 @@ import type { AgentGrantAsk } from '@/api/browser'
 
 /**
  * The dialog's title: who asks to put the item where, in the mode's own
- * terms — a value given to a command, sent in a request's header, sent as
- * data in a request's body, or a login filled — with `target` as
+ * terms — a value given to a command, sent in a request's header, a token
+ * sent there in its place, sent as data in a request's body, or a login
+ * filled — with `target` as
  * `targetText` names the place.
  */
 export const grantTitle = (t: TFunction, ask: AgentGrantAsk, target: string): string => {
@@ -14,6 +15,8 @@ export const grantTitle = (t: TFunction, ask: AgentGrantAsk, target: string): st
       return t('{{client}} wants to give a secret to a command', { client })
     case 'header':
       return t('{{client}} wants to send a secret in requests to {{target}}', { client, target })
+    case 'token':
+      return t('{{client}} wants to send a token in requests to {{target}}', { client, target })
     case 'body':
       return t('{{client}} wants to send a secret as data to {{target}}', { client, target })
     default:

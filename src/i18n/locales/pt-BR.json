@@ -1141,5 +1141,8 @@
   "Client ID": "ID do cliente",
   "Client secret": "Segredo do cliente",
   "Tokens from": "Tokens de",
-  "Not an HTTPS address": "Não é um endereço HTTPS"
+  "Not an HTTPS address": "Não é um endereço HTTPS",
+  "{{client}} wants to send a token in requests to {{target}}": "{{client}} quer enviar um token em requisições para {{target}}",
+  "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the key stays in {{appName}}, and the agent never sees either.": "O proxy insere um token de curta duração, obtido na URL do token do item, em um cabeçalho da requisição no momento do envio; a chave fica no {{appName}}, e o agente não vê nenhum dos dois.",
+  "as a short-lived token in a request header": "como token de curta duração em um cabeçalho de requisição"
 }

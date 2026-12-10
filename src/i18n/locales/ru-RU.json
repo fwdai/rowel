@@ -1170,5 +1170,8 @@
   "Client ID": "ID клиента",
   "Client secret": "Секрет клиента",
   "Tokens from": "Токены от",
-  "Not an HTTPS address": "Это не адрес HTTPS"
+  "Not an HTTPS address": "Это не адрес HTTPS",
+  "{{client}} wants to send a token in requests to {{target}}": "{{client}} хочет отправлять токен в запросах к {{target}}",
+  "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the key stays in {{appName}}, and the agent never sees either.": "Прокси подставляет короткоживущий токен с URL токена записи в заголовок запроса при отправке; ключ остаётся в {{appName}}, и агент не видит ни того, ни другого.",
+  "as a short-lived token in a request header": "как короткоживущий токен в заголовке запроса"
 }

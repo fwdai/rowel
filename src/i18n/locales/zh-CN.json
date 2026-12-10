@@ -1083,5 +1083,8 @@
   "Client ID": "客户端 ID",
   "Client secret": "客户端密钥",
   "Tokens from": "令牌来源",
-  "Not an HTTPS address": "不是 HTTPS 地址"
+  "Not an HTTPS address": "不是 HTTPS 地址",
+  "{{client}} wants to send a token in requests to {{target}}": "{{client}} 想在发往 {{target}} 的请求中发送一个令牌",
+  "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the key stays in {{appName}}, and the agent never sees either.": "proxy 在请求发出途中，把从该项目令牌 URL 获取的短期令牌填入请求的某个请求头；密钥留在 {{appName}} 中，代理两者都看不到。",
+  "as a short-lived token in a request header": "作为请求头中的短期令牌"
 }

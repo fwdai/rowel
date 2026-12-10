@@ -1112,5 +1112,8 @@
   "Client ID": "İstemci kimliği",
   "Client secret": "İstemci gizli anahtarı",
   "Tokens from": "Token kaynağı",
-  "Not an HTTPS address": "HTTPS adresi değil"
+  "Not an HTTPS address": "HTTPS adresi değil",
+  "{{client}} wants to send a token in requests to {{target}}": "{{client}}, {{target}} adresine giden isteklerde bir token göndermek istiyor",
+  "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the key stays in {{appName}}, and the agent never sees either.": "Proxy, öğenin token URL’sinden alınan kısa ömürlü bir token’ı istek dışarı çıkarken isteğin bir başlığına yerleştirir; anahtar {{appName}} içinde kalır ve ajan ikisini de görmez.",
+  "as a short-lived token in a request header": "istek başlığında kısa ömürlü bir token olarak"
 }

@@ -1170,5 +1170,8 @@
   "Client ID": "ID klienta",
   "Client secret": "Sekret klienta",
   "Tokens from": "Tokeny z",
-  "Not an HTTPS address": "To nie jest adres HTTPS"
+  "Not an HTTPS address": "To nie jest adres HTTPS",
+  "{{client}} wants to send a token in requests to {{target}}": "{{client}} chce wysyłać token w żądaniach do {{target}}",
+  "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the key stays in {{appName}}, and the agent never sees either.": "Proxy wstawia krótkotrwały token z URL tokenu elementu do nagłówka żądania w chwili wysyłania; klucz zostaje w {{appName}}, a agent nie widzi żadnego z nich.",
+  "as a short-lived token in a request header": "jako krótkotrwały token w nagłówku żądania"
 }

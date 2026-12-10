@@ -205,6 +205,26 @@ describe('Settings › Browser & agents › Agents', () => {
     )
   })
 
+  // A token rule says on its row that what goes out is a short-lived token,
+  // not the key.
+  it('shows a token rule as a short-lived token in a request header', async () => {
+    mockCommand('browser_status', agentsOn)
+    mockCommand('agent_rules', () => [
+      rule({
+        id: 'r-token',
+        itemTitle: 'Microsoft Graph',
+        origin: null,
+        target: 'graph.microsoft.com/v1.0/*',
+        mode: 'token'
+      })
+    ])
+    await openSection()
+
+    expect(await screen.findByTestId('settings-agents-rule')).toHaveTextContent(
+      'graph.microsoft.com/v1.0/* · as a short-lived token in a request header · Work Chrome'
+    )
+  })
+
   it('re-reads both lists when Rust says they changed', async () => {
     mockCommand('browser_status', agentsOn)
     subscribeToEvents()

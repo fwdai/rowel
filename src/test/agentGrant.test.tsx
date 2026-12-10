@@ -46,6 +46,15 @@ const BODY_ASK: AgentGrantAsk = {
   mode: 'body'
 }
 
+/** An agent's ask for a token minted from its key, in requests to the API. */
+const TOKEN_ASK: AgentGrantAsk = {
+  ...HEADER_ASK,
+  id: 'ask-t',
+  targets: [{ kind: 'http', host: 'graph.microsoft.com', path: '/v1.0/*', methods: [] }],
+  mode: 'token',
+  candidates: [{ id: 'graph', title: 'Microsoft Graph', username: null }]
+}
+
 /** A sidecar's ask for an env file's variable in one command. */
 const ENV_ASK: AgentGrantAsk = {
   ...ASK,
@@ -157,6 +166,28 @@ describe('the agent grant dialog', () => {
     await userEvent.click(screen.getByTestId('agent-grant-once'))
     expect(calls('agent_grant_respond')).toEqual([
       { id: 'ask-h', answer: { itemId: 'stripe', standingDays: null, forRun: false } }
+    ])
+  })
+
+  // A token ask is laid out as a header ask, and says what goes in the
+  // header instead: a short-lived token, the key itself staying in the app.
+  // It may stand as a rule like a header ask.
+  it('says a token ask sends a short-lived token and keeps the key, and may stand', async () => {
+    await ask(TOKEN_ASK)
+    expect(screen.getByTestId('agent-grant-title')).toHaveTextContent(
+      'Claude Code wants to send a token in requests to graph.microsoft.com/v1.0/*'
+    )
+    expect(screen.getByTestId('agent-grant-placement')).toHaveTextContent(
+      "a short-lived token from the item's token URL into a header of the request on the way out; the key stays in Rowel"
+    )
+    expect(screen.getByTestId('agent-grant-item-graph')).toHaveTextContent('Microsoft Graph')
+    expect(screen.getByTestId('agent-grant-standing-note')).toHaveTextContent(
+      'this client sends this item in requests to that place without asking'
+    )
+
+    await userEvent.click(screen.getByTestId('agent-grant-standing'))
+    expect(calls('agent_grant_respond')).toEqual([
+      { id: 'ask-t', answer: { itemId: 'graph', standingDays: 7, forRun: false } }
     ])
   })
 
