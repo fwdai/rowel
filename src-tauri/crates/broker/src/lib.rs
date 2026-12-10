@@ -8,7 +8,8 @@
 //! the lockbox-side
 //! functions every host shares (`lockbox`), and what agents get: grants
 //! (`grant`), the policy that issues them (`policy`), the placeholder they name
-//! a secret by (`reference`), the signals that wake an extension for an
+//! a secret by (`reference`), the one way a command line is written for a
+//! grant to name (`command`), the signals that wake an extension for an
 //! agent's grant (`signal`) and the chained log of what was done with them
 //! (`audit`). The grant engine itself — the state a host holds, what a request
 //! decides and settles, what covers a fill and what a placeholder resolves to
@@ -23,6 +24,7 @@ pub mod actions;
 pub mod agents;
 pub mod audit;
 pub mod client;
+pub mod command;
 pub mod frame;
 pub mod grant;
 pub mod hub;
