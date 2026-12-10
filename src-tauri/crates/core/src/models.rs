@@ -119,9 +119,12 @@ pub struct Entry {
     /// the API's root, and `scopes` whatever the issuer granted, kept as the
     /// text it was typed as (space- or comma-separated); none of the three is
     /// secret. An expiry reuses `expiry_date`, the way an identity reuses
-    /// `number`. camelCase on the wire like `privateKey`. All `None` on every
-    /// other kind, so existing vault JSON, `.swftx` backups and fixtures
-    /// serialize byte-identically to before.
+    /// `number`. A key that mints short-lived tokens holds a refresh token in
+    /// `api_key` and says where to exchange it: `token_url`, the OAuth token
+    /// endpoint, `client_id`, and `client_secret` when the client has one —
+    /// the second secret. camelCase on the wire like `privateKey`. All `None`
+    /// on every other kind, so existing vault JSON, `.swftx` backups and
+    /// fixtures serialize byte-identically to before.
     #[serde(rename = "apiKey", default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,6 +133,16 @@ pub struct Entry {
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<String>,
+    #[serde(rename = "tokenUrl", default, skip_serializing_if = "Option::is_none")]
+    pub token_url: Option<String>,
+    #[serde(rename = "clientId", default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(
+        rename = "clientSecret",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
     /// WebAuthn passkeys stored on a login entry. `None` when the entry has
@@ -988,18 +1001,22 @@ mod tests {
             "id": "1", "type": "apikey", "title": "Coupler.io",
             "apiKey": "cpl_live_abc", "environment": "production",
             "baseUrl": "https://api.coupler.io/v1", "scopes": "read write",
-            "expiry_date": "2027-01-01"
+            "expiry_date": "2027-01-01", "tokenUrl": "https://auth.coupler.io/token",
+            "clientId": "rowel", "clientSecret": "cs_abc"
         }))
         .unwrap();
         assert_eq!(entry.api_key.as_deref(), Some("cpl_live_abc"));
         assert_eq!(entry.base_url.as_deref(), Some("https://api.coupler.io/v1"));
         assert_eq!(entry.expiry_date.as_deref(), Some("2027-01-01"));
+        assert_eq!(entry.client_secret.as_deref(), Some("cs_abc"));
 
         let out = serde_json::to_value(&entry).unwrap();
         assert_eq!(out["apiKey"], "cpl_live_abc");
         assert_eq!(out["baseUrl"], "https://api.coupler.io/v1");
         assert_eq!(out["environment"], "production");
         assert_eq!(out["scopes"], "read write");
+        assert_eq!(out["tokenUrl"], "https://auth.coupler.io/token");
+        assert_eq!(out["clientId"], "rowel");
         assert!(out.get("api_key").is_none());
         assert!(out.get("base_url").is_none());
 
@@ -1009,6 +1026,10 @@ mod tests {
         assert!(legacy.api_key.is_none());
         let out = serde_json::to_string(&legacy).unwrap();
         assert!(!out.contains("apiKey") && !out.contains("scopes"), "{out}");
+        assert!(
+            !out.contains("tokenUrl") && !out.contains("client"),
+            "{out}"
+        );
     }
 
     // Extras are ordered and kind-agnostic, and an entry without them carries

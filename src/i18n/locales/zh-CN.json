@@ -1078,5 +1078,10 @@
   "I’ve written it down": "我已记下",
   "This code opens your vault if you forget your master password.": "忘记主密码时，此代码可以打开你的保险库。",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "不要存放在设备上：写在纸上，或放在只有你能拿到的地方。",
-  "Anyone with this code and a copy of your vault can open it.": "任何拥有此代码和保险库副本的人都能打开它。"
+  "Anyone with this code and a copy of your vault can open it.": "任何拥有此代码和保险库副本的人都能打开它。",
+  "Token URL": "令牌 URL",
+  "Client ID": "客户端 ID",
+  "Client secret": "客户端密钥",
+  "Tokens from": "令牌来源",
+  "Not an HTTPS address": "不是 HTTPS 地址"
 }

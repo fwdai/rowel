@@ -1107,5 +1107,10 @@
   "I’ve written it down": "I’ve written it down",
   "This code opens your vault if you forget your master password.": "This code opens your vault if you forget your master password.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Keep it off your devices: on paper, or somewhere only you can reach.",
-  "Anyone with this code and a copy of your vault can open it.": "Anyone with this code and a copy of your vault can open it."
+  "Anyone with this code and a copy of your vault can open it.": "Anyone with this code and a copy of your vault can open it.",
+  "Token URL": "Token URL",
+  "Client ID": "Client ID",
+  "Client secret": "Client secret",
+  "Tokens from": "Tokens from",
+  "Not an HTTPS address": "Not an HTTPS address"
 }

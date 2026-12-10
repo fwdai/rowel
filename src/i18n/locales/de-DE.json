@@ -1107,5 +1107,10 @@
   "I’ve written it down": "Ich habe ihn notiert",
   "This code opens your vault if you forget your master password.": "Dieser Code öffnet Ihren Tresor, falls Sie Ihr Hauptpasswort vergessen.",
   "Keep it off your devices: on paper, or somewhere only you can reach.": "Bewahren Sie ihn nicht auf Ihren Geräten auf, sondern auf Papier oder an einem Ort, den nur Sie erreichen.",
-  "Anyone with this code and a copy of your vault can open it.": "Wer diesen Code und eine Kopie Ihres Tresors hat, kann ihn öffnen."
+  "Anyone with this code and a copy of your vault can open it.": "Wer diesen Code und eine Kopie Ihres Tresors hat, kann ihn öffnen.",
+  "Token URL": "Token-URL",
+  "Client ID": "Client-ID",
+  "Client secret": "Client-Geheimnis",
+  "Tokens from": "Tokens von",
+  "Not an HTTPS address": "Keine HTTPS-Adresse"
 }
