@@ -43,7 +43,10 @@
 //! interleave: whichever takes the lock second sees the other whole. The
 //! epoch moves with every change, so a request that decided under one and
 //! settles under another is refused whatever the switches say by then. A
-//! lock or a lockbox switch resets all of it ([`AgentState::reset`]).
+//! lock or a lockbox switch resets all of it ([`AgentState::reset`]). The
+//! SSH agent's client (`ssh::CLIENT_KEY`) is the one client neither switch
+//! gates: it answers to the SSH agent's own switch, which its host checks,
+//! and to the epoch ([`AgentState::access_for`]).
 //!
 //! Lock order, everywhere a host takes them: the lockbox registry's lock →
 //! session → the agents' state → settings — the registry's lock is the outer

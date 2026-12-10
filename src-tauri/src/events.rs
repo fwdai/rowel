@@ -351,7 +351,9 @@ pub fn browser_clients(app: &AppHandle) {
 /// site for a fill (its origin, never the page's path or query), the request
 /// pattern an agent wrote for a header or a body (the mode says which), the
 /// command line for `env` — the one place the value goes, shown verbatim so
-/// the person can read what the child process will be.
+/// the person can read what the child process will be — and for an SSH
+/// signature what it is for: a sign-in to a host as a user, a namespace, or
+/// neither that anything vouched for.
 #[cfg(desktop)]
 // Read back only from a Rowel Server's approval (`org::client`), which a
 // phone does not take yet.
@@ -370,6 +372,14 @@ pub enum AskTarget {
     Command {
         line: String,
     },
+    SshLogin {
+        user: String,
+        host: String,
+    },
+    SshNamespace {
+        namespace: String,
+    },
+    SshUnverified,
 }
 
 /// A client asking to use an item somewhere: who asks (the name the user

@@ -1014,6 +1014,61 @@ fn shaped_decided(
     )
 }
 
+// `sign` is the SSH agent's client's alone, and that client asks for
+// nothing else: an agent asking to sign, and the SSH agent's client asking
+// to fill, are refused on record before any rule is read. The Agents
+// switches do not let the one sign, and the SSH agent's switch says nothing
+// about the other filling.
+#[test]
+fn only_the_ssh_agents_client_signs_and_it_only_signs() {
+    let (_dir, store, mut held) = run_setup();
+    let sign_in = Target::Ssh(crate::grant::SshUse::Login {
+        user: "git".into(),
+        host: "github.com".into(),
+    });
+    let signing = shaped(vec![sign_in], vec![Mode::Sign]);
+    assert!(matches!(
+        shaped_decided(&store, &mut held, signing),
+        Err(crate::protocol::Code::GrantDenied)
+    ));
+
+    let ssh = crate::ssh::client(None);
+    let filling = GrantRequest {
+        client_key: ssh.key.clone(),
+        ..run_request("agent", None)
+    };
+    let decided = decide(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 1_000,
+        },
+        "lb",
+        &ssh,
+        filling,
+        &[],
+    );
+    assert!(matches!(decided, Err(crate::protocol::Code::GrantDenied)));
+    assert!(held.grants.is_empty());
+    let actors: Vec<(String, Option<String>)> = store
+        .audit_rows("dev")
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.event, row.actor_name))
+        .collect();
+    assert_eq!(
+        actors,
+        [
+            ("denied".to_string(), Some("Claude Code".to_string())),
+            (
+                "denied".to_string(),
+                Some(crate::ssh::CLIENT_NAME.to_string())
+            ),
+        ]
+    );
+}
+
 // The dialog shows one place and one mode, so a request is one of each: one
 // with a second target or a second mode, or a command line whose bare `*`
 // would cover lines the dialog never showed, is refused on record before

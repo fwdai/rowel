@@ -24,6 +24,7 @@ use crate::policy::{self, defaults, AgentSelector, Decision, Floors, Limits};
 use crate::protocol::Code;
 use crate::reference::{self, Field, Reference};
 use crate::signal::Signal;
+use crate::ssh;
 use crate::token::{Exchange, Held, Minted};
 
 use super::audit::{
@@ -186,7 +187,12 @@ impl Lockbox {
 /// Only a client the lockbox lists is decided for ([`let_in`]): the
 /// connection proved its association before these locks were taken, and a
 /// forget in between took it back (`forget_client_in`). That one hears
-/// `AssociationFailed`, as it will from its next request.
+/// `AssociationFailed`, as it will from its next request. The SSH agent's
+/// client is the one exception, never listed and always let in
+/// ([`clients_for`]). A `sign` request, which is its and no other client's
+/// ([`well_targeted`]), is answered as a site's is, with the grant active
+/// and its use counted — the host makes the signature once this returns —
+/// and its candidates are the items it names.
 pub fn decide(
     ctx: Locked<'_>,
     lockbox: &str,
@@ -201,7 +207,7 @@ pub fn decide(
         now,
     } = ctx;
     let client_key = client.key.as_str();
-    let clients = clients_in(store);
+    let clients = clients_for(store, client);
     if !let_in(&clients, client_key) {
         return Err(Code::AssociationFailed);
     }
@@ -232,14 +238,14 @@ pub fn decide(
         }
         return Err(Code::RateLimited);
     }
-    if !well_targeted(&req) {
+    if !well_targeted(&req, client_key) {
         return Err(deny(held, r#"{"reason":"no_target"}"#.into()));
     }
     let secret = is_secret(&req.modes);
     // The switches as the session holds them, under the locks and before
     // either release below. The app's off is the extension's `AgentsDisabled`
     // and no row; the lockbox's off is a refusal on record.
-    match held.access_on() {
+    match held.access_for(client_key) {
         Ok(()) => {}
         Err("lockbox") => return Err(deny(held, r#"{"reason":"lockbox"}"#.into())),
         Err(_) => return Err(Code::AgentsDisabled),
@@ -258,7 +264,7 @@ pub fn decide(
             Some(candidates) => candidates,
             None => return Err(deny(held, r#"{"reason":"no_candidates"}"#.into())),
         }
-    } else if client.kind == ClientKind::Extension {
+    } else if client.kind == ClientKind::Extension || req.modes.contains(&Mode::Sign) {
         candidates_in(store, &req.items)
     } else {
         let origin = origin_of(&req.targets).unwrap_or_default();
@@ -389,7 +395,7 @@ pub fn deny_unasked(
     reason: &str,
     now: i64,
 ) {
-    let clients = clients_in(store);
+    let clients = clients_for(store, client);
     let mut grant = asking.grant.clone();
     grant.state = State::Denied;
     note(
@@ -492,11 +498,27 @@ fn is_secret(modes: &[Mode]) -> bool {
 /// writes covers exactly what the person was shown. A rule stored for a
 /// place no request may name any longer is kept and listed, and answers
 /// nothing: the request for it is refused here, before any rule is read.
-fn well_targeted(req: &GrantRequest) -> bool {
+/// `sign` is the SSH agent's client's (`client_key`), and that client asks
+/// for nothing else: the SSH agent's switch is all that lets it in
+/// ([`clients_for`]), so it is held to the one mode the switch is about.
+fn well_targeted(req: &GrantRequest, client_key: &str) -> bool {
     let ([target], [mode]) = (req.targets.as_slice(), req.modes.as_slice()) else {
         return false;
     };
-    target.fits(*mode)
+    target.fits(*mode) && (*mode == Mode::Sign) == (client_key == ssh::CLIENT_KEY)
+}
+
+/// The clients a request of `client`'s is decided among: the lockbox's, and
+/// `client` itself when it is the SSH agent's (`ssh::CLIENT_KEY`), which no
+/// lockbox lists — the SSH agent's switch is what lets it in — and whose
+/// name carries the process it asks for, so the dialog and the rows name
+/// that process.
+fn clients_for(store: &SqliteStore, client: &Client) -> Vec<Client> {
+    let mut clients = clients_in(store);
+    if client.key == ssh::CLIENT_KEY {
+        clients.push(client.clone());
+    }
+    clients
 }
 
 /// The user has answered (or not): the grant becomes active for the one
@@ -506,7 +528,9 @@ fn well_targeted(req: &GrantRequest) -> bool {
 /// the request was decided under: a yes given while a switch moved is no
 /// yes, and the row names the switch. Nor is a yes for a client forgotten
 /// while its ask was waiting ([`let_in`]): it activates nothing and writes
-/// no rule, and the row says `client`.
+/// no rule, and the row says `client`. The SSH agent's client answers to its
+/// own switch rather than to these, and to the epoch alone here
+/// (`AgentState::access_since_for`).
 pub fn settle(
     ctx: Locked<'_>,
     client: &Client,
@@ -526,7 +550,7 @@ pub fn settle(
         ..
     } = asking;
     let client_key = client.key.as_str();
-    let clients = clients_in(store);
+    let clients = clients_for(store, client);
     let row = |event: Event| draft(event, client_key, &clients);
 
     // The ask went up and came down: the request is on record first,
@@ -541,15 +565,22 @@ pub fn settle(
     // A yes for the run is only for a request that named one: the dialog
     // offers it for no other, and a grant for a run of none would serve
     // nothing again anyway ([`Grant::serves_run`]). A yes for days is only
-    // for a mode whose yes may stand (`Mode::may_stand`): the dialog offers
-    // none for `body`, so an answer that brings one anyway is no answer it gave.
+    // for a mode and a target whose yes may stand (`Mode::may_stand`,
+    // `Target::may_stand`): the dialog offers none for `body` or for an
+    // unverified SSH sign-in, so an answer that brings one anyway is no
+    // answer it gave.
     let settled = held
-        .access_since(access_epoch)
+        .access_since_for(client_key, access_epoch)
         .and_then(|()| let_in(&clients, client_key).then_some(()).ok_or("client"))
         .and_then(|()| outcome(&verdict, &candidates))
         .and_then(|(picked, lasting)| match lasting {
             Lasting::Run if grant.run_id.is_none() => Err("run"),
-            Lasting::Days(_) if !grant.modes.iter().all(|mode| mode.may_stand()) => Err("answer"),
+            Lasting::Days(_)
+                if !grant.modes.iter().all(|mode| mode.may_stand())
+                    || !grant.targets.iter().all(Target::may_stand) =>
+            {
+                Err("answer")
+            }
             _ => Ok((picked, lasting)),
         });
     // A site request's yes is for the one login picked; a secret request's
@@ -631,8 +662,10 @@ pub fn settle(
 /// visit. For a secret grant it is every item the request named and the
 /// request's one target, so a standing `env` rule names the full command
 /// line and lifts the floor for that line alone, and answers the whole
-/// request next time (`policy::evaluate`). `standing_for` takes one item, so
-/// it is given the first and the whole list put in its place; a settled
+/// request next time (`policy::evaluate`). For a signature it is the key and
+/// what it signed for: the user at the host, or the namespace.
+/// `standing_for` takes one item, so it is given the first and the whole
+/// list put in its place; a settled
 /// grant has one target, one mode and at least one item ([`well_targeted`],
 /// `outcome`), and the fallbacks are only so that this cannot panic.
 fn standing_rule(client_key: &str, grant: &Grant, days: u32, now: i64) -> policy::Rule {
@@ -640,8 +673,7 @@ fn standing_rule(client_key: &str, grant: &Grant, days: u32, now: i64) -> policy
         ItemSelector::Ids(ids) => ids.first().cloned().unwrap_or_default(),
         _ => String::new(),
     };
-    if !is_secret(&grant.modes) {
-        let origin = origin_of(&grant.targets).unwrap_or_default();
+    if let Some(origin) = origin_of(&grant.targets) {
         return defaults::standing(client_key, &first_id, &site_origin(origin), days, now);
     }
     let mode = grant.modes.first().copied().unwrap_or(Mode::Header);

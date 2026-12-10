@@ -82,6 +82,29 @@ impl AgentState {
         Ok(())
     }
 
+    /// [`AgentState::access_on`], for a release to the client holding
+    /// `client_key`: the SSH agent's own client (`ssh::CLIENT_KEY`) answers
+    /// to the SSH agent's switch, which its host checks before anything is
+    /// asked, and to neither of these. A seal still ends whatever it holds
+    /// ([`AgentState::reset`]).
+    pub fn access_for(&self, client_key: &str) -> Result<(), &'static str> {
+        if client_key == crate::ssh::CLIENT_KEY {
+            return Ok(());
+        }
+        self.access_on()
+    }
+
+    /// [`AgentState::access_since`], for the client holding `client_key`
+    /// ([`AgentState::access_for`]): whatever it answers to, a request that
+    /// decided under one epoch settles under no other.
+    pub fn access_since_for(&self, client_key: &str, epoch: u64) -> Result<(), &'static str> {
+        self.access_for(client_key)?;
+        if self.access_epoch != epoch {
+            return Err("switch");
+        }
+        Ok(())
+    }
+
     /// The switches for this session, if no request has read them yet:
     /// `initial` is what the files say now. What the session already holds
     /// is authoritative and left as it is.
