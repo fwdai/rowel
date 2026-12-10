@@ -32,7 +32,8 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   lock also clears a secret Rowel put on the clipboard. On iOS it does not:
   see "What is not protected".
 - **Sync.** Optional. A lockbox is uploaded to the user's own Google Drive,
-  Dropbox or iCloud as one encrypted file. The provider never receives the
+  Dropbox or iCloud as one encrypted file, or written as that file to a
+  folder on the computer the user picks. The provider never receives the
   password or a key, and a file written without the key fails authentication.
 - **Updates.** Desktop updates are minisign-signed and verified against a
   public key compiled into the app. A verified update is applied at the next
@@ -105,7 +106,12 @@ Each of these is described in the section named.
   account's other lockboxes. ([Unlock](#unlock))
 - **Google Drive writes are not conditional.** Two devices pushing at once
   can cross, and the later write replaces the earlier until the next sync
-  merges them. Dropbox and iCloud writes are compare-and-swap.
+  merges them. Dropbox and iCloud writes are compare-and-swap. A folder's
+  write is checked against the file's hash just before it lands. That is a
+  check and then a rename, so two devices writing one shared folder in the
+  same instant can cross as two Drive uploads can, and a file-sync tool
+  carrying the folder keeps one write as the pack and the other as a conflict
+  copy. Either way the next sync merges them.
   ([Cloud sync](#cloud-sync))
 - **Provider revision history.** Whoever controls the cloud account can put
   back an old copy of a lockbox. A copy older than 90 days brings back items
@@ -155,6 +161,10 @@ makes the request, over HTTPS.
 | The hosts an approved agent grant names | From `rowel proxy` (the command line), only while it serves that grant | The request the agent sent, with the granted value put in |
 | The relying party's `/.well-known/webauthn` | From the browser extension, during a passkey ceremony | A request with no credential |
 | The local network | Only with nearby sync on and the vault unlocked | An mDNS advertisement, and TLS 1.3 connections (not HTTPS) to private addresses ([Nearby sync](#nearby-sync)) |
+
+A lockbox synced to a folder contacts no host: the core reads and writes files
+in the folder, and whatever carries it further (a file-sync tool, a network
+share, a cloud drive's own client) is the user's choice and not the app's.
 
 The OAuth consent page (`accounts.google.com`, `www.dropbox.com`) opens in
 the system browser, not in the app. The extension inherits
@@ -219,8 +229,10 @@ The same list for contributors is in
 Rowel is a Tauri 2 app: a Rust core and a system-webview frontend
 (React/TypeScript). All cryptography and key handling are in Rust. The webview
 reaches the core through a fixed, enumerated list of commands (`lib.rs`). It
-receives non-secret item metadata for the list and, on reveal, one decrypted
-item.
+receives non-secret item metadata for the list (the open lockbox's, and for a
+search the other lockboxes' too: see
+[One master password for every lockbox](#one-master-password-for-every-lockbox))
+and, on reveal, one decrypted item of the open lockbox.
 
 The vault is a set of encrypted SQLite databases under the OS app-data
 directory, one per lockbox. On iOS they are in the App Group container (see
@@ -675,6 +687,15 @@ copy of the vault is never held. The key does not cross to the webview.
 What keeps other processes out of that memory is in
 [Process hardening](#process-hardening).
 
+Another lockbox's database is opened beside the session, with its key from
+the ring, only for a search across lockboxes and for moving or copying items
+into it (`commands/across.rs`). It is opened under the run claim and closed
+before the claim is let go. A search reads the plaintext metadata columns and
+unseals nothing. A move or a copy unseals one item at a time with the open
+lockbox's key and seals it with the other's. The unsealed file bytes are
+`Zeroizing`. Of the unsealed `Entry`, as on a reveal, only the passkeys'
+private keys are scrubbed; the rest is freed without being overwritten.
+
 What can reach the disk while the vault is unlocked:
 
 - **SQLCipher and SQLite.** SQLCipher overwrites its copies of the database
@@ -865,6 +886,46 @@ password-derived key, so another device restores it with the master
 password. A lockbox never opened with the password on a device has no
 sidecar there. Its first switch shows its lock screen, and that unlock writes
 one.
+
+**Items across lockboxes** (`commands/across.rs`). The ring is also how the
+open lockbox reaches the others while the app is unlocked:
+
+- **Search.** The first search of a session lists the live rows of every
+  other lockbox the ring holds a key for, org lockboxes included. The webview
+  then holds their list metadata (kind, title, site host, username, tags,
+  star, times) beside the open lockbox's, until a lock, a lockbox switch, a
+  lockbox added or removed, or a change to another lockbox's items (a move
+  or copy into it, a sync or nearby exchange that merged rows into it) drops
+  it. A read that fails, as one does while a sync holds the lockboxes, leaves
+  nothing held, and the search asks again. It never gets another lockbox's
+  secrets or a reveal of its items:
+  choosing such a row switches lockbox the ordinary way and opens it there. A
+  lockbox the ring has no key for, or one that does not open with it, is left
+  out.
+- **Move and copy.** An item of the open lockbox is unsealed with its key and
+  sealed with the other lockbox's, with its custom fields, password history,
+  passkeys, tags, star and files, and written there in one transaction,
+  under a new id whether it is moved or copied: an id it kept could meet an
+  emptied row of the same id that another device has yet to send, which
+  every merge holds final. Files that would take the other lockbox past its
+  128 MiB attachment budget refuse that item. A moved item is then archived
+  and emptied in the open lockbox in one write, as Delete forever leaves
+  one: it is not in the Archive, and the emptied row is what reaches the
+  lockbox's other devices and is final there. If that write fails, the item
+  is still live in the open lockbox as well as in the other, and the user is
+  told. A lock part way through a batch stops it; the other lockbox still
+  syncs what had crossed. The other lockbox syncs at once on the key
+  it was written with, still under the run claim.
+- **Org lockboxes** are refused as the source or the target of a move or a
+  copy: their items and key are their server's.
+- **Agent rules and grants stay with their lockbox.** Rules are kept in a
+  lockbox and match its items by id, tag, kind or the whole lockbox. A moved
+  item leaves the reach of the open lockbox's rules (one that named its id
+  matches nothing until it is removed or runs out), and comes within the
+  reach of the other lockbox's: one there that takes a tag, a kind or the
+  whole lockbox covers it as it covers any item there, if that lockbox lets
+  agents in. A copy is in the reach of both. A grant in flight for a moved
+  item fails at its next use.
 
 **The rule: one master password opens every lockbox.** The master password is
 the one the primary opens with, and no lockbox is sealed under the app key on
@@ -1272,9 +1333,10 @@ the authenticator apps' exports, which hold one-time-code seeds:
 ## Cloud sync
 
 Sync is optional and set per lockbox. A lockbox syncs through one account:
-Google Drive, Dropbox or iCloud. An org lockbox syncs through its company's
-Rowel Server instead (see [Org lockboxes](#org-lockboxes)). Every sync
-request is made by the Rust core, not the webview.
+Google Drive, Dropbox, iCloud, or a folder on the computer. An org lockbox
+syncs through its company's Rowel Server instead (see
+[Org lockboxes](#org-lockboxes)). Every sync request, and every read and
+write in a sync folder, is made by the Rust core, not the webview.
 
 ### What the account holds
 
@@ -1296,18 +1358,19 @@ the header gives nothing to guess against: its code is 128 random bits.
 
 ### Providers
 
-| | Google Drive | Dropbox | iCloud |
-| --- | --- | --- | --- |
-| What the app can reach | Files it created (`drive.file` scope) | Its app folder, `Apps/Rowel/` | Its own CloudKit container, `iCloud.app.rowel`, private database |
-| Where packs are | `Rowel/Vaults/` | `Apps/Rowel/Vaults/` | Records of type `VaultEntry`; no folder the user can open |
-| Sign-in | OAuth 2 with PKCE | OAuth 2 with PKCE; public client, no secret | None: the device's iCloud account |
-| Stored credential | Access and refresh tokens | Access and refresh tokens | No token; the account's CloudKit user record name |
-| Overwriting a pack | By file id; the revision is not checked | Compare-and-swap on `rev` | Conditional on `recordChangeTag` (`ifServerRecordUnchanged`) |
-| Two files of one name | Possible; the oldest is used | Not possible | Not possible |
-| Available on | Every platform | Every platform | Apple devices, in builds signed with the iCloud entitlement |
+| | Google Drive | Dropbox | iCloud | Folder |
+| --- | --- | --- | --- | --- |
+| What the app can reach | Files it created (`drive.file` scope) | Its app folder, `Apps/Rowel/` | Its own CloudKit container, `iCloud.app.rowel`, private database | The folder the user picked; it reads and writes only under its `Rowel/` |
+| Where packs are | `Rowel/Vaults/` | `Apps/Rowel/Vaults/` | Records of type `VaultEntry`; no folder the user can open | `<folder>/Rowel/Vaults/` |
+| Sign-in | OAuth 2 with PKCE | OAuth 2 with PKCE; public client, no secret | None: the device's iCloud account | None: the folder picked in the OS dialog |
+| Stored credential | Access and refresh tokens | Access and refresh tokens | No token; the account's CloudKit user record name | No token; the folder's path |
+| Overwriting a pack | By file id; the revision is not checked | Compare-and-swap on `rev` | Conditional on `recordChangeTag` (`ifServerRecordUnchanged`) | Written beside, then renamed over it if the file's SHA-256 is still the one the run pulled; a check and then a rename, not one step |
+| Two files of one name | Possible; the oldest is used | Not possible | Not possible | Not possible |
+| Available on | Every platform | Every platform | Apple devices, in builds signed with the iCloud entitlement | Desktop |
 
 Code: `sync/providers/gdrive/`, `sync/providers/dropbox/`,
-`sync/providers/icloud/`, behind one trait (`sync/store.rs`).
+`sync/providers/icloud/`, `sync/providers/folder.rs`, behind one trait
+(`sync/store.rs`).
 
 **Google Drive's unconditional write.** The engine reads the pack's head
 revision before uploading, but Drive's update does not check it. Two devices
@@ -1316,6 +1379,47 @@ earlier. The replaced device has lost nothing locally: its state still
 differs from the account's, so its next run pulls, merges and pushes the
 union (`sync/engine.rs`). Dropbox and iCloud fail the second write instead,
 and that run retries.
+
+**A folder is as private as the folder.** The core writes the same encrypted
+pack there that a provider would hold, so whoever can read the folder (another
+account on the computer, the admins of a network share, the tool or cloud
+client that carries it, a backup of it) gets what a provider gets: a pack to
+guess the master password against offline. Whoever can write there can do
+what write access to a cloud account allows: delete the pack, put an old one
+back ([Rollback](#rollback-through-a-providers-revision-history)) or plant a
+deletion marker. On macOS and Linux the files are created readable by their
+owner only; on Windows they take the folder's permissions.
+
+- **Its revision is the content's.** Every look at the pack hashes the file
+  afresh, so another device's write through the folder is seen whatever the
+  file's times say.
+- **Its overwrite is two steps.** The hash is checked once the new pack is
+  staged beside the old one, and the rename follows. Two devices that write
+  one shared folder (a network share, say) in the same instant can both pass
+  the check, and the later rename replaces the earlier with no conflict copy.
+  As with Drive's unconditional write, the replaced device has lost nothing
+  locally: its next look finds a revision it did not leave, and that run
+  pulls, merges and pushes the union. A lockbox's first pack is made with a
+  hard link, which cannot replace a file; a file system without hard links
+  (FAT, exFAT, some network shares) gets a look and then a rename, with the
+  same window and the same recovery.
+- **Links are not followed.** A peer that can write the folder can put a link
+  where `Rowel/` or its packs folder belongs, and a file-sync tool carries one
+  to the other devices. Followed, reads, writes and "Delete everywhere" would
+  act on whatever directory it leads to. Each call asks what is there without
+  following it and fails on anything but a real directory. The folder the user
+  picked may itself be a link. The check and the file operation after it are
+  separate calls, so a link swapped in between the two is still followed.
+- **A missing folder is an error, never an empty account.** Picking a folder
+  makes `Rowel/` in it, and every later call requires it. An unmounted share,
+  an unplugged disk or an empty mount point is reported as a sync failure
+  naming the folder, so no run reads it as a first sync and uploads again.
+- **Conflict copies are left alone.** A file-sync tool that saw two writes at
+  once keeps one under a name of its own (`*.sync-conflict-*`,
+  `* (conflicted copy) *`). Only the exact pack and marker names are ever read
+  or removed, so a copy stays in the folder, as an older pack, until the user
+  deletes it. The device whose write became the copy still holds what it
+  wrote, and its next run merges it back in.
 
 **Google's client secret.** The desktop build carries a Google "Desktop app"
 OAuth client id and secret. A secret shipped in an installed app is not
@@ -1335,10 +1439,13 @@ confidential. PKCE is what protects the code exchange.
 - **iCloud.** Connecting checks that the device has an iCloud account and
   records its CloudKit user record name. Every run compares the device's
   account with it and refuses to sync through a different one.
-- **Storage.** The tokens (or, for iCloud, the account id) are in one file
-  per lockbox, `auth/<provider>.swftx`, sealed under that lockbox's key and
-  resealed on a master-password change. They are unreadable while the vault
-  is locked.
+- **Folder.** Connecting opens the OS folder dialog from the Rust core, as
+  `pick_file` does; the webview never names the path. The path is the
+  account, and Settings shows it while the lockbox is unlocked.
+- **Storage.** The tokens (or, for iCloud, the account id, and for a folder,
+  its path) are in one file per lockbox, `auth/<provider>.swftx`, sealed
+  under that lockbox's key and resealed on a master-password change. They are
+  unreadable while the vault is locked.
 
 ### A run
 
@@ -1356,6 +1463,14 @@ the result (`sync/engine.rs`).
   engine refuses to upload a larger pack.
 - **Deadlines** are 15 seconds to connect and 60 seconds of read silence.
   There is no whole-run deadline (see [Lock](#lock)).
+- **Checks between runs.** While a lockbox is unlocked the webview asks the
+  core every 15 minutes, and when the window comes back to the front (at
+  most once a minute), whether the account moved (`sync_check`). The core
+  reads the pack's revision and compares it with the one the last run here
+  left; a run follows only when they differ, when the last run failed, or
+  when a local write is waiting for one. A check takes the run claim and the
+  same key copy a run takes (to read the token file), and nothing else; a
+  locked lockbox answers it with nothing.
 
 ### The deletion marker
 
@@ -2478,6 +2593,16 @@ closed as the app leaves the foreground, and each use until it returns opens
 and closes its own (`Session::set_background`, `SqliteStore::park`). The key
 stays in memory as in the foreground. The vault is as unlocked as it was,
 and the auto-lock is what ends that.
+
+A connection the session does not hold cannot be parked: the store while a
+password change or a new lockbox has it out, and a lockbox's database open
+beside the session (a search across lockboxes, a move or copy into another
+lockbox and that lockbox's sync, the connection a sync snapshots the vault
+through). The app asks iOS
+for background time and holds it until the store is back and the run claim,
+which every such database is opened under and closed before, is free
+(`background.rs`). iOS bounds that time. Work that outlasts it is suspended
+with its connection open, as before.
 
 ### The extension
 
