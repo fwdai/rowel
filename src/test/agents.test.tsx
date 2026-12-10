@@ -243,6 +243,50 @@ describe('Settings › Browser & agents › Agents', () => {
   })
 })
 
+describe('Settings › Browser & agents › SSH agent', () => {
+  // Off by default, with nothing to paste; on, the IdentityAgent line for
+  // ~/.ssh/config and the git settings, each with its copy button, and the
+  // rules and grants listed though the Agents switch stays off.
+  it('turns on by its own switch and then shows what to paste, and the lists', async () => {
+    mockCommand('browser_status', () => status())
+    mockCommand('browser_set_ssh_agent_enabled', ({ enabled }) =>
+      status({ sshAgent: { enabled: enabled as boolean, socket: SOCKET } })
+    )
+    mockCommand('agent_rules', () => [
+      rule({
+        id: 'r-ssh',
+        clientName: 'SSH on this computer',
+        itemTitle: 'Laptop key',
+        origin: null,
+        target: 'git@github.com',
+        mode: 'sign'
+      })
+    ])
+    await openSection()
+    const toggle = screen.getByTestId('settings-ssh-agent-toggle')
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    expect(screen.queryByTestId('settings-ssh-agent-config')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('settings-agents-rule')).not.toBeInTheDocument()
+
+    await userEvent.click(toggle)
+
+    expect(calls('browser_set_ssh_agent_enabled')).toEqual([{ enabled: true }])
+    expect(calls('browser_set_agents_enabled')).toEqual([])
+    expect(screen.getByTestId('settings-agents-toggle')).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByTestId('settings-ssh-agent-config')).toHaveTextContent(
+      `IdentityAgent "${SOCKET}"`
+    )
+    expect(screen.getByTestId('settings-ssh-agent-config-copy')).toBeInTheDocument()
+    expect(screen.getByTestId('settings-ssh-agent-git').textContent).toBe(
+      'git config --global gpg.format ssh\ngit config --global commit.gpgsign true'
+    )
+    expect(screen.getByText(/finds the agent only through SSH_AUTH_SOCK/)).toBeInTheDocument()
+    expect(await screen.findByTestId('settings-agents-rule')).toHaveTextContent(
+      'git@github.com · as an SSH signature · SSH on this computer · until 01/15/2030'
+    )
+  })
+})
+
 describe('Settings › Browser & agents › AI agents', () => {
   const agents = (connected: boolean): LocalAgent[] => [
     { id: 'claude-code', label: 'Claude Code', detected: true, connected },

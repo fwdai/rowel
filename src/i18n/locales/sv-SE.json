@@ -1204,5 +1204,20 @@
   "{{count}} codes to add to existing logins_one": "{{count}} kod att lägga till i en befintlig inloggning",
   "{{count}} codes to add to existing logins_other": "{{count}} koder att lägga till i befintliga inloggningar",
   "{{count}} codes added to existing logins_one": "{{count}} kod tillagd i en befintlig inloggning",
-  "{{count}} codes added to existing logins_other": "{{count}} koder tillagda i befintliga inloggningar"
+  "{{count}} codes added to existing logins_other": "{{count}} koder tillagda i befintliga inloggningar",
+  "Sign in to {{host}} as {{user}} with {{key}}": "Logga in på {{host}} som {{user}} med {{key}}",
+  "Sign a git commit with {{key}}": "Signera en git-commit med {{key}}",
+  "Sign for {{namespace}} with {{key}}": "Signera för {{namespace}} med {{key}}",
+  "Sign with {{key}}": "Signera med {{key}}",
+  "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.": "Begärt av {{client}}. Den får en signatur; nyckeln stannar i {{appName}}.",
+  "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.": "Att tillåta i flera dagar skriver en regel: alla program på den här datorn kan signera med den här nyckeln för exakt detta, utan att fråga, fram till dess. Ta bort den när som helst under Inställningar › Webbläsare och agenter.",
+  "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.": "Inget säger vad signaturen är till för, så den sparas aldrig som en regel och du tillfrågas varje gång.",
+  "as an SSH signature": "som SSH-signatur",
+  "SSH agent": "SSH-agent",
+  "Sign with SSH keys from the open lockbox": "Signera med SSH-nycklar från det öppna bankfacket",
+  "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.": "SSH och git ber {{appName}} om varje signatur: ett tillstånd som du godkänner, eller en regel som du har skrivit. Nyckeln lämnar aldrig {{appName}}. Av som standard.",
+  "Add at the top of ~/.ssh/config:": "Lägg till högst upp i ~/.ssh/config:",
+  "To sign git commits with SSH, run:": "Kör detta för att signera git-commits med SSH:",
+  "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Kopiera sedan raden ”Git-signering” från SSH-nyckeln du signerar med. git signerar via ssh-keygen, som bara hittar agenten genom SSH_AUTH_SOCK: sätt den till sökvägen ovan där git körs.",
+  "Git signing": "Git-signering"
 }

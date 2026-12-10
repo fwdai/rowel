@@ -1204,5 +1204,20 @@
   "{{count}} codes to add to existing logins_one": "{{count}} Code für ein vorhandenes Login",
   "{{count}} codes to add to existing logins_other": "{{count}} Codes für vorhandene Logins",
   "{{count}} codes added to existing logins_one": "{{count}} Code zu einem vorhandenen Login hinzugefügt",
-  "{{count}} codes added to existing logins_other": "{{count}} Codes zu vorhandenen Logins hinzugefügt"
+  "{{count}} codes added to existing logins_other": "{{count}} Codes zu vorhandenen Logins hinzugefügt",
+  "Sign in to {{host}} as {{user}} with {{key}}": "Bei {{host}} als {{user}} mit {{key}} anmelden",
+  "Sign a git commit with {{key}}": "Einen git-Commit mit {{key}} signieren",
+  "Sign for {{namespace}} with {{key}}": "Für {{namespace}} mit {{key}} signieren",
+  "Sign with {{key}}": "Mit {{key}} signieren",
+  "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.": "Angefragt von {{client}}. Es erhält eine Signatur; der Schlüssel bleibt in {{appName}}.",
+  "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.": "Für mehrere Tage zu erlauben schreibt eine Regel: Jedes Programm auf diesem Computer kann bis dahin ohne Nachfrage genau hierfür mit diesem Schlüssel signieren. Du kannst sie jederzeit unter Einstellungen › Browser & Agenten entfernen.",
+  "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.": "Nichts sagt, wofür diese Signatur ist, daher wird sie nie als Regel gespeichert und du wirst jedes Mal gefragt.",
+  "as an SSH signature": "als SSH-Signatur",
+  "SSH agent": "SSH-Agent",
+  "Sign with SSH keys from the open lockbox": "Mit SSH-Schlüsseln aus dem geöffneten Schließfach signieren",
+  "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.": "SSH und git fragen {{appName}} nach jeder Signatur: eine Freigabe, die du bestätigst, oder eine Regel, die du geschrieben hast. Der Schlüssel verlässt {{appName}} nie. Standardmäßig aus.",
+  "Add at the top of ~/.ssh/config:": "Ganz oben in ~/.ssh/config einfügen:",
+  "To sign git commits with SSH, run:": "Um git-Commits mit SSH zu signieren, führe aus:",
+  "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Kopiere dann die Zeile „Git-Signatur“ aus dem SSH-Schlüssel, mit dem du signierst. git signiert über ssh-keygen, das den Agenten nur über SSH_AUTH_SOCK findet: Setze es dort, wo git läuft, auf den Pfad oben.",
+  "Git signing": "Git-Signatur"
 }

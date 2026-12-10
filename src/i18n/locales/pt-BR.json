@@ -1240,5 +1240,20 @@
   "{{count}} codes to add to existing logins_other": "{{count}} códigos a adicionar a logins existentes",
   "{{count}} codes added to existing logins_one": "{{count}} código adicionado a um login existente",
   "{{count}} codes added to existing logins_many": "{{count}} códigos adicionados a logins existentes",
-  "{{count}} codes added to existing logins_other": "{{count}} códigos adicionados a logins existentes"
+  "{{count}} codes added to existing logins_other": "{{count}} códigos adicionados a logins existentes",
+  "Sign in to {{host}} as {{user}} with {{key}}": "Entrar em {{host}} como {{user}} com {{key}}",
+  "Sign a git commit with {{key}}": "Assinar um commit do git com {{key}}",
+  "Sign for {{namespace}} with {{key}}": "Assinar para {{namespace}} com {{key}}",
+  "Sign with {{key}}": "Assinar com {{key}}",
+  "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.": "Pedido por {{client}}. Ele recebe uma assinatura; a chave fica no {{appName}}.",
+  "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.": "Permitir por dias grava uma regra: qualquer programa neste computador pode assinar com esta chave exatamente para isto, sem perguntar, até então. Remova-a a qualquer momento em Configurações › Navegador e agentes.",
+  "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.": "Nada diz para que serve esta assinatura, então ela nunca é guardada como regra e você é perguntado todas as vezes.",
+  "as an SSH signature": "como assinatura SSH",
+  "SSH agent": "Agente SSH",
+  "Sign with SSH keys from the open lockbox": "Assinar com chaves SSH do compartimento aberto",
+  "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.": "O SSH e o git pedem cada assinatura ao {{appName}}: uma concessão que você aprova, ou uma regra que você escreveu. A chave nunca sai do {{appName}}. Desligado por padrão.",
+  "Add at the top of ~/.ssh/config:": "Adicione no início de ~/.ssh/config:",
+  "To sign git commits with SSH, run:": "Para assinar commits do git com SSH, execute:",
+  "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Depois copie a linha “Assinatura git” da chave SSH com que você assina. O git assina pelo ssh-keygen, que só encontra o agente por SSH_AUTH_SOCK: defina-a com o caminho acima onde o git roda.",
+  "Git signing": "Assinatura git"
 }

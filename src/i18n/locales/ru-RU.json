@@ -1276,5 +1276,20 @@
   "{{count}} codes added to existing logins_one": "{{count}} код добавлен к существующему логину",
   "{{count}} codes added to existing logins_few": "{{count}} кода добавлены к существующим логинам",
   "{{count}} codes added to existing logins_many": "{{count}} кодов добавлено к существующим логинам",
-  "{{count}} codes added to existing logins_other": "{{count}} кода добавлено к существующим логинам"
+  "{{count}} codes added to existing logins_other": "{{count}} кода добавлено к существующим логинам",
+  "Sign in to {{host}} as {{user}} with {{key}}": "Войти на {{host}} как {{user}} с ключом {{key}}",
+  "Sign a git commit with {{key}}": "Подписать коммит git ключом {{key}}",
+  "Sign for {{namespace}} with {{key}}": "Подписать для {{namespace}} ключом {{key}}",
+  "Sign with {{key}}": "Подписать ключом {{key}}",
+  "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.": "Запрашивает {{client}}. Он получит одну подпись; ключ остаётся в {{appName}}.",
+  "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.": "Разрешение на несколько дней записывает правило: любая программа на этом компьютере может до указанного срока без вопросов подписывать этим ключом именно это. Удалить его можно в любой момент в Настройках › Браузер и агенты.",
+  "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.": "Ничто не говорит, для чего эта подпись, поэтому она никогда не сохраняется как правило и вас спрашивают каждый раз.",
+  "as an SSH signature": "как SSH-подпись",
+  "SSH agent": "SSH-агент",
+  "Sign with SSH keys from the open lockbox": "Подписывать SSH-ключами из открытой ячейки",
+  "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.": "SSH и git запрашивают у {{appName}} каждую подпись: это разрешение, которое вы подтверждаете, или правило, которое вы написали. Ключ никогда не покидает {{appName}}. По умолчанию выключено.",
+  "Add at the top of ~/.ssh/config:": "Добавьте в начало ~/.ssh/config:",
+  "To sign git commits with SSH, run:": "Чтобы подписывать коммиты git через SSH, выполните:",
+  "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Затем скопируйте строку «Подпись git» из SSH-ключа, которым подписываете. git подписывает через ssh-keygen, а он находит агента только через SSH_AUTH_SOCK: задайте ей путь выше там, где запускается git.",
+  "Git signing": "Подпись git"
 }

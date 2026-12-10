@@ -11,15 +11,21 @@ import {
 } from '@/components/elements/fields'
 import { filled } from '@/components/elements/fields/formats'
 import { VALUE } from '@/components/elements/tokens'
+import { isMobile } from '@/lib/platform'
 import { cx } from '@/utils/cx'
 import Face from '../Face'
 import { parsePublicKey } from '../keyInfo'
+import GitSigning from './GitSigning'
 import PrivateBlock from './PrivateBlock'
+
+// The algorithms the SSH agent signs with (see `GitSigning`); RSA is not one.
+const AGENT_SIGNS = new Set(['ED25519', 'ECDSA'])
 
 /**
  * An SSH key as an object, in both modes: the fingerprint plate (see `Face`)
- * beside the public half — the line, the comment it ends in, the passphrase
- * kept with it — and the private key sealed under them. The note and the
+ * beside the public half — the line, the comment it ends in, the git line
+ * that signs commits with it, the passphrase kept with it — and the private
+ * key sealed under them. The note and the
  * user's own rows take a panel of their own under the lot.
  *
  * Editing changes no part's place: the public line and the passphrase are
@@ -32,7 +38,7 @@ export default function Fields() {
   const { entry, set } = useFields()
   const editing = !!set
   const publicKey = filled(entry.publicKey) ? entry.publicKey : ''
-  const { comment } = parsePublicKey(publicKey)
+  const { comment, type } = parsePublicKey(publicKey)
   const plate = filled(entry.fingerprint)
   const rows = editing || publicKey !== '' || filled(entry.passphrase)
   const more = editing || filled(entry.note) || hasExtra(entry)
@@ -73,6 +79,11 @@ export default function Fields() {
                     </CopyValue>
                   )}
                 </FieldRow>
+              )}
+              {/* Read only: a line to copy, not a field of the item — and only
+                  on a desktop, which is where the SSH agent runs. */}
+              {!editing && !isMobile && AGENT_SIGNS.has(type) && (
+                <GitSigning publicKey={publicKey} />
               )}
               {/* Whatever the key was protected with elsewhere — we do not
                   encrypt it ourselves, so this is somewhere to keep it, not

@@ -1276,5 +1276,20 @@
   "{{count}} codes added to existing logins_one": "{{count}} код додано до наявного логіна",
   "{{count}} codes added to existing logins_few": "{{count}} коди додано до наявних логінів",
   "{{count}} codes added to existing logins_many": "{{count}} кодів додано до наявних логінів",
-  "{{count}} codes added to existing logins_other": "{{count}} коду додано до наявних логінів"
+  "{{count}} codes added to existing logins_other": "{{count}} коду додано до наявних логінів",
+  "Sign in to {{host}} as {{user}} with {{key}}": "Увійти на {{host}} як {{user}} з ключем {{key}}",
+  "Sign a git commit with {{key}}": "Підписати коміт git ключем {{key}}",
+  "Sign for {{namespace}} with {{key}}": "Підписати для {{namespace}} ключем {{key}}",
+  "Sign with {{key}}": "Підписати ключем {{key}}",
+  "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.": "Запитує {{client}}. Він отримає один підпис; ключ лишається в {{appName}}.",
+  "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.": "Дозвіл на кілька днів записує правило: будь-яка програма на цьому комп’ютері може до вказаного терміну без запиту підписувати цим ключем саме це. Видалити його можна будь-коли в Налаштуваннях › Браузер і агенти.",
+  "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.": "Ніщо не каже, для чого цей підпис, тож він ніколи не зберігається як правило і вас запитують щоразу.",
+  "as an SSH signature": "як SSH-підпис",
+  "SSH agent": "SSH-агент",
+  "Sign with SSH keys from the open lockbox": "Підписувати SSH-ключами з відкритої комірки",
+  "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.": "SSH і git запитують у {{appName}} кожен підпис: це дозвіл, який ви підтверджуєте, або правило, яке ви написали. Ключ ніколи не залишає {{appName}}. Типово вимкнено.",
+  "Add at the top of ~/.ssh/config:": "Додайте на початок ~/.ssh/config:",
+  "To sign git commits with SSH, run:": "Щоб підписувати коміти git через SSH, виконайте:",
+  "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Потім скопіюйте рядок «Підпис git» з SSH-ключа, яким підписуєте. git підписує через ssh-keygen, а він знаходить агента лише через SSH_AUTH_SOCK: задайте їй шлях вище там, де запускається git.",
+  "Git signing": "Підпис git"
 }
