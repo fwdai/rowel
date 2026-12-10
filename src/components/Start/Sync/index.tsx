@@ -4,7 +4,8 @@ import Button from '@/components/elements/Button'
 import { META_TYPE } from '@/components/elements/tokens'
 import ProviderButtons from '@/components/elements/ProviderButtons'
 import { useApp, setupAccountReset, connectAccount } from '@/store'
-import { providerName, type Provider } from '@/api/provider'
+import type { Provider } from '@/api/provider'
+import { connectingTo } from '@/components/elements/providerCopy'
 import StepHeader from '../shared/StepHeader'
 import SpinnerCard from '../shared/SpinnerCard'
 import { COLUMN, STACK, FOOTNOTE } from '../shared/layout'
@@ -85,9 +86,7 @@ export default function Sync({ onCreate, onConflict }: Props) {
         <StepHeader
           eyebrow={t('Get started · 2 of 2')}
           busy
-          title={t('Connecting to {{provider}}…', {
-            provider: providerName(account.provider ?? 'googleDrive')
-          })}
+          title={connectingTo(t, account.provider ?? 'googleDrive')}
         />
         <div className={`${COLUMN} mt-8`}>
           <SpinnerCard

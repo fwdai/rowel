@@ -635,9 +635,9 @@ fn plan_vault_id(local: Option<&str>, live: &[&str]) -> VaultIdPlan {
 // restores one of them instead of syncing this vault to the account.
 fn account_has_vaults_error(provider: Provider) -> String {
     format!(
-        "this {} account already holds a {} vault; disconnect, then connect again to \
+        "this {} already holds a {} vault; disconnect, then connect again to \
          restore it on this device instead of syncing a second vault beside it",
-        provider.account_name(),
+        provider.account_phrase(),
         crate::app::APP_NAME
     )
 }
@@ -919,5 +919,7 @@ mod tests {
         );
         assert!(account_has_vaults_error(Provider::Dropbox)
             .starts_with("this Dropbox account already holds a "));
+        assert!(account_has_vaults_error(Provider::Folder)
+            .starts_with("this sync folder already holds a "));
     }
 }

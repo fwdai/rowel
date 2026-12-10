@@ -1305,6 +1305,16 @@ mod tests {
         );
     }
 
+    // A folder is named as one, mid-sentence, with the path under it.
+    #[test]
+    fn the_both_folders_error_names_a_sync_folder() {
+        assert_eq!(
+            both_packs_folders_error(Provider::Folder),
+            "this folder holds both Rowel/Vaults and Rowel/Lockboxes; update Rowel on every \
+             device, then move the packs into one of them and delete the other"
+        );
+    }
+
     // The lookup asks for every name, so both being there is always noticed.
     #[tokio::test]
     async fn the_lookup_settles_by_the_same_rule() {

@@ -100,7 +100,7 @@ const META_REMOTE_KDF: &str = "sync_remote_kdf";
 fn foreign_vault_error(provider: Provider) -> String {
     format!(
         "{} holds a vault from a different {APP_NAME} install",
-        provider.display_name()
+        provider.subject()
     )
 }
 
@@ -1749,6 +1749,10 @@ mod tests {
         assert_eq!(
             foreign_vault_error(Provider::Dropbox),
             format!("Dropbox holds a vault from a different {APP_NAME} install")
+        );
+        assert_eq!(
+            foreign_vault_error(Provider::Folder),
+            format!("the sync folder holds a vault from a different {APP_NAME} install")
         );
     }
 
