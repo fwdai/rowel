@@ -8,7 +8,10 @@ use super::export::{CATEGORIES_LABEL, PASSPHRASE_LABEL};
 use super::{
     non_empty, take_labelled, EntryKind, ImportResult, ImportedEntry, ImportedPasskey, Importer,
 };
-use crate::models::{ExtraField, PasswordHistoryItem, PASSWORD_HISTORY_CAP};
+use crate::models::{
+    ExtraField, PasswordHistoryItem, Website, MATCH_EXACT, MATCH_NEVER, MATCH_SITE,
+    PASSWORD_HISTORY_CAP,
+};
 
 pub struct Bitwarden;
 
@@ -129,6 +132,7 @@ fn extras(fields: Vec<Field>) -> Vec<ExtraField> {
                 label: f.name.unwrap_or_default(),
                 value: f.value.unwrap_or_default(),
                 secret,
+                ..Default::default()
             })
         })
         .filter(|f| !f.label.is_empty() || !f.value.is_empty())
@@ -225,10 +229,53 @@ impl From<Fido2Credential> for ImportedPasskey {
     }
 }
 
+/// One of a login's URIs, and how a page has to match it to be offered the
+/// login: `match` is 0 = base domain, 1 = host, 2 = starts with, 3 = exact,
+/// 4 = regular expression, 5 = never, and `null` for the account's default.
 #[derive(Deserialize)]
 struct Uri {
     #[serde(default)]
     uri: Option<String>,
+    #[serde(default, rename = "match", deserialize_with = "super::lenient_u8")]
+    rule: Option<u8>,
+}
+
+const URI_DOMAIN: u8 = 0;
+const URI_HOST: u8 = 1;
+const URI_REGEX: u8 = 4;
+const URI_NEVER: u8 = 5;
+
+/// The label a URI matched by a regular expression is kept under: a pattern
+/// is not an address, so it is a custom field rather than a website.
+const PATTERN_LABEL: &str = "Website (regular expression)";
+
+/// The app's rule for a Bitwarden `match`, and the name of a match the rule
+/// cannot say: a prefix or a whole address becomes the website's host alone,
+/// its URL kept as written. That is wider than what was set, on the one host,
+/// so each is named in a warning. The base domain, the default and a code we
+/// do not know are the `site` rule. A regular expression is not read here
+/// (see [`PATTERN_LABEL`]).
+fn rule(code: Option<u8>) -> (&'static str, Option<&'static str>) {
+    match code {
+        Some(URI_HOST) => (MATCH_EXACT, None),
+        Some(2) => (MATCH_EXACT, Some("starts with")),
+        Some(3) => (MATCH_EXACT, Some("exact")),
+        Some(URI_NEVER) => (MATCH_NEVER, None),
+        _ => (MATCH_SITE, None),
+    }
+}
+
+/// The Bitwarden `match` an app rule is exported as, [`rule`] the other way
+/// round: always said, so the file does not leave it to the default of the
+/// account that reads it. `None` — the default — only for a rule a newer
+/// build wrote, which has no code here.
+pub fn match_code(rule: &str) -> Option<u8> {
+    match rule {
+        MATCH_SITE => Some(URI_DOMAIN),
+        MATCH_EXACT => Some(URI_HOST),
+        MATCH_NEVER => Some(URI_NEVER),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -330,19 +377,51 @@ impl Importer for Bitwarden {
                             result.push_warn(row, "unsupported or incomplete passkey");
                         }
                     }
-                    result.entries.push(ImportedEntry {
+                    // Every URI is one of the login's websites. One matched by
+                    // a prefix is kept, matched on its host alone, and one that
+                    // is a pattern is kept as a custom field; the row says so.
+                    let mut websites = Vec::new();
+                    for uri in login.uris {
+                        let Some(url) = non_empty(uri.uri) else {
+                            continue;
+                        };
+                        if uri.rule == Some(URI_REGEX) {
+                            result.push_warn(
+                                row,
+                                "a website's regular expression was imported as a custom field",
+                            );
+                            extra.push(ExtraField {
+                                label: PATTERN_LABEL.to_owned(),
+                                value: url,
+                                ..Default::default()
+                            });
+                            continue;
+                        }
+                        let (rule, unsaid) = rule(uri.rule);
+                        if let Some(name) = unsaid {
+                            result.push_warn(
+                                row,
+                                format!(
+                                    "a website's \"{name}\" match was imported as its host only"
+                                ),
+                            );
+                        }
+                        websites.push(Website::new(url, rule));
+                    }
+                    let mut entry = ImportedEntry {
                         kind: EntryKind::Login,
                         title,
                         username: non_empty(login.username),
                         password: non_empty(login.password),
-                        url: login.uris.into_iter().find_map(|u| non_empty(u.uri)),
                         notes: non_empty(item.notes),
                         otp: non_empty(login.totp),
                         passkeys,
                         password_history: password_history(item.password_history),
                         extra,
                         ..base
-                    });
+                    };
+                    entry.set_websites(websites);
+                    result.entries.push(entry);
                 }
                 Some(2) => result.entries.push(ImportedEntry {
                     kind: EntryKind::Note,

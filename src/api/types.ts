@@ -7,6 +7,8 @@
 
 import type { Provider } from './provider'
 
+// The kinds this build knows. A row may name another — one a newer build wrote
+// (`custom`, …) — which is why `EntryMeta.type` is a string (see `isKnownKind`).
 export type EntryType = 'login' | 'note' | 'card' | 'identity' | 'ssh' | 'env' | 'apikey'
 
 // One free-form field on an entry: a label the user wrote and its value.
@@ -15,6 +17,20 @@ export interface ExtraField {
   value: string
   // Concealed: masked until revealed. Absent when not, as Rust omits it.
   secret?: boolean
+  // What the value is past text or a secret: `multiline`, `date`, `url`,
+  // `email` or `phone`, or a name a newer build wrote. Absent for text, and
+  // for a secret, which `secret` says.
+  type?: string
+  // A template's machine name for the field (`street`), whatever its label says.
+  key?: string
+}
+
+// One website of a login, and which pages it is offered on: `site` (the host
+// and its subdomains), `exact` (the host alone), `never`, or a rule a newer
+// build wrote.
+export interface Website {
+  url: string
+  match: string
 }
 
 interface BaseEntry {
@@ -64,6 +80,13 @@ export interface LoginEntry extends BaseEntry {
   email: string
   note: string
   otp: string // base32 TOTP secret, or an otpauth:// URI when the parameters are not the defaults
+  // Every website, first one first; absent for one website under `site`,
+  // which `website` says alone. On save the core brings the two in line with
+  // whichever was edited: a changed `website` becomes the list's first URL,
+  // and with `website` as revealed the list is kept row for row and its first
+  // URL becomes `website`. The editor writes the first row's URL to both, so
+  // either way the list it sends is the one kept (see `fields/Websites`).
+  websites?: Website[]
   // Both written by the core on save, never by the webview: whatever a save
   // sends for them is replaced with the stored row's (see
   // `Entry::record_password_change`).
@@ -181,10 +204,15 @@ export type Entry =
 // and arrive only via revealEntry, one entry at a time.
 export interface EntryMeta {
   id: string
-  type: EntryType
+  // One of `EntryType`, or a kind this build does not know (see `isKnownKind`).
+  type: string
   title: string
   tags: string[]
   urlHost: string
+  // The hosts of every website of a login with more than one, first first,
+  // derived at save time like urlHost, so search finds the login by any of
+  // them. Absent for a login with one website, which urlHost says alone.
+  urlHosts?: string[]
   // Card network slug ("visa", …) derived from the number at save time;
   // absent for non-cards and unrecognized numbers.
   cardBrand?: string
@@ -210,6 +238,9 @@ export interface EntryMeta {
   // yet stamped.
   docType?: string
   docCountry?: string
+  // The template a custom item was made from (`wifi`), derived at save time
+  // like cardBrand. Absent on every other kind and on one made from none.
+  template?: string
   createdAt?: string
   updatedAt?: string
   // Present only on the tombstones listDeleted returns.
@@ -294,6 +325,14 @@ export interface Workspace {
    * which reads as off.
    */
   agents?: boolean
+  /**
+   * Whether the browser extension and iOS AutoFill offer this lockbox's
+   * logins while another lockbox is open. On by default and kept on this
+   * device only; absent from a backend built before the switch, which reads
+   * as on. An org lockbox never fills from beside the open one, whatever this
+   * says.
+   */
+  fillWhenNotOpen?: boolean
   /**
    * The Rowel Server an org lockbox came from, as the URL the member signed in
    * against. Kept on this device only; absent for a lockbox the user holds

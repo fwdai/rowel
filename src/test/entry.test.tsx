@@ -283,6 +283,65 @@ describe('Editing in the pane', () => {
   })
 })
 
+// A login's other websites ride through an edit that does not touch them as
+// revealed, and an edit of the first one moves both `website` and the list's
+// first URL — the core keeps `website` where the two disagree.
+describe('Editing a login with several websites', () => {
+  const websites = [
+    { url: 'https://a.test', match: 'site' },
+    { url: 'https://b.test', match: 'exact' }
+  ]
+
+  const edit = async () => {
+    mockCommand('reveal_entry', () => loginEntry({ website: 'https://a.test', websites }))
+    withEntries([loginMeta()])
+    setCurrentEntry('l1')
+    render(<Show entry={loginMeta()} editing />)
+    await waitFor(() => expect(field('website').value).toBe('https://a.test'))
+  }
+
+  const saved = () => calls('save_entry')[0].entry as LoginEntry
+
+  it('sends them back as they came when only the title changes', async () => {
+    await edit()
+    await userEvent.clear(titleInput())
+    await userEvent.type(titleInput(), 'Renamed')
+    await userEvent.click(screen.getByTestId('save-entry-button'))
+
+    expect(calls('save_entry')).toHaveLength(1)
+    expect(saved().title).toBe('Renamed')
+    expect(saved().website).toBe('https://a.test')
+    expect(saved().websites).toEqual(websites)
+  })
+
+  it('moves only the first of them when the website changes', async () => {
+    await edit()
+    await userEvent.clear(field('website'))
+    await userEvent.type(field('website'), 'https://c.test')
+    await userEvent.click(screen.getByTestId('save-entry-button'))
+
+    expect(calls('save_entry')).toHaveLength(1)
+    expect(saved().website).toBe('https://c.test')
+    expect(saved().websites).toEqual([{ url: 'https://c.test', match: 'site' }, websites[1]])
+  })
+})
+
+describe('Reading a login with several websites', () => {
+  it('shows every website, the first in the website row and the others after it', async () => {
+    const websites = [
+      { url: 'https://a.test', match: 'site' },
+      { url: 'https://b.test', match: 'exact' },
+      { url: 'https://c.test', match: 'never' }
+    ]
+    mockCommand('reveal_entry', () => loginEntry({ website: 'https://a.test', websites }))
+    render(<Show entry={loginMeta()} />)
+
+    expect(await screen.findByTestId('entry-value-website')).toHaveTextContent('https://a.test')
+    expect(screen.getByTestId('entry-value-website-1')).toHaveTextContent('https://b.test')
+    expect(screen.getByTestId('entry-value-website-2')).toHaveTextContent('https://c.test')
+  })
+})
+
 describe('Show', () => {
   it('renders entry details', async () => {
     mockCommand('reveal_entry', () => loginEntry({ title: 'Google' }))

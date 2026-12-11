@@ -8,9 +8,10 @@ use base64::Engine;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::bitwarden::{FIELD_HIDDEN, FIELD_TEXT, KEY_ALGORITHM, KEY_CURVE, KEY_TYPE};
+use super::bitwarden::{match_code, FIELD_HIDDEN, FIELD_TEXT, KEY_ALGORITHM, KEY_CURVE, KEY_TYPE};
 use super::{EntryKind, ImportedEntry, ImportedPasskey};
 use crate::app::APP_NAME;
+use crate::models::{ExtraField, FIELD_DATE, FIELD_EMAIL};
 use crate::otp::{self, OtpParams};
 
 /// The exporter's relying-party id in a CXF document: the project's domain.
@@ -19,15 +20,23 @@ pub const EXPORTER_RP_ID: &str = "rowel.app";
 /// Bitwarden `type` codes. Bitwarden has no item for a `.env` file, so one goes
 /// out as a secure note carrying the file text — never as an empty login. Nor
 /// for an API key, which goes out as the login it most resembles: the token as
-/// the password, the base URL as the site.
+/// the password, the base URL as the site. Nor for a custom item, whose fields
+/// and note are all it holds: a secure note carries both.
 fn bw_type(kind: EntryKind) -> u8 {
     match kind {
         EntryKind::Login | EntryKind::ApiKey => 1,
-        EntryKind::Note | EntryKind::Env => 2,
+        EntryKind::Note | EntryKind::Env | EntryKind::Custom => 2,
         EntryKind::Card => 3,
         EntryKind::Identity => 4,
         EntryKind::Ssh => 5,
     }
+}
+
+/// Whether our CSV writes an entry of this kind. A custom item holds nothing
+/// but its title, its note and its fields, and the sheet has no column for the
+/// fields, so it is left out rather than written as an empty shell.
+pub fn csv_carries(kind: EntryKind) -> bool {
+    kind != EntryKind::Custom
 }
 
 /// The label under which the passphrase travels where a format has no member
@@ -162,9 +171,29 @@ fn shadowed<'a>(
 }
 
 /// A CXF custom field — an `EditableField` with the label it is filed under.
-fn cxf_field(label: &str, value: &str, secret: bool) -> Value {
-    let field_type = if secret { "concealed-string" } else { "string" };
+fn cxf_field(label: &str, value: &str, field_type: &str) -> Value {
     json!({ "fieldType": field_type, "label": label, "value": value })
+}
+
+/// The `fieldType` a field of ours is written with: concealed when it is
+/// secret, and otherwise the type CXF has for it — an email address, a date —
+/// or a string.
+fn cxf_type(f: &ExtraField) -> &'static str {
+    match f.field_type() {
+        _ if f.secret => "concealed-string",
+        FIELD_EMAIL => "email",
+        FIELD_DATE => "date",
+        _ => "string",
+    }
+}
+
+/// A login's websites as Bitwarden's `uris`, each with the `match` its rule
+/// has there (see [`match_code`]).
+fn bw_uris(e: &ImportedEntry) -> Vec<Value> {
+    e.all_websites()
+        .iter()
+        .map(|w| json!({ "uri": w.url, "match": match_code(&w.rule) }))
+        .collect()
 }
 
 /// Serialize to Bitwarden's unencrypted JSON export shape.
@@ -214,9 +243,11 @@ pub fn to_bitwarden_json(entries: &[ImportedEntry]) -> serde_json::Result<Vec<u8
             for label in shadowed(e, &written, claims) {
                 push_field(&mut item, label, "", FIELD_TEXT);
             }
-            // Then the user's extras, in their order, a concealed one hidden.
-            // `fields` is only ever written when there is something to write,
-            // so an export of a vault without any is byte-identical to before.
+            // Then the user's extras, in their order, a concealed one hidden
+            // and every other type as text, the one other kind Bitwarden has
+            // for a value a person typed. `fields` is only ever written when
+            // there is something to write, so an export of a vault without
+            // any is byte-identical to before.
             for f in &e.extra {
                 let kind = if f.secret { FIELD_HIDDEN } else { FIELD_TEXT };
                 push_field(&mut item, &f.label, &f.value, kind);
@@ -227,7 +258,7 @@ pub fn to_bitwarden_json(entries: &[ImportedEntry]) -> serde_json::Result<Vec<u8
                         "username": e.username,
                         "password": e.password,
                         "totp": e.otp,
-                        "uris": e.url.as_ref().map(|u| vec![json!({ "uri": u })]).unwrap_or_default(),
+                        "uris": bw_uris(e),
                     });
                     // Only written when there is something to write, so an
                     // export of a passkey-less vault is unchanged.
@@ -241,7 +272,9 @@ pub fn to_bitwarden_json(entries: &[ImportedEntry]) -> serde_json::Result<Vec<u8
                         item["passwordHistory"] = json!(e
                             .password_history
                             .iter()
-                            .map(|h| json!({ "lastUsedDate": h.replaced_at, "password": h.password }))
+                            .map(
+                                |h| json!({ "lastUsedDate": h.replaced_at, "password": h.password })
+                            )
                             .collect::<Vec<_>>());
                     }
                 }
@@ -299,7 +332,7 @@ pub fn to_bitwarden_json(entries: &[ImportedEntry]) -> serde_json::Result<Vec<u8
                         "username": Value::Null,
                         "password": e.api_key,
                         "totp": Value::Null,
-                        "uris": e.url.as_ref().map(|u| vec![json!({ "uri": u })]).unwrap_or_default(),
+                        "uris": bw_uris(e),
                     });
                     for (label, value) in [
                         (ENVIRONMENT_LABEL, &e.api_environment),
@@ -311,7 +344,11 @@ pub fn to_bitwarden_json(entries: &[ImportedEntry]) -> serde_json::Result<Vec<u8
                         }
                     }
                 }
-                EntryKind::Note => {}
+                // A custom item is its fields and its note, both already
+                // written above. One-way, as with an env file: the importer
+                // reads a type-2 item back as a note, and the template it was
+                // made from has no member to travel in.
+                EntryKind::Note | EntryKind::Custom => {}
             }
             item
         })
@@ -551,8 +588,11 @@ fn cxf_item(e: &ImportedEntry) -> Value {
         // CXF has purpose-built `passport`/`drivers-license`/`identity-document`
         // credentials, but nothing that covers all five document types the app
         // holds; until they are mapped one by one, an identity exports as its
-        // title and note like a secure note does.
-        EntryKind::Identity | EntryKind::Note => {}
+        // title and note like a secure note does. A custom item is its title,
+        // its note and its fields, the last in the custom-fields credential
+        // below. One-way, as with an env file: it comes back as a note, and
+        // the template it was made from has no member to travel in.
+        EntryKind::Identity | EntryKind::Note | EntryKind::Custom => {}
     }
     if let Some(notes) = &e.notes {
         credentials.push(json!({ "type": "note", "content": editable_value("string", notes) }));
@@ -572,7 +612,10 @@ fn cxf_item(e: &ImportedEntry) -> Value {
     }
     let fields: Vec<Value> = ours
         .into_iter()
-        .map(|(label, value, secret)| cxf_field(label, value, secret))
+        .map(|(label, value, secret)| {
+            let field_type = if secret { "concealed-string" } else { "string" };
+            cxf_field(label, value, field_type)
+        })
         .collect();
     if !fields.is_empty() {
         credentials.push(json!({
@@ -584,13 +627,13 @@ fn cxf_item(e: &ImportedEntry) -> Value {
     }
     // The user's own extras, in a credential of their own that the importer
     // claims nothing from, so a label of ours there stays theirs — in their
-    // order, a concealed one concealed.
+    // order, each under the `fieldType` CXF has for its type (see `cxf_type`).
     if !e.extra.is_empty() {
         credentials.push(json!({
             "type": "custom-fields",
             "id": random_id(),
             "label": EXTRA_LABEL,
-            "fields": e.extra.iter().map(|f| cxf_field(&f.label, &f.value, f.secret)).collect::<Vec<_>>(),
+            "fields": e.extra.iter().map(|f| cxf_field(&f.label, &f.value, cxf_type(f))).collect::<Vec<_>>(),
         }));
     }
 
@@ -612,12 +655,12 @@ fn cxf_item(e: &ImportedEntry) -> Value {
         "modifiedAt",
         unix_secs(&e.updated_at).map(Value::from),
     );
+    // Every website's URL; CXF has no member for the rule a page is matched by.
+    let urls: Vec<String> = e.all_websites().into_iter().map(|w| w.url).collect();
     put(
         &mut item,
         "scope",
-        e.url
-            .as_ref()
-            .map(|u| json!({ "urls": [u], "androidApps": [] })),
+        (!urls.is_empty()).then(|| json!({ "urls": urls, "androidApps": [] })),
     );
     put(
         &mut item,
@@ -763,11 +806,13 @@ pub const CSV_VERSION_HEADER: &str = "_rowel_csv_version";
 /// comes back whole — its missing columns simply read as absent.
 pub const CSV_VERSION: &str = "3";
 
-/// Serialize to a generic CSV. Every cell is passed through [`sanitize_cell`].
+/// Serialize to a generic CSV, one row per entry it has room for (see
+/// [`csv_carries`]); a login's first website is its `url`. Every cell is
+/// passed through [`sanitize_cell`].
 pub fn to_generic_csv(entries: &[ImportedEntry]) -> csv::Result<Vec<u8>> {
     let mut wtr = csv::Writer::from_writer(vec![]);
     wtr.write_record(COLUMNS)?;
-    for e in entries {
+    for e in entries.iter().filter(|e| csv_carries(e.kind)) {
         let row = [
             e.kind.as_str().to_string(),
             e.title.clone(),

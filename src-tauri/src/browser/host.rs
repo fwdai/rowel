@@ -7,11 +7,11 @@
 use std::sync::MutexGuard;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::actions::{Client, ClientKind, Hello, Host, Login, Refusal, VisibleRef};
+use super::actions::{Client, ClientKind, Hello, Host, Login, Reach, Refusal, VisibleRef};
+use super::beside;
 use super::consent::{
     ask, busy_refusal, refuse_grant_ask, Answer, AskKind, AskUser, Busy, NotAsked, StepUp, CONSENT,
 };
@@ -54,12 +54,25 @@ impl Host for AppHost {
         }
         // The workspace, not the vault's sync id: every vault has one from
         // its first open, and the extension's association follows it.
-        let id = crate::workspace::active_id(&self.0);
-        Some(hex::encode(Sha256::digest(id.as_bytes())))
+        Some(beside::lockbox_hash(&workspace::active_id(&self.0)))
+    }
+
+    fn session(&self) -> u64 {
+        let state = self.0.state::<AppState>();
+        let epoch = state.session.lock().unwrap().epoch();
+        epoch.into()
     }
 
     fn clients(&self) -> Vec<Client> {
         clients(&self.0)
+    }
+
+    fn roaming_clients(&self) -> Vec<Client> {
+        beside::roaming_clients(&self.0, || clients(&self.0))
+    }
+
+    fn roaming_hash(&self, held: &[String]) -> Option<String> {
+        beside::roaming_hash(&self.0, held)
     }
 
     // The user is asked with the session lock let go — they may take a
@@ -109,16 +122,28 @@ impl Host for AppHost {
         }
     }
 
-    fn logins_for(&self, page_url: &str, host: &str) -> Vec<Login> {
+    // The open lockbox's under the session lock, let go before the others
+    // are found: that takes `workspace_lock`, the outer lock.
+    fn logins_for(&self, page_url: &str, host: &str, reach: Reach) -> Vec<Login> {
         let state = self.0.state::<AppState>();
-        let session = state.session.lock().unwrap();
-        let (Ok(cipher), Ok(store)) = (session.payload_cipher(), session.store()) else {
-            return Vec::new();
+        let (epoch, logins) = {
+            let session = state.session.lock().unwrap();
+            let (Ok(cipher), Ok(store)) = (session.payload_cipher(), session.store()) else {
+                return Vec::new();
+            };
+            (session.epoch(), logins_in(store, &cipher, page_url, host))
         };
-        logins_in(store, &cipher, page_url, host)
+        if reach == Reach::All {
+            let beside = beside::logins(&self.0, page_url, host);
+            return beside::unless_ended(&state, epoch, logins, beside);
+        }
+        logins
     }
 
-    fn totp(&self, id: &str) -> Option<String> {
+    fn totp(&self, id: &str, reach: Reach) -> Option<String> {
+        if let (Reach::All, Some((lockbox, item))) = (reach, beside::addressed(id)) {
+            return beside::totp(&self.0, lockbox, item);
+        }
         let state = self.0.state::<AppState>();
         let session = state.session.lock().unwrap();
         let cipher = session.payload_cipher().ok()?;
@@ -147,7 +172,11 @@ impl Host for AppHost {
         host: &str,
         username: &str,
         password: &str,
+        reach: Reach,
     ) -> std::result::Result<(), Code> {
+        if let (Reach::All, Some(at)) = (reach, id.and_then(beside::addressed)) {
+            return beside::save(&self.0, at, url, host, username, password);
+        }
         let state = self.0.state::<AppState>();
         let (epoch, entries) = {
             let session = state.session.lock().unwrap();

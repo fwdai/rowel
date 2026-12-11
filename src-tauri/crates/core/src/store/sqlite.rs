@@ -316,6 +316,14 @@ fn migration_list() -> Vec<&'static str> {
         // own cap (`audit_recent`), so a rare event is found by its own
         // entries rather than by walking every row of the window.
         "CREATE INDEX audit_event_ts ON audit(event, ts_ms);",
+        // The hosts a login may be offered on (a JSON array, one per website
+        // but for those never offered) and a custom item's template id,
+        // derived from the payload at save time: the first for a candidate pass over the
+        // rows that unseals none, the second so the list can draw a custom
+        // item's icon. NULL = not yet derived (backfilled on unlock), as for
+        // `username`.
+        "ALTER TABLE entries ADD COLUMN url_hosts TEXT;
+             ALTER TABLE entries ADD COLUMN template TEXT;",
     ]
 }
 
@@ -345,8 +353,8 @@ impl ImageCache {
 }
 
 // New columns are appended last so pre-existing column indexes stay put.
-const COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, payload, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country";
-const META_COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country";
+const COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, payload, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country, url_hosts, template";
+const META_COLS: &str = "id, kind, title, tags, url_host, created_at, updated_at, deleted_at, card_brand, favorite, has_passkey, file_name, var_count, username, doc_type, doc_country, url_hosts, template";
 
 const ATT_META_COLS: &str = "id, entry_id, name, mime, size, created_at, updated_at, deleted_at";
 const ATT_COLS: &str = "id, entry_id, name, mime, size, created_at, updated_at, deleted_at, blob";
@@ -537,6 +545,13 @@ impl SqliteStore {
 /// The whole of an open past the directory and file modes, and what a parked
 /// store does for each use.
 fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
+    connect_as(path, key, opened, &migration_list())
+}
+
+// `connect` by the build whose migrations are `list`: this build's, except in
+// a test that opens a database as an older build would.
+fn connect_as(path: &Path, key: &[u8], opened: Opened, list: &[&str]) -> Result<Connection> {
+    let schema = list.len() as i64;
     let existed = path.metadata().map(|m| m.len() > 0).unwrap_or(false);
     let mut conn = Connection::open(path)?;
     // Raw-key pragma: the hex bytes are the key, not a passphrase. Must run
@@ -584,7 +599,7 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     // never as a key failure — for a password manager, a fake "wrong
     // password" is the worst possible misdiagnosis.
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > schema_version() {
+    if version > schema {
         // A snapshot is only read out, so what it needs of this build is the
         // tables sync carries, as this build knows them. One with no floor is
         // from a build that kept none, and is held to its version.
@@ -592,7 +607,7 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
             Opened::Vault => None,
             Opened::Snapshot => stamped_floor(&conn, version)?,
         };
-        if !floor.is_some_and(|floor| floor <= schema_version()) {
+        if !floor.is_some_and(|floor| floor <= schema) {
             return Err(StoreError::SchemaNewer);
         }
     }
@@ -600,7 +615,7 @@ fn connect(path: &Path, key: &[u8], opened: Opened) -> Result<Connection> {
     // Apply pending schema migrations on the decrypted DB (tracked via
     // `user_version`; idempotent — a no-op once the DB is at the latest, or
     // past it).
-    migrate(&mut conn, version, &migration_list()).map_err(|e| StoreError::Other(e.to_string()))?;
+    migrate(&mut conn, version, list).map_err(|e| StoreError::Other(e.to_string()))?;
     // A snapshot keeps the floor of the build that packed it: it is that
     // build's schema the floor speaks for, and the copy is thrown away.
     if opened == Opened::Vault {
@@ -753,6 +768,16 @@ impl SqliteStore {
         self.lock()?.execute(
             "UPDATE entries SET username = ?1 WHERE id = ?2",
             params![username, id],
+        )?;
+        Ok(())
+    }
+
+    /// Stamp a login row's derived website hosts without touching
+    /// `updated_at`.
+    pub fn set_url_hosts(&self, id: &str, url_hosts: &str) -> Result<()> {
+        self.lock()?.execute(
+            "UPDATE entries SET url_hosts = ?1 WHERE id = ?2",
+            params![url_hosts, id],
         )?;
         Ok(())
     }
@@ -1162,9 +1187,11 @@ impl SqliteStore {
     /// existing vault. Keep in step with `migration_list`.
     #[cfg(test)]
     pub(crate) fn drop_favicons_for_test(&self) -> Result<()> {
-        let previous = schema_version() - 9;
+        let previous = schema_version() - 10;
         self.lock()?.execute_batch(&format!(
-            "DROP TABLE audit;
+            "ALTER TABLE entries DROP COLUMN url_hosts;
+             ALTER TABLE entries DROP COLUMN template;
+             DROP TABLE audit;
              DROP TABLE emblems;
              ALTER TABLE entries DROP COLUMN doc_type;
              ALTER TABLE entries DROP COLUMN doc_country;
@@ -1252,7 +1279,7 @@ fn upsert_on(conn: &Connection, rec: &Record) -> Result<()> {
     // written, so a save that drops the last passkey has to clear it.
     conn.execute(
         &format!(
-            "INSERT INTO entries ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+            "INSERT INTO entries ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
              ON CONFLICT(id) DO UPDATE SET
                kind=excluded.kind, title=excluded.title, tags=excluded.tags,
                url_host=excluded.url_host, updated_at=excluded.updated_at,
@@ -1260,7 +1287,8 @@ fn upsert_on(conn: &Connection, rec: &Record) -> Result<()> {
                card_brand=excluded.card_brand, has_passkey=excluded.has_passkey,
                file_name=excluded.file_name, var_count=excluded.var_count,
                username=excluded.username, doc_type=excluded.doc_type,
-               doc_country=excluded.doc_country"
+               doc_country=excluded.doc_country, url_hosts=excluded.url_hosts,
+               template=excluded.template"
         ),
         params![
             rec.id,
@@ -1284,6 +1312,8 @@ fn upsert_on(conn: &Connection, rec: &Record) -> Result<()> {
             rec.username,
             rec.doc_type,
             rec.doc_country,
+            rec.url_hosts,
+            rec.template,
         ],
     )?;
     Ok(())
@@ -1655,8 +1685,8 @@ fn empty_row(tx: &Connection, id: &str, now: i64) -> rusqlite::Result<usize> {
          SET payload = x'', title = '', tags = '[]', url_host = '',
              card_brand = NULL, favorite = 0, has_passkey = 0,
              file_name = NULL, var_count = NULL, username = NULL,
-             doc_type = NULL, doc_country = NULL,
-             updated_at = ?1
+             doc_type = NULL, doc_country = NULL, url_hosts = NULL,
+             template = NULL, updated_at = ?1
          WHERE id = ?2 AND deleted_at IS NOT NULL",
         params![now, id],
     )
@@ -1817,7 +1847,7 @@ fn row_to_attachment(row: &Row) -> rusqlite::Result<Attachment> {
 // sync-in paths (import, merge_records) need.
 fn verbatim_upsert() -> String {
     format!(
-        "INSERT INTO entries ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+        "INSERT INTO entries ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
          ON CONFLICT(id) DO UPDATE SET
            kind=excluded.kind, title=excluded.title, tags=excluded.tags,
            url_host=excluded.url_host, created_at=excluded.created_at,
@@ -1826,7 +1856,8 @@ fn verbatim_upsert() -> String {
            favorite=excluded.favorite, has_passkey=excluded.has_passkey,
            file_name=excluded.file_name, var_count=excluded.var_count,
            username=excluded.username, doc_type=excluded.doc_type,
-           doc_country=excluded.doc_country"
+           doc_country=excluded.doc_country, url_hosts=excluded.url_hosts,
+           template=excluded.template"
     )
 }
 
@@ -1861,6 +1892,8 @@ fn exec_record(stmt: &mut Statement, r: &Record) -> rusqlite::Result<usize> {
         r.username,
         r.doc_type,
         r.doc_country,
+        r.url_hosts,
+        r.template,
     ])
 }
 
@@ -1883,6 +1916,8 @@ fn row_to_record(row: &Row) -> rusqlite::Result<Record> {
         username: row.get(14)?,
         doc_type: row.get(15)?,
         doc_country: row.get(16)?,
+        url_hosts: row.get(17)?,
+        template: row.get(18)?,
     })
 }
 
@@ -1958,6 +1993,8 @@ fn row_to_meta(row: &Row) -> rusqlite::Result<EntryMeta> {
         username: row.get(13)?,
         doc_type: row.get(14)?,
         doc_country: row.get(15)?,
+        url_hosts: row.get(16)?,
+        template: row.get(17)?,
     })
 }
 
@@ -2150,12 +2187,12 @@ mod migrate_tests {
     }
 
     // The real list replays, so the floor is worked out rather than fallen
-    // back on, and a fresh vault carries it. It never goes down: the audit
-    // log's last rebuild was migration 13.
+    // back on, and a fresh vault carries it. It never goes down: the columns
+    // for a login's websites and a custom item's template were migration 15.
     #[test]
     fn a_vault_carries_the_floor_its_migrations_work_out_to() {
         let floor = floor_of(&migration_list()).unwrap();
-        assert!((13..=schema_version()).contains(&floor), "floor {floor}");
+        assert!((15..=schema_version()).contains(&floor), "floor {floor}");
         assert_eq!(reader_floor(), floor);
 
         let dir = std::env::temp_dir().join(format!("rowel-floor-{}", std::process::id()));
@@ -2190,6 +2227,45 @@ mod migrate_tests {
                 Some(reader_floor())
             );
         }
+    }
+
+    // The columns for a login's websites and a custom item's template are
+    // something sync carries, so the migration adding them is the floor:
+    // nothing older reads a vault from here on.
+    #[test]
+    fn the_website_hosts_and_template_columns_raise_the_floor_to_their_migration() {
+        let list = migration_list();
+        let at = list
+            .iter()
+            .position(|sql| sql.contains("ADD COLUMN url_hosts"))
+            .expect("the migration that adds url_hosts")
+            + 1;
+        assert_eq!(floor_of(&list[..at]).unwrap(), at as i64);
+        assert!(floor_of(&list[..at - 1]).unwrap() < at as i64);
+        assert!(reader_floor() >= at as i64);
+    }
+
+    // A build one migration behind this one, handed a snapshot this build
+    // packed, is told the vault needs a newer version — the same refusal an
+    // older phone gets from any newer build that changed what sync carries —
+    // rather than reading the rows without the columns it does not have.
+    #[test]
+    fn a_build_one_migration_older_refuses_this_builds_snapshot() {
+        let dir = std::env::temp_dir().join(format!("rowel-older-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let key = [0x11; 32];
+        let store = SqliteStore::open(&dir.join("vault.db"), &key).unwrap();
+        let snapshot = dir.join("snapshot.db");
+        store.snapshot_to(&snapshot, &key).unwrap();
+
+        let list = migration_list();
+        let older = &list[..list.len() - 1];
+        assert!(matches!(
+            connect_as(&snapshot, &key, Opened::Snapshot, older),
+            Err(StoreError::SchemaNewer)
+        ));
+        assert!(SqliteStore::open_snapshot(&snapshot, &key).is_ok());
     }
 
     // A read of one event's recent rows goes by the index that leads with

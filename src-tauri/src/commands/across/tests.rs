@@ -1,3 +1,5 @@
+use zeroize::Zeroizing;
+
 use super::*;
 use crate::crypto::KdfParams;
 use crate::models::{Entry, ExtraField, Passkey, PasswordHistoryItem};
@@ -30,6 +32,7 @@ fn login(id: &str) -> Entry {
             label: "PIN".into(),
             value: "1234".into(),
             secret: true,
+            ..ExtraField::default()
         }]),
         password_history: Some(vec![PasswordHistoryItem {
             password: "before".into(),

@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fmt;
 use zeroize::Zeroize;
@@ -20,8 +21,17 @@ pub struct Entry {
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// A login's first website: always the first URL of `websites` when there
+    /// is a list (see [`Entry::settle_websites`]), and the one website, under
+    /// the `site` rule, when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website: Option<String>,
+    /// Every website a login is used on, in order, each with its match rule.
+    /// `None` for a login with one website under the `site` rule, which
+    /// `website` says alone, so a login saved before the list existed
+    /// serializes byte-identically. Read through [`Entry::all_websites`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub websites: Option<Vec<Website>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +169,12 @@ pub struct Entry {
     /// any other — the flag says how it is shown (masked) and exported (hidden).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<Vec<ExtraField>>,
+    /// Which template a `custom` item was made from (`bank_account`, `wifi`):
+    /// free text, an id the frontend's template list knows or does not. The
+    /// item's data is its title, its `extra` fields and its note. `None` on
+    /// every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     /// The user's star. Stored as a column rather than in the payload, so it
     /// rides along here only to survive a `.swftx` export/import round-trip —
     /// the editor never sends it, which is what keeps an ordinary save from
@@ -188,6 +204,62 @@ pub struct Entry {
         skip_serializing_if = "Option::is_none"
     )]
     pub password_history: Option<Vec<PasswordHistoryItem>>,
+    /// Every payload key this build does not know, with its value as it was:
+    /// what a newer build wrote. Read and written back with the rest of the
+    /// payload, so an edit in Rust keeps it; never sent to the webview (see
+    /// [`Entry::redacted`]), and put back from the stored row by a save that
+    /// comes from there (see [`Entry::keep_unknown`]).
+    #[serde(flatten)]
+    pub unknown: Map<String, Value>,
+}
+
+/// One website of a login, and the rule a page has to meet to be offered it.
+/// `match` is [`MATCH_SITE`] when absent. Keys this build does not know are
+/// kept in `unknown` and written back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Website {
+    pub url: String,
+    /// One of [`MATCH_SITE`], [`MATCH_EXACT`], [`MATCH_NEVER`]; any other
+    /// value is a newer build's and is kept as written.
+    #[serde(rename = "match", default = "site_rule")]
+    pub rule: String,
+    #[serde(flatten)]
+    pub unknown: Map<String, Value>,
+}
+
+/// The website's host and its subdomains, as `host::host_matches` has it.
+pub const MATCH_SITE: &str = "site";
+/// The website's host and no other.
+pub const MATCH_EXACT: &str = "exact";
+/// Never offered for autofill.
+pub const MATCH_NEVER: &str = "never";
+
+fn site_rule() -> String {
+    MATCH_SITE.to_string()
+}
+
+/// Every website of a login, first one first: `list` when it holds any, else
+/// `primary` under the `site` rule, else none. The one reading of the two
+/// members a login's websites are kept in, here and in an import's rows.
+pub fn websites_or(list: &[Website], primary: Option<&str>) -> Vec<Website> {
+    if !list.is_empty() {
+        return list.to_vec();
+    }
+    primary
+        .filter(|url| !url.trim().is_empty())
+        .map(|url| Website::new(url, MATCH_SITE))
+        .into_iter()
+        .collect()
+}
+
+impl Website {
+    pub fn new(url: impl Into<String>, rule: &str) -> Self {
+        Self {
+            url: url.into(),
+            rule: rule.to_string(),
+            unknown: Map::new(),
+        }
+    }
 }
 
 /// How many replaced passwords a login keeps.
@@ -258,21 +330,82 @@ impl Entry {
     }
 
     /// The entry as the webview may see it: the same row with every passkey's
-    /// private key blanked.
+    /// private key blanked, and without the payload keys this build does not
+    /// know.
     ///
     /// A passkey's private key is the one secret on an entry that nothing in
     /// the UI renders, edits or needs — it is used only by the authenticator,
     /// which lives in the core. So it never crosses the IPC boundary: a reveal
     /// hands out the credential's identity (who it is for, when it was made)
     /// and nothing that could sign with it. [`Entry::restore_passkey_keys`] is
-    /// the other half — how a save puts back what was never sent.
+    /// the other half — how a save puts back what was never sent. The unknown
+    /// keys are the same case: nothing in this build's UI can show them, and
+    /// [`Entry::keep_unknown`] puts them back.
     ///
     /// It consumes the entry and scrubs the keys where they lie: a copy that
     /// was cloned and then cleared would leave the key bytes on the heap for
     /// whatever reads freed memory next.
     pub fn redacted(mut self) -> Entry {
         self.zeroize_passkey_keys();
+        self.unknown.clear();
         self
+    }
+
+    /// Take the payload keys this build does not know from `stored`, the row
+    /// this save replaces, in place of whatever came in: they are a newer
+    /// build's, and only the stored row can say what they were. A new entry
+    /// has none.
+    pub fn keep_unknown(&mut self, stored: Option<&mut Entry>) {
+        self.unknown = stored
+            .map(|s| std::mem::take(&mut s.unknown))
+            .unwrap_or_default();
+    }
+
+    /// Hold `website` and `websites` to each other on a save, whichever of the
+    /// two the caller edited. `stored` is the row the save replaces, if any.
+    ///
+    /// A save changes what its caller edited and nothing else, and a website
+    /// is its whole row: the URL, the rule and the keys a newer build wrote.
+    /// So a `website` left as the stored one means the list is the caller's
+    /// word: it is kept row for row as it came, and its first URL becomes
+    /// `website`. A `website` that is not the stored one was edited on its
+    /// own, by an editor that knows nothing of the list, and only the first
+    /// row follows it: it takes the new URL, or is taken off when the website
+    /// was cleared, leaving the next one first. Should that edit make the
+    /// first row one the list already holds, whole row alike, the repeat it
+    /// made is dropped; rows that share a URL and differ in the rest each say
+    /// something, and stay. An empty list is no list.
+    pub fn settle_websites(&mut self, stored: Option<&Entry>) {
+        let Some(mut list) = self.websites.take() else {
+            return;
+        };
+        let primary = self.website.clone().unwrap_or_default();
+        let edited = primary
+            != stored
+                .and_then(|s| s.website.as_deref())
+                .unwrap_or_default();
+        if edited && !list.is_empty() {
+            let mut first = list.remove(0);
+            if !primary.trim().is_empty() {
+                first.url = primary;
+                list.retain(|site| *site != first);
+                list.insert(0, first);
+            }
+        }
+        match list.first() {
+            Some(first) => self.website = Some(first.url.clone()),
+            None if !edited => self.website = None,
+            None => {}
+        }
+        self.websites = (!list.is_empty()).then_some(list);
+    }
+
+    /// Every website of a login, first one first (see [`websites_or`]).
+    pub fn all_websites(&self) -> Vec<Website> {
+        websites_or(
+            self.websites.as_deref().unwrap_or_default(),
+            self.website.as_deref(),
+        )
     }
 
     /// Fill an `ssh` entry's fingerprint, and its public line when it has
@@ -534,6 +667,11 @@ impl fmt::Debug for Passkey {
 }
 
 /// One free-form field on an entry: a label the user wrote and its value.
+///
+/// Its type is the `secret` flag and the optional `type` together: no `type`
+/// is [`FIELD_TEXT`], or [`FIELD_SECRET`] when `secret` is set, which is how
+/// every field written before types existed reads; `type` names the others.
+/// See [`ExtraField::field_type`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExtraField {
     pub label: String,
@@ -543,6 +681,51 @@ pub struct ExtraField {
     /// byte-identically.
     #[serde(default, skip_serializing_if = "is_unset")]
     pub secret: bool,
+    /// What the value is, past text or a secret: `multiline`, `date` (ISO
+    /// `YYYY-MM-DD`), `url`, `email` or `phone`. Absent for text and for a
+    /// secret, which `secret` says; a name this build does not know is kept
+    /// as written.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub field_type: Option<String>,
+    /// A stable machine name a template gives the field (`street`), so it can
+    /// be found whatever its label says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(flatten)]
+    pub unknown: Map<String, Value>,
+}
+
+pub const FIELD_TEXT: &str = "text";
+pub const FIELD_SECRET: &str = "secret";
+pub const FIELD_MULTILINE: &str = "multiline";
+pub const FIELD_DATE: &str = "date";
+pub const FIELD_URL: &str = "url";
+pub const FIELD_EMAIL: &str = "email";
+pub const FIELD_PHONE: &str = "phone";
+
+impl ExtraField {
+    /// A field of type `field_type`, written the way the type is stored: a
+    /// secret as the flag, text as nothing, any other as `type`.
+    pub fn typed(label: impl Into<String>, value: impl Into<String>, field_type: &str) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            secret: field_type == FIELD_SECRET,
+            field_type: (field_type != FIELD_TEXT && field_type != FIELD_SECRET)
+                .then(|| field_type.to_string()),
+            ..Self::default()
+        }
+    }
+
+    /// The field's type: `type` when it is set, else [`FIELD_SECRET`] or
+    /// [`FIELD_TEXT`] by the flag.
+    pub fn field_type(&self) -> &str {
+        match self.field_type.as_deref() {
+            Some(t) if !t.is_empty() => t,
+            _ if self.secret => FIELD_SECRET,
+            _ => FIELD_TEXT,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -561,6 +744,12 @@ pub struct EntryMetaDto {
     pub title: String,
     pub tags: Vec<String>,
     pub url_host: String,
+    // The hosts of every website of a login with more than one, first first
+    // (the `url_hosts` column), so the list's search finds it by any of them;
+    // absent for a login with one, which `url_host` says alone, and on every
+    // other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url_hosts: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card_brand: Option<String>,
     pub favorite: bool,
@@ -581,6 +770,11 @@ pub struct EntryMetaDto {
     pub doc_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_country: Option<String>,
+    // A custom item's template id, derived at save time like `card_brand` so
+    // the list can draw the template's icon; absent on every other kind and
+    // on a custom item made from no template.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     // Set only on the tombstones the Trash lists; absent for live entries.
@@ -600,6 +794,11 @@ impl From<&crate::store::EntryMeta> for EntryMetaDto {
             title: m.title.clone(),
             tags: serde_json::from_str(&m.tags).unwrap_or_default(),
             url_host: m.url_host.clone(),
+            url_hosts: m
+                .url_hosts
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<Vec<String>>(json).ok())
+                .filter(|hosts| hosts.len() > 1),
             // "none" marks a completed derivation with no match — internal only.
             card_brand: m.card_brand.clone().filter(|b| b != "none"),
             favorite: m.favorite,
@@ -609,6 +808,7 @@ impl From<&crate::store::EntryMeta> for EntryMetaDto {
             username: m.username.clone().filter(|u| !u.is_empty()),
             doc_type: m.doc_type.clone().filter(|t| !t.is_empty()),
             doc_country: m.doc_country.clone(),
+            template: m.template.clone().filter(|t| !t.is_empty()),
             created_at: iso(m.created_at),
             updated_at: iso(m.updated_at),
             deleted_at: m.deleted_at.and_then(iso),
@@ -689,8 +889,9 @@ pub struct AuditItem {
     /// zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breach_count: Option<u64>,
-    /// The entry's website is plain `http://` on a public host, so the
-    /// password crosses the network unencrypted. Never set for an address on
+    /// One of the entry's websites, whichever its place or rule, is plain
+    /// `http://` on a public host, so the password crosses the network
+    /// unencrypted where it is typed there. Never set for an address on
     /// the local network or this machine, where there is often no https to
     /// switch to.
     #[serde(default)]
@@ -1072,6 +1273,359 @@ mod tests {
         assert_eq!(serde_json::to_string(&field).unwrap(), concealed);
     }
 
+    // A field stored before types existed is text, or a secret by its flag;
+    // a typed one says its type, and one a newer build named is kept as it
+    // was written.
+    #[test]
+    fn a_field_type_is_its_flag_or_its_type() {
+        let read = |json: &str| serde_json::from_str::<ExtraField>(json).unwrap();
+        assert_eq!(
+            read(r#"{"label":"a","value":"b"}"#).field_type(),
+            FIELD_TEXT
+        );
+        assert_eq!(
+            read(r#"{"label":"a","value":"b","secret":true}"#).field_type(),
+            FIELD_SECRET
+        );
+        assert_eq!(
+            read(r#"{"label":"a","value":"2030-01-31","type":"date"}"#).field_type(),
+            FIELD_DATE
+        );
+        let future = r#"{"label":"a","value":"b","type":"colour"}"#;
+        assert_eq!(read(future).field_type(), "colour");
+        assert_eq!(serde_json::to_string(&read(future)).unwrap(), future);
+    }
+
+    // Written in the one form each type is stored in: text as nothing, a
+    // secret as the flag an older build masks by, every other as `type`.
+    #[test]
+    fn a_typed_field_is_written_the_way_its_type_is_stored() {
+        let json = |t: &str| serde_json::to_value(ExtraField::typed("L", "v", t)).unwrap();
+        assert_eq!(
+            json(FIELD_TEXT),
+            serde_json::json!({"label":"L","value":"v"})
+        );
+        assert_eq!(
+            json(FIELD_SECRET),
+            serde_json::json!({"label":"L","value":"v","secret":true})
+        );
+        for t in [
+            FIELD_MULTILINE,
+            FIELD_DATE,
+            FIELD_URL,
+            FIELD_EMAIL,
+            FIELD_PHONE,
+        ] {
+            assert_eq!(
+                json(t),
+                serde_json::json!({"label":"L","value":"v","type":t})
+            );
+            assert_eq!(ExtraField::typed("L", "v", t).field_type(), t);
+        }
+    }
+
+    // A template's machine name rides with the field, and so does a key no
+    // build this one knows wrote.
+    #[test]
+    fn a_fields_key_and_its_unknown_keys_round_trip() {
+        let json = serde_json::json!({
+            "label": "Street", "value": "1 Main St", "key": "street",
+            "future": {"nested": [1, 2]}
+        });
+        let field: ExtraField = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(field.key.as_deref(), Some("street"));
+        assert_eq!(
+            field.unknown["future"],
+            serde_json::json!({"nested": [1, 2]})
+        );
+        assert_eq!(serde_json::to_value(&field).unwrap(), json);
+    }
+
+    fn two_sites() -> Entry {
+        serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test/login",
+            "websites": [
+                {"url": "https://a.test/login", "match": "site"},
+                {"url": "https://b.test", "match": "exact", "since": 3}
+            ]
+        }))
+        .unwrap()
+    }
+
+    // The shape of a login with several websites on the wire, the rule of
+    // one written without it being `site`, and a login with none carries no
+    // `websites` key at all.
+    #[test]
+    fn websites_round_trip_and_stay_absent_when_unset() {
+        let entry = two_sites();
+        let list = entry.websites.clone().unwrap();
+        assert_eq!(list[1].rule, MATCH_EXACT);
+        assert_eq!(list[1].unknown["since"], 3);
+        assert_eq!(
+            serde_json::to_value(&entry).unwrap()["websites"][1],
+            serde_json::json!({"url": "https://b.test", "match": "exact", "since": 3})
+        );
+
+        let bare: Website = serde_json::from_str(r#"{"url":"https://c.test"}"#).unwrap();
+        assert_eq!(bare.rule, MATCH_SITE);
+
+        let legacy: Entry = serde_json::from_str(
+            r#"{"id":"1","type":"login","title":"Site","website":"https://a.test"}"#,
+        )
+        .unwrap();
+        assert!(legacy.websites.is_none());
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("websites"));
+    }
+
+    // Every website a login is used on: the list, or its one website under
+    // the site rule, or none.
+    #[test]
+    fn all_websites_is_the_list_or_the_one_website() {
+        let urls = |e: &Entry| -> Vec<(String, String)> {
+            e.all_websites()
+                .into_iter()
+                .map(|w| (w.url, w.rule))
+                .collect()
+        };
+        assert_eq!(
+            urls(&two_sites()),
+            [
+                ("https://a.test/login".to_string(), "site".to_string()),
+                ("https://b.test".to_string(), "exact".to_string())
+            ]
+        );
+        let one = Entry {
+            website: Some("https://a.test".into()),
+            ..Entry::default()
+        };
+        assert_eq!(urls(&one), [("https://a.test".into(), "site".into())]);
+        let blank = Entry {
+            website: Some("  ".into()),
+            websites: Some(vec![]),
+            ..Entry::default()
+        };
+        assert!(urls(&blank).is_empty());
+    }
+
+    // What today's editor sends: `website` edited, the list as revealed. A
+    // title edit leaves every website as it was; an edit of the website
+    // moves the first one and keeps the rest, rule and unknown keys alike.
+    #[test]
+    fn settling_keeps_the_other_websites_and_follows_the_first() {
+        let stored = two_sites();
+        let mut renamed = Entry {
+            title: "Renamed".into(),
+            ..two_sites()
+        };
+        renamed.settle_websites(Some(&stored));
+        assert_eq!(renamed.websites, two_sites().websites);
+        assert_eq!(renamed.website.as_deref(), Some("https://a.test/login"));
+
+        let mut moved = Entry {
+            website: Some("https://a2.test".into()),
+            ..two_sites()
+        };
+        moved.settle_websites(Some(&stored));
+        let list = moved.websites.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].url, "https://a2.test");
+        assert_eq!(list[0].rule, MATCH_SITE);
+        assert_eq!(list[1], two_sites().websites.unwrap()[1]);
+    }
+
+    // Clearing the website takes the first one off and the next one becomes
+    // the login's website; the last one gone, there is no list.
+    #[test]
+    fn a_cleared_website_gives_way_to_the_next() {
+        let mut cleared = Entry {
+            website: Some(String::new()),
+            ..two_sites()
+        };
+        cleared.settle_websites(Some(&two_sites()));
+        assert_eq!(cleared.website.as_deref(), Some("https://b.test"));
+        let list = cleared.websites.clone().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].rule, MATCH_EXACT);
+
+        let stored = cleared.clone();
+        cleared.website = Some(String::new());
+        cleared.settle_websites(Some(&stored));
+        assert_eq!(cleared.websites, None);
+        assert_eq!(cleared.website.as_deref(), Some(""));
+
+        let mut empty = Entry {
+            website: Some("https://a.test".into()),
+            websites: Some(vec![]),
+            ..Entry::default()
+        };
+        empty.settle_websites(None);
+        assert_eq!(empty.websites, None);
+        assert_eq!(empty.website.as_deref(), Some("https://a.test"));
+    }
+
+    // What an editor of the list sends: `website` as revealed, the list
+    // changed. The list's first URL becomes the website — reordered, emptied,
+    // or on a new login that names only the list.
+    #[test]
+    fn an_edited_list_decides_the_website() {
+        let stored = two_sites();
+        let mut swapped = two_sites();
+        swapped.websites.as_mut().unwrap().reverse();
+        swapped.settle_websites(Some(&stored));
+        assert_eq!(swapped.website.as_deref(), Some("https://b.test"));
+        let list = swapped.websites.unwrap();
+        assert_eq!(list[0].rule, MATCH_EXACT);
+        assert_eq!(list[1].url, "https://a.test/login");
+
+        let mut emptied = Entry {
+            websites: Some(vec![]),
+            ..two_sites()
+        };
+        emptied.settle_websites(Some(&stored));
+        assert_eq!(emptied.website, None);
+        assert_eq!(emptied.websites, None);
+
+        let mut fresh = Entry {
+            website: None,
+            ..two_sites()
+        };
+        fresh.settle_websites(None);
+        assert_eq!(fresh.website.as_deref(), Some("https://a.test/login"));
+        assert_eq!(fresh.websites, two_sites().websites);
+    }
+
+    // A save that edits neither the website nor the list hands the list back
+    // row for row, whatever it holds: a URL under two rules, the same row
+    // twice, a rule and keys a newer build wrote. Nothing here tidies what
+    // the caller did not touch.
+    #[test]
+    fn a_save_that_edits_no_website_keeps_the_list_row_for_row() {
+        let stored: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test", "match": "never"},
+                {"url": "https://a.test", "match": "site"},
+                {"url": "https://b.test", "match": "pattern", "since": 3},
+                {"url": "https://b.test", "match": "pattern", "since": 3},
+                {"url": "https://c.test"}
+            ]
+        }))
+        .unwrap();
+        let mut renamed = Entry {
+            title: "Renamed".into(),
+            ..stored.clone()
+        };
+        renamed.settle_websites(Some(&stored));
+        assert_eq!(renamed.websites, stored.websites);
+        assert_eq!(renamed.website, stored.website);
+    }
+
+    // An edit of the website alone changes the first row and no other. Typed
+    // over with a URL the list already holds, the first row is dropped where
+    // the edit made it a repeat of another, whole row alike; a row under
+    // another rule, or with keys a newer build wrote, is not the same website
+    // and stays.
+    #[test]
+    fn a_website_typed_over_the_first_repeats_no_row_and_drops_none_that_differs() {
+        let plain: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test"},
+                {"url": "https://b.test"},
+                {"url": "https://c.test"},
+                {"url": "https://c.test"}
+            ]
+        }))
+        .unwrap();
+        let mut same = Entry {
+            website: Some("https://b.test".into()),
+            ..plain.clone()
+        };
+        same.settle_websites(Some(&plain));
+        let urls: Vec<&str> = same
+            .websites
+            .iter()
+            .flatten()
+            .map(|w| w.url.as_str())
+            .collect();
+        assert_eq!(urls, ["https://b.test", "https://c.test", "https://c.test"]);
+        assert_eq!(same.website.as_deref(), Some("https://b.test"));
+
+        let mut differing = Entry {
+            website: Some("https://b.test".into()),
+            ..two_sites()
+        };
+        differing.settle_websites(Some(&two_sites()));
+        let list = differing.websites.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0], Website::new("https://b.test", MATCH_SITE));
+        assert_eq!(list[1], two_sites().websites.unwrap()[1]);
+    }
+
+    // A custom item is its title, fields and note, and names its template.
+    #[test]
+    fn a_custom_item_round_trips_with_its_template() {
+        let json = serde_json::json!({
+            "id": "c1", "type": "custom", "title": "Main account",
+            "template": "bank_account",
+            "extra": [
+                {"label": "IBAN", "value": "DE89 3704", "key": "iban"},
+                {"label": "PIN", "value": "1234", "secret": true, "key": "pin"}
+            ],
+            "note": "Joint"
+        });
+        let entry: Entry = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(entry.template.as_deref(), Some("bank_account"));
+        assert_eq!(serde_json::to_value(&entry).unwrap(), json);
+    }
+
+    // A payload key this build does not know is kept and written back as it
+    // was, nested values and all — and never handed to the webview.
+    #[test]
+    fn unknown_payload_keys_round_trip_and_are_redacted() {
+        let json = serde_json::json!({
+            "id": "1", "type": "login", "title": "Site", "password": "pw",
+            "recoveryCodes": ["a", "b"], "risk": {"score": 3}
+        });
+        let entry: Entry = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(entry.unknown.len(), 2);
+        assert_eq!(serde_json::to_value(&entry).unwrap(), json);
+
+        let out = serde_json::to_value(entry.redacted()).unwrap();
+        assert!(out.get("recoveryCodes").is_none());
+        assert!(out.get("risk").is_none());
+        assert_eq!(out["password"], "pw");
+    }
+
+    // A save takes the unknown keys from the row it replaces, whatever came
+    // in with it; a new entry has none to take.
+    #[test]
+    fn a_save_keeps_the_stored_rows_unknown_keys() {
+        let mut stored: Entry = serde_json::from_value(serde_json::json!({
+            "id": "1", "type": "login", "title": "Site", "risk": 3
+        }))
+        .unwrap();
+        let mut incoming: Entry = serde_json::from_value(serde_json::json!({
+            "id": "1", "type": "login", "title": "Renamed", "planted": true
+        }))
+        .unwrap();
+        incoming.keep_unknown(Some(&mut stored));
+        assert_eq!(
+            serde_json::to_value(&incoming).unwrap(),
+            serde_json::json!({"id": "1", "type": "login", "title": "Renamed", "risk": 3})
+        );
+
+        let mut fresh: Entry = serde_json::from_value(serde_json::json!({
+            "id": "2", "type": "login", "title": "New", "planted": true
+        }))
+        .unwrap();
+        fresh.keep_unknown(None);
+        assert!(fresh.unknown.is_empty());
+    }
+
     const THEN: &str = "2026-01-01T00:00:00.000Z";
     const NOW: &str = "2026-09-26T12:00:00.000Z";
 
@@ -1289,6 +1843,8 @@ mod tests {
             username: None,
             doc_type: None,
             doc_country: None,
+            url_hosts: None,
+            template: None,
         }
     }
 
@@ -1368,5 +1924,54 @@ mod tests {
         let out = serde_json::to_value(EntryMetaDto::from(&untyped)).unwrap();
         assert!(out.get("docType").is_none());
         assert!(out.get("docCountry").is_none());
+    }
+
+    // The list draws a custom item by its template, so the id reaches it;
+    // a custom item made from none, and every other kind, carry no key. One
+    // host is `urlHost` alone.
+    #[test]
+    fn meta_dto_carries_the_template_only_when_there_is_one() {
+        let wifi = crate::store::EntryMeta {
+            kind: "custom".into(),
+            template: Some("wifi".into()),
+            url_hosts: Some(r#"["a.test"]"#.into()),
+            ..meta(false)
+        };
+        let out = serde_json::to_value(EntryMetaDto::from(&wifi)).unwrap();
+        assert_eq!(out["template"], "wifi");
+        assert!(out.get("urlHosts").is_none());
+
+        let blank = crate::store::EntryMeta {
+            kind: "custom".into(),
+            template: Some(String::new()),
+            ..meta(false)
+        };
+        let out = serde_json::to_value(EntryMetaDto::from(&blank)).unwrap();
+        assert!(out.get("template").is_none());
+    }
+
+    // The list finds a login by any of its websites' hosts, so a login with
+    // more than one sends them all; with one, or not yet stamped, it sends
+    // none beside `urlHost`.
+    #[test]
+    fn meta_dto_carries_the_hosts_of_a_login_with_several_websites() {
+        let several = crate::store::EntryMeta {
+            url_hosts: Some(r#"["acme.test","acme-sso.test"]"#.into()),
+            ..meta(false)
+        };
+        let out = serde_json::to_value(EntryMetaDto::from(&several)).unwrap();
+        assert_eq!(
+            out["urlHosts"],
+            serde_json::json!(["acme.test", "acme-sso.test"])
+        );
+
+        for hosts in [Some(r#"["acme.test"]"#), Some("[]"), None] {
+            let one = crate::store::EntryMeta {
+                url_hosts: hosts.map(Into::into),
+                ..meta(false)
+            };
+            let out = serde_json::to_value(EntryMetaDto::from(&one)).unwrap();
+            assert!(out.get("urlHosts").is_none(), "{hosts:?}");
+        }
     }
 }

@@ -107,18 +107,13 @@ fn the_registry_names_the_workspace_that_is_opened() {
         seal_workspace_key(&APP_KEY, "w2", &own_key).unwrap(),
     )
     .unwrap();
-    let workspace = |id: &str| Workspace {
-        id: id.into(),
-        name: None,
-        vault_id: None,
-        item_count: None,
-        color: None,
-        agents: false,
-        server: None,
-    };
+    // The primary's switch is off here, so the active one is all that opens.
     Registry {
         active: "w2".into(),
-        workspaces: vec![workspace(PRIMARY_ID), workspace("w2")],
+        workspaces: vec![
+            workspace(PRIMARY_ID, None, false),
+            workspace("w2", None, true),
+        ],
     }
     .save(&root)
     .unwrap();
@@ -127,6 +122,270 @@ fn the_registry_names_the_workspace_that_is_opened() {
     assert_eq!(location.workspace, "w2");
     let vault = open_vault(location, APP_KEY.to_vec()).unwrap();
     assert_eq!(records(&vault, &[]), ["w2/work"]);
+}
+
+fn workspace(id: &str, name: Option<&str>, fill_when_not_open: bool) -> Workspace {
+    Workspace {
+        id: id.into(),
+        name: name.map(String::from),
+        vault_id: None,
+        item_count: None,
+        color: None,
+        agents: false,
+        server: None,
+        fill_when_not_open,
+    }
+}
+
+// A lockbox beside the primary, keyed by `material` sealed under the app key.
+fn beside(root: &Path, id: &str, material: &[u8], entries: &[Entry]) {
+    let dir = dir_of(root, id);
+    vault_at(&dir, material, entries);
+    fs::write(
+        dir.join(WRAPPED_KEY_FILE),
+        seal_workspace_key(&APP_KEY, id, material).unwrap(),
+    )
+    .unwrap();
+}
+
+// The primary active with a login for GitHub, and beside it: Work, which
+// fills beside it; Side, switched off; an org lockbox; and one with nothing
+// sealed under the app key. Each holds a login for GitHub too.
+fn lockboxes(active: &str) -> tempfile::TempDir {
+    let (container, root) = container();
+    vault_at(&root, &APP_KEY, &[login("gh", "github.com", "me", "p0")]);
+    beside(
+        &root,
+        "w2",
+        &[2; 32],
+        &[login("gh", "github.com", "work", "p2")],
+    );
+    beside(
+        &root,
+        "w3",
+        &[3; 32],
+        &[login("gh", "github.com", "side", "p3")],
+    );
+    beside(
+        &root,
+        "org",
+        &[4; 32],
+        &[login("gh", "github.com", "org", "p4")],
+    );
+    fs::write(
+        dir_of(&root, "org").join(KDF_SIDECAR_FILE),
+        rowel_core::crypto::KdfParams::external("kid", 1)
+            .to_json()
+            .unwrap(),
+    )
+    .unwrap();
+    vault_at(
+        &dir_of(&root, "w5"),
+        &[5; 32],
+        &[login("gh", "github.com", "unsealed", "p5")],
+    );
+    Registry {
+        active: active.into(),
+        workspaces: vec![
+            workspace(PRIMARY_ID, None, true),
+            workspace("w2", Some("Work"), true),
+            workspace("w3", Some("Side"), false),
+            workspace("org", Some("Acme"), true),
+            workspace("w5", Some("Own password"), true),
+        ],
+    }
+    .save(&root)
+    .unwrap();
+    container
+}
+
+// --- the lockboxes beside the active one ------------------------------------
+
+// The sheet lists the active lockbox's logins first, then each that fills
+// beside it, named; not one switched off, an org lockbox, or one the app key
+// does not open. The main lockbox, unnamed, goes by "Personal".
+#[test]
+fn the_list_covers_every_lockbox_that_fills_beside_the_active_one() {
+    let container = lockboxes(PRIMARY_ID);
+    let vault = open_primary(&container);
+    let listed: Vec<(String, Option<String>, String)> = vault
+        .credentials_for(vec!["https://github.com".into()])
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.record, c.lockbox, c.user))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("default/gh".to_string(), None, "me".to_string()),
+            (
+                "w2/gh".to_string(),
+                Some("Work".to_string()),
+                "work".to_string()
+            ),
+        ]
+    );
+
+    let container = lockboxes("w2");
+    let vault = open_primary(&container);
+    let listed: Vec<(String, Option<String>)> = vault
+        .credentials_for(vec!["github.com".into()])
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.record, c.lockbox))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("w2/gh".to_string(), None),
+            ("default/gh".to_string(), Some("Personal".to_string())),
+        ]
+    );
+}
+
+// A fill is the record's lockbox's, by the same rule as the active one's;
+// a record of a lockbox that does not fill beside it is not found, whatever
+// iOS still holds.
+#[test]
+fn a_fill_is_the_record_s_lockbox_s_and_no_other() {
+    let container = lockboxes(PRIMARY_ID);
+    let vault = open_primary(&container);
+    let site = || vec!["github.com".to_string()];
+    assert_eq!(
+        vault.password("w2/gh".into(), site()).unwrap(),
+        Password {
+            user: "work".into(),
+            password: "p2".into()
+        }
+    );
+    assert_eq!(
+        vault
+            .password("default/gh".into(), site())
+            .unwrap()
+            .password,
+        "p0"
+    );
+    for record in ["w3/gh", "org/gh", "w5/gh", "w2/gone"] {
+        assert!(
+            matches!(
+                vault.password(record.into(), site()),
+                Err(AutofillError::NotFound)
+            ),
+            "{record}"
+        );
+    }
+    assert!(matches!(
+        vault.password("w2/gh".into(), vec!["example.com".into()]),
+        Err(AutofillError::NotFound)
+    ));
+}
+
+// A lockbox beside the active one that will not open with its sealed key is
+// left out, and the active one answers as ever.
+#[test]
+fn a_lockbox_beside_that_will_not_open_is_left_out() {
+    let container = lockboxes(PRIMARY_ID);
+    let root = layout::app_group_root(container.path());
+    fs::write(
+        dir_of(&root, "w2").join(WRAPPED_KEY_FILE),
+        seal_workspace_key(&[8; 32], "w2", &[2; 32]).unwrap(),
+    )
+    .unwrap();
+    let vault = open_primary(&container);
+    assert_eq!(records(&vault, &["github.com"]), ["default/gh"]);
+}
+
+// Passkeys beside the active lockbox are offered named and sign from the
+// lockbox they are in; with no record, one account across the lockboxes
+// signs and two are not a guess. A new passkey is the active lockbox's.
+#[test]
+fn passkeys_beside_the_active_lockbox_are_offered_and_sign_from_where_they_are() {
+    let (alice, alice_key) = imported("alice", RP_ID, "2024-01-01T00:00:00Z", 1);
+    let (container, root) = container();
+    vault_at(&root, &APP_KEY, &[]);
+    beside(
+        &root,
+        "w2",
+        &[2; 32],
+        &[with_passkey("alice-login", "https://example.com", alice)],
+    );
+    Registry {
+        active: PRIMARY_ID.into(),
+        workspaces: vec![
+            workspace(PRIMARY_ID, None, true),
+            workspace("w2", Some("Work"), true),
+        ],
+    }
+    .save(&root)
+    .unwrap();
+    let vault = open_primary(&container);
+
+    let accounts = vault.passkeys_for(RP_ID.into(), vec![]).unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].record, "w2/alice-login");
+    assert_eq!(accounts[0].lockbox.as_deref(), Some("Work"));
+    for record in [None, Some("w2/alice-login")] {
+        let hash = client_data_hash(&format!("{record:?}"));
+        let asserted = vault.assert_passkey(assertion(&hash, &[], record)).unwrap();
+        verify_assertion(&alice_key, &asserted, &hash);
+    }
+
+    let registered = vault.register_passkey(registration("carol", &[])).unwrap();
+    let accounts = vault.passkeys_for(RP_ID.into(), vec![]).unwrap();
+    assert_eq!(accounts[0].user_name, "carol", "the active lockbox's first");
+    assert!(accounts[0].record.starts_with("default/"));
+    assert_eq!(accounts[0].credential_id, registered.credential_id);
+    let hash = client_data_hash("no pick");
+    assert!(matches!(
+        vault.assert_passkey(assertion(&hash, &[], None)),
+        Err(AutofillError::Denied)
+    ));
+
+    // An allow list that leaves another lockbox's account alone is one.
+    let hash = client_data_hash("allowed");
+    let asserted = vault
+        .assert_passkey(assertion(&hash, &[b"cred-alice".to_vec()], None))
+        .unwrap();
+    verify_assertion(&alice_key, &asserted, &hash);
+}
+
+// The lockboxes are one authenticator to iOS, so a credential the site
+// excludes bars a new passkey whichever of them holds it, and nothing is
+// written. One the site names that no lockbox holds is no bar.
+#[test]
+fn a_passkey_another_lockbox_holds_excludes_a_new_one() {
+    let (alice, _) = imported("alice", RP_ID, "2024-01-01T00:00:00Z", 1);
+    let (container, root) = container();
+    vault_at(&root, &APP_KEY, &[]);
+    beside(
+        &root,
+        "w2",
+        &[2; 32],
+        &[with_passkey("alice-login", "https://example.com", alice)],
+    );
+    Registry {
+        active: PRIMARY_ID.into(),
+        workspaces: vec![
+            workspace(PRIMARY_ID, None, true),
+            workspace("w2", Some("Work"), true),
+        ],
+    }
+    .save(&root)
+    .unwrap();
+    let vault = open_primary(&container);
+
+    assert!(matches!(
+        vault.register_passkey(registration("alice", &[b"cred-alice".to_vec()])),
+        Err(AutofillError::Excluded)
+    ));
+    let accounts = vault.passkeys_for(RP_ID.into(), vec![]).unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].record, "w2/alice-login");
+
+    vault
+        .register_passkey(registration("alice", &[b"not ours".to_vec()]))
+        .unwrap();
+    assert_eq!(vault.passkeys_for(RP_ID.into(), vec![]).unwrap().len(), 2);
 }
 
 // A workspace with nothing sealed under the app key only opens with its own
@@ -144,6 +403,7 @@ fn a_workspace_with_no_sealed_key_is_locked() {
         color: None,
         agents: false,
         server: None,
+        fill_when_not_open: true,
     });
     registry.active = "w2".into();
     registry.save(&root).unwrap();
@@ -299,6 +559,7 @@ fn no_identifiers_offers_every_login_by_name() {
             title: "github".into(),
             user: "alice".into(),
             host: "github.com".into(),
+            lockbox: None,
         }
     );
 }
@@ -431,6 +692,79 @@ fn a_record_fills_only_for_a_site_its_login_is_for() {
     assert_eq!(fill(&[]).unwrap().password, "pw2");
 }
 
+// A login with several websites, each under its own rule.
+fn several_websites() -> Entry {
+    serde_json::from_value(serde_json::json!({
+        "id": "multi", "type": "login", "title": "Acme",
+        "username": "alice", "password": "pw",
+        "website": "https://acme.test",
+        "websites": [
+            {"url": "https://acme.test", "match": "site"},
+            {"url": "https://acme-sso.test/login", "match": "site"},
+            {"url": "https://portal.corp.test", "match": "exact"},
+            {"url": "https://partner.test", "match": "never"}
+        ]
+    }))
+    .unwrap()
+}
+
+// A site is offered a login by any of its websites, each by its own rule, in
+// the list and at the fill alike: the site rule on the host and beneath it,
+// exact on the host alone, never on nothing.
+#[test]
+fn a_site_is_offered_a_login_by_any_of_its_websites_under_its_rule() {
+    let (container, root) = container();
+    vault_at(&root, &APP_KEY, &[several_websites()]);
+    let vault = open_primary(&container);
+    let fill = |site: &str| vault.password("default/multi".into(), vec![site.into()]);
+
+    for site in [
+        "acme.test",
+        "acme-sso.test",
+        "id.acme-sso.test",
+        "portal.corp.test",
+        "https://www.portal.corp.test/login",
+    ] {
+        assert_eq!(records(&vault, &[site]), ["default/multi"], "{site}");
+        assert_eq!(fill(site).unwrap().password, "pw", "{site}");
+    }
+    for site in [
+        "eu.portal.corp.test",
+        "corp.test",
+        "partner.test",
+        "sso.partner.test",
+    ] {
+        assert!(records(&vault, &[site]).is_empty(), "{site}");
+        assert!(matches!(fill(site), Err(AutofillError::NotFound)), "{site}");
+    }
+    // Listed under its first website whichever one it was offered by.
+    let listed = vault.credentials_for(vec!["acme-sso.test".into()]).unwrap();
+    assert_eq!(listed[0].host, "acme.test");
+}
+
+// The host columns are plaintext the SQLCipher key can rewrite, and carry no
+// rule: a row re-pointed at another site is opened there and refused.
+#[test]
+fn a_host_column_the_sealed_websites_do_not_hold_offers_nothing() {
+    let (container, root) = container();
+    vault_at(&root, &APP_KEY, &[]);
+    let vault = open_primary(&container);
+    let entry = several_websites();
+    let mut record =
+        migrate::build_record(&entry, vault.lockboxes[0].cipher.seal(&entry).unwrap()).unwrap();
+    record.url_host = "evil.test".into();
+    record.url_hosts = Some(r#"["evil.test","partner.test"]"#.into());
+    vault.lockboxes[0].store.upsert(&record).unwrap();
+
+    for site in ["evil.test", "partner.test"] {
+        assert!(records(&vault, &[site]).is_empty(), "{site}");
+        assert!(matches!(
+            vault.password("default/multi".into(), vec![site.into()]),
+            Err(AutofillError::NotFound)
+        ));
+    }
+}
+
 // A login with a passkey on it, as the app names it for the site.
 fn login_with_a_passkey(id: &str, website: &str, username: &str, password: &str) -> Entry {
     let mut entry = login(id, website, username, password);
@@ -491,7 +825,7 @@ fn a_deleted_login_is_not_filled() {
     let (container, root) = container();
     vault_at(&root, &APP_KEY, &[login("old", "acme.test", "alice", "pw")]);
     let vault = open_primary(&container);
-    vault.store.delete("old").unwrap();
+    vault.lockboxes[0].store.delete("old").unwrap();
 
     assert!(records(&vault, &["acme.test"]).is_empty());
     assert!(matches!(
@@ -601,7 +935,10 @@ fn a_passkey_registered_in_the_extension_signs_in_with_it() {
     assert_eq!(account.user_name, "alice");
     assert!(account.created_at.is_some());
     let (_, id) = account.record.split_once('/').unwrap();
-    assert_eq!(vault.store.get(id).unwrap().unwrap().title, "Example Inc");
+    assert_eq!(
+        vault.lockboxes[0].store.get(id).unwrap().unwrap().title,
+        "Example Inc"
+    );
     // A login with no password is not one the password list offers.
     assert!(vault
         .credentials_for(vec![RP_ID.into()])
@@ -723,6 +1060,7 @@ fn a_site_lists_its_own_passkeys_newest_first() {
                 user_name: "bob".into(),
                 user_display_name: "bob Example".into(),
                 created_at: Some("2025-01-01T00:00:00Z".into()),
+                lockbox: None,
             },
             PasskeyAccount {
                 record: "default/alice-login".into(),
@@ -730,6 +1068,7 @@ fn a_site_lists_its_own_passkeys_newest_first() {
                 user_name: "alice".into(),
                 user_display_name: "alice Example".into(),
                 created_at: Some("2024-01-01T00:00:00Z".into()),
+                lockbox: None,
             },
         ]
     );

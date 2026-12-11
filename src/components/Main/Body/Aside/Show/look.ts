@@ -1,4 +1,3 @@
-import type { EntryType } from '@/api/types'
 import type { EntryDraft } from '@/kinds/draft'
 import { hostOf } from '@/components/elements/fields/formats'
 import { cardBrandOf } from '@/utils/cardBrand'
@@ -9,7 +8,7 @@ import { cardBrandOf } from '@/utils/cardBrand'
  * editor's tile is the read header's, following the fields as they are typed.
  */
 export interface Look {
-  type: EntryType
+  type: string
   urlHost?: string
   cardBrand?: string
   docType?: string

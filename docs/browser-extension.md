@@ -23,6 +23,77 @@ This covers Chrome, Chromium, Edge and Firefox. Safari on macOS runs the same
 extension from a Safari build that ships inside Rowel.app, with no native
 messaging host: see [safari-extension.md](safari-extension.md).
 
+## Which logins a page gets
+
+The extension asks the host for the page's logins (`get-logins`, with the
+page's URL) and fills from what comes back; it does no matching of its own.
+The host decides, in Rust, on each login's sealed websites
+(`rowel_core::host::login_matches`). A login can hold several websites, and
+each is matched by its own rule, set in the login's editor:
+
+| Rule | Filled on | Saved as `https://bank.com` |
+| --- | --- | --- |
+| Whole site (`site`, the default) | the host and its subdomains | `bank.com`, `www.bank.com`, `online.bank.com` |
+| Exact host (`exact`) | the host alone, one leading `www.` aside | `bank.com`, `www.bank.com`, not `www.www.bank.com` |
+| Never (`never`) | nothing | — |
+
+Under either of the first two, a login saved for `https://` is not filled on
+an `http://` page (`localhost` and loopback addresses aside), and one saved
+with a port only on that port. A never website is refused by the host, so
+an extension, upstream's or a modified one, cannot fill it. Saving a login
+from a page (`set-login`) over one it was handed changes its username and
+password and keeps every website as it was. The full account is in the
+threat model's [browser extension](threat-model.md#what-an-extension-can-reach)
+section.
+
+## Which lockboxes answer
+
+A page is filled from every lockbox the master password opens, not only
+the open one: the open lockbox's logins first, then those of each other
+lockbox whose **Fill from this lockbox when another is open** switch is on
+(in the lockbox's settings, on by default). An org lockbox fills only while
+it is open.
+
+It follows where the browser was paired. A browser paired in a lockbox
+without agent access is yours in every lockbox, and fills from all of them.
+A browser paired in a lockbox with **Agents can use items in this lockbox**
+on fills from that lockbox only, because that is where an agent's browser is
+paired. If your own browser was only ever paired there, open another lockbox
+and connect the extension to it once; from then on it fills from every
+lockbox, whichever is open.
+
+No extension change is needed for any of this:
+
+- **The lockbox's name is the login's group.** A login from another lockbox
+  comes with `group` set to that lockbox's name, which the extension draws
+  beside the login in its dropdown and popup and sorts by (its default sort
+  is by group, then title). The open lockbox's logins carry no group, so
+  they come first.
+- **Its id names its lockbox.** Such a login's `uuid` is
+  `<lockbox id>:<item id>`, so its TOTP code is read from that lockbox, and
+  the banner's "update password" writes there and then syncs that lockbox.
+  A new login is saved to the open lockbox.
+- **Pairing once is enough.** An extension paired in a lockbox without
+  agent access that fills beside the open one is let in, so a switch to
+  another lockbox does not ask for pairing again: `get-databasehash` tells
+  the extension the hash of a lockbox it holds a key for (from its
+  `connectedKeys`) when it holds none for the open one. That pairing reaches fills (logins, their codes, an
+  update of a login) and locking the vault, and nothing else: a passkey
+  sign-in or registration acts on the open lockbox, and needs a pairing
+  there. An extension paired nowhere pairs as before, and the pairing is
+  kept in the open lockbox. Settings › Browser & agents lists the
+  open lockbox's paired extensions, so one paired in another lockbox is
+  listed, and forgotten, while that lockbox is open.
+- **A fill does not wait for sync.** The open lockbox's own sync run goes
+  on beside a fill. Only while a move between lockboxes, a nearby sync step
+  or a password change has the other lockboxes for more than 300 ms does a
+  page get the open lockbox's logins only. A lockbox that does not open is
+  left out.
+- **Agents and passkeys keep to the open lockbox.** An extension in agent
+  mode, one marked **Used by an AI agent**, and every fill under a grant are
+  answered from the open lockbox alone, and must be paired in it. Passkey
+  sign-in and registration use the open lockbox only.
+
 ## Fixed identifiers
 
 The desktop host allows exactly these (`src-tauri/src/browser/manifest.rs`).

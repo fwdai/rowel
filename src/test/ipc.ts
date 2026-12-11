@@ -204,6 +204,7 @@ const DEFAULTS: Record<string, Handler> = {
   // sees is the `app_status` it mocks, so a recolour there is the spec's to set.
   workspace_set_color: () => undefined,
   workspace_set_agents: () => undefined,
+  workspace_set_fill: () => undefined,
 
   // First run. The probe's result never comes back through these promises —
   // it arrives as `setup:account:*`, which a spec drives through the store.
@@ -249,7 +250,7 @@ const DEFAULTS: Record<string, Handler> = {
     kind: 'other',
     message: 'that transfer is no longer waiting; export from the other app again'
   }),
-  export_entries: () => null,
+  export_entries: () => ({ path: null, skipped: 0 }),
   read_env_file: reject({ kind: 'fileNotText', message: 'the file is not text' }),
 
   // Items across lockboxes: the others hold nothing a search could find, and

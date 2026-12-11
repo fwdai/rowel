@@ -1,12 +1,12 @@
 import { useTranslation } from 'react-i18next'
-import type { Entry, EntryType } from '@/api/types'
+import type { Entry } from '@/api/types'
 import type { EntryDraft } from '@/kinds/draft'
 import { kindOf } from '@/kinds'
 import { LABEL } from '@/components/elements/tokens'
 
 interface Props {
   /** What the entry is, and the host its metadata carries. */
-  entry: { type: EntryType; urlHost?: string }
+  entry: { type: string; urlHost?: string }
   /**
    * The decrypted entry — or the draft being written, which is the same
    * shape — or null while `revealEntry` is still in flight.
@@ -36,7 +36,7 @@ export default function Eyebrow({ entry, revealed, className, bare }: Props) {
   // needs no reveal.
   // Spread, as the field set is handed the entry: a kind's interface has no
   // index signature, and the draft shape the kind reads does.
-  const fromKind = revealed ? kind.eyebrow?.({ ...revealed }) : null
+  const fromKind = revealed ? kindOf(revealed.type).eyebrow?.({ ...revealed }) : null
   const segment: { text: string; testid?: string } | null =
     fromKind ?? (!bare && entry.urlHost ? { text: entry.urlHost } : null)
 

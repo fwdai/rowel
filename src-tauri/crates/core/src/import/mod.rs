@@ -26,7 +26,7 @@ mod tests;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::models::ExtraField;
+use crate::models::{websites_or, ExtraField, Website, MATCH_SITE};
 
 /// Read a number a foreign exporter may have written as anything: an integer, a
 /// string holding one, a float, or a member it simply left out. Never an error.
@@ -118,6 +118,7 @@ pub enum EntryKind {
     Ssh,
     Env,
     ApiKey,
+    Custom,
 }
 
 impl EntryKind {
@@ -130,6 +131,7 @@ impl EntryKind {
             EntryKind::Ssh => "ssh",
             EntryKind::Env => "env",
             EntryKind::ApiKey => "apikey",
+            EntryKind::Custom => "custom",
         }
     }
 
@@ -145,6 +147,7 @@ impl EntryKind {
             EntryKind::Ssh,
             EntryKind::Env,
             EntryKind::ApiKey,
+            EntryKind::Custom,
         ]
         .into_iter()
         .find(|k| k.as_str() == name)
@@ -160,7 +163,14 @@ pub struct ImportedEntry {
     pub title: String,
     pub username: Option<String>,
     pub password: Option<String>,
+    // A login's first website, or the one an API key is sent to.
     pub url: Option<String>,
+    // Every website of a login, `url` first, each with its match rule (only
+    // meaningful when kind == Login) — or empty when `url` says it all: one
+    // website under the `site` rule, or none. Written through
+    // [`ImportedEntry::set_websites`], which keeps that one form, so an entry
+    // parsed from a file and one rebuilt from the vault compare equal.
+    pub websites: Vec<Website>,
     pub notes: Option<String>,
     pub otp: Option<String>,
     pub tags: Vec<String>,
@@ -228,6 +238,9 @@ pub struct ImportedEntry {
     // `fields` and CXF in `custom-fields` credentials, and CSV has nowhere to
     // put them, so it always leaves this empty.
     pub extra: Vec<ExtraField>,
+    // Which template a custom item was made from (only meaningful when kind ==
+    // Custom). No format has a member for it, so it never leaves the vault.
+    pub template: Option<String>,
     // Entry state that belongs to no kind. The star and the three timestamps
     // are carried so an export is a faithful copy and a re-import is not
     // mistaken for a fresh edit — an entry stamped "now" on the way in wins
@@ -242,6 +255,26 @@ pub struct ImportedEntry {
 pub const ENVIRONMENTS: [&str; 2] = ["test", "production"];
 
 impl ImportedEntry {
+    /// A login's websites, in order: blank URLs are dropped, `url` becomes the
+    /// first, and `websites` keeps the list only when it says more than `url`
+    /// alone — more than one website, or a rule other than `site`.
+    pub fn set_websites(&mut self, list: impl IntoIterator<Item = Website>) {
+        let list: Vec<Website> = list
+            .into_iter()
+            .filter(|w| !w.url.trim().is_empty())
+            .collect();
+        self.url = list.first().map(|w| w.url.clone());
+        let plain = list.len() <= 1 && list.iter().all(|w| w.rule == MATCH_SITE);
+        self.websites = if plain { Vec::new() } else { list };
+    }
+
+    /// Every website of a login, first one first: `websites` when there are
+    /// any, else `url` under the `site` rule, else none. What an exporter
+    /// writes from, an API key's base URL included.
+    pub fn all_websites(&self) -> Vec<Website> {
+        websites_or(&self.websites, self.url.as_deref())
+    }
+
     /// Where an imported environment goes: onto the switch when it is one of
     /// the two the app knows (in any case), and otherwise into the extras under
     /// the same label — so a `staging` stays in sight as a custom field rather
@@ -256,6 +289,7 @@ impl ImportedEntry {
                 label: export::ENVIRONMENT_LABEL.to_owned(),
                 value,
                 secret: false,
+                ..Default::default()
             });
         }
     }
