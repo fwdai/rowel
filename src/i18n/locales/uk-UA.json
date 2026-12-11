@@ -932,6 +932,8 @@
   "Ended": "Завершено",
   "Agents can use items in this lockbox": "Агенти можуть використовувати елементи в цій комірці",
   "While {{appName}} is unlocked, an agent with a standing rule uses items here without asking.": "Поки {{appName}} розблоковано, агент із постійним правилом використовує елементи звідси без запиту.",
+  "Fill from this lockbox when another is open": "Заповнювати з цієї комірки, коли відкрита інша",
+  "Your browser and AutoFill offer its logins while you work in another lockbox.": "Браузер і автозаповнення пропонують її логіни, поки ви працюєте в іншій комірці.",
   "Agent": "Агент",
   "Command line tool": "Інструмент командного рядка",
   "An agent ({{platform}}) wants to connect to {{appName}}": "Агент ({{platform}}) хоче підключитися до {{appName}}",

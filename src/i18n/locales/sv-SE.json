@@ -900,6 +900,8 @@
   "Ended": "Avslutat",
   "Agents can use items in this lockbox": "Agenter får använda objekt i det här bankfacket",
   "While {{appName}} is unlocked, an agent with a standing rule uses items here without asking.": "Så länge {{appName}} är upplåst använder en agent med en stående regel objekt här utan att fråga.",
+  "Fill from this lockbox when another is open": "Fyll i från det här bankfacket när ett annat är öppet",
+  "Your browser and AutoFill offer its logins while you work in another lockbox.": "Webbläsaren och autofyll erbjuder dess inloggningar medan du arbetar i ett annat bankfack.",
   "Agent": "Agent",
   "Command line tool": "Kommandoradsverktyg",
   "An agent ({{platform}}) wants to connect to {{appName}}": "En agent ({{platform}}) vill ansluta till {{appName}}",

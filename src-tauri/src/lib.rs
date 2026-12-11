@@ -11,6 +11,8 @@ use rowel_core::passkey;
 #[cfg(desktop)]
 mod agents;
 mod appkey;
+// A lockbox that is not open, opened beside the session with the ring's key.
+mod aside;
 // The master-password domain: the failed-unlock backoff and the rekey saga.
 mod auth;
 mod autolock;
@@ -426,6 +428,7 @@ pub fn run() {
             commands::workspace::workspace_rename,
             commands::workspace::workspace_set_color,
             commands::workspace::workspace_set_agents,
+            commands::workspace::workspace_set_fill,
             commands::workspace::workspace_delete,
             commands::vault_password::workspace_adopt_vault_password,
             // A company's Rowel Server: the sign-in, this device's standing

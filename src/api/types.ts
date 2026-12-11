@@ -321,6 +321,14 @@ export interface Workspace {
    */
   agents?: boolean
   /**
+   * Whether the browser extension and iOS AutoFill offer this lockbox's
+   * logins while another lockbox is open. On by default and kept on this
+   * device only; absent from a backend built before the switch, which reads
+   * as on. An org lockbox never fills from beside the open one, whatever this
+   * says.
+   */
+  fillWhenNotOpen?: boolean
+  /**
    * The Rowel Server an org lockbox came from, as the URL the member signed in
    * against. Kept on this device only; absent for a lockbox the user holds
    * themselves.

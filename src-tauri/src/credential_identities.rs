@@ -1,9 +1,11 @@
 //! The credential identities iOS offers above the keyboard (QuickType) for the
 //! AutoFill extension, `app.rowel.mobile.autofill`: one per website under the
-//! site rule of a login with a username, and one per passkey. An identity is only
-//! a name for an account — a domain and a username, or a relying party and a
-//! credential id — and never a secret; tapping one is what makes the extension
-//! ask for the unlock and read the row the identity's record id names.
+//! site rule of a login with a username, and one per passkey, in the open
+//! lockbox and in every lockbox that fills beside it (`aside::filling`). An
+//! identity is only a name for an account — a domain and a username, or a
+//! relying party and a credential id — and never a secret; tapping one is what
+//! makes the extension ask for the unlock and read the row the identity's
+//! record id names, in the lockbox it names.
 //!
 //! The whole list is replaced on every change rather than patched, and it stays
 //! published while the vault is locked, as 1Password's and Bitwarden's do: a
@@ -102,6 +104,34 @@ fn identities(workspace: &str, logins: &[crate::models::Entry]) -> Vec<Identity>
     out
 }
 
+/// The logins among `records`, unsealed with `cipher`. A row that will not
+/// unseal is left out: it could not be filled either. The passkey private
+/// keys are scrubbed at once: only the credential's name is published.
+#[cfg(any(target_os = "ios", test))]
+fn logins_of(
+    cipher: &crate::crypto::PayloadCipher,
+    records: &[crate::store::Record],
+) -> Vec<crate::models::Entry> {
+    records
+        .iter()
+        .filter(|record| record.kind == "login")
+        .filter_map(|record| cipher.unseal(&record.id, &record.payload).ok())
+        .map(crate::models::Entry::redacted)
+        .collect()
+}
+
+/// The identities of `held`, a lockbox beside the open one, read from its
+/// own database with its own key. For a caller holding the run claim.
+#[cfg(any(target_os = "ios", test))]
+fn identities_beside(held: &crate::aside::Held) -> crate::error::Result<Vec<Identity>> {
+    let (key, store) = crate::aside::open_lockbox(&held.dir, held.material.clone())?;
+    let records = crate::session::live_records(&store)?;
+    Ok(identities(
+        &held.id,
+        &logins_of(&key.payload_cipher(), &records),
+    ))
+}
+
 #[cfg(target_os = "ios")]
 mod ios {
     use std::ptr::NonNull;
@@ -167,29 +197,44 @@ mod ios {
     }
 
     // The open vault's logins, read under the session lock and unsealed after
-    // it is let go, as the audit reads them. `None` when no vault is open. A
-    // row that will not unseal is left out: it could not be filled either.
-    // The workspace id is read before the lock, the order every other reader
-    // of the two takes.
+    // it is let go, as the audit reads them, and then those of the lockboxes
+    // beside it. `None` when no vault is open. The workspace id is read before
+    // the lock, the order every other reader of the two takes.
     fn collect(app: &AppHandle) -> Option<Vec<Identity>> {
         let workspace = crate::workspace::active_id(app);
         let state = app.state::<AppState>();
-        let (cipher, records) = {
+        let (epoch, cipher, records) = {
             let session = state.session.lock().unwrap();
             let records = crate::session::live_records(session.store().ok()?)
                 .map_err(|e| log::warn!("credential identities: could not read the vault: {e}"))
                 .ok()?;
-            (session.payload_cipher().ok()?, records)
+            (session.epoch(), session.payload_cipher().ok()?, records)
         };
-        let logins: Vec<_> = records
-            .iter()
-            .filter(|record| record.kind == "login")
-            .filter_map(|record| cipher.unseal(&record.id, &record.payload).ok())
-            // The passkey private keys are scrubbed at once: only the
-            // credential's name is published.
-            .map(crate::models::Entry::redacted)
-            .collect();
-        Some(super::identities(&workspace, &logins))
+        let mut identities = super::identities(&workspace, &super::logins_of(&cipher, &records));
+        identities.extend(beside(app, epoch)?);
+        Some(identities)
+    }
+
+    // The identities of the lockboxes that fill beside the open one, read
+    // under the run claim, waited for as a move between lockboxes waits.
+    // `None` when the claim was not had or the session ended meanwhile: what
+    // iOS holds then stays as it was, rather than losing their suggestions to
+    // a run in flight. A lockbox that will not open is left out.
+    fn beside(app: &AppHandle, epoch: crate::session::Epoch) -> Option<Vec<Identity>> {
+        let lockboxes = crate::aside::filling(app, epoch).ok()?.beside;
+        if lockboxes.is_empty() {
+            return Some(Vec::new());
+        }
+        let _claim = crate::commands::sync::wait_aside(app).ok()?;
+        let mut identities = Vec::new();
+        for (_, held) in &lockboxes {
+            match super::identities_beside(held) {
+                Ok(found) => identities.extend(found),
+                Err(e) => log::info!("lockbox {} is left out of iOS's suggestions: {e}", held.id),
+            }
+        }
+        crate::commands::same_session(&app.state::<AppState>(), epoch).ok()?;
+        Some(identities)
     }
 
     // Replace the store's identities with `identities`. Nothing is written
@@ -498,6 +543,51 @@ mod tests {
             identities("default", &[broken, fine]),
             [password("default/e2", "other.test", "bob")]
         );
+    }
+
+    // A lockbox beside the open one is published from its own database with
+    // its own key, under records that name it, its archive left out; one that
+    // does not open with the key the ring holds publishes nothing.
+    #[test]
+    fn a_lockbox_beside_the_open_one_is_published_under_records_naming_it() {
+        use crate::crypto::{KdfParams, VaultKey};
+        use crate::store::{migrate, SqliteStore, VaultStore};
+        use zeroize::Zeroizing;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(crate::storage::KDF_SIDECAR_FILE),
+            KdfParams::default_argon2id().to_json().unwrap(),
+        )
+        .unwrap();
+        let key = VaultKey::from_material(Zeroizing::new(vec![2; 32]), true);
+        let store = SqliteStore::open(
+            &dir.path().join(crate::storage::DB_FILE),
+            &*key.sqlcipher_key(),
+        )
+        .unwrap();
+        for entry in [
+            login("e1", "https://acme.test/login", "alice", "pw"),
+            login("old", "https://old.test", "bob", "pw"),
+        ] {
+            let payload = key.payload_cipher().seal(&entry).unwrap();
+            store
+                .upsert(&migrate::build_record(&entry, payload).unwrap())
+                .unwrap();
+        }
+        store.delete("old").unwrap();
+        drop(store);
+        let held = |byte: u8| crate::aside::Held {
+            id: "w2".into(),
+            dir: dir.path().to_path_buf(),
+            material: Zeroizing::new(vec![byte; 32]),
+        };
+
+        assert_eq!(
+            identities_beside(&held(2)).unwrap(),
+            [password("w2/e1", "acme.test", "alice")]
+        );
+        assert!(identities_beside(&held(3)).is_err());
     }
 
     // Only logins: a card or a note is never an account to sign in to.

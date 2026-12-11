@@ -285,6 +285,7 @@ fn join_one(
         color: None,
         agents: false,
         server: None,
+        fill_when_not_open: true,
     };
     if let Err(e) = account.commit(state, root, &vault_id, workspace) {
         discard(root, &id);
@@ -441,6 +442,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "b2c3".into(),
@@ -450,6 +452,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         };
