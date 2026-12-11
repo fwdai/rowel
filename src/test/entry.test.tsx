@@ -337,8 +337,8 @@ describe('Reading a login with several websites', () => {
     render(<Show entry={loginMeta()} />)
 
     expect(await screen.findByTestId('entry-value-website')).toHaveTextContent('https://a.test')
-    expect(screen.getByTestId('entry-value-website-2')).toHaveTextContent('https://b.test')
-    expect(screen.getByTestId('entry-value-website-3')).toHaveTextContent('https://c.test')
+    expect(screen.getByTestId('entry-value-website-1')).toHaveTextContent('https://b.test')
+    expect(screen.getByTestId('entry-value-website-2')).toHaveTextContent('https://c.test')
   })
 })
 
