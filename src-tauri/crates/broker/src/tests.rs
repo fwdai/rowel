@@ -14,7 +14,7 @@ use crate::grant::{
     GrantReply, GrantRequest, ItemSelector, Mode, ResolveContext, State, Target, VisibleItem,
 };
 use crate::hub::Hub;
-use crate::lockbox::save_login_in;
+use crate::lockbox::{logins_in, save_login_in};
 use crate::passkeys::{Assertion, Registration};
 use crate::protocol::{increment, Code, NONCE_LEN, VERSION};
 use crate::reference::Reference;
@@ -25,8 +25,9 @@ use crate::testing::{
     error_code, login, nonce, raw, ready, seed, stored, vault, Extension, GrantAnswer, Mock,
     GRANT_EXPIRES_AT_MS, GRANT_ID, LOCKBOX,
 };
+use rowel_core::crypto::PayloadCipher;
 use rowel_core::models::{Entry, PasswordHistoryItem};
-use rowel_core::store::VaultStore;
+use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
 // Passkeys through the extension, end to end.
 mod ceremonies;
@@ -2725,6 +2726,176 @@ fn a_save_over_something_that_is_not_a_login_is_refused() {
         stored(&store, &cipher, "note").note.as_deref(),
         Some("keep")
     );
+}
+
+// A login with several websites, each under its own rule: the one the fill
+// tests below are served from.
+fn several_websites(id: &str) -> Entry {
+    serde_json::from_value(json!({
+        "id": id, "type": "login", "title": "Acme",
+        "username": "alice", "password": "old",
+        "website": "https://acme.test/login",
+        "websites": [
+            {"url": "https://acme.test/login", "match": "site"},
+            {"url": "https://acme-sso.test", "match": "site"},
+            {"url": "https://portal.acme.test", "match": "exact"},
+            {"url": "https://partner.test", "match": "never", "since": 3}
+        ]
+    }))
+    .unwrap()
+}
+
+// A page saves over the login it was served, from whichever website it was
+// served on: the password changes, and every website stays as it was, its
+// rule and the keys a newer build wrote in it included.
+#[test]
+fn a_save_over_a_login_keeps_every_one_of_its_websites() {
+    let (_dir, store, cipher) = vault();
+    seed(&store, &cipher, &several_websites("acme"));
+    let hosts = store.list().unwrap()[0].url_hosts.clone();
+
+    save_login_in(
+        &store,
+        &cipher,
+        Some("acme"),
+        "https://acme-sso.test/password",
+        "acme-sso.test",
+        "alice",
+        "new",
+        NOW,
+    )
+    .unwrap();
+
+    let entry = stored(&store, &cipher, "acme");
+    assert_eq!(entry.password.as_deref(), Some("new"));
+    assert_eq!(entry.website, several_websites("acme").website);
+    assert_eq!(entry.websites, several_websites("acme").websites);
+    assert_eq!(store.list().unwrap()[0].url_hosts, hosts);
+}
+
+// --- which logins a page gets, against a store -----------------------------------
+
+fn served(store: &SqliteStore, cipher: &PayloadCipher, page_url: &str) -> Vec<String> {
+    let host = crate::actions::site_host(page_url).unwrap();
+    let mut ids: Vec<String> = logins_in(store, cipher, page_url, &host)
+        .into_iter()
+        .map(|login| login.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+// Any of a login's websites serves it, each by its own rule: the site rule
+// on the host and its subdomains, exact on the host alone (`www.` aside),
+// never on no page at all.
+#[test]
+fn a_login_is_served_on_any_of_its_websites_by_its_rule() {
+    let (_dir, store, cipher) = vault();
+    seed(&store, &cipher, &several_websites("acme"));
+    seed(
+        &store,
+        &cipher,
+        &Entry {
+            id: "other".into(),
+            kind: "login".into(),
+            title: "Example".into(),
+            website: Some("https://example.test".into()),
+            password: Some("pw".into()),
+            ..Entry::default()
+        },
+    );
+
+    for page in [
+        "https://acme.test/",
+        "https://shop.acme.test/",
+        "https://acme-sso.test/login",
+        "https://id.acme-sso.test/",
+        "https://portal.acme.test/",
+        "https://www.portal.acme.test/",
+    ] {
+        assert_eq!(served(&store, &cipher, page), ["acme"], "{page}");
+    }
+    for page in [
+        "https://partner.test/",
+        "https://login.partner.test/",
+        "http://acme-sso.test/",
+        "https://acme.example/",
+    ] {
+        assert!(served(&store, &cipher, page).is_empty(), "{page}");
+    }
+    assert_eq!(served(&store, &cipher, "https://example.test/"), ["other"]);
+    // The exact website is not served beneath itself — but the first one's
+    // site rule still covers that page, as a subdomain of `acme.test`.
+    assert_eq!(
+        served(&store, &cipher, "https://beta.portal.acme.test/"),
+        ["acme"]
+    );
+}
+
+// An exact website alone is not served to its subdomains, and a login whose
+// only website is a never one is served nowhere.
+#[test]
+fn an_exact_website_skips_its_subdomains_and_a_never_one_everything() {
+    let (_dir, store, cipher) = vault();
+    let only = |id: &str, url: &str, rule: &str| -> Entry {
+        serde_json::from_value(json!({
+            "id": id, "type": "login", "title": id, "password": "pw",
+            "website": url, "websites": [{"url": url, "match": rule}]
+        }))
+        .unwrap()
+    };
+    seed(
+        &store,
+        &cipher,
+        &only("exact", "https://jira.corp.test", "exact"),
+    );
+    seed(
+        &store,
+        &cipher,
+        &only("never", "https://corp.test", "never"),
+    );
+
+    assert_eq!(
+        served(&store, &cipher, "https://jira.corp.test/"),
+        ["exact"]
+    );
+    assert!(served(&store, &cipher, "https://eu.jira.corp.test/").is_empty());
+    assert!(served(&store, &cipher, "https://wiki.corp.test/").is_empty());
+    assert!(served(&store, &cipher, "https://corp.test/").is_empty());
+}
+
+// A row written before the hosts of every website were kept is found by its
+// first website's host alone, until the unlock stamps the rest.
+#[test]
+fn a_row_with_no_hosts_column_yet_is_found_by_its_first_website() {
+    let (_dir, store, cipher) = vault();
+    let entry = several_websites("acme");
+    let mut record = migrate::build_record(&entry, cipher.seal(&entry).unwrap()).unwrap();
+    record.url_hosts = None;
+    store.upsert(&record).unwrap();
+    assert_eq!(store.list().unwrap()[0].url_hosts, None);
+
+    assert_eq!(served(&store, &cipher, "https://shop.acme.test/"), ["acme"]);
+    assert!(served(&store, &cipher, "https://acme-sso.test/").is_empty());
+}
+
+// The host columns are plaintext anyone holding the SQLCipher key can
+// rewrite, and carry no rule. A row re-pointed at another site passes the
+// first pass there and is refused: the sealed websites decide.
+#[test]
+fn a_host_column_the_sealed_websites_do_not_hold_serves_nothing() {
+    let (_dir, store, cipher) = vault();
+    let entry = several_websites("acme");
+    let mut record = migrate::build_record(&entry, cipher.seal(&entry).unwrap()).unwrap();
+    record.url_host = "evil.test".into();
+    record.url_hosts = Some(r#"["evil.test","partner.test"]"#.into());
+    store.upsert(&record).unwrap();
+
+    assert!(served(&store, &cipher, "https://evil.test/").is_empty());
+    assert!(served(&store, &cipher, "https://partner.test/").is_empty());
+    // Nor is the login's own site served while the columns point away: they
+    // only ever narrow.
+    assert!(served(&store, &cipher, "https://acme.test/").is_empty());
 }
 
 #[test]

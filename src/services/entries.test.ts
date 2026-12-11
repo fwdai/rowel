@@ -73,6 +73,21 @@ describe('filterEntries', () => {
     expect(q('money')).toEqual(['Bank']) // tag
   })
 
+  // A login with several websites is found by the host of any of them, not
+  // only by its first's.
+  it('matches any of a login’s website hosts', () => {
+    const items = [
+      { ...login('Acme', [], 'acme.example'), urlHosts: ['acme.example', 'sso.partnerhub.test'] },
+      login('Other', [], 'other.test')
+    ]
+    const q = (query: string) =>
+      filterEntries(items, { type: 'login', tag: null, query }).map(e => e.title)
+
+    expect(q('partnerhub')).toEqual(['Acme'])
+    expect(q('acme.example')).toEqual(['Acme'])
+    expect(q('partnerhub')).toEqual(q('sso.partnerhub.test'))
+  })
+
   it('is typo-tolerant (fuzzy)', () => {
     const items = [login('Facebook')]
     expect(filterEntries(items, { type: 'login', tag: null, query: 'facbook' }).map(e => e.title)).toEqual(['Facebook'])

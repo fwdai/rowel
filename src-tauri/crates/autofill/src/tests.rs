@@ -431,6 +431,78 @@ fn a_record_fills_only_for_a_site_its_login_is_for() {
     assert_eq!(fill(&[]).unwrap().password, "pw2");
 }
 
+// A login with several websites, each under its own rule.
+fn several_websites() -> Entry {
+    serde_json::from_value(serde_json::json!({
+        "id": "multi", "type": "login", "title": "Acme",
+        "username": "alice", "password": "pw",
+        "website": "https://acme.test",
+        "websites": [
+            {"url": "https://acme.test", "match": "site"},
+            {"url": "https://acme-sso.test/login", "match": "site"},
+            {"url": "https://portal.corp.test", "match": "exact"},
+            {"url": "https://partner.test", "match": "never"}
+        ]
+    }))
+    .unwrap()
+}
+
+// A site is offered a login by any of its websites, each by its own rule, in
+// the list and at the fill alike: the site rule on the host and beneath it,
+// exact on the host alone, never on nothing.
+#[test]
+fn a_site_is_offered_a_login_by_any_of_its_websites_under_its_rule() {
+    let (container, root) = container();
+    vault_at(&root, &APP_KEY, &[several_websites()]);
+    let vault = open_primary(&container);
+    let fill = |site: &str| vault.password("default/multi".into(), vec![site.into()]);
+
+    for site in [
+        "acme.test",
+        "acme-sso.test",
+        "id.acme-sso.test",
+        "portal.corp.test",
+        "https://www.portal.corp.test/login",
+    ] {
+        assert_eq!(records(&vault, &[site]), ["default/multi"], "{site}");
+        assert_eq!(fill(site).unwrap().password, "pw", "{site}");
+    }
+    for site in [
+        "eu.portal.corp.test",
+        "corp.test",
+        "partner.test",
+        "sso.partner.test",
+    ] {
+        assert!(records(&vault, &[site]).is_empty(), "{site}");
+        assert!(matches!(fill(site), Err(AutofillError::NotFound)), "{site}");
+    }
+    // Listed under its first website whichever one it was offered by.
+    let listed = vault.credentials_for(vec!["acme-sso.test".into()]).unwrap();
+    assert_eq!(listed[0].host, "acme.test");
+}
+
+// The host columns are plaintext the SQLCipher key can rewrite, and carry no
+// rule: a row re-pointed at another site is opened there and refused.
+#[test]
+fn a_host_column_the_sealed_websites_do_not_hold_offers_nothing() {
+    let (container, root) = container();
+    vault_at(&root, &APP_KEY, &[]);
+    let vault = open_primary(&container);
+    let entry = several_websites();
+    let mut record = migrate::build_record(&entry, vault.cipher.seal(&entry).unwrap()).unwrap();
+    record.url_host = "evil.test".into();
+    record.url_hosts = Some(r#"["evil.test","partner.test"]"#.into());
+    vault.store.upsert(&record).unwrap();
+
+    for site in ["evil.test", "partner.test"] {
+        assert!(records(&vault, &[site]).is_empty(), "{site}");
+        assert!(matches!(
+            vault.password("default/multi".into(), vec![site.into()]),
+            Err(AutofillError::NotFound)
+        ));
+    }
+}
+
 // A login with a passkey on it, as the app names it for the site.
 fn login_with_a_passkey(id: &str, website: &str, username: &str, password: &str) -> Entry {
     let mut entry = login(id, website, username, password);
