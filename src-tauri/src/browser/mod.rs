@@ -30,6 +30,7 @@ mod safari;
 pub mod server;
 #[cfg(test)]
 mod tests;
+mod unlock;
 
 use std::path::Path;
 
@@ -52,6 +53,7 @@ pub use self::consent::{
 pub use self::host::AppHost;
 pub use self::pairing::{clients, forget, set_driven_by_agent};
 pub use self::safari::{group_container, group_socket_dir, safari_socket_dir, SafariSocketError};
+pub use self::unlock::{finished as unlock_finished, Outcome as UnlockOutcome};
 
 // The consent slot's workings, the grant dialog's targets and the client
 // kinds, for the tests.

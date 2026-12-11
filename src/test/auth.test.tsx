@@ -249,6 +249,63 @@ describe('Auth', () => {
     await waitFor(() => expect(useApp.getState().flow).toBe('main'))
   })
 
+  // The browser extension's Unlock button: Rust asks the lock screen to run
+  // the same biometric unlock, and is told how it ended so it can bring the
+  // window forward for anything but an unlock.
+  it('runs the biometric unlock for the browser and says it unlocked', async () => {
+    mockCommand('unlock_biometric', () => ({ entries: [], syncConfigured: false }))
+    render(<Auth biometric />)
+
+    act(() => emitEvent(EVENTS.browserUnlock, { id: 'ask-1' }))
+
+    await waitFor(() =>
+      expect(calls('browser_unlock_finished')).toEqual([{ id: 'ask-1', outcome: 'unlocked' }])
+    )
+    expect(calls('unlock_biometric')).toHaveLength(1)
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+  })
+
+  it('tells the browser a dismissed prompt was cancelled and anything else failed', async () => {
+    mockCommandOnce('unlock_biometric', () =>
+      Promise.reject({ kind: 'cancelled', message: 'cancelled' })
+    )
+    mockCommandOnce('unlock_biometric', () =>
+      Promise.reject({
+        kind: 'passwordReentryDue',
+        message: 'the master password is asked for every 14 days; enter it to unlock',
+        reentryDays: 14
+      })
+    )
+    render(<Auth biometric />)
+
+    act(() => emitEvent(EVENTS.browserUnlock, { id: 'ask-1' }))
+    await waitFor(() => expect(calls('browser_unlock_finished')).toHaveLength(1))
+    act(() => emitEvent(EVENTS.browserUnlock, { id: 'ask-2' }))
+    await waitFor(() => expect(calls('browser_unlock_finished')).toHaveLength(2))
+
+    expect(calls('browser_unlock_finished')).toEqual([
+      { id: 'ask-1', outcome: 'cancelled' },
+      { id: 'ask-2', outcome: 'failed' }
+    ])
+    expect(useApp.getState().flow).toBe('auth')
+  })
+
+  it('answers the browser at once while an unlock is already under way', async () => {
+    let finish: (value: unknown) => void = () => {}
+    mockCommand('unlock_biometric', () => new Promise(resolve => (finish = resolve)))
+    render(<Auth biometric />)
+
+    await userEvent.click(screen.getByLabelText('Touch ID'))
+    act(() => emitEvent(EVENTS.browserUnlock, { id: 'ask-1' }))
+
+    await waitFor(() =>
+      expect(calls('browser_unlock_finished')).toEqual([{ id: 'ask-1', outcome: 'failed' }])
+    )
+    expect(calls('unlock_biometric')).toHaveLength(1)
+    act(() => finish({ entries: [], syncConfigured: false }))
+    await waitFor(() => expect(useApp.getState().flow).toBe('main'))
+  })
+
   it('asks the biometric gate on Enter with nothing typed', async () => {
     mockCommand('unlock_biometric', () => ({ entries: [], syncConfigured: false }))
     render(<Auth biometric />)

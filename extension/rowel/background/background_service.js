@@ -17,6 +17,7 @@ try {
         'page.js',
         'event.js',
         'grants.js',
+        'rowel-actions.js',
         'init.js'
     );
 } catch (e) {

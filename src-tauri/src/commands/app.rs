@@ -149,6 +149,15 @@ pub fn snapshot(app: &AppHandle) -> Result<AppStatus> {
     })
 }
 
+/// Whether the lock screen offers biometric unlock and would not refuse it
+/// for the master password falling due: what the extension's Unlock button
+/// may have it run without bringing the window forward (`browser::unlock`).
+#[cfg(desktop)]
+pub fn biometric_unlock_offered(app: &AppHandle) -> bool {
+    snapshot(app)
+        .is_ok_and(|status| status.biometric.available && status.biometric.password_due.is_none())
+}
+
 /// What the webview is handed before its own scripts run, as
 /// `window.__ROWEL_BOOT__`.
 ///

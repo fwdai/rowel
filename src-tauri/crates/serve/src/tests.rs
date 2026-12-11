@@ -1092,6 +1092,62 @@ fn a_passkey_whose_row_will_not_write_is_not_kept() {
     assert!(data.rows().is_empty());
 }
 
+// Whether to offer a site's passkey, read off the lockbox itself: yes where a
+// login holds one for the rpId, no elsewhere, and nothing on the log, since
+// nothing was used.
+#[test]
+fn has_passkey_reads_the_lockbox_and_leaves_no_row() {
+    let data = seeded();
+    let opened = data.open();
+    rowel_broker::testing::seed(
+        &opened.store,
+        &opened.cipher,
+        &rowel_core::models::Entry {
+            id: "site".into(),
+            kind: "login".into(),
+            title: "Example".into(),
+            website: Some("https://example.com".into()),
+            passkeys: Some(vec![rowel_core::models::Passkey {
+                credential_id: "Y3JlZC0x".into(),
+                rp_id: "example.com".into(),
+                rp_name: None,
+                user_handle: "YWxpY2U".into(),
+                user_name: "alice".into(),
+                user_display_name: String::new(),
+                private_key: String::new(),
+                counter: 0,
+                created_at: None,
+            }]),
+            ..Default::default()
+        },
+    );
+    testing::let_in(
+        &opened,
+        &[testing::client(
+            "Chrome",
+            "ext-key",
+            ClientKind::Extension,
+            "browser",
+        )],
+    );
+    drop(opened);
+    let host = data.host(&Notices::default());
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(host);
+    extension.exchange(&mut connection);
+    let mut ask = |origin: &str, rp_id: &str| {
+        extension.send(
+            &mut connection,
+            "has-passkey",
+            json!({ "origin": origin, "rpId": rp_id, "keys": [{ "id": "Chrome", "key": "ext-key" }] }),
+        )["hasPasskey"]
+            .clone()
+    };
+    assert_eq!(ask("https://login.example.com", "example.com"), true);
+    assert_eq!(ask("https://github.com", "github.com"), false);
+    assert!(data.rows().is_empty());
+}
+
 // --- the control socket -----------------------------------------------------------------
 
 #[test]

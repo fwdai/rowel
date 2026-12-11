@@ -46,6 +46,7 @@
             "background/page.js",
             "background/event.js",
             "background/grants.js",
+            "background/rowel-actions.js",
             "background/init.js"
         ]
     },
@@ -92,7 +93,8 @@
             ],
             "js": [
                 "content/passkeys-inject.js",
-                "content/passkeys-utils.js"
+                "content/passkeys-utils.js",
+                "content/passkeys-conditional.js"
             ],
             "run_at": "document_start",
             "all_frames": true
