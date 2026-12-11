@@ -731,6 +731,12 @@ pub struct EntryMetaDto {
     pub title: String,
     pub tags: Vec<String>,
     pub url_host: String,
+    // The hosts of every website of a login with more than one, first first
+    // (the `url_hosts` column), so the list's search finds it by any of them;
+    // absent for a login with one, which `url_host` says alone, and on every
+    // other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url_hosts: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card_brand: Option<String>,
     pub favorite: bool,
@@ -775,6 +781,11 @@ impl From<&crate::store::EntryMeta> for EntryMetaDto {
             title: m.title.clone(),
             tags: serde_json::from_str(&m.tags).unwrap_or_default(),
             url_host: m.url_host.clone(),
+            url_hosts: m
+                .url_hosts
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<Vec<String>>(json).ok())
+                .filter(|hosts| hosts.len() > 1),
             // "none" marks a completed derivation with no match — internal only.
             card_brand: m.card_brand.clone().filter(|b| b != "none"),
             favorite: m.favorite,
@@ -865,8 +876,9 @@ pub struct AuditItem {
     /// zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breach_count: Option<u64>,
-    /// The entry's website is plain `http://` on a public host, so the
-    /// password crosses the network unencrypted. Never set for an address on
+    /// One of the entry's websites, whichever its place or rule, is plain
+    /// `http://` on a public host, so the password crosses the network
+    /// unencrypted where it is typed there. Never set for an address on
     /// the local network or this machine, where there is often no https to
     /// switch to.
     #[serde(default)]
@@ -1894,8 +1906,8 @@ mod tests {
     }
 
     // The list draws a custom item by its template, so the id reaches it;
-    // a custom item made from none, and every other kind, carry no key. The
-    // website hosts are for the autofill pass and stay in Rust.
+    // a custom item made from none, and every other kind, carry no key. One
+    // host is `urlHost` alone.
     #[test]
     fn meta_dto_carries_the_template_only_when_there_is_one() {
         let wifi = crate::store::EntryMeta {
@@ -1915,5 +1927,30 @@ mod tests {
         };
         let out = serde_json::to_value(EntryMetaDto::from(&blank)).unwrap();
         assert!(out.get("template").is_none());
+    }
+
+    // The list finds a login by any of its websites' hosts, so a login with
+    // more than one sends them all; with one, or not yet stamped, it sends
+    // none beside `urlHost`.
+    #[test]
+    fn meta_dto_carries_the_hosts_of_a_login_with_several_websites() {
+        let several = crate::store::EntryMeta {
+            url_hosts: Some(r#"["acme.test","acme-sso.test"]"#.into()),
+            ..meta(false)
+        };
+        let out = serde_json::to_value(EntryMetaDto::from(&several)).unwrap();
+        assert_eq!(
+            out["urlHosts"],
+            serde_json::json!(["acme.test", "acme-sso.test"])
+        );
+
+        for hosts in [Some(r#"["acme.test"]"#), Some("[]"), None] {
+            let one = crate::store::EntryMeta {
+                url_hosts: hosts.map(Into::into),
+                ..meta(false)
+            };
+            let out = serde_json::to_value(EntryMetaDto::from(&one)).unwrap();
+            assert!(out.get("urlHosts").is_none(), "{hosts:?}");
+        }
     }
 }

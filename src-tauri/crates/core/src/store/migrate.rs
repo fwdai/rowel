@@ -5,6 +5,7 @@
 use super::Record;
 use crate::crypto::{Cryptor, PayloadCipher};
 use crate::error::Result;
+use crate::host::{self, host_of};
 use crate::models::{Entry, MATCH_NEVER};
 
 /// A random 16-byte hex id for an entry the app itself creates (an import row, a
@@ -162,22 +163,7 @@ pub fn derived_doc_country(entry: &Entry) -> Option<String> {
 /// `None` for every other kind.
 pub fn derived_url_hosts(entry: &Entry) -> Option<String> {
     (entry.kind == "login").then(|| {
-        let sites = entry.all_websites();
-        let found: Vec<String> = if sites.is_empty() {
-            vec![derived_url_host(entry)]
-        } else {
-            sites
-                .iter()
-                .filter(|site| site.rule != MATCH_NEVER)
-                .map(|site| host_of(&site.url))
-                .collect()
-        };
-        let mut hosts: Vec<String> = Vec::new();
-        for host in found {
-            if !host.is_empty() && !hosts.contains(&host) {
-                hosts.push(host);
-            }
-        }
+        let hosts = host::login_hosts(entry, |site| site.rule != MATCH_NEVER);
         serde_json::Value::from(hosts).to_string()
     })
 }
@@ -241,15 +227,6 @@ pub fn reseal_one(obscured: &Entry, src: &Cryptor, cipher: &PayloadCipher) -> Re
     let plain = src.expose(obscured)?;
     let payload = cipher.seal(&plain)?;
     build_record(&plain, payload)
-}
-
-fn host_of(website: &str) -> String {
-    let s = website.trim();
-    let s = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .unwrap_or(s);
-    s.split('/').next().unwrap_or("").to_string()
 }
 
 fn to_ms(iso: &Option<String>) -> i64 {

@@ -3,8 +3,8 @@ import type { EntryType, ExtraField, Passkey, PasswordHistoryItem, Website } fro
 /**
  * Everything a draft key can hold. Text is what the fields type; the list
  * shapes are the blocks that edit a whole collection at once — tags, the
- * passkeys a login carries, and the free-form extra fields — plus the password
- * history and the websites a revealed login carries and nothing edits.
+ * passkeys a login carries, the free-form extra fields and a login's websites
+ * — plus the password history a revealed login carries and nothing edits.
  */
 export type DraftValue =
   | string

@@ -1513,6 +1513,42 @@ fn an_agents_request_for_a_site_with_no_login_is_denied_on_record() {
     assert_eq!(store.audit_rows("dev").unwrap()[0].actor_kind, "agent");
 }
 
+// An agent asking for a site a login holds as one of its other websites is
+// offered that login, as the fill at that site would be.
+#[test]
+fn an_agents_request_for_a_logins_other_website_offers_it() {
+    let (_dir, store, cipher) = vault();
+    let entry: Entry = serde_json::from_value(serde_json::json!({
+        "id": "gh", "type": "login", "title": "GitHub", "username": "octocat",
+        "password": "hunter2", "website": "https://github.com",
+        "websites": [
+            {"url": "https://github.com", "match": "site"},
+            {"url": "https://github.example.com", "match": "exact"}
+        ]
+    }))
+    .unwrap();
+    seed(&store, &cipher, &entry);
+    let_in(&store, &[extension(), agent()]);
+    let mut held = ready();
+
+    let prepared = decide(
+        locked(&store, &mut held, 1_000),
+        "default",
+        &agent(),
+        agent_request("https://github.example.com"),
+        &[],
+    );
+    let Ok(Prepared::Ask(asking)) = prepared else {
+        panic!("the baseline asks");
+    };
+    let offered: Vec<&str> = asking
+        .candidates
+        .iter()
+        .map(|c| c.item.id.as_str())
+        .collect();
+    assert_eq!(offered, ["gh"]);
+}
+
 // Expiry ends an agent's grant the way the switch does: the row says
 // expired, and the extensions are told to sign out.
 #[test]
@@ -2993,10 +3029,9 @@ fn an_https_login_is_not_served_to_an_http_page_or_another_port() {
     );
 }
 
-// The `url_host` column is plaintext metadata that anyone holding the
-// SQLCipher key can rewrite. A row re-pointed at another site passes the
-// column's pre-filter there, and is still refused: the sealed website is
-// what decides.
+// The host columns are plaintext metadata that anyone holding the SQLCipher
+// key can rewrite. A row re-pointed at another site passes the columns'
+// pre-filter there, and is still refused: the sealed website is what decides.
 #[test]
 fn a_tampered_url_host_column_does_not_serve_a_login_elsewhere() {
     let (_dir, store, cipher) = vault();
@@ -3004,6 +3039,7 @@ fn a_tampered_url_host_column_does_not_serve_a_login_elsewhere() {
     let payload = cipher.seal(&entry).unwrap();
     let mut record = migrate::build_record(&entry, payload).unwrap();
     record.url_host = "evil.com".into();
+    record.url_hosts = Some(r#"["evil.com"]"#.into());
     store.upsert(&record).unwrap();
     assert_eq!(store.list().unwrap()[0].url_host, "evil.com");
 

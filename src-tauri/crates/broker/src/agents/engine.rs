@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use rowel_core::crypto::PayloadCipher;
+use rowel_core::host;
 use rowel_core::store::{identity, EntryMeta, SqliteStore, VaultStore};
 
 use crate::actions::{self, Client, ClientKind, VisibleRef};
@@ -246,7 +247,7 @@ pub fn decide(
     // What the request could be about. The extension names the page's logins
     // itself — it has them in hand, since it asked for them. An agent names a
     // site and, at most, a selector: the candidates are the lockbox's logins
-    // for that site, as the plaintext `url_host` column has them, narrowed by
+    // for that site, as the plaintext host columns have them, narrowed by
     // the selector. A secret request names items, by id or by the slug of
     // their title, among the kinds that have a field to serve. No payload is
     // opened to decide a grant.
@@ -959,11 +960,13 @@ pub fn candidates_in(store: &SqliteStore, selector: &ItemSelector) -> Vec<Candid
 }
 
 /// The lockbox's logins for the site at `origin`, as an agent's request names
-/// them: the rows whose plaintext `url_host` is the origin's host or a parent
-/// of it ([`actions::host_matches`], the same first pass a fill makes), then
-/// what `selector` keeps of those. The column only narrows: what is served
-/// under the grant is still decided by the sealed website at fill time
-/// (`lockbox::logins_in`). An origin with no host names nothing.
+/// them: the rows one of whose websites' plaintext hosts is the origin's host
+/// or a parent of it ([`host::row_may_match`], the same first pass a fill
+/// makes), then what `selector` keeps of those. The columns only narrow, and
+/// carry no rules: what is served under the grant is still decided by the
+/// sealed websites and their rules at fill time (`lockbox::logins_in`), so a
+/// login offered here for a website it is never filled on is never served
+/// there. An origin with no host names nothing.
 fn site_candidates_in(
     store: &SqliteStore,
     origin: &str,
@@ -981,7 +984,10 @@ fn site_candidates_in(
     };
     metas
         .into_iter()
-        .filter(|meta| meta.kind == "login" && actions::host_matches(&host, &meta.url_host))
+        .filter(|meta| {
+            meta.kind == "login"
+                && host::row_may_match(&host, meta.url_hosts.as_deref(), &meta.url_host)
+        })
         .filter_map(|meta| candidate_of(meta, selector))
         .collect()
 }
