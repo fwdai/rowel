@@ -457,6 +457,8 @@ impl Vault {
     /// Make a passkey for the site and keep it in the active lockbox: on the
     /// site's one login when it has exactly one, on a new login otherwise, as
     /// on the desktop. The user said yes on the sheet before this is called.
+    /// Refused as excluded when any lockbox here holds a credential the site
+    /// excludes.
     ///
     /// iOS only learns of the passkey for QuickType when the app next runs and
     /// publishes its identities; until then the sheet's list offers it.
@@ -469,6 +471,19 @@ impl Vault {
             return Err(AutofillError::Unsupported);
         }
         let exclude = descriptors(&request.excluded_credential_ids);
+        // The lockboxes are one authenticator to iOS, so a credential the
+        // site excludes bars the new passkey whichever of them holds it. The
+        // active lockbox's are the core's to check as it makes the passkey;
+        // the others' are checked here. One that will not read offers no
+        // passkey either, and is left out.
+        let held_beside = |lockbox: &Lockbox| {
+            lockbox
+                .passkeys(&request.rp_id, &exclude)
+                .is_ok_and(|held| !held.is_empty())
+        };
+        if !exclude.is_empty() && self.lockboxes[1..].iter().any(held_beside) {
+            return Err(AutofillError::Excluded);
+        }
         let request = make_credential::Request {
             client_data_hash: request.client_data_hash.into(),
             rp: make_credential::PublicKeyCredentialRpEntity {

@@ -623,6 +623,8 @@ public protocol VaultProtocol: AnyObject, Sendable {
      * Make a passkey for the site and keep it in the active lockbox: on the
      * site's one login when it has exactly one, on a new login otherwise, as
      * on the desktop. The user said yes on the sheet before this is called.
+     * Refused as excluded when any lockbox here holds a credential the site
+     * excludes.
      *
      * iOS only learns of the passkey for QuickType when the app next runs and
      * publishes its identities; until then the sheet's list offers it.
@@ -771,6 +773,8 @@ open func password(record: String, serviceIdentifiers: [String])throws  -> Passw
      * Make a passkey for the site and keep it in the active lockbox: on the
      * site's one login when it has exactly one, on a new login otherwise, as
      * on the desktop. The user said yes on the sheet before this is called.
+     * Refused as excluded when any lockbox here holds a credential the site
+     * excludes.
      *
      * iOS only learns of the passkey for QuickType when the app next runs and
      * publishes its identities; until then the sheet's list offers it.
@@ -1852,7 +1856,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rowel_autofill_checksum_method_vault_password() != 35864) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_method_vault_register_passkey() != 56797) {
+    if (uniffi_rowel_autofill_checksum_method_vault_register_passkey() != 34779) {
         return InitializationResult.apiChecksumMismatch
     }
 

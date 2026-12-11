@@ -349,6 +349,45 @@ fn passkeys_beside_the_active_lockbox_are_offered_and_sign_from_where_they_are()
     verify_assertion(&alice_key, &asserted, &hash);
 }
 
+// The lockboxes are one authenticator to iOS, so a credential the site
+// excludes bars a new passkey whichever of them holds it, and nothing is
+// written. One the site names that no lockbox holds is no bar.
+#[test]
+fn a_passkey_another_lockbox_holds_excludes_a_new_one() {
+    let (alice, _) = imported("alice", RP_ID, "2024-01-01T00:00:00Z", 1);
+    let (container, root) = container();
+    vault_at(&root, &APP_KEY, &[]);
+    beside(
+        &root,
+        "w2",
+        &[2; 32],
+        &[with_passkey("alice-login", "https://example.com", alice)],
+    );
+    Registry {
+        active: PRIMARY_ID.into(),
+        workspaces: vec![
+            workspace(PRIMARY_ID, None, true),
+            workspace("w2", Some("Work"), true),
+        ],
+    }
+    .save(&root)
+    .unwrap();
+    let vault = open_primary(&container);
+
+    assert!(matches!(
+        vault.register_passkey(registration("alice", &[b"cred-alice".to_vec()])),
+        Err(AutofillError::Excluded)
+    ));
+    let accounts = vault.passkeys_for(RP_ID.into(), vec![]).unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].record, "w2/alice-login");
+
+    vault
+        .register_passkey(registration("alice", &[b"not ours".to_vec()]))
+        .unwrap();
+    assert_eq!(vault.passkeys_for(RP_ID.into(), vec![]).unwrap().len(), 2);
+}
+
 // A workspace with nothing sealed under the app key only opens with its own
 // password, which the extension does not ask for.
 #[test]
