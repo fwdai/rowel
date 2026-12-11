@@ -556,6 +556,18 @@ fn build_record_stamps_every_website_host_of_a_login() {
         hosts(&passkey_entry()).url_hosts.as_deref(),
         Some(r#"["acme.test"]"#)
     );
+    // A rule is a row's own: a URL held under `never` and under `site` is
+    // offered by the second, so its host is a candidate.
+    let both: Entry = serde_json::from_value(serde_json::json!({
+        "id": "l3", "type": "login", "title": "Site",
+        "website": "https://d.test",
+        "websites": [
+            {"url": "https://d.test", "match": "never"},
+            {"url": "https://d.test", "match": "site"}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(hosts(&both).url_hosts.as_deref(), Some(r#"["d.test"]"#));
     let bare = Entry {
         id: "l2".into(),
         kind: "login".into(),

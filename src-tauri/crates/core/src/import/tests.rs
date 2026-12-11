@@ -3059,6 +3059,34 @@ fn round_trip_bitwarden_websites_and_field_types() {
     assert_eq!(back.entries, vec![expected]);
 }
 
+// A rule is a website's own: Bitwarden may list one URI twice, never matched
+// and matched by its base domain, and both come in, stay apart and go back
+// out as they were.
+#[test]
+fn round_trip_bitwarden_one_uri_under_two_matches() {
+    let json = br#"{"items":[{"type":1,"name":"Acme","login":{"uris":[
+        {"uri":"https://acme.test","match":5},
+        {"uri":"https://acme.test","match":0}]}}]}"#;
+    let read = parse(Format::Bitwarden, json);
+    assert_eq!(
+        read.entries[0].websites,
+        vec![
+            Website::new("https://acme.test", MATCH_NEVER),
+            site("https://acme.test"),
+        ]
+    );
+    let bytes = to_bitwarden_json(&read.entries).unwrap();
+    let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        out["items"][0]["login"]["uris"],
+        serde_json::json!([
+            { "uri": "https://acme.test", "match": 5 },
+            { "uri": "https://acme.test", "match": 0 },
+        ])
+    );
+    assert_eq!(parse(Format::Bitwarden, &bytes).entries, read.entries);
+}
+
 // CXF's `scope.urls` carries every website's URL but has no member for a rule,
 // so each comes back under `site`. A secret, an email address and a date have
 // a `fieldType` of their own there and come back as themselves; every other

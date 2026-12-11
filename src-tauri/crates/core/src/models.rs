@@ -351,12 +351,17 @@ impl Entry {
     /// Hold `website` and `websites` to each other on a save, whichever of the
     /// two the caller edited. `stored` is the row the save replaces, if any.
     ///
-    /// A `website` that is not the stored one was edited on its own, by an
-    /// editor that knows nothing of the list: it becomes the list's first URL,
-    /// and clearing it takes the first website off, leaving the next one
-    /// first. A `website` left as it was means the list is what changed, and
-    /// its first URL becomes `website`. A URL the list holds twice is kept
-    /// once, where it first stands, and an empty list is no list.
+    /// A save changes what its caller edited and nothing else, and a website
+    /// is its whole row: the URL, the rule and the keys a newer build wrote.
+    /// So a `website` left as the stored one means the list is the caller's
+    /// word: it is kept row for row as it came, and its first URL becomes
+    /// `website`. A `website` that is not the stored one was edited on its
+    /// own, by an editor that knows nothing of the list, and only the first
+    /// row follows it: it takes the new URL, or is taken off when the website
+    /// was cleared, leaving the next one first. Should that edit make the
+    /// first row one the list already holds, whole row alike, the repeat it
+    /// made is dropped; rows that share a URL and differ in the rest each say
+    /// something, and stay. An empty list is no list.
     pub fn settle_websites(&mut self, stored: Option<&Entry>) {
         let Some(mut list) = self.websites.take() else {
             return;
@@ -366,28 +371,20 @@ impl Entry {
             != stored
                 .and_then(|s| s.website.as_deref())
                 .unwrap_or_default();
-        if edited {
-            if list.is_empty() {
-                return;
-            }
-            if primary.trim().is_empty() {
-                list.remove(0);
-            } else {
-                list[0].url = primary;
+        if edited && !list.is_empty() {
+            let mut first = list.remove(0);
+            if !primary.trim().is_empty() {
+                first.url = primary;
+                list.retain(|site| *site != first);
+                list.insert(0, first);
             }
         }
-        let mut kept: Vec<Website> = Vec::with_capacity(list.len());
-        for site in list {
-            if !kept.iter().any(|k| k.url == site.url) {
-                kept.push(site);
-            }
-        }
-        match kept.first() {
+        match list.first() {
             Some(first) => self.website = Some(first.url.clone()),
             None if !edited => self.website = None,
             None => {}
         }
-        self.websites = (!kept.is_empty()).then_some(kept);
+        self.websites = (!list.is_empty()).then_some(list);
     }
 
     /// Every website of a login, first one first (see [`websites_or`]).
@@ -1465,20 +1462,74 @@ mod tests {
         assert_eq!(fresh.websites, two_sites().websites);
     }
 
-    // A website typed over the first that the list already holds is kept
-    // once, where it first stands.
+    // A save that edits neither the website nor the list hands the list back
+    // row for row, whatever it holds: a URL under two rules, the same row
+    // twice, a rule and keys a newer build wrote. Nothing here tidies what
+    // the caller did not touch.
     #[test]
-    fn a_website_the_list_holds_twice_is_kept_once() {
+    fn a_save_that_edits_no_website_keeps_the_list_row_for_row() {
+        let stored: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test", "match": "never"},
+                {"url": "https://a.test", "match": "site"},
+                {"url": "https://b.test", "match": "pattern", "since": 3},
+                {"url": "https://b.test", "match": "pattern", "since": 3},
+                {"url": "https://c.test"}
+            ]
+        }))
+        .unwrap();
+        let mut renamed = Entry {
+            title: "Renamed".into(),
+            ..stored.clone()
+        };
+        renamed.settle_websites(Some(&stored));
+        assert_eq!(renamed.websites, stored.websites);
+        assert_eq!(renamed.website, stored.website);
+    }
+
+    // An edit of the website alone changes the first row and no other. Typed
+    // over with a URL the list already holds, the first row is dropped where
+    // the edit made it a repeat of another, whole row alike; a row under
+    // another rule, or with keys a newer build wrote, is not the same website
+    // and stays.
+    #[test]
+    fn a_website_typed_over_the_first_repeats_no_row_and_drops_none_that_differs() {
+        let plain: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test"},
+                {"url": "https://b.test"},
+                {"url": "https://c.test"},
+                {"url": "https://c.test"}
+            ]
+        }))
+        .unwrap();
         let mut same = Entry {
+            website: Some("https://b.test".into()),
+            ..plain.clone()
+        };
+        same.settle_websites(Some(&plain));
+        let urls: Vec<&str> = same
+            .websites
+            .iter()
+            .flatten()
+            .map(|w| w.url.as_str())
+            .collect();
+        assert_eq!(urls, ["https://b.test", "https://c.test", "https://c.test"]);
+        assert_eq!(same.website.as_deref(), Some("https://b.test"));
+
+        let mut differing = Entry {
             website: Some("https://b.test".into()),
             ..two_sites()
         };
-        same.settle_websites(Some(&two_sites()));
-        let list = same.websites.unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].url, "https://b.test");
-        assert_eq!(list[0].rule, MATCH_SITE);
-        assert_eq!(same.website.as_deref(), Some("https://b.test"));
+        differing.settle_websites(Some(&two_sites()));
+        let list = differing.websites.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0], Website::new("https://b.test", MATCH_SITE));
+        assert_eq!(list[1], two_sites().websites.unwrap()[1]);
     }
 
     // A custom item is its title, fields and note, and names its template.
