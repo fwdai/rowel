@@ -36,6 +36,9 @@ pub mod org;
 // A master password changed on another device: adopting it, or replacing the
 // account's copy.
 pub mod password_sync;
+// The quick window and its global shortcut. Desktop only.
+#[cfg(desktop)]
+pub mod quick;
 // The recovery kit: making, replacing and removing one, and recovering with it.
 pub mod recovery;
 // First-run onboarding (connect Drive before a vault exists).

@@ -7,10 +7,10 @@ import {
 } from "../helpers";
 
 // The command palette: its chord is the only way in (nothing else calls
-// `openPalette`), it lists commands and nothing else — entries belong to the
-// list column's search field (`search-and-scopes.spec.ts`) — and running a
-// command has to actually reach the app, so both commands asserted here are
-// checked by their effect, not by the row disappearing.
+// `openPalette`), it lists the commands a query matches and, below them, the
+// items it matches, and choosing either has to actually reach the app, so
+// each one asserted here is checked by its effect, not by the row
+// disappearing.
 
 const MASTER_PASSWORD = "Fy2$dLw9kXn6bVc!";
 const ENTRY_TITLE = "Palette Target Login";
@@ -61,23 +61,26 @@ describe("command palette", () => {
     });
   });
 
-  it("does not surface vault entries", async () => {
+  it("lists an item its query matches, and opens it", async () => {
     await openPalette();
+    await query("Palette Target", ENTRY_TITLE);
+    await runItem(ENTRY_TITLE);
 
-    // The seeded entry's title is in the vault and would match, but only the
-    // list column searches entries — here it scores nothing at all.
-    await $('[data-testid="command-palette-input"]').setValue("Palette Target");
+    await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
+    // The item is the one open: its row is the list's selected one.
     await browser.waitUntil(
-      async () =>
-        (await $$('[data-testid="palette-item"]').getElements()).length === 0,
+      async () => {
+        const selected = await $('[data-testid="entry-item"][aria-selected="true"]');
+        return (
+          (await selected.isExisting()) &&
+          (await selected.getText()).includes(ENTRY_TITLE)
+        );
+      },
       {
         timeout: 10_000,
-        timeoutMsg: `"${ENTRY_TITLE}" still surfaces as a palette result`,
+        timeoutMsg: `"${ENTRY_TITLE}" was not opened from the palette`,
       },
     );
-
-    await browser.keys("Escape");
-    await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
   });
 
   it("runs Lock vault", async () => {

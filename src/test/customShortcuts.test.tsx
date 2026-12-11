@@ -127,3 +127,60 @@ describe('Settings › Keyboard shortcuts', () => {
     expect(screen.getByTestId('settings-shortcuts-reset')).toBeDisabled()
   })
 })
+
+// The global shortcut to the quick window, heard while another app is in front.
+describe('Settings › Keyboard shortcuts › Quick search', () => {
+  const shortcut = () => screen.getByTestId('settings-quick-access-shortcut')
+  const row = () => screen.getByTestId('settings-quick-access-shortcut-row')
+
+  it('records a chord with the modifiers held, and stores it', async () => {
+    render(<Keyboard />)
+    expect(shortcut()).toHaveTextContent('⇧⌘Space')
+
+    await userEvent.click(shortcut())
+    await userEvent.keyboard('{Alt>}{Shift>}k{/Shift}{/Alt}')
+
+    expect(shortcut()).toHaveTextContent('⌥⇧K')
+    expect(calls('set_settings')).toContainEqual({
+      patch: { quickAccess: { enabled: true, shortcut: 'Alt+Shift+KeyK' } }
+    })
+  })
+
+  // A bare key would be taken out of every app's typing.
+  it('refuses a chord without a modifier', async () => {
+    render(<Keyboard />)
+
+    await userEvent.click(shortcut())
+    await userEvent.keyboard('{Shift>}k{/Shift}')
+
+    expect(within(row()).getByText('Add a modifier, such as ⌘')).toBeInTheDocument()
+    expect(calls('set_settings')).toHaveLength(0)
+  })
+
+  it('says so when another app holds the chord', async () => {
+    mockCommand('quick_shortcut_status', () => ({ registration: 'refused', wayland: false }))
+    render(<Keyboard />)
+
+    expect(
+      await within(row()).findByText('Another app is using this shortcut. Choose another.')
+    ).toBeInTheDocument()
+  })
+
+  it('points a Wayland session at the tray', async () => {
+    mockCommand('quick_shortcut_status', () => ({ registration: 'on', wayland: true }))
+    render(<Keyboard />)
+
+    expect(await within(row()).findByText(/Quick search is also in the tray menu/)).toBeInTheDocument()
+  })
+
+  it('turns off, and asks the OS again once the change is kept', async () => {
+    render(<Keyboard />)
+    await vi.waitFor(() => expect(calls('quick_shortcut_status')).toHaveLength(1))
+
+    await userEvent.click(screen.getByTestId('settings-quick-access-toggle'))
+
+    expect(usePrefs.getState().quickAccess.enabled).toBe(false)
+    expect(screen.queryByTestId('settings-quick-access-shortcut')).not.toBeInTheDocument()
+    await vi.waitFor(() => expect(calls('quick_shortcut_status')).toHaveLength(2))
+  })
+})

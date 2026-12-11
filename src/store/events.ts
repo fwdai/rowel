@@ -16,8 +16,10 @@ import {
   lockHeard,
   setOsLockStatus,
   setNearbyStatus,
+  enterMain,
   useApp
 } from './app'
+import { MAIN_WINDOW } from '@/lib/windows'
 import { osLockStatus } from '@/api/app'
 import { nearbyStatus } from '@/api/nearby'
 import { setEntries, loadArchive } from './vault'
@@ -30,7 +32,8 @@ import {
   askGrant,
   closeGrantAsk,
   browserClientsChanged,
-  agentsChanged
+  agentsChanged,
+  openItem
 } from './ui'
 import { orgChanged, orgConnectReported } from './org'
 import { t } from '@/i18n'
@@ -99,6 +102,16 @@ export const subscribeToEvents = (): (() => void) => {
       lockHeard(epoch)
       clearSession()
       void showLockScreen()
+    }),
+    // The vault was opened from the quick window: this lock screen has nothing
+    // left to ask, so it enters the same session. An unlock asked for here
+    // enters through its own answer (`useUnlock`).
+    on(EVENTS.vaultUnlocked, ({ window, ...unlocked }) => {
+      if (window !== MAIN_WINDOW && useApp.getState().flow === 'auth') void enterMain(unlocked)
+    }),
+    // "Open in Rowel" from the quick window, which brought this one forward.
+    on(EVENTS.quickOpen, ({ id }) => {
+      if (useApp.getState().flow === 'main') openItem(id)
     }),
     // A backup double-clicked while the app is up. The one opened *with* the
     // app is collected separately, once this is listening (see `App.tsx`).

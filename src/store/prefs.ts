@@ -9,6 +9,7 @@ import {
   type Settings,
   type SortMode
 } from '@/api/app'
+import { DEFAULT_QUICK_SHORTCUT } from '@/api/quick'
 import i18n from '@/i18n'
 import { resolveShortcuts, sanitizeShortcuts, type ShortcutKeys } from '@/lib/shortcuts'
 import {
@@ -60,6 +61,7 @@ export const DEFAULT_PREFS: Settings = {
     excludeSimilarCharacters: false
   },
   shortcuts: {},
+  quickAccess: { enabled: true, shortcut: DEFAULT_QUICK_SHORTCUT },
   passwordReentryDays: DEFAULT_REENTRY_DAYS
 }
 
@@ -102,6 +104,14 @@ const sanitize = (raw: Partial<Settings>): Settings => {
       ? generator
       : { ...generator, length: DEFAULT_PREFS.generator.length },
     shortcuts: sanitizeShortcuts(raw.shortcuts),
+    quickAccess: {
+      // On unless the file says off, as with `autoUpdate`.
+      enabled: raw.quickAccess?.enabled !== false,
+      shortcut:
+        typeof raw.quickAccess?.shortcut === 'string' && raw.quickAccess.shortcut
+          ? raw.quickAccess.shortcut
+          : DEFAULT_QUICK_SHORTCUT
+    },
     passwordReentryDays: REENTRY_DAYS.includes(raw.passwordReentryDays as number)
       ? (raw.passwordReentryDays as number)
       : DEFAULT_REENTRY_DAYS
@@ -150,11 +160,13 @@ const pendingOverlay = (except: number): Partial<Settings> =>
     [...inFlight].filter(([, w]) => w.write !== except).map(([key, w]) => [key, w.value])
   )
 
-export const setPref = <K extends keyof Settings>(key: K, value: Settings[K]): void => {
+// Settles once the write has been answered (or has failed), for a caller that
+// asks Rust about the setting's effect afterwards.
+export const setPref = <K extends keyof Settings>(key: K, value: Settings[K]): Promise<void> => {
   const write = ++latestWrite
   inFlight.set(key, { write, value })
   usePrefs.setState({ [key]: value } as Pick<Settings, K>)
-  setSettings({ [key]: value } as Partial<Settings>)
+  return setSettings({ [key]: value } as Partial<Settings>)
     .then(merged => {
       if (write === latestWrite)
         usePrefs.setState(

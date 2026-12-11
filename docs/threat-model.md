@@ -192,6 +192,7 @@ the options page and set to "never".
 - [The running app](#the-running-app)
   - [Process hardening](#process-hardening)
   - [Screen capture](#screen-capture)
+  - [The quick window](#the-quick-window)
 - [Starting and importing](#starting-and-importing)
 - [Cloud sync](#cloud-sync)
 - [Other network requests](#other-network-requests)
@@ -243,7 +244,10 @@ exception: a company's Rowel Server stores it and holds its key (see
 
 ### The webview
 
-The CSP is in `src-tauri/tauri.conf.json`:
+On desktop there are two: the main window and the quick window (see
+[The quick window](#the-quick-window)). Both load the same bundle under the
+same CSP, and the capability files grant both the same permissions. The CSP
+is in `src-tauri/tauri.conf.json`:
 
 ```
 default-src 'self'; script-src 'self'; style-src 'self';
@@ -1238,10 +1242,11 @@ A debug build takes the core-file limit alone, so it can still be debugged.
 
 ### Screen capture
 
-On macOS and Windows a release build asks the system to leave the main
-window out of screen captures, unless "Allow screenshots" is on in Settings ›
-Security (off by default, `window::content_protected`). A change applies at
-once. A debug build never asks.
+On macOS and Windows a release build asks the system to leave its windows —
+the main window and the quick window — out of screen captures, unless "Allow
+screenshots" is on in Settings › Security (off by default,
+`window::content_protected`). A change applies at once, to both. A debug
+build never asks.
 
 - **Windows** (`SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE`).
   Screenshots, recordings and screen sharing made through the system's
@@ -1263,6 +1268,48 @@ once. A debug build never asks.
 The system's own windows that Rowel opens (a file dialog, the Touch ID or
 Windows Hello prompt) and the tray menu are not covered. Nothing here stops
 a keylogger.
+
+### The quick window
+
+On desktop a second window, labelled `quick`, puts a search over the open
+lockbox in front of whatever app is in use (`quick.rs`). A global shortcut
+brings it up — ⌘⇧Space on a Mac, Ctrl+Shift+Space elsewhere, changed or
+turned off in Settings › Keyboard shortcuts — and so does "Quick search" in
+the tray menu. Esc, a copy, or a click outside it puts it away.
+
+- **The shortcut.** It is registered with the system's hot-key API:
+  `RegisterEventHotKey` on macOS, `RegisterHotKey` on Windows, `XGrabKey`
+  on X11. The system tells Rowel about that one chord and about no other
+  key, and no accessibility or input-monitoring permission is asked for.
+  It is registered from Rust; no capability grants a webview the
+  global-shortcut plugin's commands. A Wayland session does not pass a
+  shortcut to an app this way, and Settings says so.
+- **The same webview.** It loads the main window's bundle, under the same
+  CSP, with the same permissions (`capabilities/default.json` and
+  `desktop.json` list both windows) and the same command list. It is built
+  hidden at startup, with the same navigation guard and the same content
+  protection as the main window.
+- **What it holds.** The open lockbox's item metadata, read each time it is
+  shown (`list_entries`) — what the main window holds after an unlock. A
+  secret reaches it only for one item the user acts on: ⏎ or a copy action
+  reveals that item (`reveal_entry`) and hands the value to the clipboard
+  with the usual auto-clear, and "Open website" reveals it to read the
+  address. No key reaches it.
+- **Unlocking there.** Over a locked vault it shows the lock screen's
+  passphrase card, and asks for biometrics at once when they are enrolled,
+  through the same commands, throttling and password re-entry rule as the
+  lock screen. The answer is the list metadata any unlock returns; it is
+  also emitted as `vault:unlocked` (with the window that asked), so a main
+  window showing its lock screen enters the same session.
+- **Lock and idle.** A lock empties it as it empties the main window
+  (`vault:locked`): the list, the favicon cache and every other store of
+  the session. Its input feeds the inactivity auto-lock as the main
+  window's does, and so does each time it is shown over an open vault.
+- **What it adds.** The vault can be searched, and a secret copied, over any
+  app without bringing Rowel forward. Whoever sits at an unlocked computer
+  with the vault open could already do that through the tray; the shortcut
+  makes it one key press. The auto-lock, a lock with the OS, and turning
+  the shortcut off all apply.
 
 ## Starting and importing
 

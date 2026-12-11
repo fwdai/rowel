@@ -68,6 +68,7 @@ const DEFAULT_SETTINGS: Settings = {
     excludeSimilarCharacters: false
   },
   shortcuts: {},
+  quickAccess: { enabled: true, shortcut: 'CmdOrCtrl+Shift+Space' },
   passwordReentryDays: 14
 }
 
@@ -217,6 +218,7 @@ const DEFAULTS: Record<string, Handler> = {
   setup_restore_from_file_with_code: opened,
 
   reveal_entry: ({ id }) => ({ id, type: 'login', title: '' }),
+  list_entries: () => ({ entries: [], session: epoch }),
   save_entry: ({ entry }) => {
     const { id, type, title } = entry as { id: string; type: string; title: string }
     return meta(id, type, title)
@@ -313,6 +315,10 @@ const DEFAULTS: Record<string, Handler> = {
   fetch_emblem: () => null,
   copy_to_clipboard: () => undefined,
   hide_window: () => undefined,
+  // The quick window: a shortcut the OS took, and nothing to answer otherwise.
+  quick_shortcut_status: () => ({ registration: 'on', wayland: false }),
+  quick_hide: () => undefined,
+  quick_open_item: () => undefined,
   scan_image: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   scan_image_bytes: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   // A picture with no QR code in it, wherever it came from.

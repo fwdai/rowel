@@ -3,7 +3,7 @@
   "identifier": "desktop",
   "description": "Title-bar dragging and the updater — desktop only",
   "platforms": ["linux", "macOS", "windows"],
-  "windows": ["main"],
+  "windows": ["main", "quick"],
   "permissions": [
     "core:window:allow-start-dragging",
     "updater:default",

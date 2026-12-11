@@ -959,7 +959,7 @@ describe('compact shell', () => {
     render(<Main />)
 
     act(() => openPalette())
-    expect(screen.queryByPlaceholderText('Run a command')).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('Search commands and items')).not.toBeInTheDocument()
   })
 })
 

@@ -8,16 +8,27 @@ interface Props {
   focused: boolean
   onClick: () => void
   onHover: () => void
-  // Rows come in two densities (entry vs command); the caller supplies its own
+  // Rows come in two densities (item vs command); the caller supplies its own
   // radius and padding.
   className?: string
+  testid: string
   children: ReactNode
 }
 
-// Shared interaction shell for every palette row: one focus treatment (the
-// prototype's best-match wash) and one hover. The border is always present so
-// focusing a row never shifts the layout.
-export default function Row({ id, focused, onClick, onHover, className, children }: Props) {
+// Shared interaction shell for every row of a search surface that is driven
+// from its field — the ⌘K palette's commands and items, the quick window's
+// items and actions: one focus treatment (the prototype's best-match wash) and
+// one hover. The border is always present so focusing a row never shifts the
+// layout.
+export default function ResultRow({
+  id,
+  focused,
+  onClick,
+  onHover,
+  className,
+  testid,
+  children
+}: Props) {
   const ref = useRef<HTMLDivElement>(null)
 
   // Keep the keyboard-focused row visible when arrowing past the fold.
@@ -31,9 +42,7 @@ export default function Row({ id, focused, onClick, onHover, className, children
       id={id}
       role="option"
       aria-selected={focused}
-      // Every palette result (entry and command alike) flows through this
-      // shell, so one hook here covers the whole result list.
-      data-testid="palette-item"
+      data-testid={testid}
       onClick={onClick}
       // mousemove, not mouseenter: a row sliding under a still cursor while the
       // list scrolls shouldn't steal focus from the arrow keys.

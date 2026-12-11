@@ -1,5 +1,5 @@
 use crate::app::{APP_NAME, WEBSITE};
-use crate::{autolock, locale, settings, window};
+use crate::{autolock, locale, quick, settings, window};
 use tauri::image::Image;
 use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -11,12 +11,13 @@ use tauri_plugin_opener::OpenerExt;
 // light/dark appearance; other platforms show the PNG as-is.
 const TRAY_ICON: &[u8] = include_bytes!("../icons/tray/72x72.png");
 
-/// The four labels, in one language.
+/// The five labels, in one language.
 ///
 /// `show` carries a `{}` where the app's name goes, because word order differs:
 /// "Open Rowel", but "Rowel öffnen".
 struct Labels {
     show: &'static str,
+    quick: &'static str,
     lock: &'static str,
     about: &'static str,
     quit: &'static str,
@@ -24,16 +25,18 @@ struct Labels {
 
 /// The tray in every language the app ships a catalogue for.
 ///
-/// A copy of the "Open App", "Lock vault", "About" and "Quit" entries of
-/// `src/i18n/locales/*.json`, kept here because the menu is built before any
-/// webview exists and lives on after the window is closed — i18next is in the
-/// other process and cannot be asked. Reword one and reword the other; the
-/// tags are `locale::SUPPORTED`, en-US first so it can double as the fallback.
+/// A copy of the "Open App", "Quick search", "Lock vault", "About" and "Quit"
+/// entries of `src/i18n/locales/*.json`, kept here because the menu is built
+/// before any webview exists and lives on after the window is closed — i18next
+/// is in the other process and cannot be asked. Reword one and reword the
+/// other; the tags are `locale::SUPPORTED`, en-US first so it can double as the
+/// fallback.
 const LABELS: [(&str, Labels); 10] = [
     (
         "en-US",
         Labels {
             show: "Open {}",
+            quick: "Quick search",
             lock: "Lock vault",
             about: "About",
             quit: "Quit",
@@ -43,6 +46,7 @@ const LABELS: [(&str, Labels); 10] = [
         "de-DE",
         Labels {
             show: "{} öffnen",
+            quick: "Schnellsuche",
             lock: "Tresor sperren",
             about: "Über",
             quit: "Beenden",
@@ -52,6 +56,7 @@ const LABELS: [(&str, Labels); 10] = [
         "fr-FR",
         Labels {
             show: "Ouvrir {}",
+            quick: "Recherche rapide",
             lock: "Verrouiller le coffre",
             about: "À propos",
             quit: "Quitter",
@@ -61,6 +66,7 @@ const LABELS: [(&str, Labels); 10] = [
         "pl-PL",
         Labels {
             show: "Otwórz {}",
+            quick: "Szybkie wyszukiwanie",
             lock: "Zablokuj sejf",
             about: "O aplikacji",
             quit: "Zakończ",
@@ -70,6 +76,7 @@ const LABELS: [(&str, Labels); 10] = [
         "pt-BR",
         Labels {
             show: "Abrir {}",
+            quick: "Busca rápida",
             lock: "Bloquear cofre",
             about: "Sobre",
             quit: "Sair",
@@ -79,6 +86,7 @@ const LABELS: [(&str, Labels); 10] = [
         "ru-RU",
         Labels {
             show: "Открыть {}",
+            quick: "Быстрый поиск",
             lock: "Заблокировать хранилище",
             about: "О программе",
             quit: "Выход",
@@ -88,6 +96,7 @@ const LABELS: [(&str, Labels); 10] = [
         "sv-SE",
         Labels {
             show: "Öppna {}",
+            quick: "Snabbsök",
             lock: "Lås valvet",
             about: "Om",
             quit: "Avsluta",
@@ -97,6 +106,7 @@ const LABELS: [(&str, Labels); 10] = [
         "tr-TR",
         Labels {
             show: "{} uygulamasını aç",
+            quick: "Hızlı arama",
             lock: "Kasayı kilitle",
             about: "Hakkında",
             quit: "Çıkış",
@@ -106,6 +116,7 @@ const LABELS: [(&str, Labels); 10] = [
         "uk-UA",
         Labels {
             show: "Відкрити {}",
+            quick: "Швидкий пошук",
             lock: "Замкнути сховище",
             about: "Про програму",
             quit: "Вийти",
@@ -115,6 +126,7 @@ const LABELS: [(&str, Labels); 10] = [
         "zh-CN",
         Labels {
             show: "打开 {}",
+            quick: "快速搜索",
             lock: "锁定保险库",
             about: "关于",
             quit: "退出",
@@ -136,6 +148,7 @@ fn labels(preferred: Option<&str>) -> &'static Labels {
 /// the tray — replacing the icon would make it jump to the end of the menu bar.
 struct TrayItems {
     show: MenuItem<Wry>,
+    quick: MenuItem<Wry>,
     lock: MenuItem<Wry>,
     about: MenuItem<Wry>,
     quit: MenuItem<Wry>,
@@ -148,6 +161,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
     let items = TrayItems {
         show: item("show", &show)?,
+        quick: item("quick", labels.quick)?,
         lock: item("lock", labels.lock)?,
         about: item("about", labels.about)?,
         quit: item("quit", labels.quit)?,
@@ -155,6 +169,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 
     let menu = MenuBuilder::new(app)
         .item(&items.show)
+        .item(&items.quick)
         .item(&items.lock)
         .separator()
         .item(&items.about)
@@ -169,6 +184,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => window::show(app),
+            "quick" => quick::show(app),
             "lock" => autolock::lock(app),
             "about" => {
                 let _ = app.opener().open_url(WEBSITE, None::<&str>);
@@ -199,6 +215,7 @@ pub fn relabel(app: &AppHandle, preferred: Option<&str>) {
             "show",
             items.show.set_text(labels.show.replace("{}", APP_NAME)),
         ),
+        ("quick", items.quick.set_text(labels.quick)),
         ("lock", items.lock.set_text(labels.lock)),
         ("about", items.about.set_text(labels.about)),
         ("quit", items.quit.set_text(labels.quit)),

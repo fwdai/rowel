@@ -275,6 +275,16 @@ const enterView = (view: View, patch: Partial<UiState> = {}) => {
 
 export const setView = (view: View) => enterView(view)
 
+/**
+ * Open item `id` from outside the list — an item picked in the ⌘K palette,
+ * "Open in Rowel" from the quick window: All Items, with nothing filtering it
+ * out of sight, and the row open beside it.
+ */
+export const openItem = (id: string) => {
+  enterView('items', { query: '' })
+  setCurrentEntry(id)
+}
+
 export const showTag = (tag: string) => enterView('tags', { filterTag: tag })
 
 export const setFilterQuery = (query: string) => useUi.setState({ query })

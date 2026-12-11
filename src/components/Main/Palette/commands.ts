@@ -9,12 +9,12 @@ import {
   useCurrentEntry
 } from '@/store'
 import type { EntryMeta } from '@/api/types'
-import { KINDS, addLabel, kindOf } from '@/kinds'
+import { KINDS, addLabel } from '@/kinds'
 import { addEntry } from '@/components/Main/AddSecret/add'
-import { t, type TKey } from '@/i18n'
-import { hintOf, type Shortcut, type ShortcutKeys } from '@/lib/shortcuts'
+import { t } from '@/i18n'
+import { hintOf, type ShortcutKeys } from '@/lib/shortcuts'
 import { useShortcutKeys } from '@/hooks/useShortcutKeys'
-import { copyValue, type EntryValue } from '@/services/entries'
+import { copyOffers, copyValue } from '@/services/entries'
 import {
   CopyGlyph,
   GeneratorGlyph,
@@ -43,28 +43,13 @@ export interface Command {
 // its kind carries; none for a tombstone, which has nothing to reveal.
 const copyCommands = (entry: EntryMeta | null, keys: ShortcutKeys): Command[] => {
   if (!entry || entry.deletedAt) return []
-  const kind = kindOf(entry.type)
-  const offers: { value: EntryValue; label: TKey; key: Shortcut; has: boolean }[] = [
-    { value: 'username', label: 'Copy username', key: 'copyUsername', has: !!kind.username },
-    { value: 'secret', label: kind.primaryActionLabel, key: 'copySecret', has: true },
-    { value: 'otp', label: 'Copy one-time code', key: 'copyOtp', has: !!kind.otpSecret },
-    {
-      value: 'secretOtp',
-      label: 'Copy password and one-time code',
-      key: 'copySecretOtp',
-      has: !!kind.otpSecret
-    },
-    { value: 'url', label: 'Copy URL', key: 'copyUrl', has: !!kind.url }
-  ]
-  return offers
-    .filter(offer => offer.has)
-    .map(offer => ({
-      id: `copy-${offer.value}`,
-      label: t(offer.label),
-      shortcut: hintOf(keys[offer.key]),
-      glyph: CopyGlyph,
-      run: () => void copyValue(entry, offer.value)
-    }))
+  return copyOffers(entry.type).map(offer => ({
+    id: `copy-${offer.value}`,
+    label: t(offer.label),
+    shortcut: hintOf(keys[offer.key]),
+    glyph: CopyGlyph,
+    run: () => void copyValue(entry, offer.value)
+  }))
 }
 
 // The palette's fixed command list. Order here is the order shown for an empty

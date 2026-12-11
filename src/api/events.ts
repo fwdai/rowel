@@ -6,7 +6,7 @@ import type { NearbyStatus } from './nearby'
 import type { OrgConnectStatus } from './org'
 import type { RemotePack } from './setup'
 import type { SyncStatus } from './sync'
-import type { EntryMeta } from './types'
+import type { EntryMeta, UnlockResult } from './types'
 
 /**
  * The event catalog. The backend `emit`s these; the frontend `listen`s. Used for
@@ -24,6 +24,22 @@ import type { EntryMeta } from './types'
 export interface EventPayloads {
   /** `epoch`: where the lock left the session; older unlock results are stale. */
   'vault:locked': { epoch: number }
+  /**
+   * An unlock asked for by the window labelled `window` opened the vault, with
+   * the answer that window was given. The window that asked enters through its
+   * own answer; another one showing the lock screen enters the same session.
+   */
+  'vault:unlocked': UnlockResult & { window: string }
+  /**
+   * The quick window was put on screen: it reads the list again and starts on
+   * an empty search. Only the quick window acts on it. Desktop only.
+   */
+  'quick:shown': void
+  /**
+   * "Open in Rowel" from the quick window: the main window, now in front,
+   * shows item `id`. Only the main window acts on it. Desktop only.
+   */
+  'quick:open': { id: string }
   /**
    * A sync pulled entries this device did not have. Carries the whole refreshed
    * list rather than a "reload" ping so the store updates in one render, and
@@ -169,6 +185,9 @@ type Camel<S extends string> = S extends `${infer Head}:${infer Tail}`
  */
 export const EVENTS: { [K in EventName as Camel<K>]: K } = {
   vaultLocked: 'vault:locked',
+  vaultUnlocked: 'vault:unlocked',
+  quickShown: 'quick:shown',
+  quickOpen: 'quick:open',
   vaultMerged: 'vault:merged',
   syncStatus: 'sync:status',
   nearbyStatus: 'nearby:status',

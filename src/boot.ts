@@ -116,3 +116,31 @@ export const boot = async (): Promise<void> => {
   if (status) void adoptLegacyPrefs(status).catch(() => {})
   setTimeout(() => void runStartupUpdateCheck(), UPDATE_CHECK_DELAY_MS)
 }
+
+/**
+ * The quick window's launch: the same bundle, painted in the same theme and
+ * language, without what belongs to the main window — no splash (Rust keeps
+ * this window hidden until it is asked for), no reveal, no update check, no
+ * routing to a first run.
+ */
+export const bootQuick = async (): Promise<void> => {
+  document.getElementById('splash')?.remove()
+  const injected = injectedBoot()
+  if (injected) {
+    hydratePrefs(injected.settings)
+    applyTheme(usePrefs.getState().theme)
+    applyAccent(usePrefs.getState().accent)
+  }
+  const [{ default: Quick }] = await Promise.all([
+    import('@/components/Quick'),
+    initI18n(injected?.locale ?? DEFAULT_LOCALE).catch(() => {}),
+    // The lock screen's gate, read before its first frame so a biometric
+    // prompt can be asked for the moment the window is up.
+    appStatus()
+      .then(adopt)
+      .catch(() => {})
+  ])
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    createElement(StrictMode, null, createElement(Quick))
+  )
+}
