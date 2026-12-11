@@ -104,7 +104,7 @@ fn is_on(value: &bool) -> bool {
 }
 
 impl Workspace {
-    /// Whether this lockbox, with its files in `dir`, answers a person's fill
+    /// Whether this lockbox, with its files in `dir`, fills for a person
     /// while another is open: its switch is on, and it is not an org lockbox,
     /// whose key and items are its server's. The rest of the rule is the
     /// caller's: that it is not the open one, and that the caller holds its
@@ -112,6 +112,15 @@ impl Workspace {
     /// sealed under the app key.
     pub fn fills_beside_open(&self, dir: &Path) -> bool {
         self.fill_when_not_open && !is_server_held(dir)
+    }
+
+    /// Whether a browser paired in this lockbox is a person's in every
+    /// lockbox that fills: only while agents are not served here. A lockbox
+    /// with agent access on is where an agent's browser is paired, and
+    /// nothing tells that browser from the user's own but a mark the user
+    /// may not have set, so a pairing made there stays there.
+    pub fn pairings_roam(&self) -> bool {
+        !self.agents
     }
 }
 
@@ -492,6 +501,16 @@ mod tests {
         .unwrap();
         assert!(is_server_held(&dir));
         assert!(!work.fills_beside_open(&dir));
+    }
+
+    // A pairing roams from a lockbox that serves no agents, and stays in one
+    // that does.
+    #[test]
+    fn a_pairing_stays_in_a_lockbox_with_agent_access_on() {
+        let mut lockbox = Registry::default().workspaces.remove(0);
+        assert!(lockbox.pairings_roam());
+        lockbox.agents = true;
+        assert!(!lockbox.pairings_roam());
     }
 
     #[test]

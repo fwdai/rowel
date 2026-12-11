@@ -25,7 +25,7 @@
 //! workspace that started it: a switch during the probe is caught before the
 //! tokens are sealed, never after.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 #[cfg(mobile)]
 use std::time::Duration;
@@ -382,7 +382,7 @@ pub(super) fn wait_for_claim(state: &AppState) -> Option<RunClaim> {
 fn wait_for_claim_within(state: &AppState, wait: std::time::Duration) -> Option<RunClaim> {
     let deadline = std::time::Instant::now() + wait;
     loop {
-        if let Some(claim) = claim_run(&state.syncing) {
+        if let Some(claim) = claim_whole(state) {
             return Some(claim);
         }
         if std::time::Instant::now() >= deadline {
@@ -838,6 +838,9 @@ fn run_following_rotation(
 
 fn spawn_run(app: &AppHandle, claim: RunClaim, cryptor: Cryptor, marker_key: sync::MarkerKey) {
     let app = app.clone();
+    // The open lockbox's own run: it opens no other lockbox, so a fill reads
+    // those beside it rather than waiting it out.
+    claim.keep_to_open_lockbox();
     super::detached(move || {
         started(&app);
         report(&app, run_following_rotation(&app, cryptor, marker_key));
@@ -929,14 +932,40 @@ fn entry_metas(app: &AppHandle) -> Vec<EntryMetaDto> {
 /// be taken on the thread that decides to run — under `workspace_lock`, before
 /// anything else can be told a run is under way — and then moved onto the thread
 /// that does the running.
-pub(crate) struct RunClaim(Arc<AtomicBool>);
+pub(crate) struct RunClaim(Arc<AtomicU8>);
+
+/// The run claim's flag: nobody holds it, a holder that may open any
+/// lockbox's database, or the open lockbox's own run, which opens no other
+/// ([`RunClaim::keep_to_open_lockbox`]).
+const FREE: u8 = 0;
+const HELD: u8 = 1;
+const HELD_BY_OPEN_RUN: u8 = 2;
+
+impl RunClaim {
+    /// Say that this holder is the open lockbox's own run, and opens no other
+    /// lockbox for as long as it holds the claim ([`read_beside`]).
+    fn keep_to_open_lockbox(&self) {
+        self.0.store(HELD_BY_OPEN_RUN, Ordering::SeqCst);
+    }
+}
 
 /// Claim the run, or `None` if one is already in flight.
-fn claim_run(syncing: &Arc<AtomicBool>) -> Option<RunClaim> {
+fn claim_run(syncing: &Arc<AtomicU8>) -> Option<RunClaim> {
     syncing
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .compare_exchange(FREE, HELD, Ordering::SeqCst, Ordering::SeqCst)
         .ok()
         .map(|_| RunClaim(Arc::clone(syncing)))
+}
+
+/// [`claim_run`], for a holder that may open a lockbox beside the session or
+/// take one's files from under a reader — every holder but the open lockbox's
+/// own run. `None` while a fill is reading those lockboxes too
+/// ([`read_beside`]): the claim is raised before the readers are counted, and
+/// a reader counts itself before it looks at the claim, so one of the two
+/// always sees the other.
+fn claim_whole(state: &AppState) -> Option<RunClaim> {
+    let claim = claim_run(&state.syncing)?;
+    (state.beside_reads.load(Ordering::SeqCst) == 0).then_some(claim)
 }
 
 /// The same claim, for a flow that is not a run but must not have one beside it
@@ -949,7 +978,7 @@ fn claim_run(syncing: &Arc<AtomicBool>) -> Option<RunClaim> {
 /// length. Any rerun request raised meanwhile is left standing (unlike
 /// [`claim_and_settle`]): this holder is not a run and serves nobody's request.
 pub(crate) fn claim_or_busy(state: &AppState) -> Result<RunClaim> {
-    claim_run(&state.syncing).ok_or(Error::SyncBusy)
+    claim_whole(state).ok_or(Error::SyncBusy)
 }
 
 /// Whether the run claim is held: a run is in flight, or a lockbox's database
@@ -958,7 +987,7 @@ pub(crate) fn claim_or_busy(state: &AppState) -> Result<RunClaim> {
 /// (`crate::background`): either way a database is open that the session
 /// does not hold.
 pub(crate) fn claim_held(state: &AppState) -> bool {
-    state.syncing.load(Ordering::SeqCst)
+    state.syncing.load(Ordering::SeqCst) != FREE
 }
 
 /// The run claim, held by something that is not a run and opens a lockbox's
@@ -997,34 +1026,61 @@ const ASIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// An [`AsideClaim`], waiting up to [`ASIDE_WAIT`] for a run in flight to
 /// release it; `SyncBusy` when it does not. Blocking, like [`wait_for_claim`].
 pub(crate) fn wait_aside(app: &AppHandle) -> Result<AsideClaim> {
-    aside_within(app, ASIDE_WAIT).ok_or(Error::SyncBusy)
+    let state = app.state::<AppState>();
+    Ok(AsideClaim {
+        _held: wait_for_claim_within(&state, ASIDE_WAIT).ok_or(Error::SyncBusy)?,
+        _then: Rerun(app.clone()),
+    })
 }
 
-/// How long a fill waits for a run in flight before it is answered without
-/// the lockboxes that are not open.
+/// How long a fill waits for a holder that may have another lockbox's
+/// database open before it is answered without the lockboxes beside the open
+/// one.
 #[cfg(desktop)]
 const FILL_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// An [`AsideClaim`] for a fill, which a page is waiting on: [`wait_aside`]
-/// for no longer than [`FILL_WAIT`], and `None` when a run still holds it.
+/// A fill's read of the lockboxes beside the session, for as long as this
+/// guard lives. It takes nothing from a sync run: the open lockbox's own run
+/// goes on beside it, and so does another fill. It only keeps out, and is
+/// kept out by, a holder of the run claim that may open those lockboxes or
+/// take their files — a move, a nearby step, a password change, a delete
+/// ([`claim_whole`]).
 #[cfg(desktop)]
-pub(crate) fn aside_for_fill(app: &AppHandle) -> Option<AsideClaim> {
-    aside_within(app, FILL_WAIT)
+pub(crate) struct BesideRead<'a>(&'a std::sync::atomic::AtomicUsize);
+
+#[cfg(desktop)]
+impl Drop for BesideRead<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
-fn aside_within(app: &AppHandle, wait: std::time::Duration) -> Option<AsideClaim> {
-    let state = app.state::<AppState>();
-    Some(AsideClaim {
-        _held: wait_for_claim_within(&state, wait)?,
-        _then: Rerun(app.clone()),
-    })
+/// A [`BesideRead`], waiting up to [`FILL_WAIT`] for such a holder to let go;
+/// `None` when it does not, and the page is answered from the open lockbox.
+/// Blocking, like [`wait_for_claim`].
+#[cfg(desktop)]
+pub(crate) fn read_beside(state: &AppState) -> Option<BesideRead<'_>> {
+    let deadline = std::time::Instant::now() + FILL_WAIT;
+    loop {
+        state.beside_reads.fetch_add(1, Ordering::SeqCst);
+        let read = BesideRead(&state.beside_reads);
+        if state.syncing.load(Ordering::SeqCst) != HELD {
+            return Some(read);
+        }
+        drop(read);
+        if std::time::Instant::now() >= deadline {
+            log::info!("a lockbox beside the open one may be in use; a fill goes without them");
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 // Releases the claim however the run ends, panics included — a wedged flag
 // would disable sync for the rest of the process.
 impl Drop for RunClaim {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.0.store(FREE, Ordering::SeqCst);
     }
 }
 
@@ -1056,18 +1112,53 @@ mod tests {
         assert!(claim_run(&state.syncing).is_some());
     }
 
-    // A fill does not wait out a run: with one holding the claim it gives up
-    // within its moment, and the page is answered from the open lockbox.
+    // A fill reads the lockboxes beside the open one while the open lockbox's
+    // own run is in flight, and beside another fill: neither opens them.
     #[cfg(desktop)]
     #[test]
-    fn a_fill_gives_the_claim_up_in_a_moment_while_a_run_holds_it() {
+    fn a_fill_reads_beside_the_open_lockbox_s_own_run() {
         let state = AppState::default();
         let run = claim_run(&state.syncing).expect("nothing was running");
-        let started = std::time::Instant::now();
-        assert!(wait_for_claim_within(&state, FILL_WAIT).is_none());
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        run.keep_to_open_lockbox();
+        let fill = read_beside(&state).expect("the run opens no other lockbox");
+        let another = read_beside(&state).expect("nor does another fill");
+        assert!(claim_held(&state), "the run still holds the claim");
+        drop((fill, another));
         drop(run);
-        assert!(wait_for_claim_within(&state, FILL_WAIT).is_some());
+        assert!(!claim_held(&state));
+    }
+
+    // A holder that may open another lockbox keeps a fill out: the fill gives
+    // up within its moment, and the page is answered from the open lockbox.
+    #[cfg(desktop)]
+    #[test]
+    fn a_fill_gives_up_in_a_moment_while_another_lockbox_may_be_open() {
+        let state = AppState::default();
+        let held = claim_or_busy(&state).expect("nothing was running");
+        let started = std::time::Instant::now();
+        assert!(read_beside(&state).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        drop(held);
+        assert!(read_beside(&state).is_some());
+    }
+
+    // And a fill in flight keeps such a holder out, without keeping the claim:
+    // the open lockbox's own run still starts beside it, and the holder gets
+    // the claim once the fill is done.
+    #[cfg(desktop)]
+    #[test]
+    fn a_fill_in_flight_turns_away_whatever_may_open_another_lockbox() {
+        let state = AppState::default();
+        let fill = read_beside(&state).expect("nothing was running");
+        assert!(matches!(claim_or_busy(&state), Err(Error::SyncBusy)));
+        assert!(
+            !claim_held(&state),
+            "the refused holder left nothing raised"
+        );
+        let run = claim_and_settle(&state).expect("a run does not wait for a fill");
+        drop(run);
+        drop(fill);
+        assert!(claim_or_busy(&state).is_ok());
     }
 
     // A write that lands while a run is in flight may have missed that run's

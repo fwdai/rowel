@@ -90,14 +90,18 @@ pub struct Mock {
     pub audit_fails: Cell<bool>,
     /// The connections serving this host, and no other.
     pub hub: Hub,
-    /// The other lockboxes that answer a person's fills: the logins they
-    /// hold for GitHub, labelled and addressed as the app sends them.
-    pub answering: Vec<Login>,
-    /// The clients those lockboxes let in, whatever their kind: the broker,
-    /// not the host, is what admits only a person's extension from there.
-    pub answering_clients: Vec<Client>,
-    /// Those lockboxes' hashes, which `answering_hash` picks among.
-    pub answering_hashes: Vec<String>,
+    /// The lockboxes that fill beside the open one: the logins they hold for
+    /// GitHub, labelled and addressed as the app sends them.
+    pub beside: Vec<Login>,
+    /// The clients those lockboxes let in, whatever their kind, their
+    /// pairings roaming: the broker, not the host, is what admits only a
+    /// person's extension from there.
+    pub beside_clients: Vec<Client>,
+    /// Those lockboxes' hashes, which `roaming_hash` picks among.
+    pub beside_hashes: Vec<String>,
+    /// Whether the open lockbox serves agents, and so keeps its pairings to
+    /// itself.
+    pub serves_agents: bool,
     /// The reach of every request for a login, in order.
     pub reaches: RefCell<Vec<Reach>>,
 }
@@ -301,30 +305,41 @@ impl Mock {
             exposures: RefCell::new(Vec::new()),
             audit_fails: Cell::new(false),
             hub: Hub::default(),
-            answering: Vec::new(),
-            answering_clients: Vec::new(),
-            answering_hashes: Vec::new(),
+            beside: Vec::new(),
+            beside_clients: Vec::new(),
+            beside_hashes: Vec::new(),
+            serves_agents: false,
             reaches: RefCell::new(Vec::new()),
         }
     }
 
-    /// With a second lockbox, "Work", answering beside the open one: one
+    /// With a second lockbox, "Work", filling beside the open one: one
     /// login for GitHub, with a code, and the hash `work-hash`.
     pub fn with_work(self) -> Self {
         Self {
-            answering: vec![Login {
+            beside: vec![Login {
                 lockbox: Some("Work".into()),
                 ..login("w1:gh", "GitHub", "octocorp", "s3cret", Some("777777"))
             }],
-            answering_hashes: vec!["work-hash".into()],
+            beside_hashes: vec!["work-hash".into()],
             ..self
         }
     }
 
-    /// With `client` let into the answering lockboxes and not the open one.
+    /// With `client` let into a lockbox beside the open one, its pairing
+    /// roaming, and not into the open one.
     pub fn known_beside(mut self, client: Client) -> Self {
-        self.answering_clients.push(client);
+        self.beside_clients.push(client);
         self
+    }
+
+    /// With agent access on in the open lockbox: a pairing made in it stays
+    /// in it.
+    pub fn serving_agents(self) -> Self {
+        Self {
+            serves_agents: true,
+            ..self
+        }
     }
 
     /// With a grant already in force for `item_id` in `mode`, anywhere.
@@ -425,10 +440,11 @@ impl Mock {
         })
     }
 
-    /// The answering lockboxes' login `id`, when `reach` takes in theirs.
+    /// The login `id` of a lockbox beside the open one, when `reach` takes
+    /// in theirs.
     fn beside(&self, id: &str, reach: Reach) -> Option<&Login> {
-        (reach == Reach::Answering)
-            .then(|| self.answering.iter().find(|login| login.id == id))
+        (reach == Reach::All)
+            .then(|| self.beside.iter().find(|login| login.id == id))
             .flatten()
     }
 
@@ -483,11 +499,15 @@ impl Host for Mock {
     fn clients(&self) -> Vec<Client> {
         self.clients.borrow().clone()
     }
-    fn answering_clients(&self) -> Vec<Client> {
-        self.answering_clients.clone()
+    fn roaming_clients(&self) -> Vec<Client> {
+        let mut roaming = self.beside_clients.clone();
+        if !self.serves_agents {
+            roaming.extend(self.clients());
+        }
+        roaming
     }
-    fn answering_hash(&self, held: &[String]) -> Option<String> {
-        self.answering_hashes
+    fn roaming_hash(&self, held: &[String]) -> Option<String> {
+        self.beside_hashes
             .iter()
             .find(|hash| held.contains(hash))
             .cloned()
@@ -525,8 +545,8 @@ impl Host for Mock {
             return Vec::new();
         }
         let mut logins = self.logins.clone();
-        if reach == Reach::Answering {
-            logins.extend(self.answering.iter().cloned());
+        if reach == Reach::All {
+            logins.extend(self.beside.iter().cloned());
         }
         logins
     }

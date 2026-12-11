@@ -6,7 +6,7 @@
 //! that no sync run or nearby step has the same database open meanwhile, and
 //! closed again before the claim goes. Search and moves across lockboxes
 //! reach the others this way (`commands::across`), and so does a person's
-//! autofill: the browser extension's (`browser::across`) and the suggestions
+//! autofill: the browser extension's (`browser::beside`) and the suggestions
 //! iOS is handed (`credential_identities`).
 
 use std::path::{Path, PathBuf};
@@ -27,10 +27,6 @@ use crate::{storage, sync};
 /// A lockbox that is not open, with the key the ring holds for it.
 pub(crate) struct Held {
     pub id: String,
-    /// Its registry name: `None` for the main lockbox the user never named.
-    /// Read where a fill is labelled with it, which is the browser's.
-    #[cfg_attr(not(desktop), allow(dead_code))]
-    pub name: Option<String>,
     pub dir: PathBuf,
     pub material: Zeroizing<Vec<u8>>,
 }
@@ -39,56 +35,62 @@ pub(crate) struct Held {
 /// `epoch` is the session's.
 pub(crate) fn held_others(app: &AppHandle, epoch: Epoch) -> Result<Vec<Held>> {
     let root = storage::root_dir(app)?;
-    let (_, keyed) = keyed_others(app, &root, epoch, |_| true)?;
-    Ok(keyed
+    let (_, others) = registry_at(app, &root, epoch)?;
+    Ok(others
         .into_iter()
-        .map(|(w, material)| held(&root, w, material))
+        .map(|(workspace, material)| held(&root, &workspace, material))
         .collect())
 }
 
-/// The lockboxes that answer a person's fill beside the open one, while
-/// `epoch` is the session's: every one but the open one that the ring holds a
-/// key for and that fills beside it (`Workspace::fills_beside_open`: its
-/// switch on, and not an org lockbox), in registry order. With the ring's
-/// generation, which moves whenever the keys it holds change.
-///
-/// For what fills: the browser extension's host on desktop, and the
-/// identities iOS is given. Android has neither.
+/// What a person's fill is answered from, as one session finds it.
 #[cfg(any(desktop, target_os = "ios"))]
-pub(crate) fn answering(app: &AppHandle, epoch: Epoch) -> Result<(u64, Vec<Held>)> {
+pub(crate) struct Filling {
+    /// The open lockbox's registry record. Read where a pairing is weighed,
+    /// which is the browser's.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub open: Workspace,
+    /// Every lockbox that fills beside the open one, with its registry
+    /// record, in registry order: the ring holds its key, its switch is on
+    /// and it is not an org lockbox (`Workspace::fills_beside_open`).
+    pub beside: Vec<(Workspace, Held)>,
+}
+
+/// The lockboxes a person's fill is answered from, while `epoch` is the
+/// session's. For what fills: the browser extension's host on desktop, and
+/// the identities iOS is given. Android has neither.
+#[cfg(any(desktop, target_os = "ios"))]
+pub(crate) fn filling(app: &AppHandle, epoch: Epoch) -> Result<Filling> {
     let root = storage::root_dir(app)?;
-    let (generation, keyed) = keyed_others(app, &root, epoch, switched_on)?;
-    Ok((generation, answering_among(&root, keyed)))
+    let (open, others) = registry_at(app, &root, epoch)?;
+    Ok(Filling {
+        open: open.ok_or(Error::NotFound)?,
+        beside: filling_among(&root, others),
+    })
 }
 
-#[cfg(any(desktop, target_os = "ios", test))]
-fn switched_on(workspace: &Workspace) -> bool {
-    workspace.fill_when_not_open
-}
-
-/// Of `keyed`, the lockboxes that fill beside the open one. Read off their
+/// Of `others`, the lockboxes that fill beside the open one. Read off their
 /// sidecars, so with no lock held.
 #[cfg(any(desktop, target_os = "ios", test))]
-fn answering_among(root: &Path, keyed: Keyed) -> Vec<Held> {
-    keyed
+fn filling_among(root: &Path, others: Keyed) -> Vec<(Workspace, Held)> {
+    others
         .into_iter()
-        .filter(|(w, _)| w.fills_beside_open(&workspace::dir_of(root, &w.id)))
-        .map(|(w, material)| held(root, w, material))
+        .filter(|(workspace, _)| {
+            workspace.fills_beside_open(&workspace::dir_of(root, &workspace.id))
+        })
+        .map(|(workspace, material)| {
+            let held = held(root, &workspace, material);
+            (workspace, held)
+        })
         .collect()
 }
 
 type Keyed = Vec<(Workspace, Zeroizing<Vec<u8>>)>;
 
-/// The lockboxes but the open one that `keep` keeps, with the keys the ring
-/// holds for them, and the ring's generation. The ring is read under the
-/// session guard, as everything that opens a lockbox from it reads it, so a
-/// lock lands wholly before this or wholly after.
-fn keyed_others(
-    app: &AppHandle,
-    root: &Path,
-    epoch: Epoch,
-    keep: impl Fn(&Workspace) -> bool,
-) -> Result<(u64, Keyed)> {
+/// The registry as the session at `epoch` reads it: the open lockbox's
+/// record, and every other lockbox with the key the ring holds for it. The
+/// ring is read under the session guard, as everything that opens a lockbox
+/// from it reads it, so a lock lands wholly before this or wholly after.
+fn registry_at(app: &AppHandle, root: &Path, epoch: Epoch) -> Result<(Option<Workspace>, Keyed)> {
     let state = app.state::<AppState>();
     let _paths = state.workspace_lock.lock().unwrap();
     let active = workspace::active_id(app);
@@ -96,32 +98,29 @@ fn keyed_others(
     let session = state.session.lock().unwrap();
     session.store_at(epoch)?;
     let ring = state.keyring.lock().unwrap();
-    Ok((ring.generation(), keyed_in(registry, &active, &ring, keep)))
+    Ok(keyed_in(registry, &active, &ring))
 }
 
-/// The lockboxes in `registry` but `active` that `keep` keeps, with the key
-/// `ring` holds for each. One it holds no key for is left out: the vault is
-/// locked, or that lockbox is not on the vault password.
-fn keyed_in(
-    registry: Registry,
-    active: &str,
-    ring: &Keyring,
-    keep: impl Fn(&Workspace) -> bool,
-) -> Keyed {
-    registry
+/// `registry` split at `active`: its record, and every other lockbox with the
+/// key `ring` holds for it. One the ring holds no key for is left out: the
+/// vault is locked, or that lockbox is not on the vault password.
+fn keyed_in(registry: Registry, active: &str, ring: &Keyring) -> (Option<Workspace>, Keyed) {
+    let (open, others): (Vec<_>, Vec<_>) = registry
         .workspaces
         .into_iter()
-        .filter(|w| w.id != active && keep(w))
-        .filter_map(|w| Some((ring.get(&w.id)?, w)))
-        .map(|(material, w)| (w, material))
-        .collect()
+        .partition(|workspace| workspace.id == active);
+    let keyed = others
+        .into_iter()
+        .filter_map(|workspace| Some((ring.get(&workspace.id)?, workspace)))
+        .map(|(material, workspace)| (workspace, material))
+        .collect();
+    (open.into_iter().next(), keyed)
 }
 
-fn held(root: &Path, workspace: Workspace, material: Zeroizing<Vec<u8>>) -> Held {
+fn held(root: &Path, workspace: &Workspace, material: Zeroizing<Vec<u8>>) -> Held {
     Held {
+        id: workspace.id.clone(),
         dir: workspace::dir_of(root, &workspace.id),
-        id: workspace.id,
-        name: workspace.name,
         material,
     }
 }
@@ -198,11 +197,11 @@ mod tests {
         }
     }
 
-    // A lockbox answers a person's fill beside the open one when the ring
-    // holds its key, it is not an org lockbox and its switch is on; the open
-    // lockbox is never one of them, whatever its switch says.
+    // A lockbox fills beside the open one when the ring holds its key, it is
+    // not an org lockbox and its switch is on; the open lockbox is never one
+    // of them, whatever its switch says, and is told apart by its record.
     #[test]
-    fn a_lockbox_answers_beside_the_open_one_by_key_switch_and_who_holds_it() {
+    fn a_lockbox_fills_beside_the_open_one_by_key_switch_and_who_holds_it() {
         let root = tempfile::tempdir().unwrap();
         let org = workspace::dir_of(root.path(), "org");
         std::fs::create_dir_all(&org).unwrap();
@@ -226,16 +225,15 @@ mod tests {
             ring.insert(id, &[7; 32]);
         }
 
-        let answering = answering_among(
-            root.path(),
-            keyed_in(registry.clone(), "open", &ring, switched_on),
-        );
-        let ids: Vec<&str> = answering.iter().map(|held| held.id.as_str()).collect();
+        let (open, others) = keyed_in(registry.clone(), "open", &ring);
+        assert_eq!(open.unwrap().id, "open");
+        let beside = filling_among(root.path(), others);
+        let ids: Vec<&str> = beside.iter().map(|(_, held)| held.id.as_str()).collect();
         assert_eq!(ids, [PRIMARY_ID]);
-        assert_eq!(answering[0].dir, root.path());
-        assert_eq!(answering[0].name.as_deref(), Some("DEFAULT"));
+        assert_eq!(beside[0].1.dir, root.path());
+        assert_eq!(beside[0].0.name.as_deref(), Some("DEFAULT"));
 
-        // Locked: the ring is empty, and nothing answers.
-        assert!(keyed_in(registry, "open", &Keyring::default(), switched_on).is_empty());
+        // Locked: the ring is empty, and nothing fills beside the open one.
+        assert!(keyed_in(registry, "open", &Keyring::default()).1.is_empty());
     }
 }

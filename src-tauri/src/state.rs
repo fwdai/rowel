@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{SecondsFormat, Utc};
@@ -216,8 +216,13 @@ pub struct AppState {
     //
     // Behind an `Arc` so the claim on it can be a guard the run *owns* for its
     // whole length (`commands::sync::RunClaim`), rather than a flag raised here
-    // and lowered by hand on the thread that happens to end the run.
-    pub syncing: Arc<AtomicBool>,
+    // and lowered by hand on the thread that happens to end the run. It also
+    // says what kind of holder has it (`commands::sync::claim_whole`).
+    pub syncing: Arc<AtomicU8>,
+    /// How many fills are reading the lockboxes beside the session
+    /// (`commands::sync::read_beside`). A holder of `syncing` that may open
+    /// those lockboxes is turned away while this is not zero.
+    pub beside_reads: AtomicUsize,
     /// A run was asked for while `syncing` was held. The run in flight may have
     /// packed before the write that asked, so it is run once more when it ends
     /// (`commands::sync::spawn_run`), rather than leaving that write for the
@@ -297,12 +302,11 @@ pub struct AppState {
     /// by both of its listeners.
     #[cfg(desktop)]
     pub hub: rowel_broker::hub::Hub,
-    /// The clients the lockboxes answering a person's fill beside the open
-    /// one let in, read once per session (`browser::across`). Memory only,
-    /// dropped as every session ends. Taken after `session` and `keyring`,
-    /// never before either.
+    /// The roaming pairings of the lockboxes that fill beside the open one,
+    /// read once per session (`browser::beside`). Memory only, dropped as
+    /// every session ends. Taken after `session`, never before it.
     #[cfg(desktop)]
-    pub answering_clients: Mutex<crate::browser::across::AnsweringClients>,
+    pub roaming_beside: Mutex<crate::browser::beside::RoamingBeside>,
 }
 
 impl AppState {
@@ -337,6 +341,7 @@ impl Default for AppState {
             active_workspace: Mutex::new(crate::workspace::PRIMARY_ID.to_string()),
             workspace_lock: Mutex::default(),
             syncing: Arc::default(),
+            beside_reads: AtomicUsize::default(),
             sync_rerun: AtomicBool::default(),
             sync_generation: Mutex::default(),
             sync_runs: Mutex::default(),
@@ -358,7 +363,7 @@ impl Default for AppState {
             #[cfg(desktop)]
             hub: rowel_broker::hub::Hub::default(),
             #[cfg(desktop)]
-            answering_clients: Mutex::default(),
+            roaming_beside: Mutex::default(),
         }
     }
 }

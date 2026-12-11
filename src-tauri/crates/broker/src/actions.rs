@@ -51,10 +51,10 @@ pub enum Reach {
     /// The open lockbox alone: a fill in agent mode, a fill under a grant,
     /// and whatever a host with one lockbox serves.
     Open,
-    /// The open lockbox first, then every other lockbox that answers a
-    /// person's fills — for the app, those whose key it holds, that are not
-    /// an org's and whose switch is on.
-    Answering,
+    /// Every lockbox that fills for a person: the open one first, then each
+    /// that fills beside it — for the app, those whose key it holds, that
+    /// are not an org's and whose switch is on.
+    All,
 }
 
 /// What a client is, which decides what it may ask for.
@@ -127,8 +127,8 @@ pub struct Client {
 
 impl Client {
     /// Whether the client fills for a person: an extension the user did not
-    /// mark as an agent's. The one kind of client a lockbox other than the
-    /// open one can let in.
+    /// mark as an agent's. The one kind of client whose pairing can roam
+    /// ([`Host::roaming_clients`]).
     pub fn fills_for_a_person(&self) -> bool {
         self.kind == ClientKind::Extension && !self.driven_by_agent
     }
@@ -217,20 +217,22 @@ pub trait Host {
     fn database_hash(&self) -> Option<String>;
     /// The clients let into the open vault. Empty while locked.
     fn clients(&self) -> Vec<Client>;
-    /// The clients let into the other lockboxes that answer a person's
-    /// fills ([`Reach::Answering`]). Only the ones that fill for a person
-    /// count ([`Client::fills_for_a_person`]): such a client is served from
-    /// the open lockbox and all of those, as one the open lockbox let in is.
-    /// A host with one lockbox has none.
-    fn answering_clients(&self) -> Vec<Client> {
+    /// The clients whose pairing roams: it is good in every lockbox that
+    /// fills for a person ([`Reach::All`]), not only in the one that let the
+    /// client in. For the app, those let in by a lockbox without agent
+    /// access, the open one or one that fills beside it; a lockbox that
+    /// serves agents keeps its pairings to itself. Only the ones that fill
+    /// for a person count ([`Client::fills_for_a_person`]). A host with one
+    /// lockbox has none.
+    fn roaming_clients(&self) -> Vec<Client> {
         Vec::new()
     }
     /// Of the digests an extension holds associations under (its
-    /// `connectedKeys`), one of a lockbox that answers its fills beside the
-    /// open one: the hash to tell an extension that holds none for the open
+    /// `connectedKeys`), one of a lockbox beside the open one whose pairings
+    /// roam: the hash to tell an extension that holds none for the open
     /// lockbox, so that it proves the association it has. `None` when it
     /// holds none of those, and always for a host with one lockbox.
-    fn answering_hash(&self, _held: &[String]) -> Option<String> {
+    fn roaming_hash(&self, _held: &[String]) -> Option<String> {
         None
     }
     /// Ask the user whether the client holding `key`, which says it is `who`,
@@ -414,12 +416,13 @@ pub struct Connection<H> {
     told: Option<(String, String)>,
 }
 
-/// A client a request found: its stored record, and whether the open
-/// lockbox's own list holds it — the one list an agent, an extension in
-/// agent mode and a grant are answered under.
+/// A client a request found: its stored record, whether the open lockbox's
+/// own list holds it — the one list an agent, an extension in agent mode and
+/// a grant are answered under — and whether a pairing it holds roams.
 struct Admitted {
     client: Client,
     here: bool,
+    roams: bool,
 }
 
 impl<H: Host> Connection<H> {
@@ -518,7 +521,7 @@ impl<H: Host> Connection<H> {
                 let known = match self.host.clients().into_iter().find(named) {
                     Some(here) => here,
                     None => self
-                        .answering_clients()
+                        .roaming_clients()
                         .into_iter()
                         .find(named)
                         .ok_or(Code::AssociationFailed)?,
@@ -529,9 +532,7 @@ impl<H: Host> Connection<H> {
                 Ok(reply)
             }
             "get-logins" => {
-                let admitted = self.admitted(action, message)?;
-                let reach = reach(&admitted, message)?;
-                let client = admitted.client;
+                let (client, reach) = self.admit_fill(action, message)?;
                 let url = str_of(message, "url");
                 if url.is_empty() {
                     return Err(Code::NoUrlProvided.into());
@@ -631,9 +632,7 @@ impl<H: Host> Connection<H> {
                 Ok(params(reply))
             }
             "get-totp" => {
-                let admitted = self.admitted(action, message)?;
-                let reach = reach(&admitted, message)?;
-                let client = admitted.client;
+                let (client, reach) = self.admit_fill(action, message)?;
                 let id = str_of(message, "uuid");
                 if id.is_empty() {
                     return Err(Code::NoValidUuidProvided.into());
@@ -660,8 +659,7 @@ impl<H: Host> Connection<H> {
                 Ok(params(json!({ "totp": code })))
             }
             "set-login" => {
-                let admitted = self.admitted(action, message)?;
-                let reach = reach(&admitted, message)?;
+                let (_, reach) = self.admit_fill(action, message)?;
                 let url = str_of(message, "url");
                 let host = site_host(url).ok_or(Code::NoUrlProvided)?;
                 let id = Some(str_of(message, "uuid")).filter(|id| !id.is_empty());
@@ -710,12 +708,11 @@ impl<H: Host> Connection<H> {
             // Locking takes no secret, but it is the user's session to end:
             // a client that was never let in does not get to end it.
             //
-            // A person's extension that only another answering lockbox let in
-            // may still end it, as it may fill ([`reach`]): locking seals, and
-            // gives it nothing.
+            // A person's extension whose pairing roams here may end it too, as
+            // it may fill ([`Self::admit_fill`]): locking seals, and gives it
+            // nothing.
             "lock-database" => {
-                let admitted = self.admitted(action, message)?;
-                reach(&admitted, message)?;
+                self.admit_fill(action, message)?;
                 self.host.lock();
                 Ok(Map::new())
             }
@@ -837,10 +834,10 @@ impl<H: Host> Connection<H> {
     /// second, so a stranger hears the refusal it always heard and a known
     /// client hears which door it knocked on.
     ///
-    /// A client only another answering lockbox let in is a stranger here: that
-    /// pairing reaches a person's fill and nothing else (the actions that go
-    /// through [`Self::admitted`] and [`reach`]). A passkey ceremony, a grant
-    /// and everything else act on the open lockbox, which never let it in.
+    /// A client only a roaming pairing lets in is a stranger here: that
+    /// pairing reaches a person's fill and nothing else
+    /// ([`Self::admit_fill`]). A passkey ceremony, a grant and everything
+    /// else act on the open lockbox, which never let it in.
     fn admit(&mut self, action: &str, message: &Map<String, Value>) -> Result<Client, Code> {
         let admitted = self.admitted(action, message)?;
         if !admitted.here {
@@ -849,8 +846,38 @@ impl<H: Host> Connection<H> {
         Ok(admitted.client)
     }
 
-    /// [`Self::admit`], saying whether the open lockbox's own list let the
-    /// client in: what a request for a login needs to know ([`reach`]).
+    /// The client behind a request for a login, and the lockboxes it is
+    /// answered from. A person's fill under a pairing that roams reaches
+    /// every lockbox that fills for one. Everything else reaches the open
+    /// lockbox alone, and only for a client the open lockbox let in: a
+    /// pairing that does not roam; and agent mode — the client marked as an
+    /// agent's, or the extension's own `agentMode` — and a fill under a
+    /// grant, as they always did, since the grants, the rules and the audit
+    /// log are there.
+    ///
+    /// What widens the reach is what the lockboxes hold: the mark on the
+    /// client and which of them let it in. What the request says of itself
+    /// can only narrow it.
+    fn admit_fill(
+        &mut self,
+        action: &str,
+        message: &Map<String, Value>,
+    ) -> Result<(Client, Reach), Code> {
+        let admitted = self.admitted(action, message)?;
+        let person = admitted.client.fills_for_a_person()
+            && !flag_of(message, "agentMode")
+            && str_of(message, "grantId").is_empty();
+        let reach = match (person && admitted.roams, admitted.here) {
+            (true, _) => Reach::All,
+            (false, true) => Reach::Open,
+            (false, false) => return Err(Code::AssociationFailed),
+        };
+        Ok((admitted.client, reach))
+    }
+
+    /// The client behind `action`, wherever it was let in, of a kind that
+    /// may say it: for [`Self::admit`] and [`Self::admit_fill`], which decide
+    /// what that is good for.
     fn admitted(&mut self, action: &str, message: &Map<String, Value>) -> Result<Admitted, Code> {
         let admitted = self.require_association(message)?;
         if !admitted.client.kind.permits(action) {
@@ -865,10 +892,9 @@ impl<H: Host> Connection<H> {
     // Either way the key has to be in a list now — not when it was proved —
     // so a forget, or a switch to a workspace that does not let it in, takes
     // effect on the next request rather than at the next reconnect. The open
-    // lockbox's list is asked first, and only then the other answering
-    // lockboxes' (`Host::answering_clients`), so a client both let in is the
-    // open one's. What comes back is the stored record as it is now, kind
-    // included.
+    // lockbox's record of the client comes first, kind and mark included; a
+    // roaming pairing among the keys widens what that client reaches, and
+    // lets in one the open lockbox does not know.
     fn require_association(&mut self, message: &Map<String, Value>) -> Result<Admitted, Code> {
         let mut keys: Vec<String> = self.associated.iter().map(|c| c.key.clone()).collect();
         keys.extend(
@@ -884,23 +910,23 @@ impl<H: Host> Connection<H> {
             keys.iter()
                 .find_map(|key| known.iter().find(|c| &c.key == key).cloned())
         };
-        let found = match find(self.host.clients()) {
-            Some(client) => Some(Admitted { client, here: true }),
-            None => find(self.answering_clients()).map(|client| Admitted {
-                client,
-                here: false,
-            }),
-        };
-        self.associated = found.as_ref().map(|admitted| admitted.client.clone());
-        found.ok_or(Code::AssociationFailed)
+        let here = find(self.host.clients());
+        let roaming = find(self.roaming_clients());
+        let (is_here, roams) = (here.is_some(), roaming.is_some());
+        self.associated = here.or(roaming);
+        let client = self.associated.clone().ok_or(Code::AssociationFailed)?;
+        Ok(Admitted {
+            client,
+            here: is_here,
+            roams,
+        })
     }
 
-    /// The clients the other answering lockboxes let in that fill for a
-    /// person, whatever the host lists: no other kind is ever let in from
-    /// there.
-    fn answering_clients(&self) -> Vec<Client> {
+    /// The roaming clients that fill for a person, whatever the host lists:
+    /// no other kind of pairing ever roams.
+    fn roaming_clients(&self) -> Vec<Client> {
         self.host
-            .answering_clients()
+            .roaming_clients()
             .into_iter()
             .filter(Client::fills_for_a_person)
             .collect()
@@ -908,8 +934,8 @@ impl<H: Host> Connection<H> {
 
     /// The hash a `get-databasehash` tells the client: the open vault's,
     /// unless the client holds no association under it and does under the
-    /// hash of a lockbox that answers its fills beside it
-    /// (`Host::answering_hash`). An extension asks to prove an association
+    /// hash of a lockbox beside it whose pairings roam
+    /// (`Host::roaming_hash`). An extension asks to prove an association
     /// only under the hash it was told, so this is what lets the one it has
     /// be proved; whether the key is let in is still decided on every
     /// request ([`Self::require_association`]).
@@ -925,27 +951,10 @@ impl<H: Host> Connection<H> {
         let told = if held.iter().any(|hash| hash == open) {
             None
         } else {
-            self.host.answering_hash(&held)
+            self.host.roaming_hash(&held)
         };
         self.told = told.clone().map(|told| (open.to_string(), told));
         told.unwrap_or_else(|| open.to_string())
-    }
-}
-
-/// Which lockboxes a request for a login from `admitted` is answered from. A
-/// person's fill reaches every lockbox that answers one. Agent mode — the
-/// client marked as an agent's, or the extension's own `agentMode` — and a
-/// fill under a grant reach the open lockbox alone, as they always did, and
-/// only for a client the open lockbox let in, where the grants, the rules and
-/// the audit log are.
-fn reach(admitted: &Admitted, message: &Map<String, Value>) -> Result<Reach, Code> {
-    let person = admitted.client.fills_for_a_person()
-        && !flag_of(message, "agentMode")
-        && str_of(message, "grantId").is_empty();
-    match (person, admitted.here) {
-        (true, _) => Ok(Reach::Answering),
-        (false, true) => Ok(Reach::Open),
-        (false, false) => Err(Code::AssociationFailed),
     }
 }
 

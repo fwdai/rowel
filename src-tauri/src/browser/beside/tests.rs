@@ -4,6 +4,7 @@ use zeroize::Zeroizing;
 
 use super::*;
 use crate::models::Entry;
+use crate::session::Epoch;
 use crate::store::{migrate, VaultStore};
 use rowel_broker::actions::ClientKind;
 use rowel_broker::lockbox::write_clients;
@@ -57,9 +58,16 @@ fn unsealed(dir: &Path, byte: u8, id: &str) -> Entry {
         .unwrap()
 }
 
-/// A lockbox beside the open one, holding `entries`, with its key: an
-/// Argon2id master, which its descriptor beside the database says.
-fn lockbox(id: &str, name: Option<&str>, dir: &Path, byte: u8, entries: &[Entry]) -> Held {
+/// A lockbox beside the open one, holding `entries`, with its registry record
+/// and its key: an Argon2id master, which its descriptor beside the database
+/// says. It serves no agents, so a pairing made in it roams.
+fn lockbox(
+    id: &str,
+    name: Option<&str>,
+    dir: &Path,
+    byte: u8,
+    entries: &[Entry],
+) -> (Workspace, Held) {
     let store = store_in(dir, byte);
     crate::storage::atomic_write_file(
         &dir.join(crate::storage::KDF_SIDECAR_FILE),
@@ -71,11 +79,31 @@ fn lockbox(id: &str, name: Option<&str>, dir: &Path, byte: u8, entries: &[Entry]
     for entry in entries {
         save(&store, byte, entry);
     }
-    Held {
+    let workspace = Workspace {
         id: id.into(),
         name: name.map(String::from),
+        vault_id: None,
+        item_count: None,
+        color: None,
+        agents: false,
+        server: None,
+        fill_when_not_open: true,
+    };
+    let held = Held {
+        id: id.into(),
         dir: dir.to_path_buf(),
         material: Zeroizing::new(vec![byte; 32]),
+    };
+    (workspace, held)
+}
+
+/// What fills beside the open lockbox in the session at `epoch`, the open
+/// one serving no agents.
+fn beside(epoch: Epoch, lockboxes: Vec<(Workspace, Held)>) -> Beside {
+    Beside {
+        epoch,
+        open_roams: true,
+        lockboxes,
     }
 }
 
@@ -111,8 +139,10 @@ fn extension(name: &str, key: &str) -> Client {
     }
 }
 
-const CLAIMED: Option<()> = Some(());
-const BUSY: Option<()> = None;
+/// A fill's hold on the lockboxes beside the open one, with nothing in its way.
+fn reading(state: &AppState) -> BesideRead<'_> {
+    sync::read_beside(state).expect("nothing holds the run claim")
+}
 
 // A login in a lockbox that is not open is offered for its site, under the
 // id that names its lockbox, labelled with that lockbox's name — or the
@@ -125,10 +155,9 @@ fn another_lockbox_s_login_is_offered_for_its_site_labelled_and_addressed() {
         tempfile::tempdir().unwrap(),
     );
     let (state, epoch) = unlocked(open.path(), &[]);
-    let answering = Answering {
+    let beside = beside(
         epoch,
-        ring: 0,
-        lockboxes: vec![
+        vec![
             lockbox(
                 "w1",
                 Some("Work"),
@@ -147,9 +176,9 @@ fn another_lockbox_s_login_is_offered_for_its_site_labelled_and_addressed() {
                 &[login("gh", "github.com", "octocat", "hunter2")],
             ),
         ],
-    };
+    );
 
-    let logins = answering.logins(&state, CLAIMED, GH, "github.com", "Persönlich");
+    let logins = beside.logins(&state, &reading(&state), GH, "github.com", "Persönlich");
     let seen: Vec<_> = logins
         .iter()
         .map(|l| (l.id.as_str(), l.lockbox.as_deref(), l.password.as_str()))
@@ -161,10 +190,10 @@ fn another_lockbox_s_login_is_offered_for_its_site_labelled_and_addressed() {
             ("default:gh", Some("Persönlich"), "hunter2"),
         ]
     );
-    assert!(answering
+    assert!(beside
         .logins(
             &state,
-            CLAIMED,
+            &reading(&state),
             "https://other.test",
             "other.test",
             "Personal"
@@ -172,7 +201,7 @@ fn another_lockbox_s_login_is_offered_for_its_site_labelled_and_addressed() {
         .is_empty());
 }
 
-// One that does not open with its key is passed over, and the rest answer.
+// One that does not open with its key is passed over, and the rest fill.
 #[test]
 fn a_lockbox_that_will_not_open_is_left_out() {
     let (open, work, broken) = (
@@ -188,11 +217,10 @@ fn a_lockbox_that_will_not_open_is_left_out() {
         SIDE,
         &[login("gh", GH, "a", "b")],
     );
-    wrong.material = Zeroizing::new(vec![WORK; 32]);
-    let answering = Answering {
+    wrong.1.material = Zeroizing::new(vec![WORK; 32]);
+    let beside = beside(
         epoch,
-        ring: 0,
-        lockboxes: vec![
+        vec![
             wrong,
             lockbox(
                 "w1",
@@ -202,33 +230,10 @@ fn a_lockbox_that_will_not_open_is_left_out() {
                 &[login("gh", GH, "c", "d")],
             ),
         ],
-    };
-    let logins = answering.logins(&state, CLAIMED, GH, "github.com", "Personal");
+    );
+    let logins = beside.logins(&state, &reading(&state), GH, "github.com", "Personal");
     assert_eq!(logins.len(), 1);
     assert_eq!(logins[0].id, "w1:gh");
-}
-
-// With a run holding the claim nothing beside the open lockbox is read: no
-// login, no code, no client list to keep.
-#[test]
-fn with_a_run_holding_the_claim_no_other_lockbox_is_read() {
-    let (open, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (state, epoch) = unlocked(open.path(), &[]);
-    let gh = Entry {
-        otp: Some(SEED.into()),
-        ..login("gh", GH, "octocorp", "s3cret")
-    };
-    let answering = Answering {
-        epoch,
-        ring: 0,
-        lockboxes: vec![lockbox("w1", Some("Work"), work.path(), WORK, &[gh])],
-    };
-    assert!(answering
-        .logins(&state, BUSY, GH, "github.com", "Personal")
-        .is_empty());
-    assert_eq!(answering.totp(&state, BUSY, "w1", "gh"), None);
-    assert_eq!(answering.clients(&state, BUSY), None);
-    assert!(answering.totp(&state, CLAIMED, "w1", "gh").is_some());
 }
 
 // A lock while the other lockboxes are read ends the open one's answer too:
@@ -268,24 +273,20 @@ fn a_lock_ends_everything_read_beside_the_open_lockbox() {
         otp: Some(SEED.into()),
         ..login("gh", GH, "octocorp", "s3cret")
     };
-    let held = lockbox("w1", Some("Work"), work.path(), WORK, &[gh]);
+    let work_lockbox = lockbox("w1", Some("Work"), work.path(), WORK, &[gh]);
     write_clients(&store_in(work.path(), WORK), &[extension("Chrome", "k")]).unwrap();
-    let answering = Answering {
-        epoch,
-        ring: 0,
-        lockboxes: vec![held],
-    };
-    let clients = answering.clients(&state, CLAIMED).unwrap();
+    let beside = beside(epoch, vec![work_lockbox]);
+    let (clients, _) = beside.roaming_clients(&state, &reading(&state)).unwrap();
     lock(&state);
 
-    assert!(answering
-        .logins(&state, CLAIMED, GH, "github.com", "Personal")
+    assert!(beside
+        .logins(&state, &reading(&state), GH, "github.com", "Personal")
         .is_empty());
-    assert_eq!(answering.totp(&state, CLAIMED, "w1", "gh"), None);
-    assert_eq!(answering.clients(&state, CLAIMED), None);
-    answering.remember(&state, &clients);
-    assert!(state.answering_clients.lock().unwrap().read.is_none());
-    let saved = answering.save(
+    assert_eq!(beside.totp(&state, &reading(&state), "w1", "gh"), None);
+    assert!(beside.roaming_clients(&state, &reading(&state)).is_none());
+    beside.remember(&state, &clients);
+    assert!(state.roaming_beside.lock().unwrap().0.is_none());
+    let saved = beside.save(
         &state,
         "w1",
         "gh",
@@ -317,32 +318,33 @@ fn a_code_and_an_update_land_in_the_lockbox_the_login_is_in_and_nowhere_else() {
         otp: Some(SEED.into()),
         ..login("gh", GH, "octocorp", "s3cret")
     };
-    let answering = || Answering {
-        epoch,
-        ring: 0,
-        lockboxes: vec![
-            lockbox(
-                "w1",
-                Some("Work"),
-                work.path(),
-                WORK,
-                std::slice::from_ref(&coded),
-            ),
-            lockbox(
-                "w2",
-                Some("Side"),
-                side.path(),
-                SIDE,
-                &[login("gh", GH, "sider", "old")],
-            ),
-        ],
+    let found = || {
+        beside(
+            epoch,
+            vec![
+                lockbox(
+                    "w1",
+                    Some("Work"),
+                    work.path(),
+                    WORK,
+                    std::slice::from_ref(&coded),
+                ),
+                lockbox(
+                    "w2",
+                    Some("Side"),
+                    side.path(),
+                    SIDE,
+                    &[login("gh", GH, "sider", "old")],
+                ),
+            ],
+        )
     };
 
-    let code = answering().totp(&state, CLAIMED, "w1", "gh").unwrap();
+    let code = found().totp(&state, &reading(&state), "w1", "gh").unwrap();
     assert_eq!(code, rowel_core::otp::code_now(SEED).unwrap().code);
-    assert_eq!(answering().totp(&state, CLAIMED, "w2", "gh"), None);
+    assert_eq!(found().totp(&state, &reading(&state), "w2", "gh"), None);
 
-    let (held, _) = answering()
+    let (held, _) = found()
         .save(
             &state,
             "w2",
@@ -376,8 +378,9 @@ fn a_code_and_an_update_land_in_the_lockbox_the_login_is_in_and_nowhere_else() {
     };
     assert_eq!(open_row.password.as_deref(), Some("hunter2"));
 
-    // A lockbox that does not answer is no lockbox to save into.
-    let refused = answering().save(
+    // A lockbox that does not fill beside the open one is no lockbox to save
+    // into.
+    let refused = found().save(
         &state,
         "w9",
         "gh",
@@ -390,13 +393,20 @@ fn a_code_and_an_update_land_in_the_lockbox_the_login_is_in_and_nowhere_else() {
     assert_eq!(refused.err(), Some(Code::NoValidUuidProvided));
 }
 
-// What another lockbox let in admits a person's extension alone; an agent
-// and an extension marked as an agent's it let in are not handed over.
+// A pairing roams from a lockbox that serves no agents, for a person's
+// extension alone: an agent and an extension marked as an agent's it let in
+// are not handed over. A lockbox with agent access on fills beside the open
+// one all the same, and keeps every pairing made in it: its clients are not
+// read, and its hash is told to nobody.
 #[test]
-fn another_lockbox_s_clients_are_its_person_s_extensions() {
-    let (open, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+fn a_pairing_roams_from_a_lockbox_without_agent_access_and_for_a_person_alone() {
+    let (open, work, agents) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
     let (state, epoch) = unlocked(open.path(), &[]);
-    let held = lockbox("w1", Some("Work"), work.path(), WORK, &[]);
+    let work_lockbox = lockbox("w1", Some("Work"), work.path(), WORK, &[]);
     write_clients(
         &store_in(work.path(), WORK),
         &[
@@ -412,72 +422,88 @@ fn another_lockbox_s_clients_are_its_person_s_extensions() {
         ],
     )
     .unwrap();
-    let answering = Answering {
-        epoch,
-        ring: 7,
-        lockboxes: vec![held],
-    };
-    let clients = answering.clients(&state, CLAIMED).unwrap();
+    let (mut record, held) = lockbox(
+        "a1",
+        Some("Agents"),
+        agents.path(),
+        SIDE,
+        &[login("gh", GH, "bot", "pw")],
+    );
+    record.agents = true;
+    write_clients(
+        &store_in(agents.path(), SIDE),
+        &[extension("Comet", "unmarked")],
+    )
+    .unwrap();
+    let beside = beside(epoch, vec![work_lockbox, (record, held)]);
+
+    let (clients, whole) = beside.roaming_clients(&state, &reading(&state)).unwrap();
     assert_eq!(clients, [extension("Chrome", "person")]);
+    assert!(whole);
+    assert_eq!(
+        beside.roaming_hash(&[lockbox_hash("a1"), lockbox_hash("w1")]),
+        Some(lockbox_hash("w1"))
+    );
+    assert_eq!(beside.roaming_hash(&[lockbox_hash("a1")]), None);
+    assert_eq!(
+        beside
+            .logins(&state, &reading(&state), GH, "github.com", "Personal")
+            .len(),
+        1,
+        "it still fills beside the open one"
+    );
 }
 
-// What is kept of the other lockboxes' clients is the session's, under the
-// keys and the lockboxes it was read under: a lock, a change of keys or of
-// which lockboxes answer reads it again, and a lock drops it.
+// A read that left a lockbox out says so, so that it is not kept for the
+// session in that lockbox's place.
 #[test]
-fn the_clients_kept_are_the_session_s_under_its_keys_and_lockboxes() {
+fn a_read_that_left_a_lockbox_out_is_not_whole() {
     let (open, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (state, epoch) = unlocked(open.path(), &[]);
-    let ring = state.keyring.lock().unwrap().generation();
-    let answering = Answering {
-        epoch,
-        ring,
-        lockboxes: vec![lockbox("w1", Some("Work"), work.path(), WORK, &[])],
-    };
-    let clients = [extension("Chrome", "person")];
-    answering.remember(&state, &clients);
-    let kept = |under: &ReadUnder| state.answering_clients.lock().unwrap().get(under);
-    assert_eq!(kept(&answering.read_under()).unwrap(), clients);
-
-    let fewer = ReadUnder {
-        lockboxes: Vec::new(),
-        ..answering.read_under()
-    };
-    assert_eq!(kept(&fewer), None, "another set of lockboxes answers");
-
-    state.keyring.lock().unwrap().insert("w2", &[9; 32]);
-    let rekeyed = ReadUnder {
-        ring: state.keyring.lock().unwrap().generation(),
-        ..answering.read_under()
-    };
-    assert_eq!(kept(&rekeyed), None, "the ring's keys changed");
-    answering.remember(&state, &clients);
-    assert!(
-        kept(&rekeyed).is_none(),
-        "not kept under keys that have moved on"
-    );
-
-    state.answering_clients.lock().unwrap().clear();
-    assert!(state.answering_clients.lock().unwrap().read.is_none());
+    let mut wrong = lockbox("w1", Some("Work"), work.path(), WORK, &[]);
+    wrong.1.material = Zeroizing::new(vec![SIDE; 32]);
+    let (clients, whole) = beside(epoch, vec![wrong])
+        .roaming_clients(&state, &reading(&state))
+        .unwrap();
+    assert!(clients.is_empty());
+    assert!(!whole);
 }
 
-// An extension holding a key under an answering lockbox's hash is told that
-// hash; one holding none of theirs is told nothing from here.
+// What is kept of the roaming pairings is the session's, for the lockboxes
+// it was read from: another session or another set of lockboxes reads it
+// again, and a lock drops it.
 #[test]
-fn the_hash_told_is_an_answering_lockbox_s_the_extension_holds() {
+fn the_pairings_kept_are_the_session_s_for_the_lockboxes_they_were_read_from() {
     let (open, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (_state, epoch) = unlocked(open.path(), &[]);
-    let answering = Answering {
+    let (state, epoch) = unlocked(open.path(), &[]);
+    let found = beside(
         epoch,
-        ring: 0,
-        lockboxes: vec![lockbox("w1", Some("Work"), work.path(), WORK, &[])],
-    };
-    let work_hash = lockbox_hash("w1");
-    assert_eq!(
-        answering.hash(&["other".into(), work_hash.clone()]),
-        Some(work_hash)
+        vec![lockbox("w1", Some("Work"), work.path(), WORK, &[])],
     );
-    assert_eq!(answering.hash(&[lockbox_hash("w2")]), None);
+    let clients = [extension("Chrome", "person")];
+    found.remember(&state, &clients);
+    let kept = |beside: &Beside| state.roaming_beside.lock().unwrap().get(beside);
+    assert_eq!(kept(&found).unwrap(), clients);
+
+    assert_eq!(
+        kept(&beside(epoch, Vec::new())),
+        None,
+        "another set of lockboxes fills beside the open one"
+    );
+
+    lock(&state);
+    let next = {
+        let mut session = state.session.lock().unwrap();
+        session.set(key(OPEN), store_in(open.path(), OPEN), false);
+        session.epoch()
+    };
+    let again = beside(
+        next,
+        vec![lockbox("w1", Some("Work"), work.path(), WORK, &[])],
+    );
+    assert_eq!(kept(&again), None, "another session");
+    found.remember(&state, &clients);
+    assert_eq!(kept(&again), None, "not kept for a session that is over");
 }
 
 #[test]
@@ -485,62 +511,4 @@ fn an_address_names_its_lockbox_and_item() {
     assert_eq!(address("w1", "a1b2"), "w1:a1b2");
     assert_eq!(addressed("w1:a1b2"), Some(("w1", "a1b2")));
     assert_eq!(addressed("a1b2"), None);
-}
-
-// The label of the unnamed main lockbox is the webview's own word for it, in
-// every language the app ships, English when the language is not one.
-#[test]
-fn the_unnamed_main_lockbox_is_labelled_as_the_webview_labels_it() {
-    let mut tags: Vec<&str> = UNNAMED.iter().map(|(tag, _)| *tag).collect();
-    tags.sort_unstable();
-    let mut shipped = locale::SUPPORTED.to_vec();
-    shipped.sort_unstable();
-    assert_eq!(tags, shipped);
-    let catalogues = [
-        (
-            "en-US",
-            include_str!("../../../../src/i18n/locales/en-US.json"),
-        ),
-        (
-            "de-DE",
-            include_str!("../../../../src/i18n/locales/de-DE.json"),
-        ),
-        (
-            "fr-FR",
-            include_str!("../../../../src/i18n/locales/fr-FR.json"),
-        ),
-        (
-            "pl-PL",
-            include_str!("../../../../src/i18n/locales/pl-PL.json"),
-        ),
-        (
-            "pt-BR",
-            include_str!("../../../../src/i18n/locales/pt-BR.json"),
-        ),
-        (
-            "ru-RU",
-            include_str!("../../../../src/i18n/locales/ru-RU.json"),
-        ),
-        (
-            "sv-SE",
-            include_str!("../../../../src/i18n/locales/sv-SE.json"),
-        ),
-        (
-            "tr-TR",
-            include_str!("../../../../src/i18n/locales/tr-TR.json"),
-        ),
-        (
-            "uk-UA",
-            include_str!("../../../../src/i18n/locales/uk-UA.json"),
-        ),
-        (
-            "zh-CN",
-            include_str!("../../../../src/i18n/locales/zh-CN.json"),
-        ),
-    ];
-    for (tag, json) in catalogues {
-        let catalogue: serde_json::Value = serde_json::from_str(json).unwrap();
-        assert_eq!(catalogue["Personal"], unnamed_in(tag), "{tag}");
-    }
-    assert_eq!(unnamed_in("xx-XX"), "Personal");
 }

@@ -10,8 +10,8 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::across;
 use super::actions::{Client, ClientKind, Hello, Host, Login, Reach, Refusal, VisibleRef};
+use super::beside;
 use super::consent::{
     ask, busy_refusal, refuse_grant_ask, Answer, AskKind, AskUser, Busy, NotAsked, StepUp, CONSENT,
 };
@@ -53,19 +53,19 @@ impl Host for AppHost {
         }
         // The workspace, not the vault's sync id: every vault has one from
         // its first open, and the extension's association follows it.
-        Some(across::lockbox_hash(&workspace::active_id(&self.0)))
+        Some(beside::lockbox_hash(&workspace::active_id(&self.0)))
     }
 
     fn clients(&self) -> Vec<Client> {
         clients(&self.0)
     }
 
-    fn answering_clients(&self) -> Vec<Client> {
-        across::clients(&self.0)
+    fn roaming_clients(&self) -> Vec<Client> {
+        beside::roaming_clients(&self.0, || clients(&self.0))
     }
 
-    fn answering_hash(&self, held: &[String]) -> Option<String> {
-        across::hash(&self.0, held)
+    fn roaming_hash(&self, held: &[String]) -> Option<String> {
+        beside::roaming_hash(&self.0, held)
     }
 
     // The user is asked with the session lock let go — they may take a
@@ -126,16 +126,16 @@ impl Host for AppHost {
             };
             (session.epoch(), logins_in(store, &cipher, page_url, host))
         };
-        if reach == Reach::Answering {
-            let beside = across::logins(&self.0, page_url, host);
-            return across::unless_ended(&state, epoch, logins, beside);
+        if reach == Reach::All {
+            let beside = beside::logins(&self.0, page_url, host);
+            return beside::unless_ended(&state, epoch, logins, beside);
         }
         logins
     }
 
     fn totp(&self, id: &str, reach: Reach) -> Option<String> {
-        if let (Reach::Answering, Some((lockbox, item))) = (reach, across::addressed(id)) {
-            return across::totp(&self.0, lockbox, item);
+        if let (Reach::All, Some((lockbox, item))) = (reach, beside::addressed(id)) {
+            return beside::totp(&self.0, lockbox, item);
         }
         let state = self.0.state::<AppState>();
         let session = state.session.lock().unwrap();
@@ -167,8 +167,8 @@ impl Host for AppHost {
         password: &str,
         reach: Reach,
     ) -> std::result::Result<(), Code> {
-        if let (Reach::Answering, Some(at)) = (reach, id.and_then(across::addressed)) {
-            return across::save(&self.0, at, url, host, username, password);
+        if let (Reach::All, Some(at)) = (reach, id.and_then(beside::addressed)) {
+            return beside::save(&self.0, at, url, host, username, password);
         }
         let state = self.0.state::<AppState>();
         let (epoch, entries) = {

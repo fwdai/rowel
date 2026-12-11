@@ -794,9 +794,9 @@ fn get_totp_answers_with_the_current_code() {
     assert_eq!(error_code(&blank), Code::NoValidUuidProvided as u8);
 }
 
-// --- the lockboxes that answer beside the open one -----------------------------
+// --- the lockboxes that fill beside the open one --------------------------------
 
-/// Proved by `key`, against a host with a second lockbox answering beside the
+/// Proved by `key`, against a host with a second lockbox filling beside the
 /// open one and `host`'s clients.
 fn across(host: Mock, key: &str, name: &str) -> (Extension, Connection<Mock>) {
     let mut extension = Extension::new();
@@ -814,11 +814,11 @@ fn reaches(connection: &Connection<Mock>) -> Vec<Reach> {
     connection.host().reaches.borrow().clone()
 }
 
-// A person's fill reaches every answering lockbox: the open one's logins
+// A person's fill reaches every lockbox that fills: the open one's logins
 // first, as they always were, then the other's, labelled with its name in
 // the `group` the extension shows beside each.
 #[test]
-fn a_person_s_fill_is_answered_from_every_answering_lockbox_open_one_first() {
+fn a_person_s_fill_is_answered_from_every_lockbox_that_fills_open_one_first() {
     let (extension, mut connection) = across(
         Mock::unlocked().with_work().known("Chrome", "id-key"),
         "id-key",
@@ -833,7 +833,7 @@ fn a_person_s_fill_is_answered_from_every_answering_lockbox_open_one_first() {
             { "login": "octocorp", "password": "s3cret", "name": "GitHub", "uuid": "w1:gh", "totp": "777777", "group": "Work" },
         ])
     );
-    assert_eq!(reaches(&connection), [Reach::Answering]);
+    assert_eq!(reaches(&connection), [Reach::All]);
 }
 
 // The code and an update addressed to another lockbox's login go with the
@@ -865,10 +865,7 @@ fn a_code_and_an_update_for_another_lockbox_s_login_are_asked_with_its_reach() {
     let saves = connection.host().saves.borrow();
     assert_eq!(saves[0].0.as_deref(), Some("w1:gh"));
     assert_eq!(saves[1].0, None);
-    assert_eq!(
-        reaches(&connection),
-        [Reach::Answering, Reach::Answering, Reach::Answering]
-    );
+    assert_eq!(reaches(&connection), [Reach::All, Reach::All, Reach::All]);
 }
 
 // Agent mode, the user's mark and a grant are the open lockbox's alone, as
@@ -958,10 +955,11 @@ fn an_agent_never_reaches_another_lockbox_s_login() {
     assert!(reaches(&connection).is_empty());
 }
 
-// A person's extension another answering lockbox let in is let in here and
-// served from every one; a key let in nowhere still has to pair.
+// A person's extension whose pairing roams from a lockbox beside the open
+// one is let in here and served from every one; a key let in nowhere still
+// has to pair.
 #[test]
-fn an_extension_another_answering_lockbox_let_in_is_served_from_all_of_them() {
+fn an_extension_a_roaming_pairing_lets_in_is_served_from_every_lockbox() {
     let (extension, mut connection) = across(
         Mock::unlocked()
             .with_work()
@@ -971,7 +969,7 @@ fn an_extension_another_answering_lockbox_let_in_is_served_from_all_of_them() {
     );
     let response = extension.send(&mut connection, "get-logins", json!({ "url": GH_LOGIN }));
     assert_eq!(response["count"], 2);
-    assert_eq!(reaches(&connection), [Reach::Answering]);
+    assert_eq!(reaches(&connection), [Reach::All]);
 
     let mut stranger = Extension::new();
     let mut connection = Connection::new(
@@ -1000,8 +998,8 @@ fn an_extension_another_answering_lockbox_let_in_is_served_from_all_of_them() {
     assert_eq!(offered["count"], 2);
 }
 
-// What another lockbox's pairing reaches is a person's fill, and ending the
-// session. Everything else an extension may say acts on the open lockbox,
+// What a pairing roaming from another lockbox reaches is a person's fill,
+// and ending the session. Everything else an extension may say acts on the open lockbox,
 // which never let this client in: a passkey ceremony there, the signals, a
 // report of an exposure.
 #[test]
@@ -1041,7 +1039,7 @@ fn a_pairing_from_another_lockbox_reaches_fills_and_nothing_else() {
     assert_eq!(connection.host().locks.get(), 1);
 }
 
-// Another lockbox lets in a person's extension and nothing else: not an
+// A roaming pairing lets in a person's extension and nothing else: not an
 // agent, not an extension marked as an agent's, and not one in agent mode
 // or filling under a grant — those are the open lockbox's to let in.
 #[test]
@@ -1091,6 +1089,52 @@ fn another_lockbox_lets_in_a_person_s_extension_alone() {
     assert!(reaches(&connection).is_empty());
 }
 
+// A pairing made in a lockbox that serves agents stays in it. Nothing but a
+// mark the user may not have set tells an agent's browser from their own
+// there, so a fill under that pairing is the open lockbox's alone — and the
+// code and an update of another lockbox's login are no login of its. The
+// same browser holding a pairing that roams, from a lockbox that serves no
+// agents, is the person's, and reaches every lockbox.
+#[test]
+fn a_pairing_made_where_agents_are_served_stays_in_that_lockbox() {
+    let host = || {
+        Mock::unlocked()
+            .with_work()
+            .serving_agents()
+            .known("Chrome", "id-key")
+    };
+    let (extension, mut connection) = across(host(), "id-key", "Chrome");
+    let response = extension.send(&mut connection, "get-logins", json!({ "url": GH_LOGIN }));
+    assert_eq!(response["count"], 1);
+    assert_eq!(response["entries"][0]["uuid"], "gh");
+    let code = extension.send(&mut connection, "get-totp", json!({ "uuid": "w1:gh" }));
+    assert_eq!(error_code(&code), Code::NoValidUuidProvided as u8);
+    let saved = extension.send(
+        &mut connection,
+        "set-login",
+        json!({ "url": GH_LOGIN, "uuid": "w1:gh", "login": "x", "password": "y" }),
+    );
+    assert_eq!(error_code(&saved), Code::NoValidUuidProvided as u8);
+    assert!(connection.host().saves.borrow().is_empty());
+    assert_eq!(
+        reaches(&connection),
+        [Reach::Open, Reach::Open, Reach::Open]
+    );
+
+    let (extension, mut connection) = across(
+        host().known_beside(extension_client("Chrome", "work-key")),
+        "id-key",
+        "Chrome",
+    );
+    let response = extension.send(
+        &mut connection,
+        "get-logins",
+        json!({ "url": GH_LOGIN, "keys": [{ "id": "Chrome", "key": "work-key" }] }),
+    );
+    assert_eq!(response["count"], 2);
+    assert_eq!(reaches(&connection), [Reach::All]);
+}
+
 // A key both the open lockbox and another let in is the open one's: marked
 // there as an agent's, its fill is a grant over the open lockbox alone.
 #[test]
@@ -1113,10 +1157,11 @@ fn the_open_lockbox_s_record_of_a_client_comes_first() {
 
 // An extension keys its associations by the hash it is told. One holding a
 // key for the open lockbox is told its hash, as ever; one holding a key only
-// for a lockbox that answers beside it is told that one's, and later replies
-// say the same, so a pairing it then makes is kept under the hash it holds.
+// for a lockbox beside it whose pairings roam is told that one's, and later
+// replies say the same, so a pairing it then makes is kept under the hash it
+// holds.
 #[test]
-fn an_extension_is_told_the_hash_of_an_answering_lockbox_it_holds_a_key_for() {
+fn an_extension_is_told_the_hash_of_a_lockbox_whose_pairing_it_holds() {
     let mut extension = Extension::new();
     let mut connection = Connection::new(Mock::unlocked().with_work());
     extension.exchange(&mut connection);

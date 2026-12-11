@@ -677,9 +677,15 @@ Another lockbox's database is opened beside the session, with its key from
 the ring (`aside.rs`), for a search across lockboxes and for moving or copying
 items into it (`commands/across.rs`), and for a person's autofill: a browser
 extension's fill, its code and an update of one of its logins
-(`browser/across.rs`), and on iOS the suggestions published to QuickType
-(`credential_identities.rs`). It is opened under the run claim and closed
-before the claim is let go. A search reads the plaintext metadata columns and
+(`browser/beside.rs`), and on iOS the suggestions published to QuickType
+(`credential_identities.rs`). A search, a move, an update and iOS's
+suggestions open it under the run claim and close it before the claim is let
+go. A fill only reads, so it does not take the claim: it counts itself as a
+reader instead (`commands::sync::read_beside`). The open lockbox's own sync
+run opens no other lockbox and goes on beside a reader; every other holder
+of the claim, which may open that database or take its files (a move, a
+nearby step, a password change, a delete), is turned away while a fill is
+reading and keeps a fill out while it holds the claim. A search reads the plaintext metadata columns and
 unseals nothing. A move or a copy unseals one item at a time with the open
 lockbox's key and seals it with the other's. A fill unseals the logins whose
 plaintext hosts may be the page's, as it does in the open lockbox, and hands
@@ -687,13 +693,14 @@ the extension only those its rules admit. The unsealed file bytes are
 `Zeroizing`. Of the unsealed `Entry`, as on a reveal, only the passkeys'
 private keys are scrubbed; the rest is freed without being overwritten.
 
-The extensions the other answering lockboxes let in, their identification
-keys included, are read once per session and held in memory
-(`AppState::answering_clients`), so that an association can be checked on
-every request without opening each lockbox each time. They are kept only
-under the session, the ring's keys and the set of answering lockboxes they
-were read under, and dropped as every session ends, a lock or a lockbox
-switch included.
+The person's extensions let in by the lockboxes beside the open one whose
+pairings roam (see [Association](#association)), their identification keys
+included, are read once per session and held in memory
+(`AppState::roaming_beside`), so that an association can be checked on every
+request without opening each lockbox each time. They are kept only for the
+session and the set of lockboxes they were read from, not at all when one of
+those lockboxes could not be read, and dropped as every session ends, a lock,
+a password change or a lockbox switch included.
 
 What can reach the disk while the vault is unlocked:
 
@@ -927,7 +934,9 @@ open lockbox reaches the others while the app is unlocked:
   the lockbox out of the browser extension's fills, codes, updates and
   associations and out of the iOS sheet and QuickType while another lockbox
   is open; it does nothing to the lockbox while it is the open one, and
-  nothing to search, moves or agents. What each party reaches is in
+  nothing to search, moves or agents. In the browser, a pairing made in a
+  lockbox with agent access on fills from that lockbox alone
+  (`Workspace::pairings_roam`). What each party reaches is in
   [What an extension can reach](#what-an-extension-can-reach),
   [Association](#association) and [The extension](#the-extension) (iOS).
 - **Agent rules and grants stay with their lockbox.** Rules are kept in a
@@ -1813,17 +1822,20 @@ What the user could copy out of the app for the site in front of them:
   filling under a grant — gets the logins for the page from the open
   lockbox first and then from each other lockbox the ring holds a key for
   that is not an org lockbox and whose **Fill from this lockbox when
-  another is open** switch is on (`aside::answering`), each decided by the
+  another is open** switch is on (`aside::filling`), each decided by the
   same rule on that lockbox's own store with its own key
-  (`browser/across.rs`). A login from another lockbox carries that
+  (`browser/beside.rs`), and only under a pairing that roams (see
+  [Association](#association)). A login from another lockbox carries that
   lockbox's name as its `group` and an id that names the lockbox
   (`<lockbox id>:<item id>`). Its code is read from that lockbox, and a
   save over it is written there, with a fresh modification time, and that
   lockbox then syncs. A new login is saved to the open lockbox. Which
   lockboxes a request reaches is decided in the broker
-  (`actions::reach`), for every host. A fill does not wait on a sync run:
-  with one holding the run claim for more than 300 ms the page gets the
-  open lockbox's logins alone, and a lockbox that will not open is left
+  (`Connection::admit_fill`), for every host. A fill does not wait on a
+  sync run: the open lockbox's own run goes on beside it. Only while
+  something that may open another lockbox holds the run claim for more
+  than 300 ms (a move, a nearby step, a password change) does the page get
+  the open lockbox's logins alone. A lockbox that will not open is left
   out. A lock while the others are read hands nothing over and writes
   nothing.
 - **Association required.** Every one of these except a generated password
@@ -1883,45 +1895,57 @@ unanswered. The extension is let in only if the user gives it a name.
   (`browser::clients`), sealed with the rest of it. The protocol never has
   the extension sign with a private half, so the key is the whole
   credential.
-- **Scope.** An association is stored in one lockbox and admits two ways.
-  In the open lockbox it admits the client as it always did, whatever its
-  kind. In any other lockbox that fills beside the open one, it admits a
-  person's extension and nothing else: not an agent, not a sidecar, not an
-  extension marked as an agent's (`Client::fills_for_a_person`), and not an
-  extension in agent mode or filling under a grant, which are refused as
-  not associated. A client both let in is the open lockbox's record. A
-  paired browser profile therefore reaches the logins of every answering
-  lockbox by URL, where it used to reach the logins of the one lockbox it
-  was paired with, and it does so whichever of them is open. A lockbox
-  with its switch off, an org lockbox, and one whose key is not in the ring
-  admit nobody but while open.
-- **Checked on every request.** Each request presents the key inside the
-  sealed channel, and it is checked against the open lockbox's list, then
-  against what the other answering lockboxes let in. Those lists are read
-  once per session under the run claim and kept in memory under the
-  session, the ring's keys and the set of answering lockboxes they were
-  read under (see [In memory](#in-memory)); a client is let in, marked or
-  forgotten only in the lockbox that is open, and leaving that lockbox ends
-  the session, so what is kept cannot outlive a change. Forgetting an
-  extension in Settings › Browser & agents (which lists the open lockbox's
-  clients), switching to a lockbox that answers to it nowhere, or turning
-  off the switch of the lockbox it was let into, ends its access at its
-  next request. Switching the host off ends open connections.
+- **Scope.** An association is stored in one lockbox. In the open lockbox
+  it admits the client as it always did, whatever its kind, to that
+  lockbox. Whether it is good beyond its own lockbox depends on where it
+  was made (`Workspace::pairings_roam`). One made in a lockbox without
+  agent access **roams**: the browser is the user's own in every lockbox
+  that fills, so it is served from the open lockbox and from each that
+  fills beside it, whichever of them is open. One made in a lockbox with
+  agent access on stays in that lockbox: it fills from it while it is open
+  and from nowhere else, because that is the lockbox an agent's browser is
+  paired in, and nothing but a mark the user may not have set tells that
+  browser from their own. A roaming pairing admits a person's extension
+  and nothing else: not an agent, not a sidecar, not an extension marked
+  as an agent's (`Client::fills_for_a_person`), and not an extension in
+  agent mode or filling under a grant, which are refused as not
+  associated. A browser that holds several pairings is the open lockbox's
+  record of it, kind and mark included, and reaches every lockbox when any
+  pairing it presents roams. A lockbox with its fill switch off, an org
+  lockbox, and one whose key is not in the ring lend no pairing and admit
+  nobody but while open.
+- **Only what a lockbox holds widens the reach.** Which lockboxes a fill
+  reaches follows from the mark on the client and from which lockbox let
+  it in. What a request says of itself (agent mode, a grant id) can only
+  narrow it to the open lockbox.
+- **Checked on every request.** Each request presents the keys inside the
+  sealed channel, and they are checked against the open lockbox's list and
+  against the roaming pairings of the lockboxes beside it. Those lists are
+  read once per session and kept in memory for the session and the set of
+  lockboxes they were read from (see [In memory](#in-memory)); a client is
+  let in, marked or forgotten only in the lockbox that is open, and leaving
+  that lockbox ends the session, so what is kept cannot outlive a change.
+  Forgetting an extension in Settings › Browser & agents (which lists the
+  open lockbox's clients), switching to a lockbox it is paired with
+  nowhere, or turning off the fill switch, or turning on agent access, of
+  the lockbox it was let into, ends that pairing's reach at its next
+  request. Switching the host off ends open connections.
 - **The hash it is told.** An extension keys its associations by the hash
   of the lockbox it paired with, and proves one only under the hash it is
   told. `get-databasehash` tells it the open lockbox's hash, unless the
   extension holds no association under that one and holds one under the
-  hash of a lockbox that fills beside it (its `connectedKeys`), whose hash it
-  is told instead (`Host::answering_hash`). The hash is a digest of the
+  hash of a lockbox that fills beside it and whose pairings roam (its
+  `connectedKeys`), whose hash it is told instead (`Host::roaming_hash`).
+  The hash is a digest of the
   lockbox's id, which the extension learned when it paired, and telling it
   admits nothing: the key is still checked as above.
-- **What that pairing reaches.** A key only another answering lockbox holds
-  is good for a person's fill (logins, their codes, an update of one) and
+- **What that pairing reaches.** A key only a lockbox beside the open one
+  holds is good for a person's fill (logins, their codes, an update of one) and
   for locking the vault. Every other action is refused it as an unpaired
   client's is: a passkey ceremony acts on the open lockbox, which never let
   the extension in.
 - **A lock during a fill.** The open lockbox's logins are read first and the
-  others' after a wait. A lock in between drops the whole answer, the open
+  others' after them. A lock in between drops the whole answer, the open
   lockbox's logins included.
 
 ### Transport
@@ -1952,17 +1976,22 @@ unanswered. The extension is let in only if the user gives it a name.
 - **A compromised browser profile, or a malicious extension holding an
   association key.** While a person is driving, it can pull every login it
   asks for by URL, ask for URL after URL, and overwrite the password of any
-  login it was handed — in the open lockbox and in every lockbox that fills
-  beside it, whichever of them it was paired with. A fill asks nothing, and
-  URL matching is the only guard. This is the same position as KeePassXC's.
-  Turning a lockbox's fill switch off keeps it out while another lockbox is
-  open. In agent mode each fill is a grant and needs a dialog or a standing
-  rule (see [Agents](#agents)), from the open lockbox alone.
+  login it was handed — in the open lockbox and, when it was paired in a
+  lockbox without agent access, in every lockbox that fills beside it. A
+  fill asks nothing, and URL matching is the only guard. This is the same
+  position as KeePassXC's. Turning a lockbox's fill switch off keeps it out
+  while another lockbox is open. In agent mode each fill is a grant and
+  needs a dialog or a standing rule (see [Agents](#agents)), from the open
+  lockbox alone.
 - **An agent's browser that is not marked as one** is a person's extension
-  to the host. With the extension's own agent mode off — which an agent
-  driving the browser can do — it fills from every answering lockbox, not
-  only from the lockbox it was paired in. Mark such a browser **Used by an
-  AI agent** when pairing it, or in Settings (see
+  to the host, and an agent driving it can turn the extension's own agent
+  mode off. Paired in the lockbox kept for agents (agent access on), it
+  then fills from that lockbox's logins without a grant, as before, and
+  from no other lockbox: that pairing does not roam. Paired in a lockbox
+  without agent access, it could already read that lockbox without asking,
+  and it now reaches every lockbox that fills. Pair an agent's browser in
+  the agents' lockbox, and mark it **Used by an AI agent** when pairing it,
+  or in Settings (see
   [Which fills are an agent's](#which-fills-are-an-agents)).
 - **With passkeys it gets less.** It can ask for a registration or an
   assertion for any site, but each needs a click in the app's dialog, which
@@ -2020,10 +2049,13 @@ An agent client, a sidecar, an extension marked as an agent's, an extension
 in agent mode and every fill under a grant are answered from the open
 lockbox and no other, whatever that switch says, because the grants, the
 rules and the audit chain live there; the broker decides it for every host
-(`actions::reach`), and another lockbox's association never admits them. So
-a lockbox kept open for agents leaves the person's autofill working from
-their other lockboxes, and its own logins fill for the person's extension
-while it is open and, with its switch on, while another one is.
+(`Connection::admit_fill`), and another lockbox's association never admits
+them. A browser paired in a lockbox with agent access on is held to that
+lockbox too, marked or not, since that is where an agent's browser is
+paired. So a lockbox kept open for agents leaves the person's autofill
+working from their other lockboxes, for a browser paired in one of those,
+and its own logins fill for the person's extension while it is open and,
+with its switch on, while another one is.
 
 ### Which fills are an agent's
 
@@ -2041,7 +2073,7 @@ For a device-held lockbox with agent access on:
 | Client | Reads |
 | --- | --- |
 | The app | Plaintext, while unlocked |
-| The browser extension (kind `extension`) | The logins for the page in front of it, after URL match, from the open lockbox and every lockbox that fills beside it; in agent mode or under a grant, the one item the grant admits, from the open lockbox |
+| The browser extension (kind `extension`) | The logins for the page in front of it, after URL match, from the open lockbox and, under a pairing made in a lockbox without agent access, every lockbox that fills beside it; in agent mode or under a grant, the one item the grant admits, from the open lockbox |
 | A local agent (`rowel mcp`, kind `agent`) | No value. Grant ids and states, and the title and username of the items a grant admits |
 | A local sidecar (`rowel run`, `rowel proxy`, `rowel redact`, `rowel hook post`, kind `sidecar`) | The value of one field per `resolve`, for a grant that is active and covers that item at that place in that mode |
 

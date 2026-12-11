@@ -15,17 +15,17 @@
 //! ceremony at a time; the private key never leaves the app. An extension gets
 //! in by the user naming it in a dialog; after that its identification key,
 //! kept inside the lockbox it was let into, is what it proves itself with —
-//! to that lockbox, and, filling for a person, to every lockbox that answers
-//! beside it (`across`).
+//! to that lockbox, and, filling for a person under a pairing that roams, to
+//! every lockbox that fills beside it (`beside`).
 //!
 //! The app's side of it: the vault as the protocol's host (`host`), over the
 //! broker's host shell (`rowel_broker::agents::host`); a person's fill from
-//! the lockboxes that are not open (`across`); the one consent slot
+//! the lockboxes beside the open one (`beside`); the one consent slot
 //! every ask waits in, and the prompt a passkey ceremony asks through
 //! (`consent`); the clients let in (`pairing`); and where the Safari
 //! extension's socket is (`safari`).
 
-pub(crate) mod across;
+pub(crate) mod beside;
 mod consent;
 mod host;
 mod pairing;

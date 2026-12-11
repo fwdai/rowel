@@ -1,11 +1,11 @@
 //! The credential identities iOS offers above the keyboard (QuickType) for the
 //! AutoFill extension, `app.rowel.mobile.autofill`: one per website a login
 //! with a username may be filled on, and one per passkey, in the open lockbox
-//! and in every lockbox that answers a person's fill beside it
-//! (`aside::answering`). An identity is only a name for an account — a domain
-//! and a username, or a relying party and a credential id — and never a
-//! secret; tapping one is what makes the extension ask for the unlock and read
-//! the row the identity's record id names, in the lockbox it names.
+//! and in every lockbox that fills beside it (`aside::filling`). An identity
+//! is only a name for an account — a domain and a username, or a relying
+//! party and a credential id — and never a secret; tapping one is what makes
+//! the extension ask for the unlock and read the row the identity's record id
+//! names, in the lockbox it names.
 //!
 //! The whole list is replaced on every change rather than patched, and it stays
 //! published while the vault is locked, as 1Password's and Bitwarden's do: a
@@ -214,19 +214,19 @@ mod ios {
         Some(identities)
     }
 
-    // The identities of the lockboxes that answer beside the open one, read
+    // The identities of the lockboxes that fill beside the open one, read
     // under the run claim, waited for as a move between lockboxes waits.
     // `None` when the claim was not had or the session ended meanwhile: what
     // iOS holds then stays as it was, rather than losing their suggestions to
     // a run in flight. A lockbox that will not open is left out.
     fn beside(app: &AppHandle, epoch: crate::session::Epoch) -> Option<Vec<Identity>> {
-        let (_, lockboxes) = crate::aside::answering(app, epoch).ok()?;
+        let lockboxes = crate::aside::filling(app, epoch).ok()?.beside;
         if lockboxes.is_empty() {
             return Some(Vec::new());
         }
         let _claim = crate::commands::sync::wait_aside(app).ok()?;
         let mut identities = Vec::new();
-        for held in &lockboxes {
+        for (_, held) in &lockboxes {
             match super::identities_beside(held) {
                 Ok(found) => identities.extend(found),
                 Err(e) => log::info!("lockbox {} is left out of iOS's suggestions: {e}", held.id),
@@ -574,7 +574,6 @@ mod tests {
         drop(store);
         let held = |byte: u8| crate::aside::Held {
             id: "w2".into(),
-            name: Some("Work".into()),
             dir: dir.path().to_path_buf(),
             material: Zeroizing::new(vec![byte; 32]),
         };
