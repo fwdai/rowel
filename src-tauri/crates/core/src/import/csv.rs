@@ -343,7 +343,7 @@ fn rowel_row(
             entry.api_expires = cell(EXPIRES);
             entry.set_environment(cell(ENVIRONMENT));
         }
-        EntryKind::Note => {}
+        EntryKind::Note | EntryKind::Custom => {}
     }
     entry
 }

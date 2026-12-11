@@ -2,17 +2,20 @@ import { useLayoutEffect, useMemo } from 'react'
 import type { EntryMeta } from '@/api/types'
 import { useUi, keepPicked } from '@/store'
 import { useLayout } from '@/hooks/useLayout'
+import { kindOf } from '@/kinds'
 import Item from './Item'
 import Section from './Section'
 import ListEmpty from '../Empty'
 import { pickByClick } from './pick'
 import { useVisibleEntries, useGrouped } from './useVisibleEntries'
 
+// A run per kind as the list names it, so the kinds this build does not know
+// are one section between them.
 const sections = (entries: EntryMeta[]): EntryMeta[][] => {
   const runs: EntryMeta[][] = []
   for (const entry of entries) {
     const run = runs[runs.length - 1]
-    if (run && run[0].type === entry.type) run.push(entry)
+    if (run && kindOf(run[0].type) === kindOf(entry.type)) run.push(entry)
     else runs.push([entry])
   }
   return runs
