@@ -931,6 +931,31 @@ fn detect_tells_enpass_from_bitwarden_json() {
     assert_eq!(Format::from_name("Enpass"), Some(Format::Enpass));
 }
 
+// The authenticator apps' files: Aegis by its `header` and `db`, 2FAS by its
+// name or its `services`, and Google's transfer by the links themselves.
+#[test]
+fn detect_tells_the_authenticator_exports_apart() {
+    let aegis = br#"{"version":1,"header":{"slots":null},"db":{"entries":[]}}"#;
+    assert_eq!(detect("aegis-export.json", aegis), Some(Format::Aegis));
+    let sealed = br#"{"version":1,"header":{"slots":[]},"db":"AAAA"}"#;
+    assert_eq!(detect("aegis.json", sealed), Some(Format::Aegis));
+    let twofas = br#"{"services":[],"schemaVersion":4}"#;
+    assert_eq!(detect("backup.json", twofas), Some(Format::TwoFas));
+    assert_eq!(detect("2fas-backup.2fas", b"{}"), Some(Format::TwoFas));
+    assert_eq!(
+        detect("codes.txt", b"otpauth-migration://offline?data=AA"),
+        Some(Format::GoogleAuthenticator)
+    );
+    assert_eq!(
+        Format::from_name("google"),
+        Some(Format::GoogleAuthenticator)
+    );
+    assert_eq!(Format::from_name("2fas"), Some(Format::TwoFas));
+    assert_eq!(Format::from_name("Aegis"), Some(Format::Aegis));
+    assert!(Format::Aegis.attaches_codes());
+    assert!(!Format::Bitwarden.attaches_codes());
+}
+
 // A password's spaces are the password: no CSV dialect trims them, and one
 // made of spaces alone is still a password. Only an empty cell is absent.
 #[test]
@@ -2881,9 +2906,10 @@ fn set_websites_keeps_a_list_only_when_it_says_more_than_url() {
 // Every URI is one of the login's websites, its `match` read as the rule the
 // app has for it: the base domain, the default and a code we do not know are
 // the `site` rule, host and exact are `exact`, never is `never`. A prefix or a
-// pattern says more than a rule can: it is kept as written, matched on its
-// host alone, and the row says so once for each. A login on one site is `url`
-// alone.
+// whole address says more than a rule can: it is kept as written, matched on
+// its host alone, and the row says so once for each. A regular expression is
+// no address at all: it is kept as a custom field, and the row says so. A
+// login on one site is `url` alone.
 #[test]
 fn bitwarden_reads_every_uri_with_its_match() {
     let json = br#"{"items":[
@@ -2913,7 +2939,6 @@ fn bitwarden_reads_every_uri_with_its_match() {
             Website::new("https://host.acme.test", MATCH_EXACT),
             Website::new("https://acme.test/login", MATCH_EXACT),
             Website::new("https://exact.acme.test/", MATCH_EXACT),
-            Website::new("^https://.*\\.acme\\.test$", MATCH_EXACT),
             Website::new("https://never.acme.test", MATCH_NEVER),
             site("https://odd.acme.test"),
             Website::new("https://text.acme.test", MATCH_EXACT),
@@ -2938,9 +2963,17 @@ fn bitwarden_reads_every_uri_with_its_match() {
             ),
             (
                 1,
-                "a website's \"regular expression\" match was imported as its host only"
+                "a website's regular expression was imported as a custom field"
             ),
         ]
+    );
+    assert_eq!(
+        acme.extra,
+        vec![typed(
+            "Website (regular expression)",
+            "^https://.*\\.acme\\.test$",
+            FIELD_TEXT
+        )]
     );
 
     let plain = &r.entries[1];
@@ -2989,8 +3022,9 @@ fn as_text_unless(extra: &[ExtraField], kept: &[&str]) -> Vec<ExtraField> {
         .collect()
 }
 
-// Bitwarden's `uris` carry every website and its rule — host for `exact`,
-// never for `never`, and no `match` at all for `site`, Bitwarden's default.
+// Bitwarden's `uris` carry every website and its rule, each said outright —
+// base domain for `site`, host for `exact`, never for `never` — so none is
+// left to the default of the account that reads the file.
 // Its fields are hidden for a secret and text for every other type, which is
 // all it has for a value a person typed, so only those two types come back.
 #[test]
@@ -3002,7 +3036,7 @@ fn round_trip_bitwarden_websites_and_field_types() {
     assert_eq!(
         item["login"]["uris"],
         serde_json::json!([
-            { "uri": "https://acme.test" },
+            { "uri": "https://acme.test", "match": 0 },
             { "uri": "https://login.acme.test", "match": 1 },
             { "uri": "https://old.acme.test", "match": 5 },
         ])
@@ -3023,6 +3057,34 @@ fn round_trip_bitwarden_websites_and_field_types() {
         ..login
     };
     assert_eq!(back.entries, vec![expected]);
+}
+
+// A rule is a website's own: Bitwarden may list one URI twice, never matched
+// and matched by its base domain, and both come in, stay apart and go back
+// out as they were.
+#[test]
+fn round_trip_bitwarden_one_uri_under_two_matches() {
+    let json = br#"{"items":[{"type":1,"name":"Acme","login":{"uris":[
+        {"uri":"https://acme.test","match":5},
+        {"uri":"https://acme.test","match":0}]}}]}"#;
+    let read = parse(Format::Bitwarden, json);
+    assert_eq!(
+        read.entries[0].websites,
+        vec![
+            Website::new("https://acme.test", MATCH_NEVER),
+            site("https://acme.test"),
+        ]
+    );
+    let bytes = to_bitwarden_json(&read.entries).unwrap();
+    let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        out["items"][0]["login"]["uris"],
+        serde_json::json!([
+            { "uri": "https://acme.test", "match": 5 },
+            { "uri": "https://acme.test", "match": 0 },
+        ])
+    );
+    assert_eq!(parse(Format::Bitwarden, &bytes).entries, read.entries);
 }
 
 // CXF's `scope.urls` carries every website's URL but has no member for a rule,
@@ -3099,7 +3161,7 @@ fn a_login_on_one_website_exports_and_imports_as_before() {
     let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         out["items"][0]["login"]["uris"],
-        serde_json::json!([{ "uri": "https://acme.test" }])
+        serde_json::json!([{ "uri": "https://acme.test", "match": 0 }])
     );
     assert_eq!(parse(Format::Bitwarden, &bytes).entries, entries);
 

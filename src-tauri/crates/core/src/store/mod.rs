@@ -93,11 +93,12 @@ pub struct Record {
     /// a code. Both `None` on every other kind.
     pub doc_type: Option<String>,
     pub doc_country: Option<String>,
-    /// The hosts of every website of a login, first website first, as a JSON
-    /// array of strings, each cut from its URL as `url_host` is (and the
-    /// passkey's rpId when the login has no website, as there). Derived at
-    /// save time for a candidate pass over the rows that need not unseal
-    /// them. `Some` for every stamped login, `None` otherwise.
+    /// The hosts a login may be offered on, first website first, as a JSON
+    /// array of strings: each website's host, cut from its URL as `url_host`
+    /// is, but for one under the `never` rule (and the passkey's rpId when the
+    /// login has no website, as there). Derived at save time for a candidate
+    /// pass over the rows that need not unseal them. `Some` for every stamped
+    /// login, `None` otherwise.
     pub url_hosts: Option<String>,
     /// A `custom` item's template id, derived at save time so the list can
     /// draw its icon. `Some` for every custom item (`""` when it has none),

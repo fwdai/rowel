@@ -8,12 +8,17 @@
 //! The trait is byte-in / result-out, which is how a zipped format (1Password's
 //! `.1pux`) reads through the same contract as the JSON and CSV ones.
 
+mod aegis;
+pub mod authenticator;
 mod bitwarden;
 mod csv;
 mod cxf;
 mod enpass;
 pub mod export;
+mod google;
 mod onepassword;
+mod twofas;
+pub use google::is_otpauth;
 pub use onepassword::{is_zip, unpack as unpack_1pux};
 
 #[cfg(test)]
@@ -21,7 +26,7 @@ mod tests;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::models::{ExtraField, Website, MATCH_SITE};
+use crate::models::{websites_or, ExtraField, Website, MATCH_SITE};
 
 /// Read a number a foreign exporter may have written as anything: an integer, a
 /// string holding one, a float, or a member it simply left out. Never an error.
@@ -267,13 +272,7 @@ impl ImportedEntry {
     /// any, else `url` under the `site` rule, else none. What an exporter
     /// writes from, an API key's base URL included.
     pub fn all_websites(&self) -> Vec<Website> {
-        if !self.websites.is_empty() {
-            return self.websites.clone();
-        }
-        self.url
-            .iter()
-            .map(|u| Website::new(u.as_str(), MATCH_SITE))
-            .collect()
+        websites_or(&self.websites, self.url.as_deref())
     }
 
     /// Where an imported environment goes: onto the switch when it is one of
@@ -330,11 +329,14 @@ pub struct RowError {
 /// passkey, an attachment). One malformed row never aborts the batch. A
 /// warning's row is in `entries`; an error's row is not — the report counts
 /// the two apart, so a note never makes an imported item look skipped.
+/// `encrypted` is a file sealed under a password of the app that wrote it,
+/// which nothing here opens: there is nothing else in the result.
 #[derive(Debug, Default, PartialEq)]
 pub struct ImportResult {
     pub entries: Vec<ImportedEntry>,
     pub errors: Vec<RowError>,
     pub warnings: Vec<RowError>,
+    pub encrypted: bool,
 }
 
 impl ImportResult {
@@ -373,6 +375,10 @@ pub enum Format {
     Onepassword,
     LastpassCsv,
     KeepassCsv,
+    // The authenticator apps: each account a one-time code and who it is for.
+    GoogleAuthenticator, // its transfer QR codes' links, one to a line
+    Aegis,
+    TwoFas,
 }
 
 impl Format {
@@ -389,6 +395,9 @@ impl Format {
             "1password" | "onepassword" => Some(Format::Onepassword),
             "lastpass" | "lastpass_csv" => Some(Format::LastpassCsv),
             "keepass" | "keepass_csv" => Some(Format::KeepassCsv),
+            "google" | "google_authenticator" => Some(Format::GoogleAuthenticator),
+            "aegis" => Some(Format::Aegis),
+            "2fas" | "twofas" => Some(Format::TwoFas),
             _ => None,
         }
     }
@@ -406,7 +415,19 @@ impl Format {
             Format::Onepassword => Box::new(onepassword::Onepassword),
             Format::LastpassCsv => Box::new(csv::LastpassCsv),
             Format::KeepassCsv => Box::new(csv::KeepassCsv),
+            Format::GoogleAuthenticator => Box::new(google::Google),
+            Format::Aegis => Box::new(aegis::Aegis),
+            Format::TwoFas => Box::new(twofas::TwoFas),
         }
+    }
+
+    /// Whether what this format holds is one-time codes, each of which may
+    /// belong on a login the lockbox already has (see [`authenticator::places`]).
+    pub fn attaches_codes(self) -> bool {
+        matches!(
+            self,
+            Format::GoogleAuthenticator | Format::Aegis | Format::TwoFas
+        )
     }
 }
 
@@ -418,6 +439,12 @@ pub fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
     // with a message that says so.
     if lower.ends_with(".1pux") || onepassword::is_zip(bytes) {
         return Some(Format::Onepux);
+    }
+    if lower.ends_with(".2fas") {
+        return Some(Format::TwoFas);
+    }
+    if google::is_otpauth(bytes) {
+        return Some(Format::GoogleAuthenticator);
     }
     if lower.ends_with(".json") {
         return Some(detect_json(bytes));
@@ -435,15 +462,25 @@ pub fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
     None
 }
 
-// All three JSON formats we read are top-level objects. CXF is the one that
+// All the JSON formats we read are top-level objects. CXF is the one that
 // declares a `version` object and an `accounts` array. Enpass and Bitwarden
 // both have `items` and `folders`; an Enpass item names its `category` (or
-// `template_type`) where a Bitwarden one has a numeric `type`. Parsed once,
-// then thrown away — an explicit choice from the UI skips this entirely.
+// `template_type`) where a Bitwarden one has a numeric `type`. Aegis keeps
+// its entries under `db` beside a `header`; 2FAS lists `services` (or seals
+// them as `servicesEncrypted`). Parsed once, then thrown away — an explicit
+// choice from the UI skips this entirely.
 fn detect_json(bytes: &[u8]) -> Format {
     let Ok(doc) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return Format::Bitwarden;
     };
+    if doc.get("db").is_some() && doc.get("header").is_some() {
+        return Format::Aegis;
+    }
+    if doc.get("services").is_some_and(serde_json::Value::is_array)
+        || doc.get("servicesEncrypted").is_some()
+    {
+        return Format::TwoFas;
+    }
     let cxf = doc.get("accounts").is_some_and(serde_json::Value::is_array)
         && doc.get("version").is_some_and(serde_json::Value::is_object);
     if cxf {

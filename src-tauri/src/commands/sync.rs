@@ -156,7 +156,7 @@ pub async fn sync_adopt_pending(app: AppHandle, state: State<'_, AppState>) -> R
             super::setup::take_pending_attempt(&state, attempt);
             return Err(Error::Other(format!(
                 "the lockbox changed while {} was answering; connect again from the lockbox you want to sync",
-                tokens.provider.account_name()
+                tokens.provider.subject()
             )));
         }
         let (cryptor, marker_key) = {
@@ -278,6 +278,7 @@ pub fn sync_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<()>
         run.pending = false;
         run.error = None;
         run.last_synced_at = None;
+        run.seen_revision = None;
     });
     Ok(())
 }
@@ -290,6 +291,76 @@ pub fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
     #[cfg(desktop)]
     crate::nearby::request_run(&app);
     Ok(())
+}
+
+/// Look whether the account moved, and run only if it did: the check the
+/// frontend makes while a lockbox is open — on a timer, and when the window
+/// comes back — so another device's push arrives without a write here to
+/// carry it.
+///
+/// The look is the provider's revision of this lockbox's pack, one `stat` and
+/// nothing downloaded, against the one the last run here left it at
+/// ([`SyncRun::seen_revision`]). A whole run follows when the two differ, when
+/// the look itself fails (so the failure is reported as a run's), and without
+/// a look at all when a run is owed anyway: the last one failed, or a write
+/// asked for one that has not started. Like [`sync_now`], nothing on a locked
+/// or unconnected lockbox, and it returns once the look is scheduled.
+///
+/// Under the run claim, taken as [`launch`] takes it: no run reads the
+/// account beside the look, and a switch cannot move the token file from
+/// under it. A run already in flight is a fresher look than this one, so the
+/// check leaves it at that.
+#[tauri::command]
+pub fn sync_check(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
+    let paths = state.workspace_lock.lock().unwrap();
+    {
+        let session = state.session.lock().unwrap();
+        if !(session.is_unlocked() && session.sync_configured) {
+            return Ok(());
+        }
+    }
+    let owed = rerun_requested(&state);
+    let vault_id = open_vault_id(&state).ok().flatten();
+    let Some((seen, vault_id)) = state.sync_run(|run| look_for(run, owed, vault_id)) else {
+        drop(paths);
+        start_run(&app);
+        return Ok(());
+    };
+    let Some(claim) = claim_run(&state.syncing) else {
+        return Ok(());
+    };
+    let Some((cryptor, _)) = session_keys(&state) else {
+        return Ok(());
+    };
+    drop(paths);
+
+    let app = app.clone();
+    super::detached(move || {
+        let moved = sync::pack_moved(&app, cryptor, vault_id, &seen);
+        drop(claim);
+        match moved {
+            // A write that asked while the look held the claim is answered
+            // here, as a run's own release answers it.
+            Ok(false) => {
+                if rerun_requested(&app.state::<AppState>()) {
+                    launch(&app);
+                }
+            }
+            Ok(true) | Err(_) => start_run(&app),
+        }
+    });
+    Ok(())
+}
+
+/// What a check compares the account's revision with, and the pack it asks
+/// about — or `None` when a whole run is owed without one: the last run
+/// failed or there has been none (nothing seen), a write is waiting for one
+/// (`owed`), or the lockbox has no pack of its own yet (no `vault_id`).
+fn look_for(run: &SyncRun, owed: bool, vault_id: Option<String>) -> Option<(String, String)> {
+    if run.error.is_some() || owed {
+        return None;
+    }
+    run.seen_revision.clone().zip(vault_id)
 }
 
 /// Keep syncing a vault the account says was deleted on another device: take
@@ -724,13 +795,23 @@ pub(crate) fn status(app: &AppHandle) -> SyncStatus {
     } else {
         crate::storage::sync_configured(app)
     };
+    let cryptor = session.cryptor().ok();
     drop(session);
     // Which provider is the token file's name to say, locked or not; nothing
     // to say for a vault that is not connected.
     let provider = configured
         .then(|| crate::storage::sync_provider(app))
         .flatten();
-    state.sync_run(|run| run.status(configured, provider))
+    let mut status = state.sync_run(|run| run.status(configured, provider));
+    // The account's own name is sealed in the token file, so it is said only
+    // while the key to read it is open, and only where it is one the user
+    // chose (a folder's path).
+    if provider.is_some_and(sync::Provider::names_its_account) {
+        status.account = cryptor
+            .and_then(|cryptor| sync::account::read_tokens(app, &cryptor))
+            .and_then(|tokens| tokens.account);
+    }
+    status
 }
 
 /// The active workspace changed: say what sync looks like for the new one.
@@ -903,7 +984,11 @@ fn report(app: &AppHandle, result: Result<sync::engine::SyncOutcome>) {
             if outcome.merged > 0 || outcome.renamed || outcome.recovered {
                 crate::nearby::request_run(app);
             }
-            finished(app, None);
+            let seen = Some(outcome.revision).filter(|revision| !revision.is_empty());
+            update(app, |run| {
+                run.finish(None);
+                run.seen_revision = seen;
+            });
         }
         Err(e) => finished(app, Some(&e)),
     }
@@ -1088,6 +1173,27 @@ impl Drop for RunClaim {
 mod tests {
     use super::*;
     use crate::workspace::PRIMARY_ID;
+
+    // A check looks only from a lockbox whose last run here succeeded and
+    // left a revision to compare with; anything else is a run it owes.
+    #[test]
+    fn a_check_looks_only_after_a_run_that_left_a_revision() {
+        let id = || Some("a1b2".to_string());
+        let mut run = SyncRun::default();
+        assert_eq!(look_for(&run, false, id()), None, "never synced");
+
+        run.finish(None);
+        run.seen_revision = Some("r1".into());
+        assert_eq!(
+            look_for(&run, false, id()),
+            Some(("r1".to_string(), "a1b2".to_string()))
+        );
+        assert_eq!(look_for(&run, true, id()), None, "a write is waiting");
+        assert_eq!(look_for(&run, false, None), None, "no pack of its own");
+
+        run.finish(Some(SyncFailure::from(&Error::Other("offline".into()))));
+        assert_eq!(look_for(&run, false, id()), None, "the last run failed");
+    }
 
     // An import and an ordinary sync are not two flows with two flags: they
     // take the same claim, so whichever gets there first is the only one that

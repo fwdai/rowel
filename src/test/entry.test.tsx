@@ -326,6 +326,22 @@ describe('Editing a login with several websites', () => {
   })
 })
 
+describe('Reading a login with several websites', () => {
+  it('shows every website, the first in the website row and the others after it', async () => {
+    const websites = [
+      { url: 'https://a.test', match: 'site' },
+      { url: 'https://b.test', match: 'exact' },
+      { url: 'https://c.test', match: 'never' }
+    ]
+    mockCommand('reveal_entry', () => loginEntry({ website: 'https://a.test', websites }))
+    render(<Show entry={loginMeta()} />)
+
+    expect(await screen.findByTestId('entry-value-website')).toHaveTextContent('https://a.test')
+    expect(screen.getByTestId('entry-value-website-1')).toHaveTextContent('https://b.test')
+    expect(screen.getByTestId('entry-value-website-2')).toHaveTextContent('https://c.test')
+  })
+})
+
 describe('Show', () => {
   it('renders entry details', async () => {
     mockCommand('reveal_entry', () => loginEntry({ title: 'Google' }))

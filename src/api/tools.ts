@@ -69,7 +69,9 @@ export const getAudit = (checkBreaches: boolean): Promise<Audit> =>
  * named anything — and so does `'attachment'`. `'photo'` is an attachment
  * pick under the image filter: on a phone that opens the photo library rather
  * than the file browser, and what it picks is readable only as an attachment.
- * `'import'` is a password manager's export, `'backup'` a `.rowel` to restore,
+ * `'import'` is a password manager's export, `'importImages'` pictures of an
+ * authenticator's QR codes to import (several at once, see `pickFiles`),
+ * `'backup'` a `.rowel` to restore,
  * `'importBackup'` either backup Settings › Import takes and `'lockboxBackup'`
  * a `.rowel` alone, restored as a lockbox (see `@/services/pickers`).
  * `browse` asks a phone for the file browser even under an image filter (a
@@ -84,6 +86,7 @@ export type PickKind =
   | 'attachment'
   | 'photo'
   | 'import'
+  | 'importImages'
   | 'backup'
   | 'importBackup'
   | 'lockboxBackup'
@@ -94,6 +97,10 @@ export const pickFile = (
   browse = false
 ): Promise<string | null> =>
   call('pick_file', { kind, label: label ?? null, ...(browse && { browse }) })
+
+/** `pickFile` for several files at once: empty when the dialog was dismissed. */
+export const pickFiles = (kind: PickKind, label?: string): Promise<string[]> =>
+  call('pick_files', { kind, label: label ?? null })
 
 export interface ScanResult {
   kind: 'card' | 'identity'
@@ -118,6 +125,32 @@ export const scanImage = (path: string): Promise<ScanResult> => call('scan_image
  */
 export const scanImageBytes = (image: Uint8Array): Promise<ScanResult> =>
   call('scan_image_bytes', image)
+
+/**
+ * What a picture's QR code held for the one-time-code field: the enrolment
+ * link as the code spelled it, with who it is for; or why there is none — no
+ * code, a code that sets up no one-time code, or a link the generator
+ * refuses (counter-based, or parameters it cannot generate for). Read in Rust,
+ * on every platform.
+ */
+export type OtpQr =
+  | { status: 'found'; link: string; issuer: string | null; account: string | null }
+  | { status: 'none' }
+  | { status: 'notOtp' }
+  | { status: 'refused' }
+
+/** The QR code in the image at `path`, chosen as an image (`scanImage`'s terms). */
+export const scanOtpQr = (path: string): Promise<OtpQr> => call('scan_otp_qr', { path })
+
+/** The QR code in a photo the webview holds — the phone's camera. */
+export const scanOtpQrBytes = (image: Uint8Array): Promise<OtpQr> =>
+  call('scan_otp_qr_bytes', image)
+
+/**
+ * The QR code in the picture on the clipboard, read by Rust so the picture
+ * never reaches the webview. Desktop only; no picture reads as `none`.
+ */
+export const scanOtpQrClipboard = (): Promise<OtpQr> => call('scan_otp_qr_clipboard')
 
 // The site's favicon as a data: URI, or null when it has none. The backend
 // fetches straight from the entry's own host (never a third-party favicon

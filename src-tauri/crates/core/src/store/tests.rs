@@ -522,9 +522,10 @@ fn build_record_stamps_an_identitys_document_type_and_country() {
     assert_eq!(stamp(&sample_entry()), (None, None));
 }
 
-// Every website's host, the first being `url_host` itself, each cut the way
-// that column is and none twice; a passkey-only login has its rpId, as there.
-// Stamped on every login, so a NULL is the backfill's marker.
+// The host of every website a page may be offered the login on, each cut the
+// way `url_host` is and none twice — not one under the `never` rule; a
+// passkey-only login has its rpId, as there. Stamped on every login, so a
+// NULL is the backfill's marker.
 #[test]
 fn build_record_stamps_every_website_host_of_a_login() {
     let hosts = |entry: &Entry| migrate::build_record(entry, b"s".to_vec()).unwrap();
@@ -535,6 +536,7 @@ fn build_record_stamps_every_website_host_of_a_login() {
             {"url": "https://a.test/login", "match": "site"},
             {"url": "http://b.test:8080/x", "match": "exact"},
             {"url": "a.test/other", "match": "never"},
+            {"url": "https://c.test", "match": "never"},
             {"url": " ", "match": "site"}
         ]
     }))
@@ -554,6 +556,18 @@ fn build_record_stamps_every_website_host_of_a_login() {
         hosts(&passkey_entry()).url_hosts.as_deref(),
         Some(r#"["acme.test"]"#)
     );
+    // A rule is a row's own: a URL held under `never` and under `site` is
+    // offered by the second, so its host is a candidate.
+    let both: Entry = serde_json::from_value(serde_json::json!({
+        "id": "l3", "type": "login", "title": "Site",
+        "website": "https://d.test",
+        "websites": [
+            {"url": "https://d.test", "match": "never"},
+            {"url": "https://d.test", "match": "site"}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(hosts(&both).url_hosts.as_deref(), Some(r#"["d.test"]"#));
     let bare = Entry {
         id: "l2".into(),
         kind: "login".into(),

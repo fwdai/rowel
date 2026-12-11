@@ -409,9 +409,8 @@ fn open_account(app: &AppHandle, state: &AppState) -> Result<Option<(sync::Token
 // is the token file's name's to say: the file itself is what would not read.
 fn account_unreadable_error(provider: sync::Provider) -> String {
     format!(
-        "this workspace's {} account could not be read; disconnect and connect it again, then \
-         retry",
-        provider.account_name()
+        "this workspace's {} could not be read; disconnect and connect it again, then retry",
+        provider.account_phrase()
     )
 }
 
@@ -419,7 +418,7 @@ fn account_unreadable_error(provider: sync::Provider) -> String {
 fn disconnected_mid_restore_error(provider: sync::Provider) -> String {
     format!(
         "{} was disconnected while the vault was downloading; connect again and retry",
-        provider.display_name()
+        provider.subject()
     )
 }
 
