@@ -1,14 +1,15 @@
 import { useId, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { EntryType } from '@/api/types'
 import { setFilterType } from '@/store'
-import { kindOf } from '@/kinds'
+import { isKnownKind, kindOf } from '@/kinds'
 import { cx } from '@/utils/cx'
 import { LABEL, META_TYPE } from '@/components/elements/tokens'
 import { ChevronRightGlyph } from '../../icons'
 
 interface Props {
-  type: EntryType
+  // The run's first row's: a kind this build does not know has no filter to
+  // open, so its section is never a door.
+  type: string
   count: number
   door: boolean
   children: ReactNode
@@ -18,6 +19,7 @@ export default function Section({ type, count, door, children }: Props) {
   const { t } = useTranslation()
   const id = useId()
   const kind = kindOf(type)
+  const opens = door && isKnownKind(type)
 
   const shell = cx(
     'sticky top-0 z-10 flex h-8 w-full items-center gap-1.5 bg-list px-4 max-md:bg-screen',
@@ -29,7 +31,7 @@ export default function Section({ type, count, door, children }: Props) {
         {t(kind.pluralLabel)}
       </span>
       <span className={`${META_TYPE} opacity-60`}>{count}</span>
-      {door && (
+      {opens && (
         <span className="ml-auto text-text3 opacity-0 transition-opacity group-hover/gh:opacity-100">
           <ChevronRightGlyph size={14} />
         </span>
@@ -39,7 +41,7 @@ export default function Section({ type, count, door, children }: Props) {
 
   return (
     <div role="group" aria-labelledby={id}>
-      {door ? (
+      {opens ? (
         <button
           type="button"
           tabIndex={-1}

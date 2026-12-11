@@ -12,6 +12,7 @@ import {
 import { addAttachment, addAttachmentBytes, deleteAttachment } from '@/api/attachments'
 import { getAudit, type Audit } from '@/api/tools'
 import type { EntryDraft } from '@/kinds/draft'
+import { isKnownKind } from '@/kinds/known'
 import { usePrefs, setPref } from './prefs'
 import { useUi, setFilterType, setView } from './ui'
 import { scheduleSync } from './app'
@@ -225,10 +226,11 @@ export const clearPrefill = () => useVault.setState({ prefill: null })
 // edit would open a pane that can never load its own values and whose save
 // would resurrect the entry behind the user's back. Refusing here rather than
 // at each entry point means ⌘E, the read header, the palette and anything
-// added later all inherit it.
+// added later all inherit it. An item of a kind this build does not know has
+// no form either: it is never revealed, and this build has no fields for it.
 const edit = (generator: boolean) => {
   const current = selectCurrent(useVault.getState())
-  if (!current || current.deletedAt) return
+  if (!current || current.deletedAt || !isKnownKind(current.type)) return
   useVault.setState({ editing: true, creating: null, generatorAsked: generator })
 }
 

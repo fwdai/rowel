@@ -20,6 +20,7 @@ inputs:
 runs:
   using: composite
   steps:
+    # The script installs with NEEDRESTART_SUSPEND set; it says why.
     - name: Install Linux system dependencies
       if: runner.os == 'Linux' && inputs.linux-system-deps == 'true'
       shell: bash

@@ -79,6 +79,8 @@ pub fn record_hash(r: &Record) -> [u8; 32] {
     opt_field(&mut h, r.username.as_deref());
     opt_field(&mut h, r.doc_type.as_deref());
     opt_field(&mut h, r.doc_country.as_deref());
+    opt_field(&mut h, r.url_hosts.as_deref());
+    opt_field(&mut h, r.template.as_deref());
     h.finalize().into()
 }
 
@@ -98,6 +100,8 @@ pub fn derived_rank(r: &Record) -> u8 {
         + r.var_count.is_some() as u8
         + r.username.is_some() as u8
         + r.doc_type.is_some() as u8
+        + r.url_hosts.is_some() as u8
+        + r.template.is_some() as u8
 }
 
 /// SHA-256 over an entire entry set — tombstones included — as

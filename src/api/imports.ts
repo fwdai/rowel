@@ -95,6 +95,16 @@ export const importExchange = (arrival: number, dryRun: boolean): Promise<Import
   call('import_exchange', { arrival, dryRun })
 
 /**
+ * Where an export was written (null when the save dialog was cancelled), and
+ * how many items it left out because the format cannot hold them: an item of
+ * a kind this build does not know, and a custom item in CSV.
+ */
+export interface ExportResult {
+  path: string | null
+  skipped: number
+}
+
+/**
  * Write the whole vault, in plaintext, to a file the user picks in the save
  * dialog. `password` must be the master password — the same proof the
  * encrypted `exportVault` asks for; a wrong one rejects `invalidPassword`.
@@ -103,7 +113,7 @@ export const exportEntries = (
   format: ExportFormat,
   password: string,
   path?: string
-): Promise<string | null> => call('export_entries', { path: path ?? null, format, password })
+): Promise<ExportResult> => call('export_entries', { path: path ?? null, format, password })
 
 // A `.env` file read whole as text, for the env kind's drop zone and picker.
 // The backend refuses anything over 1 MiB or not UTF-8; the body is the secret,

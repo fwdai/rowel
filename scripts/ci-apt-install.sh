@@ -9,6 +9,10 @@
 # release's standard source is written back and the update is run again.
 # Packages are verified against the Ubuntu archive key either way. That branch
 # can go once the image is fixed.
+#
+# NEEDRESTART_SUSPEND keeps apt from running needrestart after the install. On
+# a hosted runner it restarts services the job depends on (systemd-networkd
+# among them), and a job can stall there until its timeout cancels it.
 set -euo pipefail
 
 sudo apt-get update
@@ -38,4 +42,4 @@ SOURCES
   sudo apt-get update
 fi
 
-sudo apt-get install -y "$@"
+sudo NEEDRESTART_SUSPEND=1 apt-get install -y "$@"

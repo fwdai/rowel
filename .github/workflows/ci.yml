@@ -601,6 +601,7 @@ jobs:
         with:
           persist-credentials: false
 
+      # NEEDRESTART_SUSPEND: see scripts/ci-apt-install.sh.
       - name: Install Linux system dependencies
         run: |
           scripts/ci-apt-install.sh \

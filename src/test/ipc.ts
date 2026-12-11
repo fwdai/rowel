@@ -250,7 +250,7 @@ const DEFAULTS: Record<string, Handler> = {
     kind: 'other',
     message: 'that transfer is no longer waiting; export from the other app again'
   }),
-  export_entries: () => null,
+  export_entries: () => ({ path: null, skipped: 0 }),
   read_env_file: reject({ kind: 'fileNotText', message: 'the file is not text' }),
 
   // Items across lockboxes: the others hold nothing a search could find, and

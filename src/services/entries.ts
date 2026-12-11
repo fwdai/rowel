@@ -2,7 +2,7 @@ import Fuse from 'fuse.js'
 import type { Entry, EntryMeta, EntryType } from '@/api/types'
 import { generateOtp } from '@/api/tools'
 import { revealEntry } from '@/api/vault'
-import { completeEntry, kindOf } from '@/kinds'
+import { completeEntry, isKnownKind, kindOf } from '@/kinds'
 import { flashCopied } from '@/store'
 import { copy } from './copy'
 
@@ -34,9 +34,11 @@ const VALUES: Record<EntryValue, (entry: Entry) => string | Promise<string>> = {
 // one of its values on the clipboard, with the usual auto-clear timeout. Backs
 // the list's copy chords, which have no control on screen to flash a check on,
 // so the app-level pill is their confirmation. An entry without the value, or
-// one that will not reveal (a tombstone), copies nothing.
-export const copyValue = (entry: EntryMeta, value: EntryValue): Promise<void> =>
-  revealEntry(entry.id)
+// one that will not reveal (a tombstone), copies nothing — and one of a kind
+// this build does not know is not asked to.
+export const copyValue = async (entry: EntryMeta, value: EntryValue): Promise<void> => {
+  if (!isKnownKind(entry.type)) return
+  return revealEntry(entry.id)
     .then(revealed => VALUES[value](completeEntry(revealed)))
     .then(text => {
       if (!text) return
@@ -44,6 +46,7 @@ export const copyValue = (entry: EntryMeta, value: EntryValue): Promise<void> =>
       flashCopied()
     })
     .catch(() => {})
+}
 
 /** The one secret worth a shortcut for the entry's kind — the list search's ⌘⏎. */
 export const copySecret = (entry: EntryMeta): Promise<void> => copyValue(entry, 'secret')

@@ -92,9 +92,10 @@ Details are in [What Rowel does not defend against](#what-rowel-does-not-defend-
 
 Each of these is described in the section named.
 
-- **Metadata is single-layer.** Titles, tags and website hosts are plaintext
-  columns inside the SQLCipher database. Whoever holds the database key reads
-  them without the second layer. ([What sits on disk](#what-sits-on-disk))
+- **Metadata is single-layer.** Titles, tags, the hosts of every website of a
+  login and a custom item's template are plaintext columns inside the
+  SQLCipher database. Whoever holds the database key reads them without the
+  second layer. ([What sits on disk](#what-sits-on-disk))
 - **The unlock throttle is local.** The failed-attempt counter is a plaintext
   file beside the database. It limits guessing through the app only, and each
   lockbox has its own counter. ([Unlock throttling](#unlock-throttling))
@@ -435,9 +436,15 @@ Inside the decrypted database:
 
 - **Metadata columns.** The `entries` table keeps `id`, `kind`, `title`,
   `tags`, `url_host`, `created_at`, `updated_at` and `deleted_at` as plain
-  columns, so the list and search work without unsealing anything. SQLCipher
-  protects them at rest. They are not sealed a second time: whoever holds the
-  database key reads them.
+  columns, so the list and search work without unsealing anything. Beside
+  them are columns derived from the payload at save time
+  (`store/migrate.rs`): a card's network, whether a login has a passkey, an
+  env file's name and variable count, a login's username, an identity's
+  document type and issuing country, the hosts of every website of a login
+  (`url_hosts`, not only the first one's), and a custom item's template id
+  (`template`, such as `bank_account` or `wifi`). SQLCipher protects them at
+  rest. They are not sealed a second time: whoever holds the database key
+  reads them.
 - **The payload.** Each row carries a `payload` BLOB that the storage layer
   never inspects (`store/sqlite.rs`). The application seals it: the whole
   item is serialized to JSON and sealed with AES-256-GCM, and each sensitive
@@ -446,7 +453,16 @@ Inside the decrypted database:
   the decrypted database and is unsealed only when the user reveals or copies
   it (`reveal_entry` in `commands/vault.rs`). Custom fields (`extra`) are in
   the whole-item seal only. One the user marks concealed is masked on screen
-  and exported as a hidden field, but is not sealed again on its own.
+  and exported as a hidden field, but is not sealed again on its own; a
+  field's type (date, URL, phone…) changes nothing about how it is sealed.
+- **Fields a newer build wrote are carried through edits.** A payload key
+  this build does not know is read into the item and written back by every
+  edit made in Rust (`Entry::unknown` in `models.rs`). A reveal does not send
+  it to the webview, and a save from the webview takes it from the stored
+  row (`Entry::keep_unknown`), so it stays sealed in the payload and never
+  crosses the IPC boundary. Unknown keys inside a custom field or a website
+  are part of that row, which the webview is sent and sends back. A share
+  opened from a link drops the keys the receiving build does not know.
 - **A payload is bound to its row.** Because metadata columns are readable
   inside the decrypted database, someone holding only the SQLCipher key could
   otherwise move one row's payload under another row's title and host.
