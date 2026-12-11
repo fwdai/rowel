@@ -35,8 +35,7 @@ pub fn host_matches(site: &str, entry: &str) -> bool {
     let Some(entry) = entry_host(entry) else {
         return false;
     };
-    let site = site.trim_start_matches("www.");
-    let entry = entry.trim_start_matches("www.");
+    let (site, entry) = (without_www(site), without_www(&entry));
     site == entry || (site.ends_with(&format!(".{entry}")) && !is_public_suffix(entry))
 }
 
@@ -44,8 +43,23 @@ pub fn host_matches(site: &str, entry: &str) -> bool {
 /// `www.` on either side not counting: `www.bank.com` is `bank.com`, and
 /// `online.bank.com` is neither. Read as [`host_matches`] reads it.
 fn host_is(site: &str, entry: &str) -> bool {
-    entry_host(entry)
-        .is_some_and(|entry| site.trim_start_matches("www.") == entry.trim_start_matches("www."))
+    entry_host(entry).is_some_and(|entry| without_www(site) == without_www(&entry))
+}
+
+/// `host` as every rule compares it: without its leading `www.`, which names
+/// the same site with it or without. The one reading of "`www.` does not
+/// count", and it reaches no further than the name's own owner does:
+///
+/// - One label, never a run of them. `www.www.bank.com` is a name under
+///   `www.bank.com` like any other, and whoever serves it need not be the
+///   site.
+/// - Not off a public suffix. `www.github.io` is a name someone took under
+///   `github.io`, not `github.io` with a `www.` in front.
+fn without_www(host: &str) -> &str {
+    match host.strip_prefix("www.") {
+        Some(rest) if !is_public_suffix(rest) => rest,
+        _ => host,
+    }
 }
 
 /// How a website's rule compares a page's host with the saved one, or `None`
@@ -92,12 +106,9 @@ pub fn login_matches(page_url: &str, login: &Entry) -> bool {
 /// iOS names the site it fills for by domain, with no scheme or port, so only
 /// the rule's host condition is checked.
 pub fn login_matches_host(site: &str, login: &Entry) -> bool {
-    login_websites(login).iter().any(|website| {
-        let rule = host_rule(&website.rule);
-        let saved = SavedSite::parse(&website.url);
-        rule.zip(saved)
-            .is_some_and(|(admits, saved)| admits(site, saved.host))
-    })
+    login_websites(login)
+        .iter()
+        .any(|website| admitted(site, &website.url, &website.rule).is_some())
 }
 
 /// The hosts of a login's websites that some page may be offered it on — every
@@ -163,23 +174,17 @@ pub fn site_matches(page_url: &str, saved: &str) -> bool {
     page_matches(page_url, saved, MATCH_SITE)
 }
 
-/// [`site_matches`], with the host compared by `rule` ([`host_rule`]).
+/// [`site_matches`], with the host compared by `rule` ([`admitted`]).
 fn page_matches(page_url: &str, saved: &str, rule: &str) -> bool {
-    let Some(host_admits) = host_rule(rule) else {
-        return false;
-    };
     let Ok(page) = url::Url::parse(page_url) else {
         return false;
     };
     let Some(site) = page.host_str().map(str::to_ascii_lowercase) else {
         return false;
     };
-    let Some(saved) = SavedSite::parse(saved) else {
+    let Some(saved) = admitted(&site, saved, rule) else {
         return false;
     };
-    if !host_admits(&site, saved.host) {
-        return false;
-    }
     if saved.scheme.as_deref() == Some("https") && page.scheme() == "http" && !is_loopback(&page) {
         return false;
     }
@@ -187,6 +192,17 @@ fn page_matches(page_url: &str, saved: &str, rule: &str) -> bool {
         Some(port) => page.port_or_known_default() == Some(port),
         None => true,
     }
+}
+
+/// What `saved` (a website's URL) said, when `rule` admits a page on `site` (a
+/// bare host, lowercase) by its host. The host half of every fill decision,
+/// whichever surface asks: a caller that knows the page's scheme and port
+/// holds them against what comes back ([`page_matches`]), and one that knows
+/// only the host has decided ([`login_matches_host`]).
+fn admitted<'a>(site: &str, saved: &'a str, rule: &str) -> Option<SavedSite<'a>> {
+    let admits = host_rule(rule)?;
+    let saved = SavedSite::parse(saved)?;
+    admits(site, saved.host).then_some(saved)
 }
 
 /// What a website field said, read as the user wrote it. Not through
@@ -360,6 +376,15 @@ mod tests {
             "the suffix itself, as a site, still is"
         );
         assert!(host_matches("online.bank.co.uk", "bank.co.uk"));
+        // `www.` is one label off a name that has an owner, and nothing more.
+        assert!(host_matches("www.www.bank.com", "bank.com"));
+        assert!(host_matches("www.www.bank.com", "www.www.bank.com"));
+        assert!(!host_matches("bank.com", "www.www.bank.com"));
+        assert!(!host_matches("www.bank.com", "www.www.bank.com"));
+        assert!(!host_matches("www.github.io", "github.io"));
+        assert!(!host_matches("github.io", "www.github.io"));
+        assert!(host_matches("www.github.io", "www.github.io"));
+        assert!(host_matches("www.www.github.io", "www.github.io"));
     }
 
     // The multi-tenant suffixes are the ones an attacker can register a name
@@ -607,6 +632,13 @@ mod tests {
             ("https://online.bank.com/", "https://bank.com", &[S]),
             ("https://a.b.bank.com/", "bank.com", &[S]),
             ("https://online.bank.com/", "https://www.bank.com", &[S]),
+            // `www.` is one label: a second one is a subdomain like any other,
+            // and a website saved under one is not its parent's.
+            ("https://www.www.bank.com/", "https://bank.com", &[S]),
+            ("https://www.www.bank.com/", "https://www.bank.com", &[S]),
+            ("https://www.www.bank.com/", "www.www.bank.com", &[S, E]),
+            ("https://bank.com/", "https://www.www.bank.com", &[]),
+            ("https://www.bank.com/", "https://www.www.bank.com", &[]),
             // A parent, a sibling, a lookalike: no rule's.
             ("https://bank.com/", "https://online.bank.com", &[]),
             ("https://cards.bank.com/", "https://online.bank.com", &[]),
@@ -617,6 +649,15 @@ mod tests {
             ("https://co.uk/", "https://co.uk", &[S, E]),
             ("https://online.bank.co.uk/", "https://bank.co.uk", &[S]),
             ("https://alice.github.io/", "https://github.io", &[]),
+            // Nor is `www.` under one the suffix itself: it is a name there.
+            ("https://www.github.io/", "https://github.io", &[]),
+            ("https://github.io/", "https://www.github.io", &[]),
+            ("https://www.github.io/", "https://www.github.io", &[S, E]),
+            (
+                "https://www.www.github.io/",
+                "https://www.github.io",
+                &[S, E],
+            ),
             // Saved for https: no http page, but on this machine.
             ("http://bank.com/", "https://bank.com", &[]),
             ("http://online.bank.com/", "https://bank.com", &[]),
@@ -644,6 +685,11 @@ mod tests {
             ("https://bank.com/", "https://bank.com:notaport", &[]),
         ];
         for (page, saved, filled_by) in table {
+            // Exact only ever narrows the site rule.
+            assert!(
+                !filled_by.contains(&E) || filled_by.contains(&S),
+                "{page} against {saved}"
+            );
             for rule in [S, E, MATCH_NEVER, "starts_with"] {
                 assert_eq!(
                     website_matches(page, &Website::new(*saved, rule)),

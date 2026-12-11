@@ -1875,7 +1875,10 @@ What the user could copy out of the app for the site in front of them:
     `co.uk`, `github.io`) is served to no page beneath it.
   - **exact**: the website's host and no other, a leading `www.` on either
     side not counting. `example.com` and `www.example.com` are one host;
-    `accounts.example.com` is another.
+    `accounts.example.com` is another. The `www.` that does not count,
+    here and under site, is one label in front of a name that has an
+    owner: `www.www.example.com` is a subdomain like any other, and
+    `www.github.io` is not `github.io`.
   - **never**: no page. The website stays on the login, for the user and
     for search, and is never filled.
 
