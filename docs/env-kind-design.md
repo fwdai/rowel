@@ -238,38 +238,46 @@ files a check found under the folders the user listed (see the threat model,
 entirely in Rust (`plaintext::move_env`) and nothing passes through an editor:
 
 - The item is created first, in the open lockbox. Its body is the file's text
-  (a byte order mark at its start is dropped, since neither `rowel run` nor
-  the broker reads past one), its `fileName` is the file's name, and its title is
-  proposed as a drop proposes one (`commands/env.rs`, `propose_title`, the
-  same rule as `kinds/env/ingest.ts`).
-- Then the file is rewritten so `rowel run --env-file` can read it. Each
-  value becomes `rowel://<vault id>/<item id>/body.NAME`. Neither is named by
-  name: renaming the lockbox changes the slug it answers to, and two projects
-  with a `.env` in a folder of the same name give two items one title, which
-  then names neither. The lockbox is named by the vault id of its data
-  (`store::identity`), not by its workspace id: that one is a slot on this
-  device, and changes when the lockbox is promoted to primary. A vault from
-  before vault ids existed is named by its slot until it first syncs. The
-  rewritten file is readable by its owner alone. A file is found on any
-  value it holds in plain text, one a later line empties or replaces
-  included. A variable whose last assignment is empty is left unset: every
-  assignment of it becomes a comment, without a value, and the sheet shows
-  it as `# NAME=`. Comments, blank lines, order, line endings and
-  `export ` stay as they were. A comment after a value moves to its own line
-  above it. A value that is already a placeholder is written without quotes.
-  An empty assignment becomes a comment, so the variable is left unset.
+  whole (a byte order mark at its start is dropped, since the broker does not
+  read past one), its `fileName` is the file's name, and its title is the one
+  a drop of the same file is given (`commands/env.rs`, `propose_title`, the
+  one place a title is proposed: `read_env_file` hands it to the editor).
+- Then the file is replaced by a generated one that `rowel run --env-file`
+  can read: one `NAME=rowel://<vault id>/<item id>/body.NAME` line for each
+  variable the file set, in the order they first appear, and nothing else.
+  The comments, the order of the lines, `export ` prefixes and every value
+  are in the item, not in the file. The file is generated rather than edited
+  in place because `rowel run` takes nothing after an `=` but a bare
+  placeholder, and because a comment may hold a secret.
+- A variable is written as the broker serves it, by its last assignment. One
+  that is already a placeholder keeps it. One the file ends by emptying is
+  left out, so it is unset where the file set it to nothing.
+- Neither the lockbox nor the item is named by name: renaming the lockbox
+  changes the slug it answers to, and two projects with a `.env` in a folder
+  of the same name give two items one title, which then names neither. The
+  lockbox is named by the vault id of its data (`store::identity`), not by
+  its workspace id: that one is a slot on this device, and changes when the
+  lockbox is promoted to primary. A vault from before vault ids existed is
+  named by its slot until it first syncs. The file written is readable by
+  its owner alone.
+- A file is found on any value it holds in plain text, one a later line
+  empties or replaces included.
 - A moved value is served as the file gave it to a dotenv loader, which is
   how the env editor reads it too (`kinds/env/parse.ts`): in double quotes
   `\n`, `\"` and `\\` are a newline, a quote and a backslash, and the value
   ends at its own closing quote. Single-quoted and bare values are taken as
   written. Nothing is expanded, so a value that names another variable
-  (`${OTHER}`) is served with that text in it.
-- A file with a value over several lines is listed but not moved: `rowel run`
-  reads one line per variable.
-- The confirm sheet shows the file as it will read (placeholders only), and
-  the `rowel run --env-file <path> -- <your command>` line, with a copy
-  button. The path is quoted for a shell (`utils/shellQuote.ts`), so a
-  folder name is never run or expanded when the line is pasted.
+  (`${OTHER}`) is served with that text in it. The check, the generated file
+  and the broker read a line by one rule (`rowel_broker::lockbox`,
+  `env_assignment`).
+- A file with a value over several lines, or with a line that is no
+  `NAME=value`, is listed but not moved: `rowel run` reads one line per
+  variable.
+- The confirm sheet shows the shape of the line each variable is left as
+  (`NAME=rowel://…/body.NAME`), and the
+  `rowel run --env-file <path> -- <your command>` line, with a copy button.
+  The path is quoted for a shell (`utils/shellQuote.ts`), so a folder name is
+  never run or expanded when the line is pasted.
 
 ## 7. Compact shell
 

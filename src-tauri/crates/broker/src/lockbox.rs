@@ -343,14 +343,22 @@ pub fn field_value(entry: &Entry, field: &Field) -> Option<Zeroizing<String>> {
 /// expanded, so a value is never what another variable held.
 pub fn env_var(body: &str, key: &str) -> Option<String> {
     body.lines().rev().find_map(|line| {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            return None;
-        }
-        let line = line.strip_prefix("export ").map_or(line, str::trim_start);
-        let (name, value) = line.split_once('=')?;
-        (name.trim() == key).then(|| env_value(value.trim()))
+        let (name, value) = env_assignment(line)?;
+        (name == key).then(|| env_value(value))
     })
+}
+
+/// One line of an env file as an assignment: its name, and its value as
+/// written, with its quotes and any comment after it. `None` for a blank
+/// line, a `#` comment and a line with no `=`.
+pub fn env_assignment(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+    let (name, value) = line.split_once('=')?;
+    Some((name.trim(), value.trim()))
 }
 
 /// One env file value, unquoted: what is between a double quote and the one
@@ -358,7 +366,7 @@ pub fn env_var(body: &str, key: &str) -> Option<String> {
 /// the next, nothing being escaped between them; or up to a whitespace-led
 /// `#`. A comment may follow a closing quote, and a quote in it closes
 /// nothing.
-fn env_value(value: &str) -> String {
+pub fn env_value(value: &str) -> String {
     if let Some(rest) = value.strip_prefix('"') {
         if let Some(end) = closing_double(rest) {
             return unescape_double(&rest[..end]);
@@ -377,9 +385,21 @@ fn env_value(value: &str) -> String {
     value[..end].trim_end().to_string()
 }
 
+/// Whether `value` opens a quote its line does not close: a value that runs
+/// over the lines after it, which [`env_value`] reads the first line of and
+/// no more.
+pub fn env_value_runs_on(value: &str) -> bool {
+    match value.strip_prefix('"') {
+        Some(rest) => closing_double(rest).is_none(),
+        None => value
+            .strip_prefix('\'')
+            .is_some_and(|rest| !rest.contains('\'')),
+    }
+}
+
 /// Where a double-quoted value closes in `rest`, the text after its opening
 /// quote: at the first `"` with no backslash standing before it.
-pub fn closing_double(rest: &str) -> Option<usize> {
+fn closing_double(rest: &str) -> Option<usize> {
     let mut escaped = false;
     for (at, c) in rest.char_indices() {
         match c {

@@ -2,62 +2,49 @@ import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { describeError } from '@/api/errors'
 import { revealFile, type PlaintextFinding, type PlaintextKind } from '@/api/plaintext'
-import { bringIntoVault, showNotice } from '@/store'
 import type { Kind } from '@/kinds/types'
-import type { TKey } from '@/i18n'
+import { shellQuote } from '@/utils/shellQuote'
 import { tildify } from '@/utils/tildify'
 import Button from '@/components/elements/Button'
 import Note from '@/components/elements/Note'
 import ItemRow from '../../../Body/List/Item/Row'
-import { EnvGlyph, KeyGlyph, SshGlyph } from '../../../icons'
+import { EnvGlyph, SshGlyph } from '../../../icons'
 import MoveSheet from './MoveSheet'
 
-// The tile each kind of file wears: the kind's own for what becomes an item,
-// a key on the neutral tile for what is only reported.
-const TILE: Record<PlaintextKind, { glyph: ReactNode; tint?: Kind['tint'] }> = {
+// The tile each kind of file wears: the kind's own.
+const TILE: Record<PlaintextKind, { glyph: ReactNode; tint: Kind['tint'] }> = {
   env: { glyph: <EnvGlyph size={16} />, tint: 'env' },
-  ssh: { glyph: <SshGlyph size={16} />, tint: 'ssh' },
-  aws: { glyph: <KeyGlyph size={16} /> },
-  npmrc: { glyph: <KeyGlyph size={16} /> },
-  netrc: { glyph: <KeyGlyph size={16} /> }
-}
-
-// What a file other than a `.env` holds; a `.env` says its variables' names.
-const HOLDS: Record<Exclude<PlaintextKind, 'env'>, TKey> = {
-  ssh: 'Private key with no passphrase',
-  aws: 'AWS access key',
-  npmrc: 'npm token',
-  netrc: 'Login password'
+  ssh: { glyph: <SshGlyph size={16} />, tint: 'ssh' }
 }
 
 // One file in the list: its path, what it holds, and the one thing to do
-// about it — move a `.env` into the vault, import an SSH key, or show any
-// other file where it is. A `.env` with a value over several lines is shown
-// where it is too: `rowel run` could not read it once moved.
+// about it — move a `.env` into the vault, or show any other file where it
+// is. A key stays where SSH reads it, and its row says what protects it; a
+// `.env` with a value over several lines is shown where it is too, since
+// `rowel run` could not read it once moved.
 export default function Row({ finding, home }: { finding: PlaintextFinding; home: string }) {
   const { t } = useTranslation()
   const [moving, setMoving] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const movable = finding.kind === 'env' && finding.placeholders.length > 0
 
-  const run = (action: () => Promise<unknown>) => {
+  const reveal = () => {
     setBusy(true)
     setError(null)
-    action()
+    revealFile(finding.path)
       .catch(reason => setError(describeError(reason)))
       .finally(() => setBusy(false))
   }
-  const importKey = () =>
-    run(() => bringIntoVault(finding).then(() => showNotice(t('Imported into {{appName}}'))))
-  const reveal = () => run(() => revealFile(finding.path))
 
   const note =
-    finding.kind === 'ssh'
-      ? t('Nothing serves this key from {{appName}} yet, so the file stays: removing it would break SSH.')
-      : finding.kind === 'env' && !movable
-        ? t('A value runs over several lines, which rowel run cannot read.')
-        : null
+    finding.kind === 'ssh' ? (
+      <>
+        {t('Add a passphrase to protect it:')}{' '}
+        <code className="font-mono select-text">ssh-keygen -p -f {shellQuote(finding.path)}</code>
+      </>
+    ) : finding.movable ? null : (
+      t('A value runs over several lines, which rowel run cannot read.')
+    )
 
   return (
     <div
@@ -69,15 +56,11 @@ export default function Row({ finding, home }: { finding: PlaintextFinding; home
           glyph={TILE[finding.kind].glyph}
           tint={TILE[finding.kind].tint}
           title={tildify(finding.path, home)}
-          sub={finding.kind === 'env' ? finding.names.join(', ') : t(HOLDS[finding.kind])}
+          sub={finding.kind === 'env' ? finding.names.join(', ') : t('Private key with no passphrase')}
         />
-        {movable ? (
+        {finding.movable ? (
           <Button size="md" variant="pale" onClick={() => setMoving(true)} testid="plaintext-move-open">
             {t('Move into {{appName}}')}
-          </Button>
-        ) : finding.kind === 'ssh' ? (
-          <Button size="md" variant="pale" loading={busy} onClick={importKey} testid="plaintext-import">
-            {t('Import')}
           </Button>
         ) : (
           <Button size="md" variant="pale" disabled={busy} onClick={reveal} testid="plaintext-reveal">

@@ -501,8 +501,6 @@ pub fn run() {
             #[cfg(desktop)]
             commands::plaintext::plaintext_move_env,
             #[cfg(desktop)]
-            commands::plaintext::plaintext_import_ssh,
-            #[cfg(desktop)]
             commands::plaintext::plaintext_reveal,
             #[cfg(desktop)]
             commands::plaintext::plaintext_add_folder,

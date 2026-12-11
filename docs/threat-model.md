@@ -326,20 +326,18 @@ Desktop only. Health's "On this computer" (`plaintext/`,
 works without grants. Its limits:
 
 - **When.** A check (`plaintext_scan`) runs when the user asks for one, and
-  when Health opens with at least one folder listed. Nothing is scheduled. It
-  runs only while a lockbox is open.
+  the first time Health opens in a session with at least one folder listed.
+  Nothing is scheduled. It runs only while a lockbox is open.
 - **What a check reads.** `.env` and `.env.*` files, except `.example`,
   `.sample` and `.template` ones, under the folders the user listed. Each
   folder is walked six levels deep. The walk skips `node_modules`, `target`,
   `dist`, `build`, `vendor` and every dot-folder, and follows no symlink
   (`plaintext/walk.rs`), the listed folder itself included: one that has
-  become a link, or has come to hold the home folder, is passed by. A check also reads the regular files at the top of
-  `~/.ssh`, plus `~/.aws/credentials`, `~/.npmrc` and `~/.netrc`. Each file is
-  read whole, up to 1 MiB. A key whose fingerprint matches an ssh item already
-  in the open lockbox is not reported. Neither is one whose text an ssh item
-  holds, which is how an RSA key in PKCS#8 is known, and a key in one of the
-  older PEM forms (`BEGIN RSA PRIVATE KEY` and its EC and DSA kin), having no
-  fingerprint here. The comparison stays in Rust.
+  become a link, or has come to hold the home folder, is passed by. A check
+  also reads the regular files at the top of `~/.ssh`, and reports the
+  private keys among them that open without a passphrase, the older PEM
+  forms (`BEGIN RSA PRIVATE KEY` and its EC and DSA kin) included. Each file
+  is read whole, up to 1 MiB. Nothing of the open lockbox is read.
 - **The folder list.** It is kept in `settings.json` (`scanFolders`), and only
   Rust adds to it. `plaintext_add_folder` runs the OS folder dialog itself and
   refuses a link, the home folder and any folder above it, with the links on
@@ -347,38 +345,40 @@ works without grants. Its limits:
   patch that names `scanFolders`, so the webview cannot point a check
   anywhere. `plaintext_remove_folder` can only take a folder off.
 - **What the webview is told.** For each file: its path and kind. For a
-  `.env`, also the names of the variables that hold a value, and the
-  placeholder lines the file would hold after a move. It is never told a
-  value, a comment or any key material.
-- **Acting on a finding.** `plaintext_move_env`, `plaintext_import_ssh` and
-  `plaintext_reveal` take a path from the webview. Each acts only on a file
-  the last check found in this session, and only for the action that fits its
-  kind (`Findings`, keyed by the session epoch, so a lock or a switch voids
-  it). When two checks overlap, the one that began last is the one kept: it
-  is the one the webview shows. Before acting, the file is read again. The action is refused if the
+  `.env`, also the names of the variables that hold a value, and whether the
+  file can be moved. It is never told a value, a comment or any key material.
+  A name is read from no line after a value that runs over several lines,
+  where a line of key material can have the shape of an assignment.
+- **Acting on a finding.** `plaintext_move_env` and `plaintext_reveal` take a
+  path from the webview. Each acts only on a file the last check found in
+  this session, and a move only on one found as a `.env` (`Findings`, keyed
+  by the session epoch, so a lock or a switch voids it). When two checks
+  overlap, the one that began last is the one kept: it is the one the webview
+  shows. Before a move, the file is read again. The move is refused if the
   file is no longer a regular file, or if its bytes differ from what the
   check read.
 - **Writes.** `plaintext_move_env` is the only command that writes a file
   outside the app's data directory. It holds the session lock throughout.
-  First it writes an `env` item holding the file's text, without the byte
-  order mark if it had one. Then it reads the file once more, refuses if it
-  changed, and replaces it atomically, with each value swapped for its
-  `rowel://` placeholder (`atomic_write_private`: a temporary file in the
-  same folder, renamed over the original). The new file is readable by its
-  owner alone, `0600` or an owner-and-SYSTEM DACL, whatever the original
-  allowed: a rename cannot carry over the original's group, ACL or extended
-  attributes, and the comments left in the file may hold a secret, so nothing
-  is granted in their place. The placeholders name the item by its id and
-  the lockbox by its vault id, which a resolve accepts for the lockbox whose
-  data carries it and for no other (`agents::engine`, `names_vault`). An edit saved between that last read and the rename is still
-  written over. No backup is left. If the item cannot be written, the file is
-  not touched. If the file cannot be replaced, the item is moved to the trash
-  and purged, and the file leaves the kept findings, so a retry follows a
-  new check and takes a new item id. Comments and other non-assignment lines stay in the file as
-  they were, so a secret kept in a comment stays in plain text.
-  `plaintext_import_ssh` writes an `ssh` item and leaves the key file in
-  place. The three credential files are only reported: `plaintext_reveal`
-  asks the OS file manager to show one.
+  First it writes an `env` item holding the file's text whole, without the
+  byte order mark if it had one. Then it replaces the file atomically with a
+  generated one: one `NAME=rowel://…` placeholder line for each variable the
+  file set, and nothing else (`atomic_write_private`: a temporary file in the
+  same folder, renamed over the original). No comment and no value of the
+  original stays on disk. The new file is readable by its owner alone, `0600`
+  or an owner-and-SYSTEM DACL, whatever the original allowed: a rename cannot
+  carry over the original's group, ACL or extended attributes, so nothing is
+  granted in their place. The placeholders name the item by its id and the
+  lockbox by its vault id, which a resolve accepts for the lockbox whose data
+  carries it and for no other (`agents::engine`, `Lockbox::is_named`). An
+  edit saved between the read and the rename is written over; it is in
+  neither the item nor the file. No backup is left: the item is the copy. If
+  the item cannot be written, the file is not touched. If the file cannot be
+  replaced, the item is moved to the trash and purged, and the same move can
+  be asked for again.
+- **Keys.** An SSH key is reported and never copied or changed: nothing
+  serves a key from Rowel, so the file has to stay where SSH reads it.
+  `plaintext_reveal` asks the OS file manager to show it, and the row gives
+  the `ssh-keygen -p` line that puts a passphrase on it.
 
 ### Bytes without a path
 

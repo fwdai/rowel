@@ -5,6 +5,7 @@ use rowel_broker::reference::Reference;
 
 use super::*;
 use crate::crypto::VaultKey;
+use crate::models::Entry;
 use crate::session::Session;
 
 const ENV: &str = "# Database\nDATABASE_URL=postgres://u:hunter2@db/app\nexport PORT=3000 # dev\n";
@@ -42,33 +43,8 @@ fn vault(dir: &Path) -> (SqliteStore, PayloadCipher) {
     (store, key.payload_cipher())
 }
 
-// An RSA key `openssl genpkey` wrote (rowel-core's `ssh.rs` tests): PKCS#8,
-// which is kept as it came and has no fingerprint to give here.
-const RSA_KEY: &str = "-----BEGIN PRIVATE KEY-----
-MIICdwIBADANBgkqhkiG9w0BAQEFAASCAmEwggJdAgEAAoGBAJjWyAx6sX12daFL
-RdPfZCYH4DnByVLTbve5qhH5Z52mbv2nZEu2/XLRZNTrEBkVvZi9BBAlV7l+BtBd
-QriVh81f3doF7d6RLrf2SRXYL0BsUb0kpVtlVPbFI7PNK21KdriVTrWQGe0dxF4l
-9Vy3kAEuvwCWtnkslGchDAZWAN+XAgMBAAECgYBvliBoPAvp9drb8AEDN03/FjD2
-+izqc8PIyZ0JknW7/A980gG/5dIVShu7+ALAzcanBRk6UIlDvGdtKSnVahbDEhyd
-W3N8fBZhDyuJgrj0UlxAVpTSe+tUs/LpdWFUAdmn2KF4PEM9APopd4QUQ6ziTRLt
-f3PeAYkP0WtFPcB2wQJBAMoFDZ8zMgcZW5VdKVGRe+WuqDjUrDTTJufI/0aggWgr
-iM50SRxDXS91X526oemWpi/It1MTFnJvWP1We/uyzV0CQQDBrZIwn2jJKJgkwofS
-UfhXd0fXMx+rcltnWccDuWWumeQMJJhhM1nDd9CCw4xSnKgdc7nHSl7jihqf3KBD
-E12DAkByZ64xLBL2xjuBOML/eH5Lsj99/6KOP83WkZNPcfIXBiBxmpUUtml9SOEf
-N+Qdnrz6bpazKyoZIEmrHmEUR0vZAkEAhhmpDBOD2SxLU8CBjGWHHwCO9HkIZ4wx
-r3ig7Ho05lTVanb4Lu0ALPBLpg7BnP2tBV94dX2P/9pCnweCy46gAwJBAI8CygC3
-KKHGU8sI153PXI7ddt0GyRP0r2++3QRexVOVmO9jkD3BZpBDN46BObl5F8JZCeQf
-qpISp+duEkL5pHQ=
------END PRIVATE KEY-----
-";
-
 fn run(home: &Path, folders: &[PathBuf]) -> (Vec<Finding>, HashMap<PathBuf, Seen>) {
-    check(&Scope {
-        home,
-        folders,
-        lockbox: "work",
-        keys: &HashSet::new(),
-    })
+    check(home, folders)
 }
 
 fn unsealed(store: &SqliteStore, cipher: &PayloadCipher, id: &str) -> Entry {
@@ -90,84 +66,53 @@ fn a_check_finds_each_kind_and_tells_no_value() {
     write(home.path(), ".ssh/id_ed25519", KEY);
     write(home.path(), ".ssh/id_locked", LOCKED_KEY);
     write(home.path(), ".ssh/config", "Host *\n");
-    write(
-        home.path(),
-        ".aws/credentials",
-        "[default]\naws_secret_access_key = wJalrSECRET\n",
-    );
-    write(
-        home.path(),
-        ".npmrc",
-        "registry=https://registry.npmjs.org/\n",
-    );
-    write(
-        home.path(),
-        ".netrc",
-        "machine h login me password n3tSECRET\n",
-    );
 
     let (findings, files) = run(home.path(), std::slice::from_ref(&code));
 
-    let env = &findings[0];
-    assert_eq!(env.kind, Kind::Env);
-    assert_eq!(env.path, code.join("api/.env").to_string_lossy());
-    assert_eq!(env.names, ["DATABASE_URL", "PORT"]);
-    let id = &files[&code.join("api/.env")].item_id;
     assert_eq!(
-        env.placeholders,
+        findings,
         [
-            format!("DATABASE_URL=rowel://work/{id}/body.DATABASE_URL"),
-            format!("PORT=rowel://work/{id}/body.PORT")
-        ]
-    );
-    assert_eq!(env.title.as_deref(), Some("api"));
-    let rest: Vec<_> = findings[1..]
-        .iter()
-        .map(|f| {
-            (
-                f.kind,
-                f.path
-                    .strip_prefix(&*home.path().to_string_lossy())
-                    .unwrap()
-                    .to_string(),
-            )
-        })
-        .collect();
-    let sep = std::path::MAIN_SEPARATOR;
-    assert_eq!(
-        rest,
-        [
-            (Kind::Ssh, format!("{sep}.ssh{sep}id_ed25519")),
-            (Kind::Aws, format!("{sep}.aws/credentials")),
-            (Kind::Netrc, format!("{sep}.netrc")),
+            Finding {
+                path: code.join("api/.env").to_string_lossy().into_owned(),
+                kind: Kind::Env,
+                names: vec!["DATABASE_URL".into(), "PORT".into()],
+                movable: true,
+                title: Some("api".into()),
+            },
+            Finding {
+                path: home
+                    .path()
+                    .join(".ssh/id_ed25519")
+                    .to_string_lossy()
+                    .into_owned(),
+                kind: Kind::Ssh,
+                names: Vec::new(),
+                movable: false,
+                title: None,
+            },
         ]
     );
     assert_eq!(files.len(), findings.len());
 
     let told = serde_json::to_string(&findings).unwrap();
-    for secret in [
-        "hunter2",
-        "3000",
-        "wJalrSECRET",
-        "n3tSECRET",
-        "OPENSSH",
-        "# dev",
-    ] {
+    for secret in ["hunter2", "3000", "OPENSSH", "# dev"] {
         assert!(!told.contains(secret), "{secret} reached the webview");
     }
 }
 
 #[test]
-fn a_file_that_cannot_be_rewritten_is_found_with_no_placeholders() {
+fn a_file_with_a_value_over_several_lines_is_found_and_cannot_be_moved() {
     let home = tempfile::tempdir().unwrap();
-    write(
-        home.path(),
-        "code/api/.env",
-        "KEY=\"-----BEGIN\nMIIE\n-----END\"\n",
-    );
-    let (findings, _) = run(home.path(), &[home.path().join("code")]);
+    let text = "KEY=\"-----BEGIN\nMIIE\n-----END\"\n";
+    let path = write(home.path(), "code/api/.env", text);
+    let (findings, files) = run(home.path(), &[home.path().join("code")]);
     assert_eq!(findings[0].names, ["KEY"]);
-    assert!(findings[0].placeholders.is_empty());
+    assert!(!findings[0].movable);
+    let (store, cipher) = vault(home.path());
+
+    assert!(move_env(&path, &files[&path], "work", &store, &cipher).is_err());
+    assert!(store.list().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }
 
 #[test]
@@ -190,14 +135,14 @@ fn moving_a_file_keeps_its_text_in_an_item_and_leaves_placeholders_that_resolve(
     assert_eq!(item.file_name.as_deref(), Some(".env.production"));
     assert_eq!(item.body.as_deref(), Some(ENV));
 
+    // One line for each variable, and nothing else of the file: its
+    // comments are in the item.
     let rewritten = fs::read_to_string(&path).unwrap();
     assert_eq!(
         rewritten,
         format!(
-            "# Database\n\
-             DATABASE_URL=rowel://work/{id}/body.DATABASE_URL\n\
-             # dev\n\
-             export PORT=rowel://work/{id}/body.PORT\n"
+            "DATABASE_URL=rowel://work/{id}/body.DATABASE_URL\n\
+             PORT=rowel://work/{id}/body.PORT\n"
         )
     );
     // What the broker does with the file under `rowel run`: each placeholder
@@ -249,9 +194,9 @@ fn files_whose_items_share_a_title_each_resolve_after_both_move() {
     }
 }
 
-// Neither `rowel run` nor the broker reads past a byte order mark, so the
-// item and the file are both left without the one the file came with, and
-// the first variable resolves like the rest.
+// The broker does not read past a byte order mark, so the item is kept
+// without the one the file came with, and the first variable resolves like
+// the rest.
 #[test]
 fn a_file_with_a_byte_order_mark_moves_without_it() {
     let home = tempfile::tempdir().unwrap();
@@ -276,15 +221,14 @@ fn a_file_with_a_byte_order_mark_moves_without_it() {
 
 // A value a later line empties or replaces is in the file in plain text all
 // the same: the file is found on that value alone, and the move takes it
-// out of the file and keeps it in the item. What the finding shows for the
-// variable is its last assignment, the one `rowel run` reads.
+// out of the file and keeps it in the item.
 #[test]
 fn a_file_whose_only_value_is_shadowed_is_still_found_and_moved() {
-    for (text, shown) in [
-        ("A=secret\nA=\n", "# A="),
+    for (text, written) in [
+        ("A=secret\nA=\n", ""),
         (
             "A=secret\nA=rowel://work/other/apiKey\n",
-            "A=rowel://work/other/apiKey",
+            "A=rowel://work/other/apiKey\n",
         ),
     ] {
         let home = tempfile::tempdir().unwrap();
@@ -292,12 +236,11 @@ fn a_file_whose_only_value_is_shadowed_is_still_found_and_moved() {
         let (findings, files) = run(home.path(), &[home.path().join("code")]);
         assert_eq!(findings.len(), 1, "{text}");
         assert_eq!(findings[0].names, ["A"]);
-        assert_eq!(findings[0].placeholders, [shown]);
         let (store, cipher) = vault(home.path());
 
         let id = move_env(&path, &files[&path], "work", &store, &cipher).unwrap();
 
-        assert!(!fs::read_to_string(&path).unwrap().contains("secret"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
         assert_eq!(unsealed(&store, &cipher, &id).body.as_deref(), Some(text));
         let (findings, _) = run(home.path(), &[home.path().join("code")]);
         assert!(findings.is_empty(), "{text}");
@@ -345,22 +288,10 @@ fn a_file_changed_since_the_check_is_not_moved() {
     );
 }
 
-#[test]
-fn a_file_that_cannot_be_rewritten_is_not_moved() {
-    let home = tempfile::tempdir().unwrap();
-    let text = "KEY=\"-----BEGIN\nMIIE\n-----END\"\n";
-    let path = write(home.path(), "code/api/.env", text);
-    let (_, files) = run(home.path(), &[home.path().join("code")]);
-    let (store, cipher) = vault(home.path());
-
-    assert!(move_env(&path, &files[&path], "work", &store, &cipher).is_err());
-    assert!(store.list().unwrap().is_empty());
-    assert_eq!(fs::read_to_string(&path).unwrap(), text);
-}
-
-// The folder will not take the rewrite (no new file can be made in it), so
-// the item written a moment before is taken out again and the file is as it
-// was.
+// The folder will not take the new file (none can be made in it), so the
+// item written a moment before is taken out again and the file is as it was.
+// Nothing of the check is spent: the same move goes through once the folder
+// takes it.
 #[cfg(unix)]
 #[test]
 fn a_rewrite_that_fails_takes_the_item_out_again() {
@@ -380,127 +311,9 @@ fn a_rewrite_that_fails_takes_the_item_out_again() {
     assert!(store.list().unwrap().is_empty());
     assert!(store.list_deleted().unwrap().is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), ENV);
-}
 
-#[test]
-fn an_imported_key_becomes_an_ssh_item_and_the_file_stays() {
-    let home = tempfile::tempdir().unwrap();
-    let path = write(home.path(), ".ssh/id_ed25519", KEY);
-    let (_, files) = run(home.path(), &[]);
-    let (store, cipher) = vault(home.path());
-
-    let id = import_ssh(&path, &files[&path], &store, &cipher).unwrap();
-
-    let item = unsealed(&store, &cipher, &id);
-    assert_eq!(item.kind, "ssh");
-    assert_eq!(item.title, "id_ed25519");
-    assert_eq!(item.private_key.as_deref(), Some(KEY));
-    assert_eq!(
-        item.public_key.as_deref(),
-        Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIywGQb73YV47UhDhBEH3mQHGqHG0kEIIw7m8rds99jR plain@rowel")
-    );
-    assert_eq!(
-        item.fingerprint.as_deref(),
-        Some("SHA256:MvV+b7yWsyADqckWJezjL66WS1klaUagTWUU4Svymg4")
-    );
-    assert_eq!(fs::read_to_string(&path).unwrap(), KEY);
-}
-
-// The next check knows the key by its fingerprint and does not offer it
-// again, whatever the item it went into is called.
-#[test]
-fn a_key_already_in_the_lockbox_is_not_found_again() {
-    let home = tempfile::tempdir().unwrap();
-    let path = write(home.path(), ".ssh/id_ed25519", KEY);
-    let (_, files) = run(home.path(), &[]);
-    let (store, cipher) = vault(home.path());
-    import_ssh(&path, &files[&path], &store, &cipher).unwrap();
-    write(home.path(), ".ssh/copy_of_it", KEY);
-
-    let keys = known_keys(&store, &cipher, &store.list().unwrap());
-    assert!(keys.contains("SHA256:MvV+b7yWsyADqckWJezjL66WS1klaUagTWUU4Svymg4"));
-    let (findings, _) = check(&Scope {
-        home: home.path(),
-        folders: &[],
-        lockbox: "work",
-        keys: &keys,
-    });
-    assert!(findings.is_empty());
-}
-
-// An RSA key in PKCS#8 has no fingerprint to be known by here, so it is
-// known by its text: once imported it is not offered again, and another
-// key of the kind still is.
-#[test]
-fn an_imported_key_with_no_fingerprint_is_not_found_again() {
-    let home = tempfile::tempdir().unwrap();
-    let path = write(home.path(), ".ssh/id_rsa", RSA_KEY);
-    let (findings, files) = run(home.path(), &[]);
-    assert_eq!(findings.len(), 1);
-    let (store, cipher) = vault(home.path());
-    let id = import_ssh(&path, &files[&path], &store, &cipher).unwrap();
-    assert_eq!(unsealed(&store, &cipher, &id).fingerprint, None);
-
-    let keys = known_keys(&store, &cipher, &store.list().unwrap());
-    let again = |home: &Path| {
-        check(&Scope {
-            home,
-            folders: &[],
-            lockbox: "work",
-            keys: &keys,
-        })
-        .0
-    };
-    assert!(again(home.path()).is_empty());
-
-    let other = RSA_KEY.replace("qpISp+duEkL5pHQ=", "qpISp+duEkL5pHA=");
-    write(home.path(), ".ssh/id_other", &other);
-    assert_eq!(again(home.path()).len(), 1);
-}
-
-// A throwaway key `ssh-keygen -m PEM` wrote (rowel-core's `ssh.rs` tests):
-// the form an old `~/.ssh/id_rsa` is in.
-const LEGACY_RSA_KEY: &str = "-----BEGIN RSA PRIVATE KEY-----
-MIICXgIBAAKBgQDPNbJnrj0N2H4uSpeJyYBZ8P0kc6eTdEeB1Il8bhtItYhQjEFC
-D4V1u6EqAPBpGx7ruiYeYCBgEty6i+IxlYMI5TmhytsuDMrE2QJL8cQVjkfeUZ+I
-RH2rbkHC3kX0duQu3YJjAnTcqFfKImNj4uSNPcDqXcwsASYhX/IAXrSLxQIDAQAB
-AoGANzaQtk3YWPMiFEWuAXoe6Fhtq6PhuEnYsACpLe3M+V/d1dC5ptep8Ugw1pdv
-eCJQ5/EvLRLiLZd5F4Akop+7TU2n7AaWM2tUGZBoLvV3FvVnqHySHqOYeLUZZDtT
-GKEFS+X3SAXql/xaZcolcI+58fmufczAIpeN0TKN8WlQhJUCQQDvwAd5esSDiVGA
-GanrGn5BnOV3+F7DyugzSvBgaAcvvlPmZGGY23bcwI9V9GQoooa6GbfFQgjAYcy2
-XGctmPcbAkEA3UENBYKRptD/pYX3+u8hOV3oh99+6d1JG5dasqa0eGt1y7jmDgqK
-pnPTIf+EaKuFImjMqhLKBlexO24qKBBWnwJBAOBC2PsKGn4L2d+goe/YFVfcok0J
-V+N/jppEM/uJ84b2Wta8+QoZ5+JwgONfOr1D4hB8dAkhTrxd/zZp0t21IxcCQQCS
-l+0mv3H9kvAvHWpGSnY66iuNCtmt3b34l/mx8J4WQyzTA/j5SKbAznEPT5rNNweI
-2uLvtG9CcIuvEri/vsOFAkEA5VkWn7WiTIlEsm5c/qAxi9dyDPwl6Xz1g53CAFnI
-9ZKXZ5ny0sLPFUOo1hmQhP/3/pZuHLWKCzx745xZP21vUg==
------END RSA PRIVATE KEY-----
-";
-
-// A key in the PEM form older `ssh-keygen`s wrote is a key with no
-// passphrase like any other: found, kept as it came, and known again by its
-// text, having no fingerprint to give here.
-#[test]
-fn a_key_in_an_older_pem_form_is_found_and_imported_as_it_came() {
-    let home = tempfile::tempdir().unwrap();
-    let path = write(home.path(), ".ssh/id_rsa", LEGACY_RSA_KEY);
-    let (findings, files) = run(home.path(), &[]);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].kind, Kind::Ssh);
-
-    let (store, cipher) = vault(home.path());
-    let id = import_ssh(&path, &files[&path], &store, &cipher).unwrap();
-    let item = unsealed(&store, &cipher, &id);
-    assert_eq!(item.private_key.as_deref(), Some(LEGACY_RSA_KEY));
-
-    let keys = known_keys(&store, &cipher, &store.list().unwrap());
-    let (again, _) = check(&Scope {
-        home: home.path(),
-        folders: &[],
-        lockbox: "work",
-        keys: &keys,
-    });
-    assert!(again.is_empty());
+    move_env(&path, &files[&path], "work", &store, &cipher).unwrap();
+    assert_eq!(store.list().unwrap().len(), 1);
 }
 
 // An action names a file by path, and only one the last check of the same
@@ -516,18 +329,18 @@ fn only_a_file_the_last_check_of_this_session_found_is_acted_on() {
     let findings = Findings::default();
     findings.keep(findings.begin(), epoch, files);
 
-    assert!(findings.seen(epoch, &env, &[Kind::Env]).is_ok());
-    assert!(findings.seen(epoch, &env, &[Kind::Ssh]).is_err());
-    assert!(findings.seen(epoch, &key, &[Kind::Ssh]).is_ok());
+    assert!(findings.seen(epoch, &env, Some(Kind::Env)).is_ok());
+    assert!(findings.seen(epoch, &key, Some(Kind::Env)).is_err());
+    assert!(findings.seen(epoch, &key, None).is_ok());
     assert!(findings
-        .seen(epoch, &home.path().join("elsewhere/.env"), &[Kind::Env])
+        .seen(epoch, &home.path().join("elsewhere/.env"), None)
         .is_err());
 
     findings.forget(&env);
-    assert!(findings.seen(epoch, &env, &[Kind::Env]).is_err());
+    assert!(findings.seen(epoch, &env, None).is_err());
 
     session.clear_for_test();
-    assert!(findings.seen(session.epoch(), &key, &[Kind::Ssh]).is_err());
+    assert!(findings.seen(session.epoch(), &key, None).is_err());
 }
 
 // The webview shows the answer to the check it asked for last, so that
@@ -546,16 +359,16 @@ fn of_two_checks_at_once_the_one_begun_last_is_kept() {
     let (older, newer) = (findings.begin(), findings.begin());
     findings.keep(newer, epoch, with_env.clone());
     findings.keep(older, epoch, without_env.clone());
-    assert!(findings.seen(epoch, &env, &[Kind::Env]).is_ok());
+    assert!(findings.seen(epoch, &env, Some(Kind::Env)).is_ok());
 
     // The older one finishes first.
     let findings = Findings::default();
     let (older, newer) = (findings.begin(), findings.begin());
     findings.keep(older, epoch, with_env);
-    assert!(findings.seen(epoch, &key, &[Kind::Ssh]).is_err());
+    assert!(findings.seen(epoch, &key, None).is_err());
     findings.keep(newer, epoch, without_env);
-    assert!(findings.seen(epoch, &key, &[Kind::Ssh]).is_ok());
-    assert!(findings.seen(epoch, &env, &[Kind::Env]).is_err());
+    assert!(findings.seen(epoch, &key, None).is_ok());
+    assert!(findings.seen(epoch, &env, Some(Kind::Env)).is_err());
 }
 
 #[test]

@@ -90,24 +90,18 @@ pub fn public_half(private_key: &str) -> Option<PublicKey> {
     None
 }
 
-/// The private key in `text` as the `ssh` kind holds it, when no passphrase
-/// stands in front of it: an OpenSSH block that decodes and is not encrypted,
-/// or a plain PKCS#8 block (which is never encrypted) in the OpenSSH form
-/// [`from_pkcs8`] gives it, or as it came for an RSA key, or a block in one
-/// of the older PEM forms with no passphrase, as it came. `None` for an
-/// encrypted key and for anything this cannot read.
-pub fn unprotected(text: &str) -> Option<String> {
+/// Whether `text` is a private key no passphrase stands in front of: an
+/// OpenSSH block that decodes and is not encrypted, a plain PKCS#8 block
+/// (which is never encrypted), or a block in one of the older PEM forms with
+/// no passphrase. Not an encrypted key, and not anything this cannot read.
+pub fn is_unprotected(text: &str) -> bool {
     if is_openssh(text) {
-        let key = PrivateKey::from_openssh(text.trim()).ok()?;
-        return (!key.is_encrypted()).then(|| text.to_string());
+        return PrivateKey::from_openssh(text.trim()).is_ok_and(|key| !key.is_encrypted());
     }
     if is_pkcs8(text) {
-        return Some(match from_pkcs8(text).ok()? {
-            Some(converted) => converted.private_key,
-            None => text.to_string(),
-        });
+        return from_pkcs8(text).is_ok();
     }
-    is_plain_legacy(text).then(|| text.to_string())
+    is_plain_legacy(text)
 }
 
 /// Whether `text` is a whole block in one of the older PEM forms with no
@@ -385,21 +379,20 @@ QyNTUxOQAAACCMsBkG+92FeO1IQ4QRB95kBxqhxtJBCCMO5vK3bPfY0QAAAJAWWxCmFlsQ
     }
 
     // What a key file on disk is taken as: a key that opens without a
-    // passphrase, in the form the kind holds, and nothing for one that needs
-    // one or does not read.
+    // passphrase, and not one that needs one or does not read.
     #[test]
     fn only_a_key_with_no_passphrase_is_unprotected() {
-        assert_eq!(
-            unprotected(OPENSSH_ED25519).as_deref(),
-            Some(OPENSSH_ED25519)
-        );
-        assert_eq!(unprotected(OPENSSH_RSA).as_deref(), Some(OPENSSH_RSA));
-        assert!(is_openssh(&unprotected(ED25519).unwrap()));
-        assert_eq!(unprotected(RSA).as_deref(), Some(RSA));
-        assert_eq!(unprotected(OPENSSH_ENCRYPTED), None);
-        assert_eq!(unprotected(OPENSSH_TRUNCATED), None);
-        assert_eq!(unprotected("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n"), None);
-        assert_eq!(unprotected(OPENSSH_ED25519_PUBLIC), None);
+        for key in [OPENSSH_ED25519, OPENSSH_RSA, ED25519, RSA] {
+            assert!(is_unprotected(key), "{key}");
+        }
+        for not in [
+            OPENSSH_ENCRYPTED,
+            OPENSSH_TRUNCATED,
+            "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n",
+            OPENSSH_ED25519_PUBLIC,
+        ] {
+            assert!(!is_unprotected(not), "{not}");
+        }
     }
 
     // Throwaway keys `ssh-keygen -m PEM` wrote: the forms it wrote by default
@@ -447,16 +440,14 @@ aiGjwDJjUN3e9Qfq9Tc2jG6tDOv/lbxy5G75DbuI3ho=
 ";
 
     // The older PEM forms are keys on disk like any other: one with no
-    // passphrase is taken as it came, and one with a passphrase, or a block
-    // under one label that ends under another, is not.
+    // passphrase is unprotected, and one with a passphrase, or a block under
+    // one label that ends under another, is not.
     #[test]
     fn a_key_in_an_older_pem_form_is_unprotected_when_it_has_no_passphrase() {
-        assert_eq!(unprotected(LEGACY_RSA).as_deref(), Some(LEGACY_RSA));
-        assert_eq!(unprotected(LEGACY_EC).as_deref(), Some(LEGACY_EC));
-        assert_eq!(unprotected(LEGACY_EC_ENCRYPTED), None);
-        let mixed = LEGACY_RSA.replace("END RSA", "END EC");
-        assert_eq!(unprotected(&mixed), None);
-        assert!(public_half(LEGACY_RSA).is_none());
+        assert!(is_unprotected(LEGACY_RSA));
+        assert!(is_unprotected(LEGACY_EC));
+        assert!(!is_unprotected(LEGACY_EC_ENCRYPTED));
+        assert!(!is_unprotected(&LEGACY_RSA.replace("END RSA", "END EC")));
     }
 
     #[test]

@@ -537,9 +537,9 @@ export const toggleFavorite = async (id: string) => {
   scheduleSync()
 }
 
-// A row Rust wrote on its own — a file moved or a key imported from Health's
-// "On this computer" — listed and synced as a save is. Neither kind holds a
-// password, so what the audit said stands.
+// A row Rust wrote on its own — a `.env` moved in from Health's "On this
+// computer" — listed and synced as a save is. It holds no password, so what
+// the audit said stands.
 export const addWritten = (meta: EntryMeta) => {
   setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
   scheduleSync()

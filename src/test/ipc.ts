@@ -433,7 +433,6 @@ const DEFAULTS: Record<string, Handler> = {
   // action it is about.
   plaintext_scan: () => ({ home: '/home/me', findings: [] }),
   plaintext_move_env: reject({ kind: 'unsupported', message: 'this file was not found by the last check' }),
-  plaintext_import_ssh: reject({ kind: 'unsupported', message: 'this file was not found by the last check' }),
   plaintext_reveal: () => undefined,
   plaintext_add_folder: () => null,
   plaintext_remove_folder: ({ path }) => settings.scanFolders.filter(folder => folder !== path)

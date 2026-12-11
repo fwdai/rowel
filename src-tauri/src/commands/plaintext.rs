@@ -12,18 +12,17 @@ use tauri_plugin_opener::OpenerExt;
 
 use super::local_agents::home;
 use super::{blocking, same_session, unlocked_epoch};
-use crate::crypto::PayloadCipher;
 use crate::error::{Error, Result};
 use crate::models::EntryMetaDto;
-use crate::plaintext::{self, Findings, Kind, Scan, Scope};
-use crate::session::{meta_dto_of, store_err, Epoch};
+use crate::plaintext::{self, Findings, Kind, Scan};
+use crate::session::meta_dto_of;
 use crate::settings;
 use crate::state::AppState;
-use crate::store::{SqliteStore, VaultStore};
 use crate::workspace;
 
-/// Check the listed folders and the home folder's few known files, and keep
-/// what was found for the actions that may follow.
+/// Check the listed folders and the home folder's `.ssh`, and keep what was
+/// found for the actions that may follow. Only while a lockbox is open: what
+/// is found is kept against its session.
 #[tauri::command]
 pub async fn plaintext_scan(
     app: AppHandle,
@@ -32,7 +31,6 @@ pub async fn plaintext_scan(
 ) -> Result<Scan> {
     let epoch = unlocked_epoch(&state)?;
     let check = findings.begin();
-    let slot = workspace::active_id(&app);
     let home = home(&app)?;
     let folders: Vec<PathBuf> = settings::current(&app)
         .scan_folders
@@ -40,27 +38,7 @@ pub async fn plaintext_scan(
         .map(PathBuf::from)
         .collect();
     let walked = home.clone();
-    let (found, files) = blocking(move || {
-        // The lockbox's keys and the name a placeholder gives it, read under
-        // the lock and let go of before the walk.
-        let (keys, lockbox) = {
-            let state = app.state::<AppState>();
-            let session = state.session.lock().unwrap();
-            let store = session.store_at(epoch)?;
-            let metas = store.list().map_err(store_err)?;
-            (
-                plaintext::known_keys(store, &session.payload_cipher()?, &metas),
-                plaintext::lockbox_segment(store, &slot)?,
-            )
-        };
-        Ok(plaintext::check(&Scope {
-            home: &walked,
-            folders: &folders,
-            lockbox: &lockbox,
-            keys: &keys,
-        }))
-    })
-    .await?;
+    let (found, files) = blocking(move || Ok(plaintext::check(&walked, &folders))).await?;
     same_session(&state, epoch)?;
     findings.keep(check, epoch, files);
     Ok(Scan {
@@ -69,27 +47,8 @@ pub async fn plaintext_scan(
     })
 }
 
-/// Run `work` against the store and cipher of session `epoch`, under the
-/// session lock and on the blocking pool, and hand back the row it wrote.
-async fn write_in(
-    app: AppHandle,
-    epoch: Epoch,
-    work: impl FnOnce(&SqliteStore, &PayloadCipher) -> Result<String> + Send + 'static,
-) -> Result<EntryMetaDto> {
-    blocking(move || {
-        let state = app.state::<AppState>();
-        let session = state.session.lock().unwrap();
-        let store = session.store_at(epoch)?;
-        let id = work(store, &session.payload_cipher()?)?;
-        meta_dto_of(store, &id)
-    })
-    .await
-}
-
 /// Move the `.env` at `path` into the open lockbox and leave placeholders in
-/// its place. The new item. Moved or not, the file is no finding any more: a
-/// move that failed may have spent the id its item was to take
-/// (`plaintext::move_env`), so the next one follows a fresh check.
+/// its place. The new item.
 #[tauri::command]
 pub async fn plaintext_move_env(
     path: String,
@@ -99,32 +58,16 @@ pub async fn plaintext_move_env(
 ) -> Result<EntryMetaDto> {
     let epoch = unlocked_epoch(&state)?;
     let path = PathBuf::from(path);
-    let seen = findings.seen(epoch, &path, &[Kind::Env])?;
+    let seen = findings.seen(epoch, &path, Some(Kind::Env))?;
     let slot = workspace::active_id(&app);
     let file = path.clone();
-    let moved = write_in(app, epoch, move |store, cipher| {
-        plaintext::move_env(&file, &seen, &slot, store, cipher)
-    })
-    .await;
-    findings.forget(&path);
-    moved
-}
-
-/// Import the SSH key at `path` into the open lockbox. The file stays. The
-/// new item.
-#[tauri::command]
-pub async fn plaintext_import_ssh(
-    path: String,
-    app: AppHandle,
-    state: State<'_, AppState>,
-    findings: State<'_, Findings>,
-) -> Result<EntryMetaDto> {
-    let epoch = unlocked_epoch(&state)?;
-    let path = PathBuf::from(path);
-    let seen = findings.seen(epoch, &path, &[Kind::Ssh])?;
-    let file = path.clone();
-    let meta = write_in(app, epoch, move |store, cipher| {
-        plaintext::import_ssh(&file, &seen, store, cipher)
+    // Under the session lock, so nothing comes between the item and the file.
+    let meta = blocking(move || {
+        let state = app.state::<AppState>();
+        let session = state.session.lock().unwrap();
+        let store = session.store_at(epoch)?;
+        let id = plaintext::move_env(&file, &seen, &slot, store, &session.payload_cipher()?)?;
+        meta_dto_of(store, &id)
     })
     .await?;
     findings.forget(&path);
@@ -141,7 +84,7 @@ pub async fn plaintext_reveal(
 ) -> Result<()> {
     let epoch = unlocked_epoch(&state)?;
     let path = PathBuf::from(path);
-    findings.seen(epoch, &path, &Kind::ALL)?;
+    findings.seen(epoch, &path, None)?;
     // On Linux this is a D-Bus round trip, waited for.
     blocking(move || {
         app.opener()

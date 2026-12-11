@@ -17,8 +17,9 @@ import Folders from './Folders'
  * item, and the score leaves it out. How the last check stands in one line,
  * the way to the files it found (the Health list under "On this computer"),
  * the folders it walks, and Check again. Health opening checks on its own
- * once there are folders to check. Desktop only; the report leaves it out on
- * a phone.
+ * once a session, when there are folders to check; after that the last
+ * answer stands until one is asked for. Desktop only; the report leaves it
+ * out on a phone.
  */
 export default function PlaintextCard() {
   const { t } = useTranslation()
@@ -29,7 +30,8 @@ export default function PlaintextCard() {
   const error = usePlaintext(state => state.error)
 
   useEffect(() => {
-    if (usePrefs.getState().scanFolders.length > 0) void checkPlaintext()
+    const { scan, checking } = usePlaintext.getState()
+    if (!scan && !checking && usePrefs.getState().scanFolders.length > 0) void checkPlaintext()
   }, [])
 
   const count = scan?.findings.length ?? 0

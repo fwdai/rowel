@@ -3146,7 +3146,7 @@ fn a_missing_field_reads_as_empty() {
 #[cfg(desktop)]
 #[test]
 fn a_moved_env_file_resolves_after_its_lockbox_is_renamed_and_promoted() {
-    use crate::plaintext::{check, lockbox_segment, move_env, Scope};
+    use crate::plaintext::{check, move_env};
     use crate::store::identity;
 
     let (_dir, store, cipher) = vault();
@@ -3157,12 +3157,7 @@ fn a_moved_env_file_resolves_after_its_lockbox_is_renamed_and_promoted() {
     std::fs::write(&path, "A=first\n").unwrap();
 
     // Moved while the lockbox is a secondary one, open in the slot `b3c9`.
-    let (_, files) = check(&Scope {
-        home: home.path(),
-        folders: &[home.path().join("code")],
-        lockbox: &lockbox_segment(&store, "b3c9").unwrap(),
-        keys: &std::collections::HashSet::new(),
-    });
+    let (_, files) = check(home.path(), &[home.path().join("code")]);
     let item = move_env(&path, &files[&path], "b3c9", &store, &cipher).unwrap();
     let written = std::fs::read_to_string(&path).unwrap();
     assert_eq!(written, format!("A=rowel://{vault_id}/{item}/body.A\n"));

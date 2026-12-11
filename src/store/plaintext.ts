@@ -2,11 +2,9 @@ import { create } from 'zustand'
 import { describeError } from '@/api/errors'
 import {
   addScanFolder,
-  importSshKey,
   moveEnvFile,
   removeScanFolder,
   scanPlaintext,
-  type PlaintextFinding,
   type PlaintextScan
 } from '@/api/plaintext'
 import { useApp } from './app'
@@ -60,27 +58,17 @@ const forget = (path: string) =>
   }))
 
 /**
- * Move a `.env` into the open lockbox, or import an SSH key: the item is
- * listed like any save, and the file leaves the findings. An answer that
- * lands after the session it was asked in has gone (`locks`) is left out of
- * the one now open, whose rows and findings are not that lockbox's.
- *
- * Rust drops a `.env` it could not move from what it kept, as the id shown in
- * its placeholders may be spent, so a move that fails is followed by a check:
- * the file comes back with a fresh one, or not at all.
+ * Move a `.env` into the open lockbox: the item is listed like any save, and
+ * the file leaves the findings. An answer that lands after the session it was
+ * asked in has gone (`locks`) is left out of the one now open, whose rows and
+ * findings are not that lockbox's.
  */
-export const bringIntoVault = async (finding: PlaintextFinding) => {
+export const moveIntoVault = async (path: string) => {
   const session = useApp.getState().locks
-  const sameSession = () => useApp.getState().locks === session
-  try {
-    const meta = finding.kind === 'env' ? await moveEnvFile(finding.path) : await importSshKey(finding.path)
-    if (!sameSession()) return
-    addWritten(meta)
-    forget(finding.path)
-  } catch (reason) {
-    if (finding.kind === 'env' && sameSession()) void checkPlaintext()
-    throw reason
-  }
+  const meta = await moveEnvFile(path)
+  if (useApp.getState().locks !== session) return
+  addWritten(meta)
+  forget(path)
 }
 
 /** Pick a folder to check in the system's dialog, then check again. */

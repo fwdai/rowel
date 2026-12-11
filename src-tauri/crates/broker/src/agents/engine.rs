@@ -132,31 +132,29 @@ pub struct Candidate {
 /// of its registry name when it has one. Both are this device's and may
 /// change — the name by a rename, the id when the lockbox is promoted to
 /// primary — so a placeholder that has to last names the vault id of the
-/// lockbox's data instead ([`names_vault`]).
+/// lockbox's data instead ([`Lockbox::is_named`]).
 pub struct Lockbox {
     pub id: String,
     pub name: Option<String>,
 }
 
 impl Lockbox {
-    fn is_named(&self, name: &str) -> bool {
+    /// Whether `name` names this lockbox, whose data is in `store`: its id,
+    /// its registry name as a slug, or the vault id of its data
+    /// (`rowel_core::store::identity`), the one name that stays with it
+    /// through a rename, a promotion to primary and a restore on another
+    /// device. What a `.env` moved in from Health is written with.
+    fn is_named(&self, store: &SqliteStore, name: &str) -> bool {
         name == self.id
             || self
                 .name
                 .as_deref()
                 .is_some_and(|registered| reference::slug(registered) == name)
+            || identity::vault_id(store)
+                .ok()
+                .flatten()
+                .is_some_and(|id| id == name)
     }
-}
-
-/// Whether `name` is the vault id of the data in `store`
-/// (`rowel_core::store::identity`): the one name for a lockbox that stays
-/// with it through a rename, a promotion to primary and a restore on another
-/// device. What a `.env` moved in from Health is written with.
-fn names_vault(store: &SqliteStore, name: &str) -> bool {
-    identity::vault_id(store)
-        .ok()
-        .flatten()
-        .is_some_and(|id| id == name)
 }
 
 /// Everything a grant request decides before anyone is asked: the rate, a
@@ -1080,7 +1078,7 @@ fn releasable(
     let grant = held.find_mut(grant_id).ok_or(Code::GrantDenied)?;
     if !grant.is_active(now)
         || grant.lockbox_id != lockbox.id
-        || !(lockbox.is_named(&reference.lockbox) || names_vault(store, &reference.lockbox))
+        || !lockbox.is_named(store, &reference.lockbox)
     {
         return Err(Code::GrantDenied);
     }

@@ -28,7 +28,7 @@ export default function Folders({ id, home }: { id: string; home: string | undef
     <div id={id} data-testid="health-plaintext-folder-list" className="mt-3">
       <Note>
         {t(
-          '{{appName}} looks for .env files in these folders, and for keys and tokens in ~/.ssh, ~/.aws, ~/.npmrc and ~/.netrc.'
+          '{{appName}} looks for .env files in these folders, and for private keys with no passphrase in ~/.ssh.'
         )}
       </Note>
       {folders.length > 0 && (

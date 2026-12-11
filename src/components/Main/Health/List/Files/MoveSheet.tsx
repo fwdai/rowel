@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { describeError } from '@/api/errors'
 import type { PlaintextFinding } from '@/api/plaintext'
-import { bringIntoVault, showNotice } from '@/store'
+import { moveIntoVault, showNotice } from '@/store'
 import { shellQuote } from '@/utils/shellQuote'
 import Frame from '@/components/elements/Frame'
 import Button from '@/components/elements/Button'
@@ -13,8 +13,9 @@ const TITLE_ID = 'plaintext-move-title'
 
 /**
  * What moving a `.env` does, asked before it is done: the item it becomes,
- * the file as it will read — each variable's placeholder, never its value —
- * and the command that runs an app with the values put back, to copy.
+ * the shape of the line each variable is left as in the file — a placeholder,
+ * never its value — and the command that runs an app with the values put
+ * back, to copy.
  */
 export default function MoveSheet({
   finding,
@@ -31,7 +32,7 @@ export default function MoveSheet({
   const move = () => {
     setBusy(true)
     setError(null)
-    bringIntoVault(finding)
+    moveIntoVault(finding.path)
       .then(() => {
         showNotice(t('Moved into {{appName}}'))
         onClose()
@@ -63,7 +64,7 @@ export default function MoveSheet({
           data-testid="plaintext-move-placeholders"
           className="mt-3 overflow-x-auto rounded-sm bg-field px-3 py-2 font-mono text-sm text-text select-text"
         >
-          {finding.placeholders.join('\n')}
+          {finding.names.map(name => `${name}=rowel://…/body.${name}`).join('\n')}
         </pre>
         <p className="mt-4 text-base text-text2">
           {t('Run your app through rowel to fill them in:')}

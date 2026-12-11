@@ -4,12 +4,12 @@ import type { EntryMeta } from './types'
 /**
  * Health's "On this computer" (`src-tauri/src/plaintext`): files that keep a
  * secret in plain text. Desktop only. Rust reads the files and acts on them;
- * the webview is told paths, kinds and, for a `.env`, variable names and the
- * placeholders that would replace their values. Never a value.
+ * the webview is told paths, kinds and, for a `.env`, variable names. Never a
+ * value.
  */
 
-/** What a file found is: one to move, one to import, or one only reported. */
-export type PlaintextKind = 'env' | 'ssh' | 'aws' | 'npmrc' | 'netrc'
+/** What a file found is: a `.env`, or a private key with no passphrase. */
+export type PlaintextKind = 'env' | 'ssh'
 
 export interface PlaintextFinding {
   path: string
@@ -17,11 +17,10 @@ export interface PlaintextFinding {
   /** A `.env`'s variables that hold a value, in file order. */
   names: string[]
   /**
-   * Each of those as the file would hold it after a move. Empty for a `.env`
-   * with a value over several lines, which `rowel run` cannot read and is not
-   * moved.
+   * Whether the file can be moved into the lockbox: a `.env` with no value
+   * over several lines, which `rowel run` could not read.
    */
-  placeholders: string[]
+  movable: boolean
   /** The title a `.env`'s item would take. */
   title: string | null
 }
@@ -41,10 +40,6 @@ export const scanPlaintext = (): Promise<PlaintextScan> => call('plaintext_scan'
  */
 export const moveEnvFile = (path: string): Promise<EntryMeta> =>
   call('plaintext_move_env', { path })
-
-/** Import an SSH key the last check found. The file stays. The new item. */
-export const importSshKey = (path: string): Promise<EntryMeta> =>
-  call('plaintext_import_ssh', { path })
 
 /** Show a file the last check found in the system's file manager. */
 export const revealFile = (path: string): Promise<void> => call('plaintext_reveal', { path })

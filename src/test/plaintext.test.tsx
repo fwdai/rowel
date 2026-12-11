@@ -19,8 +19,9 @@ import { calls, mockCommand } from './ipc'
 
 const clean: AuditItem = { score: 4, isWeak: false, isRepeating: false, breached: false }
 
-// One of each kind of file a check reports: what Rust tells the webview of
-// them, which is paths, kinds and names, and never a value.
+// One of each kind of file a check reports, and a `.env` that cannot be
+// moved: what Rust tells the webview of them, which is paths, kinds and
+// names, and never a value.
 const SCAN: PlaintextScan = {
   home: '/home/me',
   findings: [
@@ -28,14 +29,11 @@ const SCAN: PlaintextScan = {
       path: '/home/me/code/api/.env',
       kind: 'env',
       names: ['DATABASE_URL', 'STRIPE_KEY'],
-      placeholders: [
-        'DATABASE_URL=rowel://personal/api/body.DATABASE_URL',
-        'STRIPE_KEY=rowel://personal/api/body.STRIPE_KEY'
-      ],
+      movable: true,
       title: 'api'
     },
-    { path: '/home/me/.ssh/id_ed25519', kind: 'ssh', names: [], placeholders: [], title: null },
-    { path: '/home/me/.aws/credentials', kind: 'aws', names: [], placeholders: [], title: null }
+    { path: '/home/me/code/web/.env', kind: 'env', names: ['TLS_KEY'], movable: false, title: 'web' },
+    { path: '/home/me/.ssh/id_ed25519', kind: 'ssh', names: [], movable: false, title: null }
   ]
 }
 
@@ -64,6 +62,18 @@ describe('the On this computer card', () => {
     open()
     expect(await within(card()).findByText('3 files keep secrets in plain text')).toBeInTheDocument()
     expect(calls('plaintext_scan')).toHaveLength(1)
+  })
+
+  it('checks once on its own, and again only when asked', async () => {
+    const { unmount } = open()
+    await within(card()).findByText('3 files keep secrets in plain text')
+    unmount()
+    render(<Main />)
+    await within(card()).findByText('3 files keep secrets in plain text')
+    expect(calls('plaintext_scan')).toHaveLength(1)
+
+    await userEvent.click(within(card()).getByTestId('health-plaintext-check'))
+    await waitFor(() => expect(calls('plaintext_scan')).toHaveLength(2))
   })
 
   it('says nothing was found when nothing was', async () => {
@@ -139,8 +149,8 @@ describe('the files list', () => {
     expect(screen.getByTestId('list-title')).toHaveTextContent('On this computer')
     expect(rows().map(row => within(row).getByTestId('entry-item-title').textContent)).toEqual([
       '~/code/api/.env',
-      '~/.ssh/id_ed25519',
-      '~/.aws/credentials'
+      '~/code/web/.env',
+      '~/.ssh/id_ed25519'
     ])
     expect(rows()[0]).toHaveTextContent('DATABASE_URL, STRIPE_KEY')
   })
@@ -152,7 +162,7 @@ describe('the files list', () => {
 
     const sheet = screen.getByTestId('plaintext-move')
     expect(within(sheet).getByTestId('plaintext-move-placeholders')).toHaveTextContent(
-      'DATABASE_URL=rowel://personal/api/body.DATABASE_URL'
+      'DATABASE_URL=rowel://…/body.DATABASE_URL STRIPE_KEY=rowel://…/body.STRIPE_KEY'
     )
     expect(within(sheet).getByTestId('plaintext-move-command')).toHaveTextContent(
       'rowel run --env-file /home/me/code/api/.env -- <your command>'
@@ -179,25 +189,21 @@ describe('the files list', () => {
     expect(rows()).toHaveLength(3)
   })
 
-  // Rust drops a file it could not move, as the id in its placeholders may
-  // be spent: the next check brings it back with the placeholders to show.
-  it('checks again after a move that failed, and shows what the next one would write', async () => {
+  // A move that failed spent nothing: the file is still a finding, and the
+  // same move goes through once what stopped it is gone.
+  it('moves on a second try after a move that failed', async () => {
     await review()
     mockCommand('plaintext_move_env', () => {
       throw { kind: 'io', message: 'permission denied' }
     })
-    const fresh = 'DATABASE_URL=rowel://personal/e2/body.DATABASE_URL'
-    mockCommand('plaintext_scan', () => ({
-      ...SCAN,
-      findings: [{ ...SCAN.findings[0], placeholders: [fresh] }, ...SCAN.findings.slice(1)]
-    }))
     await userEvent.click(within(rows()[0]).getByTestId('plaintext-move-open'))
     await userEvent.click(screen.getByTestId('plaintext-move-confirm'))
-    expect(await screen.findByTestId('plaintext-move-error')).toBeInTheDocument()
-    await waitFor(() =>
-      expect(screen.getByTestId('plaintext-move-placeholders')).toHaveTextContent(fresh)
-    )
-    expect(calls('plaintext_scan')).toHaveLength(2)
+    expect(await screen.findByTestId('plaintext-move-error')).toHaveTextContent('permission denied')
+
+    mockCommand('plaintext_move_env', () => ENV_ITEM)
+    await userEvent.click(screen.getByTestId('plaintext-move-confirm'))
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(calls('plaintext_scan')).toHaveLength(1)
   })
 
   it('quotes a path a shell would read into, in the command to copy', async () => {
@@ -229,22 +235,22 @@ describe('the files list', () => {
     expect(usePlaintext.getState().scan).toBeNull()
   })
 
-  it('imports an SSH key and says the file stays', async () => {
+  it('shows a key where it is, and says what protects it', async () => {
     await review()
-    const key = rows()[1]
-    expect(key).toHaveTextContent('Nothing serves this key from Rowel yet')
-    mockCommand('plaintext_import_ssh', () => loginMeta({ id: 's1', type: 'ssh', title: 'id_ed25519' }))
-    await userEvent.click(within(key).getByTestId('plaintext-import'))
-    expect(calls('plaintext_import_ssh')).toEqual([{ path: '/home/me/.ssh/id_ed25519' }])
-    expect(rows()).toHaveLength(2)
+    const key = rows()[2]
+    expect(key).toHaveTextContent('Private key with no passphrase')
+    expect(key).toHaveTextContent('ssh-keygen -p -f /home/me/.ssh/id_ed25519')
+    expect(within(key).queryByTestId('plaintext-move-open')).not.toBeInTheDocument()
+    await userEvent.click(within(key).getByTestId('plaintext-reveal'))
+    expect(calls('plaintext_reveal')).toEqual([{ path: '/home/me/.ssh/id_ed25519' }])
   })
 
-  it('only shows a credential file where it is', async () => {
+  it('only shows a .env that cannot be moved where it is, and says why', async () => {
     await review()
-    const aws = rows()[2]
-    expect(within(aws).queryByTestId('plaintext-move-open')).not.toBeInTheDocument()
-    await userEvent.click(within(aws).getByTestId('plaintext-reveal'))
-    expect(calls('plaintext_reveal')).toEqual([{ path: '/home/me/.aws/credentials' }])
+    const file = rows()[1]
+    expect(file).toHaveTextContent('A value runs over several lines')
+    expect(within(file).queryByTestId('plaintext-move-open')).not.toBeInTheDocument()
+    expect(within(file).getByTestId('plaintext-reveal')).toBeInTheDocument()
   })
 
   it('narrows by path and variable name', async () => {
