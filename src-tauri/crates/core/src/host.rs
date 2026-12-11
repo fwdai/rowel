@@ -111,20 +111,40 @@ pub fn login_matches_host(site: &str, login: &Entry) -> bool {
         .any(|website| admitted(site, &website.url, &website.rule).is_some())
 }
 
-/// The hosts of a login's websites that some page may be offered it on — every
-/// one but a `never` one, or one under a rule this build does not know —
-/// each cut from its URL as the `url_hosts` column cuts it, without repeats.
-/// What a login is published under where a site names it ahead of any page
-/// (the QuickType identities iOS keeps).
-pub fn fillable_hosts(login: &Entry) -> Vec<String> {
+/// What the `url_host` and `url_hosts` columns keep of a website: the URL cut
+/// after an `http(s)://` and before its first `/`, so a port or a user name
+/// typed there stays in it.
+pub fn host_of(website: &str) -> String {
+    let s = website.trim();
+    let s = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .unwrap_or(s);
+    s.split('/').next().unwrap_or("").to_string()
+}
+
+/// The hosts of those of a login's websites ([`login_websites`]) that `keep`
+/// keeps, first one first, each cut by [`host_of`], without blanks or
+/// repeats. The one listing of a login's hosts: the `url_hosts` column is it
+/// for every website a page could be a candidate for, and
+/// [`fillable_hosts`] for every one this build fills.
+pub fn login_hosts(login: &Entry, keep: impl Fn(&Website) -> bool) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
-    for website in login_websites(login) {
-        let host = crate::store::migrate::host_of(&website.url);
-        if host_rule(&website.rule).is_some() && !host.is_empty() && !hosts.contains(&host) {
+    for website in login_websites(login).iter().filter(|site| keep(site)) {
+        let host = host_of(&website.url);
+        if !host.is_empty() && !hosts.contains(&host) {
             hosts.push(host);
         }
     }
     hosts
+}
+
+/// The hosts of a login's websites that some page may be offered it on — every
+/// one but a `never` one, or one under a rule this build does not know.
+/// What a login is published under where a site names it ahead of any page
+/// (the QuickType identities iOS keeps).
+pub fn fillable_hosts(login: &Entry) -> Vec<String> {
+    login_hosts(login, |site| host_rule(&site.rule).is_some())
 }
 
 /// Whether a login's row may hold a website for a page on `site`, by its
