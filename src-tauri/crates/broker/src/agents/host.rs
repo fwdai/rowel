@@ -46,9 +46,9 @@ use crate::token::{Exchange, Minted};
 
 use super::{
     candidates_in, change_under_locks, client_covered, covered, decide, deny_unasked, draft,
-    end_grant_in, expire_due, forget_client_in, minted, note, now_ms, refuse_unmintable, reply_for,
+    end_grant_in, expire_due, forget_client_in, kept, note, now_ms, refuse_unmintable, reply_for,
     report_exposure_in, resolved, settle, visible_access, visible_in, AccessState, AgentState,
-    Asking, GrantEnd, Lockbox, Locked, Prepared, Resolution, Verdict,
+    Asking, GrantEnd, Lockbox, Locked, Prepared, Resolution, Resolving, Verdict,
 };
 
 /// A host, as the shell needs it: the five things hosts do differently —
@@ -537,11 +537,16 @@ pub fn report_exposure<H: AgentHost>(host: &H, client: &Client, grant_id: &str) 
 /// read before any lock.
 ///
 /// A `token` grant with no access token held for the item is served in
-/// three steps instead: the exchange read under the locks, made by the host
-/// with them let go ([`AgentHost::mint`]), and what it issued checked and
-/// kept under them again (`minted`), all in the one session. One exchange
-/// is made at a time: a token endpoint that rotates refresh tokens spends
-/// the one it is sent, so two at once would leave one holding a spent one.
+/// steps instead, all in the one session: the exchange read under the locks;
+/// made by the host with them let go ([`AgentHost::mint`]); what it issued
+/// kept under them again (`kept`) — the token held for the item, a rotated
+/// refresh token written to it — and the host told of the write; and then
+/// the placeholder resolved once more, as any request for a held token is.
+/// Keeping comes before the release and does not depend on it: a grant that
+/// ended while the exchange was under way is served nothing, and the item
+/// still holds the refresh token its endpoint rotated to. One exchange is
+/// made at a time: a token endpoint that rotates refresh tokens spends the
+/// one it is sent, so two at once would leave one holding a spent one.
 /// Whoever waited finds the token the first left held.
 pub fn resolve<H: AgentHost>(
     host: &H,
@@ -552,6 +557,13 @@ pub fn resolve<H: AgentHost>(
     ctx: &ResolveContext,
 ) -> std::result::Result<Zeroizing<String>, Code> {
     let writer = host.writer_id();
+    let asked = Resolving {
+        lockbox,
+        client,
+        grant_id,
+        reference,
+        rctx: ctx,
+    };
     let step = |at: Option<H::Epoch>| {
         host.with_vault(at, |vault| {
             let (store, cipher) = vault.map_err(|_| Code::DatabaseNotOpened)?;
@@ -563,7 +575,7 @@ pub fn resolve<H: AgentHost>(
                 writer: &writer,
                 now: now_ms(),
             };
-            resolved(locked, cipher, lockbox, client, grant_id, reference, ctx)
+            resolved(locked, cipher, &asked)
         })
     };
     if let Resolution::Value(value) = step(None)? {
@@ -575,12 +587,12 @@ pub fn resolve<H: AgentHost>(
     let epoch = host
         .with_session(|epoch, store| store.map(|_| epoch))
         .ok_or(Code::DatabaseNotOpened)?;
-    let exchange = match step(Some(epoch))? {
+    let (item_id, exchange) = match step(Some(epoch))? {
         Resolution::Value(value) => return Ok(value),
-        Resolution::Mint(exchange) => exchange,
+        Resolution::Mint { item_id, exchange } => (item_id, exchange),
     };
     let issued = host.mint(&exchange)?;
-    let (token, written) = host.with_vault(Some(epoch), |vault| {
+    let written = host.with_vault(Some(epoch), |vault| {
         let (store, cipher) = vault.map_err(|_| Code::DatabaseNotOpened)?;
         let mut held = host.agents();
         let locked = Locked {
@@ -589,14 +601,17 @@ pub fn resolve<H: AgentHost>(
             writer: &writer,
             now: now_ms(),
         };
-        minted(
-            locked, cipher, lockbox, client, grant_id, reference, ctx, &exchange, issued,
-        )
+        kept(locked, cipher, &asked, &item_id, &exchange, issued)
     })?;
     if written {
         host.changed(Change::Items);
     }
-    Ok(token)
+    match step(Some(epoch))? {
+        Resolution::Value(value) => Ok(value),
+        // What was just kept is not a token to hand out: it ends within the
+        // margin a held token is kept clear of, or the item moved again.
+        Resolution::Mint { .. } => Err(Code::TokenUnavailable),
+    }
 }
 
 // --- what the host does on its own --------------------------------------------------

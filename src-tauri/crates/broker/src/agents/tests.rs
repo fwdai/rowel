@@ -1729,9 +1729,9 @@ enum Asked {
     Yes,
 }
 
-/// What [`Scripted`] does while a token exchange is under way, with the
-/// session's store and cipher: an edit of an item.
-type DuringMint = Box<dyn FnOnce(&SqliteStore, &PayloadCipher) + Send>;
+/// What happens at a [`Scripted`] host while a token exchange is under way:
+/// an item edited, a grant ended.
+type DuringMint = Box<dyn FnOnce(&Scripted) + Send>;
 
 /// A host for the shell over the lockbox `run_setup` makes: the session it
 /// is open in, the agents' state, a person who does what `asked` says, a
@@ -1845,9 +1845,8 @@ impl AgentHost for Scripted {
             .lock()
             .unwrap()
             .push(exchange.form().to_string());
-        if let Some(edit) = self.during_mint.lock().unwrap().take() {
-            let session = self.session.lock().unwrap();
-            edit(&session.1, &self.cipher);
+        if let Some(meanwhile) = self.during_mint.lock().unwrap().take() {
+            meanwhile(self);
         }
         self.issues.lock().unwrap().remove(0)
     }
@@ -2104,6 +2103,47 @@ fn a_token_whose_rotation_will_not_write_or_that_was_never_issued_is_not_release
     assert_eq!(scripted.uses(), 0);
 }
 
+// A grant that ended while its token was being minted is served nothing, and
+// the item still takes the refresh token its endpoint rotated to: the old one
+// is spent whatever became of the grant. The host hears the item changed, and
+// the token is held for whoever is next let at the item.
+#[test]
+fn a_grant_ended_while_its_token_was_minted_is_served_nothing_and_the_rotation_is_kept() {
+    let (_dir, scripted) =
+        Scripted::minting(graph_key(), vec![Ok(issued("at-1", None, Some("rt-2")))]);
+    *scripted.during_mint.lock().unwrap() = Some(Box::new(|scripted| {
+        scripted.agents().grants[0].state = State::Revoked;
+    }));
+    assert_eq!(
+        scripted.resolve_graph(false).err(),
+        Some(crate::protocol::Code::GrantDenied)
+    );
+    assert_eq!(scripted.stored_key().as_deref(), Some("rt-2"));
+    assert_eq!(
+        scripted.rows(),
+        [r#"minted {"host":"login.example.com","rotated":true}"#]
+    );
+    assert_eq!(*scripted.changes.lock().unwrap(), [Change::Items]);
+    assert_eq!(scripted.uses(), 0);
+
+    scripted.agents().grants[0].state = State::Active;
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-1");
+    assert_eq!(scripted.exchanges.lock().unwrap().len(), 1);
+}
+
+// A token that ends within the margin a held token is kept clear of is never
+// one to hand out, the first time included: the sidecar is told the endpoint
+// issued nothing it can use.
+#[test]
+fn a_token_that_ends_within_the_margin_is_not_handed_out() {
+    let (_dir, scripted) = Scripted::minting(graph_key(), vec![Ok(issued("at-1", Some(10), None))]);
+    assert_eq!(
+        scripted.resolve_graph(false).err(),
+        Some(crate::protocol::Code::TokenUnavailable)
+    );
+    assert_eq!(scripted.uses(), 0);
+}
+
 // An item edited while its token was being minted is not the item it was
 // minted for: nothing is written over the edit, nothing held, nothing
 // released.
@@ -2111,12 +2151,13 @@ fn a_token_whose_rotation_will_not_write_or_that_was_never_issued_is_not_release
 fn an_item_edited_while_its_token_was_minted_is_served_nothing() {
     let (_dir, scripted) =
         Scripted::minting(graph_key(), vec![Ok(issued("at-1", None, Some("rt-2")))]);
-    *scripted.during_mint.lock().unwrap() = Some(Box::new(|store, cipher| {
+    *scripted.during_mint.lock().unwrap() = Some(Box::new(|scripted| {
         let edited = rowel_core::models::Entry {
             api_key: Some("rt-pasted".into()),
             ..graph_key()
         };
-        crate::testing::seed(store, cipher, &edited);
+        let session = scripted.session.lock().unwrap();
+        crate::testing::seed(&session.1, &scripted.cipher, &edited);
     }));
     assert_eq!(
         scripted.resolve_graph(false).err(),

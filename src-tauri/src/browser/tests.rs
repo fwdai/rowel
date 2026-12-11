@@ -14,7 +14,7 @@ use crate::agents::{self, AccessState, AgentState};
 use crate::crypto::PayloadCipher;
 use crate::models::Entry;
 use crate::store::{migrate, SqliteStore, VaultStore};
-use rowel_broker::agents::{switch_changed, Resolution};
+use rowel_broker::agents::{switch_changed, Resolution, Resolving};
 use rowel_broker::grant::{
     Approval, CandidateItem, CreatedBy, Grant, GrantRequest, ItemSelector, Mode, ResolveContext,
     ResolveTarget, State, Target, Terms, VisibleItem,
@@ -1853,18 +1853,16 @@ fn resolve(
     reference: &str,
     ctx: &ResolveContext,
 ) -> Result<Zeroizing<String>, Code> {
-    let resolution = resolved(
-        locked(store, held, now),
-        cipher,
-        &lockbox(),
-        &sidecar(),
+    let asked = Resolving {
+        lockbox: &lockbox(),
+        client: &sidecar(),
         grant_id,
-        &Reference::parse(reference).expect("a placeholder"),
-        ctx,
-    )?;
-    match resolution {
+        reference: &Reference::parse(reference).expect("a placeholder"),
+        rctx: ctx,
+    };
+    match resolved(locked(store, held, now), cipher, &asked)? {
         Resolution::Value(value) => Ok(value),
-        Resolution::Mint(_) => panic!("no token grant here"),
+        Resolution::Mint { .. } => panic!("no token grant here"),
     }
 }
 

@@ -828,34 +828,48 @@ pub fn client_covered(
     Ok(false)
 }
 
-/// What a placeholder comes to under the locks ([`resolved`]): the value to
-/// hand the sidecar, or — under a `token` grant with no access token held for
-/// the item — the exchange to mint one with, which the host makes with the
-/// locks let go and brings back to [`minted`].
-pub enum Resolution {
-    Value(Zeroizing<String>),
-    Mint(Box<Exchange>),
+/// One placeholder a sidecar asks the value of: who asks, under which grant,
+/// which placeholder of the open lockbox, and where the value is to go.
+pub struct Resolving<'a> {
+    pub lockbox: &'a Lockbox,
+    pub client: &'a Client,
+    pub grant_id: &'a str,
+    pub reference: &'a Reference,
+    pub rctx: &'a ResolveContext,
 }
 
-/// The value `reference` names, for a sidecar acting under `grant_id` at
-/// `ctx.target` — the whole of `Host::resolve` under the session and agents
-/// locks, over the open store and the grants held. The switches come first,
-/// as at every release. Then the grant by id, anyone's, since the id is the
-/// capability an agent hands a sidecar; it must be in the open lockbox, which
-/// the placeholder must name too, by id or by the registry name's slug. The
-/// item is found by id or by the unique slug of its title; the field must be
-/// one the item's kind has; the grant must cover the item at the target in
-/// the one of its modes the target is served under
-/// ([`crate::grant::ResolveTarget::served_under`]) — `header` or `token` for a value the
-/// sidecar puts in a request header, `body` for one it puts in the body,
-/// which a grant asked for in the other covers nowhere. Only then is the
-/// payload unsealed and the field read, and a field that is absent or empty
-/// is a refusal — there is nothing to serve. A yes is a use, counted and
-/// written as a `used` row that names the sidecar, the field and the one
-/// place the value went, and a row that will not write is
-/// `AuditUnavailable` with no value. Every no is `GrantDenied` (or
-/// `GrantExpired` from `use_once`), whatever the reason: why a capability did
-/// not work is not for whoever holds it.
+/// What a placeholder comes to under the locks ([`resolved`]): the value to
+/// hand the sidecar, or — under a `token` grant with no access token held for
+/// the item — the item and the exchange to mint one with, which the host
+/// makes with the locks let go and brings back to [`kept`].
+pub enum Resolution {
+    Value(Zeroizing<String>),
+    Mint {
+        item_id: String,
+        exchange: Box<Exchange>,
+    },
+}
+
+/// The value `asked.reference` names, for a sidecar acting under
+/// `asked.grant_id` at `asked.rctx.target` — the whole of `Host::resolve`
+/// under the session and agents locks, over the open store and the grants
+/// held, and the one way a value leaves for a sidecar. The switches come
+/// first, read from the state the host initialised. Then the grant: the id is
+/// the capability, and it must be active and for the open lockbox, which the
+/// placeholder must name too, by id or by the registry name's slug. The item
+/// is found by id or by the unique slug of its title; the field must be one
+/// the item's kind has; the grant must cover the item at the target in the
+/// one of its modes the target is served under
+/// ([`crate::grant::ResolveTarget::served_under`]) — `header` or `token` for a
+/// value the sidecar puts in a request header, `body` for one it puts in the
+/// body, which a grant asked for in the other covers nowhere. Only then is
+/// the payload unsealed and the field read, and a field that is absent or
+/// empty is a refusal — there is nothing to serve. A yes is a use, counted
+/// and written as a `used` row that names the sidecar, the field and the one
+/// place the value went, and a row that will not write is `AuditUnavailable`
+/// with no value. Every no is `GrantDenied` (or `GrantExpired` from
+/// `use_once`), whatever the reason: why a capability did not work is not for
+/// whoever holds it.
 ///
 /// Under a `token` grant the value is the access token held for the item,
 /// and the key is never served: with none held, one near its end, or one
@@ -867,11 +881,7 @@ pub enum Resolution {
 pub fn resolved(
     ctx: Locked<'_>,
     cipher: &PayloadCipher,
-    lockbox: &Lockbox,
-    client: &Client,
-    grant_id: &str,
-    reference: &Reference,
-    rctx: &ResolveContext,
+    asked: &Resolving<'_>,
 ) -> Result<Resolution, Code> {
     let Locked {
         store,
@@ -879,87 +889,106 @@ pub fn resolved(
         writer,
         now,
     } = ctx;
-    let (item, entry, mode) =
-        releasable(store, held, cipher, lockbox, grant_id, reference, rctx, now)?;
+    let (item, entry, mode) = releasable(store, held, cipher, asked, now)?;
     let value = if mode == Mode::Token {
         let exchange = Exchange::of(&entry).ok_or(Code::TokenNotSetUp)?;
         let token = held.tokens.get(&item.id);
         match token.filter(|token| token.serves(&exchange, now)) {
             Some(token) => token.access_token.clone(),
-            None => return Ok(Resolution::Mint(Box::new(exchange))),
+            None => {
+                return Ok(Resolution::Mint {
+                    item_id: item.id,
+                    exchange: Box::new(exchange),
+                })
+            }
         }
     } else {
-        field_value(&entry, &reference.field).ok_or(Code::GrantDenied)?
+        field_value(&entry, &asked.reference.field).ok_or(Code::GrantDenied)?
     };
-    let used = Released {
-        client,
-        grant_id,
-        reference,
-        rctx,
-        item_id: &item.id,
-        mode,
-    };
-    used.count(store, writer, held, now)?;
+    let clients = clients_in(store);
+    let grant = held.find_mut(asked.grant_id).ok_or(Code::GrantDenied)?;
+    use_grant(
+        store,
+        writer,
+        grant,
+        None,
+        |counted| {
+            let mut row = about(
+                draft(Event::Used, &asked.client.key, &clients),
+                counted,
+                // The field as the placeholder wrote it, JSON-escaped: an env
+                // key may hold a quote or a backslash.
+                Some(&format!(
+                    r#"{{"via":"resolve","field":{}}}"#,
+                    serde_json::Value::from(asked.reference.field.to_string())
+                )),
+            );
+            row.item_id = Some(item.id);
+            row.mode = Some(mode);
+            row.target = Some(resolve_target_text(&asked.rctx.target));
+            row
+        },
+        now,
+    )?;
     Ok(Resolution::Value(value))
 }
 
-/// [`resolved`] once more for a `token` grant, with what the item's token
-/// endpoint issued for `exchange` while the locks were let go. Everything is
-/// checked again, since anything may have moved meanwhile, and the item must
-/// still say the exchange that was made: one edited meanwhile is not the
-/// item the token was minted for, and nothing is written or released. A
-/// refresh token the endpoint rotated is written to the item in one
-/// transaction with the `minted` row, before the access token is held or
-/// released; if either does not write, nothing is. Then the token is held for
-/// the item as it now stands, and the use counted as [`resolved`] counts
-/// one. Beside the token, whether the item was written.
-#[allow(clippy::too_many_arguments)]
-pub fn minted(
+/// What item `item_id`'s token endpoint issued for `exchange` while the locks
+/// were let go, kept: the access token held for the item, and a refresh token
+/// the endpoint rotated to written to the item, in one transaction with the
+/// `minted` row. Whether the item was written.
+///
+/// This is the item's business and not the grant's. The endpoint has spent
+/// the refresh token it was sent whatever became of the grant meanwhile, so
+/// the new one is written whether or not the grant still stands; whether the
+/// access token goes anywhere is [`resolved`]'s to say, asked again. Only the
+/// item itself can refuse: one that no longer says the exchange that was made
+/// — its key, token URL, client or scopes edited meanwhile — is not the item
+/// the token was minted for, and nothing is written over the edit or held. A
+/// row that will not write holds and writes nothing either.
+pub fn kept(
     ctx: Locked<'_>,
     cipher: &PayloadCipher,
-    lockbox: &Lockbox,
-    client: &Client,
-    grant_id: &str,
-    reference: &Reference,
-    rctx: &ResolveContext,
+    asked: &Resolving<'_>,
+    item_id: &str,
     exchange: &Exchange,
     minted: Minted,
-) -> Result<(Zeroizing<String>, bool), Code> {
+) -> Result<bool, Code> {
     let Locked {
         store,
         held,
         writer,
         now,
     } = ctx;
-    let (item, entry, mode) =
-        releasable(store, held, cipher, lockbox, grant_id, reference, rctx, now)?;
-    if mode != Mode::Token || Exchange::of(&entry).as_ref() != Some(exchange) {
-        log::warn!(
-            "agents: item {} changed while a token was minted for it",
-            item.id
-        );
-        return Err(Code::GrantDenied);
-    }
+    let entry = unsealed(store, cipher, item_id)
+        .filter(|entry| Exchange::of(entry).as_ref() == Some(exchange))
+        .ok_or_else(|| {
+            log::warn!("agents: item {item_id} changed while a token was minted for it");
+            Code::GrantDenied
+        })?;
     let rotated = minted
         .refresh_token
         .as_ref()
         .filter(|refresh| !exchange.spends(Some(refresh.as_str())));
-    let clients = clients_in(store);
-    let grant = held.find_mut(grant_id).ok_or(Code::GrantDenied)?;
-    let detail = format!(
-        r#"{{"host":{},"rotated":{}}}"#,
-        serde_json::Value::from(exchange.host()),
-        rotated.is_some()
-    );
-    let mut row = about(
-        draft(Event::Minted, &client.key, &clients),
-        grant,
-        Some(&detail),
-    );
-    row.item_id = Some(item.id.clone());
-    row.mode = Some(Mode::Token);
-    row.target = Some(resolve_target_text(&rctx.target));
     let written = rotated.is_some();
+    let detail = format!(
+        r#"{{"host":{},"rotated":{written}}}"#,
+        serde_json::Value::from(exchange.host()),
+    );
+    let clients = clients_in(store);
+    let row = draft(Event::Minted, &asked.client.key, &clients);
+    // About the grant the token was asked under, as far as it is still held.
+    let mut row = match held.find_mut(asked.grant_id) {
+        Some(grant) => about(row, grant, Some(&detail)),
+        None => Draft {
+            grant_id: Some(asked.grant_id.to_string()),
+            detail: Some(detail),
+            ..row
+        },
+    };
+    row.item_id = Some(item_id.to_string());
+    row.mode = Some(Mode::Token);
+    row.target = Some(resolve_target_text(&asked.rctx.target));
     let from = match rotated {
         Some(refresh) => {
             let stamp = chrono::DateTime::from_timestamp_millis(now)
@@ -977,18 +1006,9 @@ pub fn minted(
             exchange.clone()
         }
     };
-    let token = Held::new(minted.access_token.clone(), minted.expires_in_s, now, from);
-    held.tokens.insert(item.id.clone(), token);
-    let used = Released {
-        client,
-        grant_id,
-        reference,
-        rctx,
-        item_id: &item.id,
-        mode,
-    };
-    used.count(store, writer, held, now)?;
-    Ok((minted.access_token, written))
+    let token = Held::new(minted.access_token, minted.expires_in_s, now, from);
+    held.tokens.insert(item_id.to_string(), token);
+    Ok(written)
 }
 
 /// A `token` ask whose items cannot all mint — no HTTPS token URL or no
@@ -997,7 +1017,7 @@ pub fn minted(
 /// `token`, a denial on the client's rate as every refusal is, and
 /// `TokenNotSetUp`, which says what is missing. Whether an item can mint is
 /// sealed with it, so this opens the candidates' payloads, as nothing else
-/// before an ask does. Any other ask passes.
+/// before an ask does. Only a `token` ask is brought here.
 pub fn refuse_unmintable(
     ctx: Locked<'_>,
     cipher: &PayloadCipher,
@@ -1010,15 +1030,8 @@ pub fn refuse_unmintable(
         writer,
         now,
     } = ctx;
-    if !asking.grant.modes.contains(&Mode::Token) {
-        return Ok(());
-    }
     let mints = |candidate: &Candidate| {
-        store
-            .get(&candidate.item.id)
-            .ok()
-            .flatten()
-            .and_then(|record| cipher.unseal(&record.id, &record.payload).ok())
+        unsealed(store, cipher, &candidate.item.id)
             .is_some_and(|entry| Exchange::of(&entry).is_some())
     };
     if asking.candidates.iter().all(mints) {
@@ -1035,17 +1048,20 @@ pub fn refuse_unmintable(
 /// the mode of the grant's the place is served under, covering the item
 /// there — and for `token`, a placeholder for the item's key, the one field
 /// that mints. Then the item, unsealed. Every no is `GrantDenied`.
-#[allow(clippy::too_many_arguments)]
 fn releasable(
     store: &SqliteStore,
     held: &mut AgentState,
     cipher: &PayloadCipher,
-    lockbox: &Lockbox,
-    grant_id: &str,
-    reference: &Reference,
-    rctx: &ResolveContext,
+    asked: &Resolving<'_>,
     now: i64,
 ) -> Result<(CandidateItem, Entry, Mode), Code> {
+    let Resolving {
+        lockbox,
+        grant_id,
+        reference,
+        rctx,
+        ..
+    } = asked;
     held.access_on().map_err(|_| Code::GrantDenied)?;
     let grant = held.find_mut(grant_id).ok_or(Code::GrantDenied)?;
     if !grant.is_active(now)
@@ -1071,63 +1087,15 @@ fn releasable(
     {
         return Err(Code::GrantDenied);
     }
-    let entry = store
-        .get(&item.id)
-        .ok()
-        .flatten()
-        .and_then(|record| cipher.unseal(&record.id, &record.payload).ok())
-        .ok_or(Code::GrantDenied)?;
+    let entry = unsealed(store, cipher, &item.id).ok_or(Code::GrantDenied)?;
     Ok((item, entry, mode))
 }
 
-/// One value a sidecar is about to be handed: under which grant, for which
-/// placeholder, at which place, of which item, in which mode.
-struct Released<'a> {
-    client: &'a Client,
-    grant_id: &'a str,
-    reference: &'a Reference,
-    rctx: &'a ResolveContext,
-    item_id: &'a str,
-    mode: Mode,
-}
-
-impl Released<'_> {
-    /// The use counted on the grant and written as its `used` row
-    /// ([`use_grant`]): the sidecar, the field, the item, the mode and the
-    /// one place the value went.
-    fn count(
-        &self,
-        store: &SqliteStore,
-        writer: &str,
-        held: &mut AgentState,
-        now: i64,
-    ) -> Result<(), Code> {
-        let clients = clients_in(store);
-        let grant = held.find_mut(self.grant_id).ok_or(Code::GrantDenied)?;
-        use_grant(
-            store,
-            writer,
-            grant,
-            None,
-            |counted| {
-                let mut row = about(
-                    draft(Event::Used, &self.client.key, &clients),
-                    counted,
-                    // The field as the placeholder wrote it, JSON-escaped: an
-                    // env key may hold a quote or a backslash.
-                    Some(&format!(
-                        r#"{{"via":"resolve","field":{}}}"#,
-                        serde_json::Value::from(self.reference.field.to_string())
-                    )),
-                );
-                row.item_id = Some(self.item_id.to_string());
-                row.mode = Some(self.mode);
-                row.target = Some(resolve_target_text(&self.rctx.target));
-                row
-            },
-            now,
-        )
-    }
+/// Item `id` of the open lockbox, unsealed; `None` when there is no such row
+/// or it will not open.
+fn unsealed(store: &SqliteStore, cipher: &PayloadCipher, id: &str) -> Option<Entry> {
+    let record = store.get(id).ok().flatten()?;
+    cipher.unseal(&record.id, &record.payload).ok()
 }
 
 /// What the answer comes to: the candidate the user picked and for how long,
