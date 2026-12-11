@@ -20,9 +20,11 @@ pub const EXCHANGE_HELD: &str = "exchange:held";
 pub const SETUP_ACCOUNT_PENDING: &str = "setup:account:pending";
 pub const SETUP_ACCOUNT_PROBED: &str = "setup:account:probed";
 pub const SETUP_ACCOUNT_ERROR: &str = "setup:account:error";
+pub const SETUP_ACCOUNT_CANCELLED: &str = "setup:account:cancelled";
 pub const WORKSPACES_REMOTE: &str = "workspaces:remote";
 pub const WORKSPACES_ADDED: &str = "workspaces:added";
 pub const WORKSPACES_RENAMED: &str = "workspaces:renamed";
+pub const WORKSPACES_ITEMS: &str = "workspaces:items";
 pub const RECOVERY_CHANGED: &str = "recovery:changed";
 // Desktop only, like the file associations that produce it (`crate::opened`).
 #[cfg(desktop)]
@@ -197,6 +199,13 @@ pub fn setup_account_error(app: &AppHandle, error: &str) {
     let _ = app.emit(SETUP_ACCOUNT_ERROR, ErrorText { error });
 }
 
+/// The user closed the connect themselves (a folder dialog dismissed): the
+/// attempt is over with nothing to say, and the screen goes back to its
+/// choice of provider.
+pub fn setup_account_cancelled(app: &AppHandle) {
+    let _ = app.emit(SETUP_ACCOUNT_CANCELLED, ());
+}
+
 /// The account's vaults that no workspace on this device holds, after every
 /// sync run — the same shape as the probe's answer, because Settings ›
 /// Workspaces offers them through the same picker. Empty means every vault in
@@ -222,6 +231,16 @@ pub fn workspace_added(app: &AppHandle, name: &str) {
 /// Workspaces list redraw from the one answer rather than from two.
 pub fn workspace_renamed(app: &AppHandle) {
     let _ = app.emit(WORKSPACES_RENAMED, ());
+}
+
+/// The items of a lockbox that is not the open one changed: some were moved or
+/// copied into it, or a sync or a nearby exchange merged rows into it. Said
+/// from Rust by whatever wrote them, so no screen has to remember to say it
+/// after the change it made, and a change no screen made is heard too. No
+/// payload: the frontend holds those rows only for search
+/// (`commands::across`), and reads them again.
+pub fn workspace_items_changed(app: &AppHandle) {
+    let _ = app.emit(WORKSPACES_ITEMS, ());
 }
 
 /// A lockbox's recovery slot changed: a kit was made here, a re-key here ended

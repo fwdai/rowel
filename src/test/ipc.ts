@@ -95,6 +95,7 @@ export const appStatusDefault = (): AppStatus => ({
   sync: {
     configured: false,
     provider: null,
+    account: null,
     pending: false,
     inProgress: false,
     error: null,
@@ -231,12 +232,16 @@ const DEFAULTS: Record<string, Handler> = {
   import_entries: ({ dryRun }) => ({
     total: 0,
     imported: 0,
+    attached: 0,
     skipped: 0,
+    duplicates: 0,
     dryRun: dryRun as boolean,
     errors: [],
     warnings: [],
     entries: []
   }),
+  // Pictures with no authenticator's QR code in them.
+  import_qr_images: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   // The desktop's answers: no other app can hand its data over, so none has,
   // and an import of it finds nothing held. A spec about a transfer answers as
   // an iPhone that received one would.
@@ -248,6 +253,12 @@ const DEFAULTS: Record<string, Handler> = {
   }),
   export_entries: () => null,
   read_env_file: reject({ kind: 'fileNotText', message: 'the file is not text' }),
+
+  // Items across lockboxes: the others hold nothing a search could find, and
+  // every move or copy lands whole. A spec about either seeds its own answer.
+  other_lockbox_entries: () => [],
+  entries_move: ({ ids }) => ({ done: ids, failed: [] }),
+  entries_copy: ({ ids }) => ({ done: ids, failed: [] }),
 
   import_swftx: () => ({ count: 0, entries: [] }),
   export_vault: () => null,
@@ -310,8 +321,13 @@ const DEFAULTS: Record<string, Handler> = {
   quick_open_item: () => undefined,
   scan_image: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   scan_image_bytes: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
+  // A picture with no QR code in it, wherever it came from.
+  scan_otp_qr: () => ({ status: 'none' }),
+  scan_otp_qr_bytes: () => ({ status: 'none' }),
+  scan_otp_qr_clipboard: () => ({ status: 'none' }),
   // The dialog Rust opens: nothing picked unless a test says otherwise.
   pick_file: () => null,
+  pick_files: () => [],
 
   set_settings: ({ patch }) => {
     settings = { ...settings, ...(patch as Partial<Settings>) }
@@ -321,6 +337,7 @@ const DEFAULTS: Record<string, Handler> = {
   sync_connect: () => undefined,
   sync_disconnect: () => undefined,
   sync_now: () => undefined,
+  sync_check: () => undefined,
   // The account taking the open vault (it was empty, or already held this
   // vault); the run it starts reports on `sync:status`, never through this
   // promise. A spec about an account holding other vaults rejects it with

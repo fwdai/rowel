@@ -64,6 +64,9 @@ pub const ICLOUD_FILE: &str = "auth/icloud.swftx";
 // sealed under the app key in `SERVERS_FILE`, since one member signs in once
 // for every org lockbox the server hands them.
 pub const ROWEL_SERVER_FILE: &str = "auth/rowel-server.swftx";
+// Holds no token either: the path of the folder on this computer the
+// workspace syncs to, sealed like a token because it is the account.
+pub const FOLDER_FILE: &str = "auth/folder.swftx";
 // This install's device enrollment key (`org::enrollment`), its X25519 half,
 // sealed under the app key. In the root like the biometric marker: a device
 // enrolls once, whichever lockbox is active, and every server wraps masters to
@@ -113,7 +116,7 @@ const SYNC_SCRATCH_DIR: &str = "sync-scratch";
 // whatever `-wal`/`-shm` siblings it has (see `db_files`), a sidecar is the one
 // file.
 const VAULT_DB_FILES: [&str; 2] = [DB_FILE, DB_REKEY_BACKUP_FILE];
-const VAULT_SIDECAR_FILES: [&str; 13] = [
+const VAULT_SIDECAR_FILES: [&str; 14] = [
     KDF_SIDECAR_FILE,
     KDF_SIDECAR_REKEY_BACKUP_FILE,
     RETIRED_KEYS_FILE,
@@ -126,6 +129,7 @@ const VAULT_SIDECAR_FILES: [&str; 13] = [
     DROPBOX_FILE,
     ICLOUD_FILE,
     ROWEL_SERVER_FILE,
+    FOLDER_FILE,
     WRAPPED_KEY_FILE,
 ];
 
@@ -903,8 +907,8 @@ mod tests {
     use super::{
         move_data_dir, move_vault_files, move_workspace_files, read_backup,
         read_regular_file_capped, remove_if_present, settle_data_dir, Error, BIOMETRIC_FILE,
-        DB_FILE, DB_REKEY_BACKUP_FILE, DROPBOX_FILE, GDRIVE_FILE, ICLOUD_FILE, KDF_SIDECAR_FILE,
-        KDF_SIDECAR_REKEY_BACKUP_FILE, LAST_BACKUP_FILE, LOCKOUT_SIDECAR_FILE,
+        DB_FILE, DB_REKEY_BACKUP_FILE, DROPBOX_FILE, FOLDER_FILE, GDRIVE_FILE, ICLOUD_FILE,
+        KDF_SIDECAR_FILE, KDF_SIDECAR_REKEY_BACKUP_FILE, LAST_BACKUP_FILE, LOCKOUT_SIDECAR_FILE,
         RECOVERY_SIDECAR_FILE, RECOVERY_SIDECAR_REKEY_BACKUP_FILE, RETIRED_KEYS_FILE,
         RETIRED_KEYS_REKEY_BACKUP_FILE, ROWEL_SERVER_FILE, STALE_SUFFIX, SYNC_SCRATCH_DIR,
         WRAPPED_KEY_FILE,
@@ -980,7 +984,7 @@ mod tests {
     }
 
     // Every file of the set, laid out as a workspace holds them.
-    fn seed_vault(dir: &Path) -> [&'static str; 15] {
+    fn seed_vault(dir: &Path) -> [&'static str; 16] {
         let files = [
             DB_FILE,
             DB_REKEY_BACKUP_FILE,
@@ -996,6 +1000,7 @@ mod tests {
             DROPBOX_FILE,
             ICLOUD_FILE,
             ROWEL_SERVER_FILE,
+            FOLDER_FILE,
             WRAPPED_KEY_FILE,
         ];
         fs::create_dir_all(dir.join("auth")).unwrap();

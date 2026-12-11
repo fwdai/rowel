@@ -2,6 +2,9 @@
 // log holds. Desktop only, like the agents whose rows it reads.
 #[cfg(desktop)]
 pub mod activity;
+// The lockboxes that are not open: their rows for search, and items moved or
+// copied into them.
+pub mod across;
 pub mod app;
 // Files attached to entries, sealed and kept beside them.
 pub mod attachments;

@@ -38,6 +38,18 @@ export const registeredProvider = (workspace: Workspace): Provider | null =>
  */
 export const canBackUp = (workspace: Workspace): boolean => !workspace.server
 
+/**
+ * The lockboxes items of the open one (`active`) can be moved or copied into:
+ * every other one but an org lockbox, whose items are its server's — and none
+ * at all out of an org lockbox. As with a backup, the backend also refuses one
+ * it holds no key for, and says why.
+ */
+export const transferTargets = (workspaces: Workspace[], active: string): Workspace[] => {
+  const from = workspaces.find(workspace => workspace.id === active)
+  if (!from || from.server) return []
+  return workspaces.filter(workspace => workspace.id !== active && !workspace.server)
+}
+
 /** Where backups stand across the lockboxes that can have one. */
 export interface BackupCoverage {
   /** How many lockboxes can be saved. */
