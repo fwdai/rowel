@@ -403,13 +403,15 @@ impl From<Code> for Refusal {
 pub struct Connection<H> {
     host: H,
     session: Session,
-    /// The stored record of the client this connection proved, if any. Held
-    /// as the record rather than a flag: its key is checked against the
-    /// lockboxes' lists on every use, so forgetting the client in Settings,
-    /// or switching to a workspace that does not let it in, ends its access
-    /// with the next request. Its kind is the lockbox's word, not the
-    /// connection's.
-    associated: Option<Client>,
+    /// The identification keys this connection proved or showed that a
+    /// lockbox let in, the latest first: one per pairing the client holds,
+    /// since a browser paired in two lockboxes holds two and only some
+    /// requests carry them all. Held as keys rather than records or a flag:
+    /// each is checked against the lockboxes' lists on every use, so
+    /// forgetting the client in Settings, or switching to a workspace that
+    /// does not let it in, ends its access with the next request, and what
+    /// the client is stays the lockbox's word, not the connection's.
+    proved: Vec<String>,
     /// The hash the last `get-databasehash` told the client, when it was not
     /// the open vault's: the open vault's at the time, and the one told. The
     /// replies that follow carry it while the open vault is still that one.
@@ -430,7 +432,7 @@ impl<H: Host> Connection<H> {
         Self {
             host,
             session: Session::new(),
-            associated: None,
+            proved: Vec::new(),
             told: None,
         }
     }
@@ -507,7 +509,7 @@ impl<H: Host> Connection<H> {
                 let hello = hello_of(message)?;
                 let client = self.host.associate_on_channel(key, id_key, &hello)?;
                 let reply = association_reply(hash, &client);
-                self.associated = Some(client);
+                self.prove(&client.key);
                 Ok(reply)
             }
             "test-associate" => {
@@ -528,7 +530,7 @@ impl<H: Host> Connection<H> {
                 };
                 self.host.client_seen(key);
                 let reply = association_reply(hash, &known);
-                self.associated = Some(known);
+                self.prove(key);
                 Ok(reply)
             }
             "get-logins" => {
@@ -887,16 +889,18 @@ impl<H: Host> Connection<H> {
     }
 
     // An association proved on this connection, or one the request carries:
-    // the extension sends every identification key it holds with each ask,
-    // and one the user let in before is as good as a fresh `test-associate`.
-    // Either way the key has to be in a list now — not when it was proved —
-    // so a forget, or a switch to a workspace that does not let it in, takes
-    // effect on the next request rather than at the next reconnect. The open
-    // lockbox's record of the client comes first, kind and mark included; a
-    // roaming pairing among the keys widens what that client reaches, and
-    // lets in one the open lockbox does not know.
+    // the extension sends every identification key it holds with a fill, and
+    // one the user let in before is as good as a fresh `test-associate`. The
+    // ones a lockbox let in are kept for the connection, because the code and
+    // the update that follow a fill carry none. Either way a key has to be in
+    // a list now — not when it was proved — so a forget, or a switch to a
+    // workspace that does not let it in, takes effect on the next request
+    // rather than at the next reconnect. The open lockbox's record of the
+    // client comes first, kind and mark included; a roaming pairing among the
+    // keys widens what that client reaches, and lets in one the open lockbox
+    // does not know.
     fn require_association(&mut self, message: &Map<String, Value>) -> Result<Admitted, Code> {
-        let mut keys: Vec<String> = self.associated.iter().map(|c| c.key.clone()).collect();
+        let mut keys = self.proved.clone();
         keys.extend(
             message
                 .get("keys")
@@ -912,14 +916,21 @@ impl<H: Host> Connection<H> {
         };
         let here = find(self.host.clients());
         let roaming = find(self.roaming_clients());
+        for client in roaming.iter().chain(&here) {
+            self.prove(&client.key);
+        }
         let (is_here, roams) = (here.is_some(), roaming.is_some());
-        self.associated = here.or(roaming);
-        let client = self.associated.clone().ok_or(Code::AssociationFailed)?;
         Ok(Admitted {
-            client,
+            client: here.or(roaming).ok_or(Code::AssociationFailed)?,
             here: is_here,
             roams,
         })
+    }
+
+    /// Keep `key` as one this connection proved, ahead of the others.
+    fn prove(&mut self, key: &str) {
+        self.proved.retain(|proved| proved != key);
+        self.proved.insert(0, key.to_string());
     }
 
     /// The roaming clients that fill for a person, whatever the host lists:

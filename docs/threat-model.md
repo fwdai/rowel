@@ -1911,7 +1911,9 @@ unanswered. The extension is let in only if the user gives it a name.
   agent mode or filling under a grant, which are refused as not
   associated. A browser that holds several pairings is the open lockbox's
   record of it, kind and mark included, and reaches every lockbox when any
-  pairing it presents roams. A lockbox with its fill switch off, an org
+  pairing it presents roams. The keys a connection showed that a lockbox let
+  in are kept for that connection, since a code and an update carry none,
+  and each is checked against the lists again on every request. A lockbox with its fill switch off, an org
   lockbox, and one whose key is not in the ring lend no pairing and admit
   nobody but while open.
 - **Only what a lockbox holds widens the reach.** Which lockboxes a fill

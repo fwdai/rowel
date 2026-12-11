@@ -1132,7 +1132,27 @@ fn a_pairing_made_where_agents_are_served_stays_in_that_lockbox() {
         json!({ "url": GH_LOGIN, "keys": [{ "id": "Chrome", "key": "work-key" }] }),
     );
     assert_eq!(response["count"], 2);
-    assert_eq!(reaches(&connection), [Reach::All]);
+
+    // The code and the update that follow carry no keys, and the extension
+    // proves the open lockbox's pairing before each: the roaming one it
+    // showed with the fill still holds on this connection.
+    extension.send(
+        &mut connection,
+        "test-associate",
+        json!({ "id": "Chrome", "key": "id-key" }),
+    );
+    let code = extension.send(&mut connection, "get-totp", json!({ "uuid": "w1:gh" }));
+    assert_eq!(code["totp"], "777777");
+    extension.send(
+        &mut connection,
+        "set-login",
+        json!({ "url": GH_LOGIN, "uuid": "w1:gh", "login": "x", "password": "y" }),
+    );
+    assert_eq!(
+        connection.host().saves.borrow()[0].0.as_deref(),
+        Some("w1:gh")
+    );
+    assert_eq!(reaches(&connection), [Reach::All, Reach::All, Reach::All]);
 }
 
 // A key both the open lockbox and another let in is the open one's: marked
