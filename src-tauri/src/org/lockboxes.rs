@@ -29,13 +29,10 @@ use crate::workspace::{self, Registry, Workspace};
 use crate::{auth, storage};
 
 /// Whether the lockbox in `dir` is an org lockbox: its sidecar names a
-/// master a server holds. A workspace with no sidecar, or one that does not
-/// parse, is not one — it is whatever its own unlock makes of it.
+/// master a server holds. The core's rule, which the iOS AutoFill extension
+/// reads too.
 pub(crate) fn is_org_lockbox_dir(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join(storage::KDF_SIDECAR_FILE))
-        .ok()
-        .and_then(|json| KdfParams::from_json(&json).ok())
-        .is_some_and(|params| params.is_external())
+    workspace::is_server_held(dir)
 }
 
 /// The key generation the sidecar in `dir` names.
@@ -257,6 +254,7 @@ pub(crate) fn record(id: &str, name: &str, lockbox_id: &str, server: &str) -> Wo
         color: None,
         agents: false,
         server: Some(server.to_string()),
+        fill_when_not_open: true,
     }
 }
 

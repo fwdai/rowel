@@ -155,6 +155,7 @@ pub fn logins_in(
             username,
             password: entry.password.clone().unwrap_or_default(),
             totp: otp_code(&entry),
+            lockbox: None,
         });
     }
     logins

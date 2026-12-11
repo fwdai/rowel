@@ -916,6 +916,8 @@
   "Ended": "Terminée",
   "Agents can use items in this lockbox": "Les agents peuvent utiliser les éléments de ce coffret",
   "While {{appName}} is unlocked, an agent with a standing rule uses items here without asking.": "Tant que {{appName}} est déverrouillé, un agent disposant d’une règle permanente utilise les éléments de ce coffret sans demander.",
+  "Fill from this lockbox when another is open": "Remplir depuis ce coffret quand un autre est ouvert",
+  "Your browser and AutoFill offer its logins while you work in another lockbox.": "Votre navigateur et le remplissage automatique proposent ses identifiants pendant que vous travaillez dans un autre coffret.",
   "Agent": "Agent",
   "Command line tool": "Outil en ligne de commande",
   "An agent ({{platform}}) wants to connect to {{appName}}": "Un agent ({{platform}}) souhaite se connecter à {{appName}}",

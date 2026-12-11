@@ -1,3 +1,5 @@
+use zeroize::Zeroizing;
+
 use super::*;
 use crate::crypto::KdfParams;
 use crate::models::{Entry, ExtraField, Passkey, PasswordHistoryItem};

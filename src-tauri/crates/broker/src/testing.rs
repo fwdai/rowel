@@ -12,7 +12,9 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
-use crate::actions::{Client, ClientKind, Connection, Hello, Host, Login, Refusal, VisibleRef};
+use crate::actions::{
+    Client, ClientKind, Connection, Hello, Host, Login, Reach, Refusal, VisibleRef,
+};
 use crate::client::{Channel, ChannelError, Transport};
 use crate::grant::{GrantReply, GrantRequest, Mode, ResolveContext, State, Target, VisibleItem};
 use crate::hub::Hub;
@@ -88,6 +90,25 @@ pub struct Mock {
     pub audit_fails: Cell<bool>,
     /// The connections serving this host, and no other.
     pub hub: Hub,
+    /// The lockboxes that fill beside the open one: the logins they hold for
+    /// GitHub, labelled and addressed as the app sends them.
+    pub beside: Vec<Login>,
+    /// The clients those lockboxes let in, whatever their kind, their
+    /// pairings roaming: the broker, not the host, is what admits only a
+    /// person's extension from there.
+    pub beside_clients: Vec<Client>,
+    /// Those lockboxes' hashes, which `roaming_hash` picks among.
+    pub beside_hashes: Vec<String>,
+    /// Whether the open lockbox serves agents, and so keeps its pairings to
+    /// itself.
+    pub serves_agents: bool,
+    /// The reach of every request for a login, in order.
+    pub reaches: RefCell<Vec<Reach>>,
+    /// The session the open vault is in, which a lock ends.
+    pub session: Cell<u64>,
+    /// The host call during which the session ends, as a switch to another
+    /// lockbox landing there ends it.
+    pub ends_session_in: Cell<Option<&'static str>>,
 }
 
 pub type Save = (Option<String>, String, String, String, String);
@@ -289,6 +310,42 @@ impl Mock {
             exposures: RefCell::new(Vec::new()),
             audit_fails: Cell::new(false),
             hub: Hub::default(),
+            beside: Vec::new(),
+            beside_clients: Vec::new(),
+            beside_hashes: Vec::new(),
+            serves_agents: false,
+            reaches: RefCell::new(Vec::new()),
+            session: Cell::new(0),
+            ends_session_in: Cell::new(None),
+        }
+    }
+
+    /// With a second lockbox, "Work", filling beside the open one: one
+    /// login for GitHub, with a code, and the hash `work-hash`.
+    pub fn with_work(self) -> Self {
+        Self {
+            beside: vec![Login {
+                lockbox: Some("Work".into()),
+                ..login("w1:gh", "GitHub", "octocorp", "s3cret", Some("777777"))
+            }],
+            beside_hashes: vec!["work-hash".into()],
+            ..self
+        }
+    }
+
+    /// With `client` let into a lockbox beside the open one, its pairing
+    /// roaming, and not into the open one.
+    pub fn known_beside(mut self, client: Client) -> Self {
+        self.beside_clients.push(client);
+        self
+    }
+
+    /// With agent access on in the open lockbox: a pairing made in it stays
+    /// in it.
+    pub fn serving_agents(self) -> Self {
+        Self {
+            serves_agents: true,
+            ..self
         }
     }
 
@@ -390,6 +447,21 @@ impl Mock {
         })
     }
 
+    /// End the session when `call` is the host call it is set to end in.
+    fn passing(&self, call: &str) {
+        if self.ends_session_in.get() == Some(call) {
+            self.session.set(self.session.get() + 1);
+        }
+    }
+
+    /// The login `id` of a lockbox beside the open one, when `reach` takes
+    /// in theirs.
+    fn beside(&self, id: &str, reach: Reach) -> Option<&Login> {
+        (reach == Reach::All)
+            .then(|| self.beside.iter().find(|login| login.id == id))
+            .flatten()
+    }
+
     fn visible_item(&self, item_id: &str) -> Option<VisibleItem> {
         self.logins
             .iter()
@@ -404,7 +476,7 @@ impl Mock {
 
 /// A stored client as the scripted host writes one: what the `hello` said,
 /// at time zero, since this host has no clock.
-fn client(name: &str, key: &str, hello: &Hello) -> Client {
+pub fn client(name: &str, key: &str, hello: &Hello) -> Client {
     Client {
         name: name.into(),
         key: key.into(),
@@ -424,6 +496,7 @@ pub fn login(id: &str, title: &str, username: &str, password: &str, totp: Option
         username: username.into(),
         password: password.into(),
         totp: totp.map(String::from),
+        lockbox: None,
     }
 }
 
@@ -439,6 +512,23 @@ impl Host for Mock {
     }
     fn clients(&self) -> Vec<Client> {
         self.clients.borrow().clone()
+    }
+    fn session(&self) -> u64 {
+        self.session.get()
+    }
+    fn roaming_clients(&self) -> Vec<Client> {
+        self.passing("roaming_clients");
+        let mut roaming = self.beside_clients.clone();
+        if !self.serves_agents {
+            roaming.extend(self.clients());
+        }
+        roaming
+    }
+    fn roaming_hash(&self, held: &[String]) -> Option<String> {
+        self.beside_hashes
+            .iter()
+            .find(|hash| held.contains(hash))
+            .cloned()
     }
     // The real hosts' order: the Agents switch, a key already let in (its
     // record, nobody asked), a dialog another ask holds, then the user.
@@ -467,15 +557,24 @@ impl Host for Mock {
     fn client_seen(&self, key: &str) {
         self.seen.borrow_mut().push(key.to_string());
     }
-    fn logins_for(&self, _page_url: &str, host: &str) -> Vec<Login> {
-        if host == "github.com" {
-            self.logins.clone()
-        } else {
-            Vec::new()
+    fn logins_for(&self, _page_url: &str, host: &str, reach: Reach) -> Vec<Login> {
+        self.passing("logins_for");
+        self.reaches.borrow_mut().push(reach);
+        if host != "github.com" {
+            return Vec::new();
         }
+        let mut logins = self.logins.clone();
+        if reach == Reach::All {
+            logins.extend(self.beside.iter().cloned());
+        }
+        logins
     }
-    fn totp(&self, id: &str) -> Option<String> {
-        (id == "gh").then(|| self.totp.clone()).flatten()
+    fn totp(&self, id: &str, reach: Reach) -> Option<String> {
+        self.reaches.borrow_mut().push(reach);
+        if id == "gh" {
+            return self.totp.clone();
+        }
+        self.beside(id, reach)?.totp.clone()
     }
     fn generate_password(&self) -> Option<String> {
         Some("generated".into())
@@ -487,8 +586,10 @@ impl Host for Mock {
         host: &str,
         username: &str,
         password: &str,
+        reach: Reach,
     ) -> Result<(), Code> {
-        if id.is_some_and(|id| id != "gh") {
+        self.reaches.borrow_mut().push(reach);
+        if id.is_some_and(|id| id != "gh" && self.beside(id, reach).is_none()) {
             return Err(Code::NoValidUuidProvided);
         }
         if self.read_only {
@@ -514,6 +615,7 @@ impl Host for Mock {
     }
     fn lock(&self) {
         self.locks.set(self.locks.get() + 1);
+        self.session.set(self.session.get() + 1);
     }
     fn unlock_requested(&self) {
         self.raises.set(self.raises.get() + 1);

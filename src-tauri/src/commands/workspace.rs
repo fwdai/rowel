@@ -347,6 +347,7 @@ pub async fn workspace_create(
             color,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         });
         registry.active = id.clone();
         Ok(())
@@ -845,6 +846,7 @@ async fn restore_workspace(
                 color: None,
                 agents: false,
                 server: None,
+                fill_when_not_open: true,
             };
             return install_closed(state, &root, workspace, previous_active, previous, &source);
         }
@@ -871,6 +873,7 @@ async fn restore_workspace(
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         });
         registry.active = id.clone();
         Ok(())
@@ -1014,6 +1017,32 @@ pub fn workspace_set_color(
 #[tauri::command]
 pub fn workspace_set_agents(id: String, enabled: bool, app: AppHandle) -> Result<()> {
     workspace::set_agents(&app, &id, enabled)
+}
+
+/// Offer workspace `id`'s logins to the browser extension and iOS AutoFill
+/// while another lockbox is open, or stop. A registry field written under its
+/// lock like the colour (`Workspace::fill_when_not_open`): the browser host
+/// reads the registry on every fill, so the next one follows it, and iOS is
+/// handed its suggestions afresh.
+#[tauri::command]
+pub fn workspace_set_fill(
+    id: String,
+    enabled: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let root = storage::root_dir(&app)?;
+    update_registry(&state, &root, |registry| {
+        let workspace = registry
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == id)
+            .ok_or(Error::NotFound)?;
+        workspace.fill_when_not_open = enabled;
+        Ok(())
+    })?;
+    crate::credential_identities::publish(&app);
+    Ok(())
 }
 
 /// A palette key as the frontend sent it: trimmed, and `None` when blank.
@@ -1756,6 +1785,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "b2c3".into(),
@@ -1765,6 +1795,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         }
@@ -1919,6 +1950,7 @@ mod tests {
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         };
 
         let refused = install_closed(
@@ -1994,6 +2026,7 @@ mod tests {
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         }
     }
 
@@ -2189,6 +2222,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "b2c3".into(),
@@ -2198,6 +2232,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         }
@@ -2601,6 +2636,7 @@ mod tests {
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         };
         let source = Source::File {
             path: backup.clone(),
