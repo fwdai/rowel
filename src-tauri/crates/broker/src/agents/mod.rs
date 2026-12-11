@@ -72,6 +72,7 @@ use crate::audit::Event;
 use crate::grant::{Grant, Mode, State};
 use crate::lockbox::{clients_in, live_rules, rules_in, titles_in, write_clients, write_rules};
 use crate::policy::{AgentSelector, Rule};
+use crate::protocol::Code;
 use crate::signal::Signal;
 
 pub use audit::{
@@ -291,6 +292,28 @@ fn end_held(
 }
 
 // --- rules --------------------------------------------------------------------------
+
+/// The user wrote standing rule `rule` from Settings rather than in the
+/// dialog — a command they set up to run under `rowel run`, allowed for
+/// `days` — and it is kept as the dialog's "for N days" keeps one
+/// (`engine::keep_rule`): in one transaction with its `rule_added` row,
+/// which names the client, the item and the place, approved by the user.
+pub fn stand_in(
+    store: &SqliteStore,
+    writer_id: &str,
+    rule: Rule,
+    days: u32,
+    now: i64,
+) -> std::result::Result<(), Code> {
+    let clients = clients_in(store);
+    let client_key = rule_client(&rule).unwrap_or_default();
+    let mut added = draft(Event::RuleAdded, &client_key, &clients);
+    added.item_id = single_id(&rule.items);
+    added.target = rule.targets.first().map(audit_target_of);
+    added.mode = rule.modes.first().copied();
+    added.approver = Some("user".into());
+    engine::keep_rule(store, writer_id, added, rule, days, now)
+}
 
 /// The user removed rule `id` from Settings: the shorter list is written
 /// back and the removal goes on the log, naming the rule as it was.

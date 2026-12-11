@@ -1186,6 +1186,49 @@ fn a_kept_rule_for_a_line_no_request_may_name_loads_and_answers_nothing() {
     assert_eq!(live_rules(&store, 1_000).len(), 1, "the rule is kept");
 }
 
+// A rule written from Settings is kept the way the dialog's "for N days"
+// keeps one: listed, on the log as the user's with its length, and
+// answering the request for its one command line without asking.
+#[test]
+fn a_rule_written_from_settings_is_kept_and_answers_its_command() {
+    let (_dir, store, mut held) = run_setup();
+    let line = "npx -y server-github";
+    let rule = defaults::standing_for("agent", "gh", Target::Command(line.into()), Mode::Env, 7, 0);
+    let id = rule.id.clone();
+    stand_in(&store, "dev", rule, 7, 0).unwrap();
+
+    let listed = list_rules_in(&store, 1_000);
+    assert_eq!(
+        (listed[0].id.as_str(), listed[0].target.as_deref()),
+        (id.as_str(), Some(line))
+    );
+    let row = store.audit_rows("dev").unwrap().pop().unwrap();
+    assert_eq!(row.event.as_str(), "rule_added");
+    assert_eq!(row.actor_name.as_deref(), Some("Claude Code"));
+    assert_eq!(row.item_id.as_deref(), Some("gh"));
+    assert_eq!(row.target.as_deref(), Some(line));
+    assert_eq!(row.mode.as_deref(), Some("env"));
+    assert_eq!(row.approver.as_deref(), Some("user"));
+    assert_eq!(
+        row.detail.as_deref(),
+        Some(format!(r#"{{"ruleId":"{id}","days":7}}"#).as_str())
+    );
+
+    let req = shaped(vec![Target::Command(line.into())], vec![Mode::Env]);
+    let Ok(Prepared::Answered(reply)) = shaped_decided(&store, &mut held, req) else {
+        panic!("the rule answers its line without asking");
+    };
+    assert_eq!(reply.state, State::Active);
+    let other = shaped(
+        vec![Target::Command("npx -y other".into())],
+        vec![Mode::Env],
+    );
+    assert!(matches!(
+        shaped_decided(&store, &mut held, other),
+        Ok(Prepared::Ask(_))
+    ));
+}
+
 /// An HTTP target at `host` and `path`, any method.
 fn http(host: &str, path: &str) -> Target {
     Target::Http {

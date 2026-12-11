@@ -14,10 +14,10 @@ use crate::grant::{
     GrantReply, GrantRequest, ItemSelector, Mode, ResolveContext, State, Target, VisibleItem,
 };
 use crate::hub::Hub;
-use crate::lockbox::{logins_in, save_login_in};
+use crate::lockbox::{add_env_in, env_line, env_var, field_value, logins_in, save_login_in};
 use crate::passkeys::{Assertion, Registration};
 use crate::protocol::{increment, Code, NONCE_LEN, VERSION};
-use crate::reference::Reference;
+use crate::reference::{Field, Reference};
 use crate::signal::{Signal, ROWEL_SIGNAL};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::socket::{root_dir, socket_name, IDENTIFIER};
@@ -3209,6 +3209,59 @@ fn a_save_over_something_that_is_not_a_login_is_refused() {
         stored(&store, &cipher, "note").note.as_deref(),
         Some("keep")
     );
+}
+
+// An env item made from Rust is the one the editor would have saved: its
+// file sealed, its variables counted in the list's metadata, and each one
+// served by name as a placeholder would ask for it.
+#[test]
+fn an_env_item_is_added_with_its_file_and_reads_back_by_name() {
+    let (_dir, store, cipher) = vault();
+    let body = ["GITHUB_TOKEN=mock-token-value", "LOG=debug", ""].join("\n");
+    let id = add_env_in(&store, &cipher, "github", &body, NOW).unwrap();
+
+    let metas = store.list().unwrap();
+    assert_eq!(metas.len(), 1);
+    assert_eq!(
+        (
+            metas[0].id.as_str(),
+            metas[0].kind.as_str(),
+            metas[0].title.as_str()
+        ),
+        (id.as_str(), "env", "github")
+    );
+    assert_eq!(metas[0].var_count, Some(2));
+    let entry = stored(&store, &cipher, &id);
+    assert_eq!(entry.body.as_deref(), Some(body.as_str()));
+    assert_eq!(entry.created_at.as_deref(), Some(NOW));
+    assert_eq!(
+        field_value(&entry, &Field::Body("GITHUB_TOKEN".into()))
+            .as_deref()
+            .map(String::as_str),
+        Some("mock-token-value")
+    );
+}
+
+// A line is written so the parser reads the value back as it was given,
+// quoted only when it has to be; a value no line can carry is refused
+// rather than written as something else.
+#[test]
+fn an_env_line_reads_back_as_the_value_it_was_given() {
+    for (value, line) in [
+        ("plain-value_1", "K=plain-value_1"),
+        ("a#b", "K='a#b'"),
+        (" padded ", "K=' padded '"),
+        ("\"quoted\"", "K='\"quoted\"'"),
+        ("it's # here", "K=\"it's # here\""),
+        ("{\"json\":true}", "K={\"json\":true}"),
+        ("x=y", "K=x=y"),
+    ] {
+        assert_eq!(env_line("K", value).as_deref(), Some(line), "{value:?}");
+        assert_eq!(env_var(line, "K").as_deref(), Some(value), "{value:?}");
+    }
+    for value in ["two\nlines", "cr\r", "it's \"both\" #"] {
+        assert_eq!(env_line("K", value), None, "{value:?}");
+    }
 }
 
 // A login with several websites, each under its own rule: the one the fill

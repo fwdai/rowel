@@ -94,10 +94,41 @@ connect under **AI agents**: Claude Code, Codex and Cursor. **Connect** register
 server with that agent, under the name `rowel` and by the tool's full path, so
 nothing has to be on your `PATH`. Claude Code and Codex are asked to add it
 through their own `mcp add` commands; for Cursor, which has no such command,
-one entry is written to `~/.cursor/mcp.json`. **Disconnect** takes it out
-again. A session of the agent that is already open finds the server the next
-time it starts. *Not found* means Rowel did not find the agent's command
+one entry is written to `~/.cursor/mcp.json`. Connect also adds Rowel's
+[hooks](#api-keys-and-env-values) to the agent's hooks file
+(`~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.cursor/hooks.json`),
+beside any hooks already there. **Disconnect** takes the server and those
+hooks out again, and nothing else. A session of the agent that is already
+open finds them the next time it starts. *Not found* means Rowel did not find the agent's command
 (`claude`, `codex`) or its folder (`~/.cursor`).
+
+**Servers with keys in plain text.** When the section opens, Rowel reads each
+agent's MCP servers, and a connected agent's row says how many keep a key in
+plain text in their `env` (*2 servers keep keys in plain text*). Only stdio
+servers are looked at; an HTTP server's headers are not. **Secure…** lists
+them, each with a box per variable and the exact command line it will have;
+a name with KEY, TOKEN, SECRET, PASSWORD, PAT, AUTH or CREDENTIAL in it starts
+ticked. **Secure** puts the ticked values of each server into one `env` item
+of the open lockbox, titled after the server, and then changes the server to
+start as
+
+```
+rowel run --env GITHUB_TOKEN=rowel://<lockbox>/github/body.GITHUB_TOKEN -- <the command it had>
+```
+
+with the tool's full path, those variables gone from its `env` and the rest
+of its entry as it was. Your values are read by Rowel itself, never shown in
+the window. A secured server starts only while Rowel is unlocked and that
+lockbox is open, and the lockbox's agent access must be on: the dialog says
+so when it is off, with the switch to turn it on. When the command line tool
+has been let in already, securing also allows each server's command line for
+the default length of a standing rule, as **Allow for N days** would;
+otherwise its first start asks, and you can answer **Allow for N days**
+then. Once none is left, the row says how many servers start through Rowel.
+A Codex server is changed through `codex mcp add`, which writes the entry
+anew, so one that holds other settings (a timeout, a working directory) is
+listed as one to secure by hand. Renaming the lockbox or the item breaks the
+placeholders, and there is no undo: the values are in the item.
 
 The rest of this section connects an agent by hand: one Rowel does not list,
 or one it did not find.
@@ -197,8 +228,9 @@ slug; the exact rules and the field names per kind are in
 - **Hooks**: with `rowel hook pre` and `rowel hook post` configured as the
   agent's shell hooks, a command the agent writes as `STRIPE_KEY=rowel://… cmd`
   is rewritten into the `rowel run` form before it runs, and a command whose
-  output shows a released value ends its grant. The configuration for each
-  platform is in [`rowel hook`](./cli.md#rowel-hook).
+  output shows a released value ends its grant. **Connect** configures them
+  for Claude Code, Codex and Cursor; the configuration for each platform, to
+  write by hand, is in [`rowel hook`](./cli.md#rowel-hook).
 
 Either way the dialog shows the exact place the secret goes: the full command
 line, or the host, path and methods and whether the value goes in a header or
@@ -304,9 +336,10 @@ section. In short:
 - **The redactor is a safety net, not a guarantee.** It catches the value
   printed as is or in the common encodings (base64, percent-encoding, JSON
   escaping). A value hashed, truncated, split or shown as pixels passes, and
-  values shorter than six bytes are never matched. It always holds back
-  the last bytes of output, one fewer than the longest form of a value, until
-  more comes or the command ends, so streamed output trails a little.
+  values shorter than six bytes are never matched. It holds back the last
+  bytes of output, one fewer than the longest form of a value, until more
+  comes or the command ends, so streamed output trails a little; a whole
+  line goes out at once, unless a value holds a newline.
 - **A logged-in session is a session.** Rowel signs the agent's browser out of
   the site when the grant ends. While the grant is live, an agent that controls
   the browser can use the session like any logged-in user.

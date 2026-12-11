@@ -494,8 +494,9 @@ impl AppHost {
         }
     }
 
-    /// A write from the extension is in, in the session `epoch` names.
-    fn written(&self, epoch: Epoch, entries: Option<Vec<EntryMetaDto>>) {
+    /// A write from the extension, or one Settings made beside the editor,
+    /// is in, in the session `epoch` names.
+    pub(crate) fn written(&self, epoch: Epoch, entries: Option<Vec<EntryMetaDto>>) {
         let state = self.0.state::<AppState>();
         // The list the frontend shows, refreshed the way a sync merge
         // refreshes it — for the session that wrote it. A lock or a workspace

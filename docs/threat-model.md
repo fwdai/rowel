@@ -2435,7 +2435,13 @@ row naming the sidecar, the field and the place, never the value.
 - **`rowel run`** sets the value in one child's environment and passes the
   child's output through a redactor that replaces the value and its common
   encodings (base64 in both alphabets, percent-encoding, JSON escaping) with
-  the placeholder.
+  the placeholder. The redactor holds back the last bytes it read, one fewer
+  than the longest form of a value, whatever they are, so how soon output
+  appears says nothing about a partial match. When no form of a value holds
+  a newline, a match cannot span one, and everything up to the last newline
+  read is settled and released at once; how far that reaches depends on
+  where the output put its newlines, not on the values. This is what lets
+  a stdio MCP server run under `rowel run`.
 - **`rowel proxy`** listens on the loopback address only. It puts the value
   into the outgoing request's headers under a `header` grant, or its JSON or
   form body under a `body` grant, and never into the URL. It sends the
@@ -2471,6 +2477,62 @@ model-facing surface never holds it.
   random bits bound to one lockbox, one item set, one place and one mode for
   15 minutes. A process that reads it can resolve what the person allowed,
   and only while the grant is active.
+
+### The agents' own files
+
+Settings › Browser & agents › AI agents reads and writes files outside the
+app's data directory: each coding agent's own configuration, under the
+user's home directory. Nothing in them is trusted for anything but what it
+says about that agent.
+
+| File | Read | Written |
+| --- | --- | --- |
+| `~/.claude.json` | Whether `rowel` is listed; servers with values in plain text | A server secured |
+| `~/.codex/config.toml` | The same | Never by the app: Codex's `codex mcp add` writes it |
+| `~/.cursor/mcp.json` | The same | Connect, Disconnect, a server secured |
+| `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.cursor/hooks.json` | Only to be changed | Connect, Disconnect |
+
+- **Connect and Disconnect** add and remove the `rowel` server through
+  `claude mcp` and `codex mcp`, and in Cursor's file by the app. They also
+  add and remove the two `rowel hook` entries in the agent's hooks file,
+  known by their command's ending (`hook pre --platform <id>`). Every other
+  hook stays, and a file with none of Rowel's is not written. A hooks file
+  runs commands with the user's rights whenever the agent uses its shell,
+  so the app writes in it only the tool's own full path.
+- **Every JSON file** the app writes is parsed, changed and written back
+  whole, moved over the old one and readable by the user alone. One that
+  does not parse is left as it is, and the change is refused. An open
+  session of the agent writes the same file, so it is read again just
+  before the move: one that changed since is read and changed once more,
+  and one that changed again is left as the agent wrote it, the user asked
+  to try again. A write by the agent in the instant between that check and
+  the move is still lost.
+- **The scan** runs when the section opens. It lists each stdio server whose
+  `env` holds a value that is not a placeholder or a `${…}` the agent
+  expands itself. The webview is given the server's name, its variables'
+  names and the command lines, never a value.
+- **Securing a server** reads the values of the variables the person ticked
+  from the file, in Rust, when they press **Secure**. They go into one `env`
+  item of the open lockbox, written as the editor writes one, and only then
+  is the server's entry rewritten. Its command becomes `rowel run`, a
+  `--env NAME=rowel://…` per variable, `--` and the launch it had, and the
+  variables leave its `env`, the rest of the entry as it was. A Codex
+  server goes through `codex mcp add`, which replaces the entry under its
+  name. A Codex entry holding anything that command would not write again
+  (a timeout, a working directory) is listed but not offered. Variables left
+  unticked stay in the entry; for Codex they are passed back as `--env`
+  arguments, which other processes of the user can see while the command
+  runs.
+- **The standing rule.** When the command line tool is let in already,
+  securing a server also writes the rule the dialog's **Allow for N days**
+  writes: the tool's sidecar key, the one item, the server's full command
+  line, `env` mode, for the default number of days from Settings. It goes on
+  the log as a `rule_added` row approved by the user, in one transaction with
+  the rule (`agents::stand_in`). Otherwise the server's first launch asks.
+- **What it does not change.** The server still receives the values in its
+  environment when it starts, as any `rowel run` child does, and can print
+  or send them; the redactor is the second net. A secured server starts only
+  while Rowel is unlocked and that lockbox is open.
 
 ### The audit log
 

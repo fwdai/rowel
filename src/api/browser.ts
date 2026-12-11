@@ -400,29 +400,68 @@ export const cliInstall = (): Promise<CliStatus> => call('cli_install')
 /** Take `rowel` off the PATH again; whatever else has the name stays. */
 export const cliUninstall = (): Promise<CliStatus> => call('cli_uninstall')
 
+/** A variable of a server's `env` whose value is in plain text, by name. */
+export interface PlaintextVar {
+  name: string
+  /** Its name reads like a secret's, so it starts ticked. */
+  secret: boolean
+  /** Its `--env NAME=rowel://…` in the new launch. */
+  flag: string
+}
+
+/**
+ * A stdio MCP server of an agent's that keeps keys in plain text, by names
+ * and command lines alone: no value ever comes here. Secured, it launches as
+ * `launch`, the ticked variables' flags, `--` and `line`. `securable` is
+ * false when the agent could not take the new launch without losing
+ * something else in the entry.
+ */
+export interface PlaintextServer {
+  name: string
+  vars: PlaintextVar[]
+  launch: string
+  line: string
+  securable: boolean
+}
+
 /**
  * An agent Rust knows how to connect to the command line tool's MCP
  * server: `detected` when it is on this machine, `connected` when its own
- * config lists the server. Desktop only.
+ * config lists the server, with its servers that keep keys in plain text and
+ * how many launch through `rowel run` already. Desktop only.
  */
 export interface LocalAgent {
   id: string
   label: string
   detected: boolean
   connected: boolean
+  plaintext: PlaintextServer[]
+  secured: number
 }
 
 export const localAgentsStatus = (): Promise<LocalAgent[]> => call('local_agents_status')
 
 /**
- * Register the MCP server with the agent `id`, through the agent's own
- * command line where it has one. Rust refuses with the reason when this build
- * carries no tool or the agent would not take it. Answers every agent's
- * status after.
+ * Register the MCP server and the hooks with the agent `id`, through the
+ * agent's own command line where it has one. Rust refuses with the reason
+ * when this build carries no tool or the agent would not take it. Answers
+ * every agent's status after.
  */
 export const localAgentConnect = (id: string): Promise<LocalAgent[]> =>
   call('local_agent_connect', { id })
 
-/** Take the MCP server away from the agent `id` again. */
+/** Take the MCP server and the hooks away from the agent `id` again. */
 export const localAgentDisconnect = (id: string): Promise<LocalAgent[]> =>
   call('local_agent_disconnect', { id })
+
+/**
+ * Secure the server `server` of the agent `id`: Rust reads the values of
+ * `vars` from the agent's file, keeps them in the open lockbox as one env
+ * item, and gives the server its launch under `rowel run`. Answers every
+ * agent's status after.
+ */
+export const localAgentSecure = (
+  id: string,
+  server: string,
+  vars: string[]
+): Promise<LocalAgent[]> => call('local_agent_secure', { id, server, vars })

@@ -14,20 +14,29 @@ import Note from '@/components/elements/Note'
 import SettingsGroup from '@/components/elements/SettingsGroup'
 import SettingsRow from '@/components/elements/SettingsRow'
 import { SshGlyph } from '@/components/Main/icons'
+import Plaintext from './Plaintext'
+import SecureDialog from './SecureDialog'
 
 const state = (t: TFunction, agent: LocalAgent) =>
   agent.connected ? t('Connected') : agent.detected ? t('Not connected') : t('Not found')
 
-// The agents Rust knows how to connect to the command line tool's MCP
-// server, one row each: Connect registers the server with the agent, in the
-// agent's own config, and Disconnect takes it out again. Which agents there
-// are, and how each stands, is Rust's to say and comes back with every
-// change.
-export default function LocalAgents() {
+// A connected agent's row has a line under it when some of its servers keep
+// keys in plain text, or once some start through Rowel.
+const hasLine = (agent: LocalAgent) =>
+  agent.connected && (agent.plaintext.length > 0 || agent.secured > 0)
+
+// The agents Rust knows how to connect to the command line tool, one row
+// each: Connect registers the MCP server and the hooks with the agent, in the
+// agent's own config, and Disconnect takes them out again. A connected agent
+// whose servers keep keys in plain text offers to secure them. Which agents
+// there are, and how each stands, is Rust's to say, read when the section
+// opens and coming back with every change.
+export default function LocalAgents({ days, sidecar }: { days: number; sidecar: boolean }) {
   const { t } = useTranslation()
   const [agents, setAgents] = useState<LocalAgent[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [securing, setSecuring] = useState<string | null>(null)
   const begin = useLatestRequest()
 
   useEffect(() => {
@@ -51,6 +60,7 @@ export default function LocalAgents() {
   }
 
   if (!agents?.length) return null
+  const target = agents.find(agent => agent.id === securing)
 
   return (
     <SettingsGroup label={t('AI agents')}>
@@ -83,12 +93,25 @@ export default function LocalAgents() {
               </Button>
             ) : undefined
           }
-        />
+        >
+          {hasLine(agent) && (
+            <Plaintext agent={agent} disabled={busy} onSecure={() => setSecuring(agent.id)} />
+          )}
+        </SettingsRow>
       ))}
       {error && (
         <Note tone="bad" testid="settings-local-agents-error" className="px-4 py-3.5">
           {error}
         </Note>
+      )}
+      {target && target.plaintext.length > 0 && (
+        <SecureDialog
+          agent={target}
+          days={days}
+          sidecar={sidecar}
+          onAgents={setAgents}
+          onClose={() => setSecuring(null)}
+        />
       )}
     </SettingsGroup>
   )

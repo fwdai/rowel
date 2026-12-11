@@ -111,6 +111,31 @@ pub fn save_login_in(
     store.upsert(&record).map_err(|e| save_failed(store_err(e)))
 }
 
+/// A new env item titled `title` whose file is `body`, sealed and upserted
+/// as `commands::vault::save_entry` writes a new one, created and updated
+/// `now`. Its id.
+pub fn add_env_in(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    title: &str,
+    body: &str,
+    now: &str,
+) -> Result<String> {
+    let entry = Entry {
+        id: migrate::new_entry_id(),
+        kind: "env".into(),
+        title: title.to_string(),
+        body: Some(body.to_string()),
+        created_at: Some(now.to_string()),
+        updated_at: Some(now.to_string()),
+        ..Default::default()
+    };
+    let payload = cipher.seal(&entry)?;
+    let record = migrate::build_record(&entry, payload)?;
+    store.upsert(&record).map_err(store_err)?;
+    Ok(entry.id.clone())
+}
+
 /// Every login in `store` for the page at `page_url` (whose host is `host`),
 /// secrets unsealed.
 ///
@@ -333,6 +358,32 @@ pub fn env_var(body: &str, key: &str) -> Option<String> {
         let (name, value) = line.split_once('=')?;
         (name.trim() == key).then(|| env_value(value.trim()))
     })
+}
+
+/// `key=value` as one line of an env file, written so that [`env_var`] reads
+/// `value` back, and the editor's parser shows it, as it is: bare when
+/// nothing in it would be read as a quote, a comment or trimmed space, else
+/// in single quotes, else in double quotes when it holds no `"` or `\`,
+/// which the editor's parser would take for an escape. `None` for a value no
+/// line holds: one with a line break, or with both kinds of quote and a
+/// backslash among the reasons to quote it.
+pub fn env_line(key: &str, value: &str) -> Option<String> {
+    if value.contains(['\n', '\r']) {
+        return None;
+    }
+    let bare = !value.contains('#')
+        && value.trim() == value
+        && !value.starts_with(['"', '\''])
+        && !value.ends_with(['"', '\'']);
+    if bare {
+        Some(format!("{key}={value}"))
+    } else if !value.contains('\'') {
+        Some(format!("{key}='{value}'"))
+    } else if !value.contains(['"', '\\']) {
+        Some(format!("{key}=\"{value}\""))
+    } else {
+        None
+    }
 }
 
 /// One env file value, unquoted: what is between a quote and the last of its

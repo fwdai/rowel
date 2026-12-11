@@ -18,11 +18,14 @@ import Grants from './Grants'
 // switch answers, so there is nothing to list.
 export default function Agents({
   agents,
+  sidecar,
   busy,
   onToggle,
   onDays
 }: {
   agents: AgentsSettings
+  /** The command line tool is let in, so securing a server can allow it ahead. */
+  sidecar: boolean
   busy: boolean
   onToggle: (enabled: boolean) => void
   onDays: (days: number) => void
@@ -86,7 +89,7 @@ export default function Agents({
       </SettingsGroup>
       {agents.enabled && (
         <>
-          <LocalAgents />
+          <LocalAgents days={agents.defaultStandingDays} sidecar={sidecar} />
           <Rules />
           <Grants />
         </>

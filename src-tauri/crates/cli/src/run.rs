@@ -127,6 +127,9 @@ pub fn execute(
         }
     };
 
+    #[cfg(unix)]
+    let forwarding = forward::to(&child);
+
     let released: Vec<(Zeroizing<String>, String)> = values
         .into_iter()
         .map(|(_, value, placeholder)| (value, placeholder))
@@ -139,9 +142,67 @@ pub fn execute(
         scope.spawn(move || pump(child_err, &mut err_redactor, stderr));
         child.wait()
     });
+    #[cfg(unix)]
+    drop(forwarding);
     match status {
         Ok(status) => status.code().unwrap_or(FAILED),
         Err(_) => FAILED,
+    }
+}
+
+/// The signals a parent stops a child with — an MCP client stopping the
+/// stdio server it launched, which is `rowel run`; Ctrl-C; a terminal that
+/// closed — passed on to the child while it runs, so stopping `rowel run`
+/// never leaves the child behind. The child decides what each means, and
+/// `rowel run` goes on waiting and exits as the child did. SIGKILL cannot be
+/// caught, so it is not passed on. One child at a time, as `rowel run` has.
+#[cfg(unix)]
+mod forward {
+    use std::process::Child;
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::Once;
+
+    use libc::c_int;
+
+    /// The child the signals go to; 0 while there is none.
+    static CHILD: AtomicI32 = AtomicI32::new(0);
+
+    const SIGNALS: [c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
+
+    /// Passing on lasts as long as this does.
+    pub struct Forwarding;
+
+    pub fn to(child: &Child) -> Forwarding {
+        static INSTALLED: Once = Once::new();
+        CHILD.store(child.id() as i32, Ordering::SeqCst);
+        INSTALLED.call_once(|| {
+            for signal in SIGNALS {
+                // SAFETY: the action does only what a signal handler may: an
+                // atomic load, then kill(2) or _exit(2).
+                let installed =
+                    unsafe { signal_hook_registry::register(signal, move || pass_on(signal)) };
+                if let Err(e) = installed {
+                    log::warn!("signal {signal} is not passed on to the command: {e}");
+                }
+            }
+        });
+        Forwarding
+    }
+
+    fn pass_on(signal: c_int) {
+        match CHILD.load(Ordering::SeqCst) {
+            // No child: the signal ends `rowel run` itself, as it would have.
+            0 => unsafe { libc::_exit(128 + signal) },
+            pid => unsafe {
+                libc::kill(pid, signal);
+            },
+        }
+    }
+
+    impl Drop for Forwarding {
+        fn drop(&mut self) {
+            CHILD.store(0, Ordering::SeqCst);
+        }
     }
 }
 
@@ -434,6 +495,55 @@ mod end_to_end {
         assert_eq!(code, 0);
         assert_eq!(out.trim_end(), REF);
         assert_eq!(err, REF, "stderr goes through the redactor too");
+    }
+
+    /// A stream that hands each write to whoever holds the other end, as it
+    /// is made.
+    struct Sent(std::sync::mpsc::Sender<Vec<u8>>);
+
+    impl Write for Sent {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let _ = self.0.send(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // A child that lives on and answers a line at a time — a stdio MCP
+    // server — is heard while it runs: its reply, shorter than the
+    // redactor's lag, comes through before it exits, and it exits here only
+    // once the reply has been read.
+    #[test]
+    fn a_long_lived_childs_line_comes_through_while_it_runs() {
+        let mut harness = known_sidecar(Mock::unlocked().granting("g9", "stripe", Mode::Env));
+        let dir = tempfile::tempdir().unwrap();
+        let read = dir.path().join("read");
+        let script = format!(
+            "echo '{{\"id\":1}}'; while [ ! -e '{}' ]; do sleep 0.05; done",
+            read.display()
+        );
+        let (sender, lines) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let first = lines.recv_timeout(std::time::Duration::from_secs(10));
+            std::fs::write(read, b"").unwrap();
+            first
+        });
+
+        let code = execute(
+            &stripe_run(Some("g9"), &script),
+            &[],
+            &mut harness.agent,
+            &mut Sent(sender),
+            &mut Vec::new(),
+        );
+        assert_eq!(code, 0);
+        assert_eq!(
+            reader.join().unwrap().as_deref(),
+            Ok(b"{\"id\":1}\n".as_slice())
+        );
     }
 
     #[test]
