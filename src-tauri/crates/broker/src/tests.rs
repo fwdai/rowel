@@ -2483,7 +2483,9 @@ fn a_sidecar_resolves_under_an_active_header_grant_and_the_use_is_counted() {
 // A variable of an env item is served as a dotenv loader would have read it
 // from the file, and as the env editor shows it: in double quotes `\n`, `\"`
 // and `\\` are read, the value ends at its own closing quote, and any other
-// backslash stays. Single quotes and bare values are taken as written.
+// backslash stays. Single quotes and bare values are taken as written, and a
+// single-quoted value ends at the next single quote, not at one in a comment
+// after it.
 #[test]
 fn an_env_variable_in_double_quotes_is_served_with_its_escapes_read() {
     let env_var = crate::lockbox::env_var;
@@ -2492,6 +2494,7 @@ fn an_env_variable_in_double_quotes_is_served_with_its_escapes_read() {
         r#"SAID="she said \"hi\"" # as "quoted""#,
         r#"WIN="C:\\dir\tmp""#,
         r#"SINGLE='a\nb'"#,
+        r#"NOTED='secret' # don't change"#,
         r#"BARE=a\nb"#,
         r#"OPEN="never closed\""#,
     ]
@@ -2501,6 +2504,7 @@ fn an_env_variable_in_double_quotes_is_served_with_its_escapes_read() {
     assert_eq!(value("SAID"), "she said \"hi\"");
     assert_eq!(value("WIN"), "C:\\dir\\tmp");
     assert_eq!(value("SINGLE"), "a\\nb");
+    assert_eq!(value("NOTED"), "secret");
     assert_eq!(value("BARE"), "a\\nb");
     assert_eq!(value("OPEN"), r#""never closed\""#);
 }

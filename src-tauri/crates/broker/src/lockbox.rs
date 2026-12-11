@@ -355,8 +355,9 @@ pub fn env_var(body: &str, key: &str) -> Option<String> {
 
 /// One env file value, unquoted: what is between a double quote and the one
 /// that closes it, with its escapes read; what is between a single quote and
-/// the last of its kind; or up to a whitespace-led `#`. A comment may follow
-/// a closing quote.
+/// the next, nothing being escaped between them; or up to a whitespace-led
+/// `#`. A comment may follow a closing quote, and a quote in it closes
+/// nothing.
 fn env_value(value: &str) -> String {
     if let Some(rest) = value.strip_prefix('"') {
         if let Some(end) = closing_double(rest) {
@@ -364,7 +365,7 @@ fn env_value(value: &str) -> String {
         }
     }
     if let Some(rest) = value.strip_prefix('\'') {
-        if let Some(end) = rest.rfind('\'') {
+        if let Some(end) = rest.find('\'') {
             return rest[..end].to_string();
         }
     }

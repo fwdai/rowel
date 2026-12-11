@@ -67,11 +67,11 @@ fn is_name(name: &str) -> bool {
 
 /// Where the value `quote` opened closes in `rest`, the text after that
 /// quote, as the broker reads one: a double quote at the first with no
-/// backslash before it, a single quote at the last.
+/// backslash before it, a single quote at the next one.
 fn closes(rest: &str, quote: char) -> Option<usize> {
     match quote {
         '"' => closing_double(rest),
-        _ => rest.rfind(quote),
+        _ => rest.find(quote),
     }
 }
 
@@ -412,6 +412,19 @@ mod tests {
         // A quote a backslash stands before does not close the value, so the
         // line opens one that runs on.
         assert_eq!(rewrite("A=\"open\\\"\nB=1\n", "lb", "x"), None);
+    }
+
+    // A single-quoted value ends at the next single quote: an apostrophe in
+    // the comment after it is part of the comment, which is kept.
+    #[test]
+    fn an_apostrophe_in_a_comment_does_not_reach_into_the_value() {
+        let text = "A='secret' # don't change\nB='x' # it's 'fine'\n";
+        assert_eq!(value_of(text, "A"), "secret");
+        assert_eq!(value_of(text, "B"), "x");
+        assert_eq!(
+            rewrite(text, "lb", "x").unwrap(),
+            "# don't change\nA=rowel://lb/x/body.A\n# it's 'fine'\nB=rowel://lb/x/body.B\n"
+        );
     }
 
     #[test]
