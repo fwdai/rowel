@@ -28,6 +28,44 @@ export const waitingFor = (t: TFunction, provider: Provider | null): string => {
     : t('Checking your {{provider}} account…', name)
 }
 
+/** The fresh start's title while its connect is out. */
+export const connectingTo = (t: TFunction, provider: Provider): string =>
+  provider === 'folder'
+    ? waitingFor(t, provider)
+    : t('Connecting to {{provider}}…', { provider: providerName(provider) })
+
+/** The sync chip's sentence once a run has landed. */
+export const syncedWith = (t: TFunction, provider: Provider): string =>
+  provider === 'folder'
+    ? t('Synced with a folder')
+    : t('Synced with {{provider}}', { provider: providerName(provider) })
+
+/** The sync chip's sentence after a run that failed. */
+export const syncFailedWith = (t: TFunction, provider: Provider): string =>
+  provider === 'folder'
+    ? t('Folder sync failed')
+    : t('{{provider}} sync failed', { provider: providerName(provider) })
+
+/** What carries the vault between devices, under Settings › Sync's headline. */
+export const syncsThrough = (t: TFunction, provider: Provider, nearby: boolean): string => {
+  if (provider === 'folder')
+    return nearby ? t('Through a folder and nearby devices') : t('Through a folder')
+  const name = { provider: providerName(provider) }
+  return nearby ? t('Through {{provider}} and nearby devices', name) : t('Through {{provider}}', name)
+}
+
+/** Where a new lockbox will sync, on its preview. */
+export const syncsTo = (t: TFunction, provider: Provider): string =>
+  provider === 'folder'
+    ? t('Syncs to a folder')
+    : t('Syncs to {{provider}}', { provider: providerName(provider) })
+
+/** The row a restore under Lockboxes runs in, once a provider is picked. */
+export const restoreFrom = (t: TFunction, provider: Provider): string =>
+  provider === 'folder'
+    ? t('Restore from a folder')
+    : t('Restore from {{provider}}', { provider: providerName(provider) })
+
 /** The first run's row for a provider, under "Which cloud do you sync through?". */
 export const continueWith = (t: TFunction, provider: Provider): string =>
   provider === 'folder'

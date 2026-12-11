@@ -242,6 +242,32 @@ fn purge_only_touches_tombstones() {
     assert_eq!(store.get("1").unwrap().unwrap().payload, b"sealed-payload");
 }
 
+// A live item taken out for good in one write is left as a delete and then a
+// purge leave it: gone from the vault, not in the Trash, an emptied tombstone
+// for sync.
+#[test]
+fn delete_for_good_archives_and_empties_a_live_row_at_once() {
+    let store = seeded(&[
+        Record {
+            title: "Secret Thing".into(),
+            username: Some("alice".into()),
+            ..stamped("1", b"sealed-payload", 1000)
+        },
+        stamped("2", b"another", 1000),
+    ]);
+
+    store.delete_for_good("1").unwrap();
+
+    assert!(store.get("1").unwrap().is_none());
+    assert!(store.list_deleted().unwrap().is_empty());
+    let gone = row(&store, "1");
+    assert!(gone.deleted_at.is_some());
+    assert!(gone.payload.is_empty());
+    assert_eq!(gone.title, "");
+    assert_eq!(gone.username, None);
+    assert_eq!(store.get("2").unwrap().unwrap().payload, b"another");
+}
+
 // "Delete forever" has to hold for someone who later gets the database key
 // too: the freed ciphertext must be zeroed, not left in a free page until it
 // happens to be reused. The pragma is set per connection, so this checks the

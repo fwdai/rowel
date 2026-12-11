@@ -197,7 +197,9 @@ pub fn atomic_replace_checked(
 
 /// Atomically create `path` holding `data` as a plain file, never over one
 /// already there: that is an `AlreadyExists` I/O error, and the file is left
-/// as it is.
+/// as it is. One step where the file system has hard links; a look and then
+/// a rename where it has none ([`link_new`]), which two writers creating the
+/// same name in the same instant can cross.
 pub fn atomic_create(path: &Path, data: &[u8]) -> Result<()> {
     stage_then(path, false, |file| file.write_all(data), Publish::Create)
 }

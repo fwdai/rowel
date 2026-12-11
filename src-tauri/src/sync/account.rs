@@ -559,8 +559,8 @@ pub fn read_tokens_in(dir: &std::path::Path, cryptor: &Cryptor) -> Result<Option
 // or which byte was wrong.
 fn unreadable_tokens_error(provider: Provider) -> String {
     format!(
-        "this lockbox's saved {} account could not be read",
-        provider.account_name()
+        "this lockbox's saved {} could not be read",
+        provider.account_phrase()
     )
 }
 
@@ -2027,6 +2027,10 @@ mod tests {
         assert_eq!(
             unreadable_tokens_error(Provider::Dropbox),
             "this lockbox's saved Dropbox account could not be read"
+        );
+        assert_eq!(
+            unreadable_tokens_error(Provider::Folder),
+            "this lockbox's saved sync folder could not be read"
         );
     }
 

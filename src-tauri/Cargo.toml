@@ -75,6 +75,11 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # are already in the locked graph.
 regex = "1"
 strsim = "0.11"
+# QR codes in a picture (`scan::qr`): a one-time code's enrolment link, an
+# authenticator's transfer codes. Pure Rust, for where there is no Vision to
+# read them (Windows, Linux, Android) and for the clipboard's pixels. Fed luma
+# by hand, so without its `image` feature. (MIT OR Apache-2.0) AND ISC.
+rqrr = { version = "0.11", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "rustls-no-provider"] }
 # Every TLS connection the app makes or accepts runs on the aws-lc-rs provider
 # (`sync::install_crypto_provider`). `prefer-post-quantum` puts the hybrid
@@ -185,15 +190,16 @@ objc2-local-authentication = { version = "0.3", features = [
   "block2",
 ] }
 block2 = "0.6"
-# On-device text recognition (VNRecognizeTextRequest) for the image scanner.
-# Only the headers the scanner touches are enabled; `objc2-core-foundation`
-# gates the observation's bounding box, which is what puts lines in reading
-# order.
+# On-device text recognition (VNRecognizeTextRequest) for the image scanner,
+# and the QR codes in a picture (VNDetectBarcodesRequest, `scan::qr_apple`).
+# Only the headers the two touch are enabled; `objc2-core-foundation` gates
+# the observation's bounding box, which is what puts lines in reading order.
 objc2-vision = { version = "0.3.2", default-features = false, features = [
   "std",
   "VNRequest",
   "VNRequestHandler",
   "VNRecognizeTextRequest",
+  "VNDetectBarcodesRequest",
   "VNDetectFaceRectanglesRequest",
   "VNObservation",
   "VNTypes",
@@ -349,6 +355,9 @@ webpki-root-certs = "1"
 # The options an Android export opens its document with (`save`), so the host's
 # tests open a file with the same ones.
 tauri-plugin-fs = "2"
+# Draws the QR codes the `scan::qr` tests read back; the bare encoder, no
+# renderers. MIT OR Apache-2.0.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 
 # Desktop-only, as `browser` is: the broker's scripted host and extension
 # (`testing::{Mock, Extension}`) for the socket server's own tests.

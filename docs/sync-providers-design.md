@@ -643,13 +643,27 @@ folder as every provider: `<folder>/Rowel/Vaults/<vault-id>.rowel`.
   the webview never names a path. The path is `Tokens::account`, sealed in
   `auth/folder.swftx` like every credential, and `SyncStatus.account` names it
   while the lockbox is unlocked (`Provider::names_its_account`). The probe
-  and the join-don't-fork rules are the same as for any account.
+  and the join-don't-fork rules are the same as for any account. A dialog
+  closed without a choice ends the connect on `setup:account:cancelled`, with
+  no error shown. Picking the `Rowel/` of a folder already in use, or the
+  packs folder inside it, means the folder that holds it
+  (`folder::account_root`), so a second computer joins the pack that is
+  there.
 - **Revision.** The SHA-256 of the file, read afresh by every `stat`.
 - **Writes.** Atomic (a temp sibling, synced, then renamed). `create` links the
   staged file into place and never replaces one already there
   (`atomic::atomic_create`); `update` hashes the target again once the new
   bytes are staged and refuses on a mismatch
-  (`atomic::atomic_replace_checked`), as Dropbox's compare-and-swap does.
+  (`atomic::atomic_replace_checked`). That is a check and then a rename, not
+  Dropbox's one compare-and-swap: two devices writing one shared folder in
+  the same instant can both pass it, and the later rename replaces the
+  earlier with no conflict copy. No lock is taken against it. An OS file
+  lock does not hold reliably on the network shares this is for, a lock file
+  needs its own recovery after a crash or a dropped mount, and neither
+  reaches a folder each device holds its own copy of. The replaced device
+  has lost nothing: its next check finds a revision it did not leave, merges
+  and pushes the union (`folder::tests::two_devices`), as after two Drive
+  uploads that crossed.
 - **A folder that is not there.** Picking makes `Rowel/` in the folder, and
   every call requires it: an unmounted share or an empty mount point is an
   error naming the folder, never an empty account.

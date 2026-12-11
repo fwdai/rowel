@@ -3,6 +3,7 @@ import { editEntry, openSend, setNoEntry } from '@/store'
 import Archived from '../../Body/Aside/Show/Archived'
 import MoreMenu from '../../Body/Aside/Show/MoreMenu'
 import { useListTitle } from '../../Body/ListColumn/useListTitle'
+import { useTransferActions } from '../../Transfer/useTransferActions'
 import BackButton from '../BackButton'
 import NavBar from '../NavBar'
 import { HEADER_ACTION } from '../chrome'
@@ -28,6 +29,7 @@ export default function NavRow({
   onDelete: () => void
 }) {
   const from = useListTitle()
+  const transfer = useTransferActions([entry.id])
 
   return (
     <NavBar
@@ -46,6 +48,7 @@ export default function NavRow({
             onDelete={onDelete}
             onEdit={() => editEntry()}
             onShare={() => openSend(entry.id)}
+            {...transfer}
             className={HEADER_ACTION}
             menu="right-0 top-full mt-1"
           />

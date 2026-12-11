@@ -18,8 +18,13 @@
 //! parked. A store that is away on a lease (a password change, a workspace
 //! being made or restored) is out of the session's reach, so the task stays
 //! open until the lease comes back — its return parks the store — or the
-//! session ends; iOS's own expiry ends it if that takes too long, which
-//! leaves things as they were before this module and no worse.
+//! session ends. A database open beside the session is out of its reach in
+//! the same way: another lockbox's, for a search across lockboxes, for items
+//! crossing into it and for its sync (`commands::across`), and the connection
+//! a run snapshots the vault through. Every one of them is opened under the
+//! run claim and closed before it is let go, so the task stays open while
+//! the claim is held too. iOS's own expiry ends the task if either takes too
+//! long, which leaves things as they were before this module and no worse.
 //! Each notification takes a turn; a worker that finds a newer turn
 //! by the time it holds the session does nothing, so a quick swipe away and
 //! back cannot leave the store parked in the foreground, or held open in the
@@ -42,6 +47,7 @@ use objc2_ui_kit::{
 };
 use tauri::{AppHandle, Manager};
 
+use crate::commands::sync::claim_held;
 use crate::state::AppState;
 
 // The notifications in the order they came, so a worker can tell it has been
@@ -75,19 +81,21 @@ fn observe(name: &NSNotificationName, app: AppHandle, background: bool) {
         std::thread::spawn(move || {
             let state = app.state::<AppState>();
             loop {
-                let lease_out = {
+                let out_of_reach = {
                     let mut session = state.session.lock().unwrap_or_else(|e| e.into_inner());
                     if TURN.load(Ordering::SeqCst) != turn {
                         break;
                     }
                     session.set_background(background);
-                    background && session.is_held_out()
+                    background && (session.is_held_out() || claim_held(&state))
                 };
-                // The store is away on a lease, where parking cannot reach
-                // it: keep the task, and so the process, until it is back —
-                // its return parks it (`Session::adopt`) — or the session has
-                // ended. The parking above is repeated harmlessly meanwhile.
-                if !lease_out {
+                // A connection parking cannot reach is open: keep the task,
+                // and so the process, until it is closed. The store away on a
+                // lease is parked by its return (`Session::adopt`), or the
+                // session has ended; a database open beside the session is
+                // closed before the run claim it was opened under is let go.
+                // The parking above is repeated harmlessly meanwhile.
+                if !out_of_reach {
                     break;
                 }
                 std::thread::sleep(LEASE_POLL);

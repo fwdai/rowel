@@ -6,6 +6,7 @@ import { CheckGlyph } from '../../../icons'
 import Archived from './Archived'
 import MoreMenu from './MoreMenu'
 import { usePrimaryAction } from './usePrimaryAction'
+import { useTransferActions } from '../../../Transfer/useTransferActions'
 
 interface Props {
   entry: EntryMeta
@@ -15,13 +16,15 @@ interface Props {
   onDelete: () => void
 }
 
-// The detail header's action cluster: an overflow menu (Edit, Share, Archive)
+// The detail header's action cluster: an overflow menu (Edit, Share, Move to…,
+// Copy to…, Archive)
 // and the per-type primary copy action — or, for a tombstone, Restore and the
 // last delete. The phone shell spreads the same two across its nav row and
 // bottom button.
 export default function Actions({ entry, revealed, settling, onDelete }: Props) {
   const { t } = useTranslation()
   const { label, secret, copied, copy } = usePrimaryAction(entry, revealed, !settling)
+  const transfer = useTransferActions([entry.id])
 
   // A tombstone is read-only, so it swaps the whole cluster rather than greying
   // parts of it out: nothing here applies to a row that is already archived.
@@ -33,6 +36,7 @@ export default function Actions({ entry, revealed, settling, onDelete }: Props) 
         onDelete={onDelete}
         onEdit={() => editEntry()}
         onShare={() => openSend(entry.id)}
+        {...transfer}
       />
 
       <Button size="md" kbd="⏎" disabled={!secret} onClick={copy} testid="primary-action-button">

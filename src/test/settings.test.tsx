@@ -422,6 +422,20 @@ describe('Settings › sync', () => {
     expect(screen.getByTestId('settings-account-name')).toHaveTextContent('Folder')
   })
 
+  // Closing the folder dialog without a choice ends the connect with nothing
+  // to report: the providers are offered again, and no error is shown.
+  it('offers the providers again when the folder dialog is dismissed', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'folder'] })
+    subscribeToEvents()
+    await openCloud()
+    await userEvent.click(screen.getByTestId('settings-folder-connect'))
+    expect(screen.queryByTestId('settings-folder-connect')).not.toBeInTheDocument()
+
+    act(() => emitEvent('setup:account:cancelled', undefined))
+    expect(screen.getByTestId('settings-folder-connect')).toBeInTheDocument()
+    expect(screen.queryByTestId('settings-sync-error')).not.toBeInTheDocument()
+  })
+
   // A folder is the one account the user named, so the card says where it is
   // in place of "Connected"; Sharing stays Drive's alone.
   it('shows a connected folder by its path and leaves Sharing out', async () => {
@@ -2132,7 +2146,8 @@ describe('Settings › import', () => {
 
   // Six tiles, three to a row: the apps most people are leaving, in order, and
   // a sixth whose menu holds the rest, so they are on offer without being
-  // advertised on the same level.
+  // advertised on the same level. The authenticator apps follow the backup,
+  // in a row of their own.
   it('offers five app tiles and the rest behind a sixth', async () => {
     await open()
     await go('import')
@@ -2144,7 +2159,10 @@ describe('Settings › import', () => {
       'import-tile-bitwarden',
       'import-tile-keepass',
       'import-tile-other',
-      'import-tile-swftx'
+      'import-tile-swftx',
+      'import-tile-google',
+      'import-tile-aegis',
+      'import-tile-2fas'
     ])
 
     await userEvent.click(screen.getByTestId('import-tile-other'))

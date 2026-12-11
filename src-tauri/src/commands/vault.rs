@@ -63,7 +63,7 @@ pub fn save_entry(
 }
 
 // This moment, as the stamps on an entry are written.
-fn now() -> String {
+pub(super) fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 

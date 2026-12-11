@@ -99,15 +99,30 @@ impl Provider {
         self.oauth().is_some()
     }
 
-    /// The product, as the user knows it: "Google Drive was disconnected…".
+    /// The product, as the user knows it: "Google Drive sync is not
+    /// available…". A folder is no product, and is named in lower case, as
+    /// it sits in a sentence.
     pub fn display_name(self) -> &'static str {
         match self {
             Provider::GoogleDrive => "Google Drive",
             Provider::Dropbox => "Dropbox",
             Provider::ICloud => "iCloud",
             Provider::RowelServer => "Rowel Server",
-            Provider::Folder => "Folder",
+            Provider::Folder => "folder",
             Provider::WebDav => "WebDAV",
+        }
+    }
+
+    /// The provider as the subject of a sentence: "Google Drive holds…". A
+    /// folder is no product, so it takes its article: "the sync folder holds…".
+    pub fn subject(self) -> &'static str {
+        match self {
+            Provider::Folder => "the sync folder",
+            Provider::GoogleDrive
+            | Provider::Dropbox
+            | Provider::ICloud
+            | Provider::RowelServer
+            | Provider::WebDav => self.display_name(),
         }
     }
 
@@ -123,6 +138,20 @@ impl Provider {
             Provider::RowelServer => "Rowel Server",
             Provider::Folder => "folder",
             Provider::WebDav => "WebDAV",
+        }
+    }
+
+    /// The account as the noun a sentence points at: "this Google account…".
+    /// A folder is no account, so it is named as what it is: "this sync
+    /// folder…".
+    pub fn account_phrase(self) -> String {
+        match self {
+            Provider::Folder => "sync folder".into(),
+            Provider::GoogleDrive
+            | Provider::Dropbox
+            | Provider::ICloud
+            | Provider::RowelServer
+            | Provider::WebDav => format!("{} account", self.account_name()),
         }
     }
 
@@ -272,6 +301,17 @@ mod tests {
         );
         assert!(Provider::Folder.names_its_account());
         assert!(!Provider::GoogleDrive.names_its_account());
+    }
+
+    // A sentence about a cloud names a product and an account; one about a
+    // folder names neither, and still has to read as a sentence.
+    #[test]
+    fn a_folder_is_named_as_a_folder_where_a_cloud_is_named_as_an_account() {
+        assert_eq!(Provider::GoogleDrive.account_phrase(), "Google account");
+        assert_eq!(Provider::Dropbox.account_phrase(), "Dropbox account");
+        assert_eq!(Provider::Folder.account_phrase(), "sync folder");
+        assert_eq!(Provider::GoogleDrive.subject(), "Google Drive");
+        assert_eq!(Provider::Folder.subject(), "the sync folder");
     }
 
     #[test]

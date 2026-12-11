@@ -108,8 +108,9 @@ export const workspaceAdoptVaultPassword = (
  * Connect a `provider` account for a workspace that does not exist yet. The
  * onboarding connect with its "no vault here" precondition dropped, so it
  * answers on exactly the same events: `setup:account:pending`, then one of
- * `setup:account:probed` / `setup:account:error`. Nothing comes back through
- * this promise; a rejection is a failure to start at all.
+ * `setup:account:probed` / `setup:account:error` / `setup:account:cancelled`.
+ * Nothing comes back through this promise; a rejection is a failure to start
+ * at all.
  *
  * The tokens it leaves pending are forgotten with `setupDisconnect`, which both
  * flows share.

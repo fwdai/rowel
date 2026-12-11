@@ -29,10 +29,10 @@ export interface RemotePack {
  * Start `provider`'s consent flow *before* there is anything on disk, so the
  * first run can look for data to restore. The outcome never arrives through
  * this promise: it comes back as `setup:account:pending` and then exactly one
- * of `setup:account:probed` / `setup:account:error`. A rejection here is an
- * immediate failure (no OAuth client configured) and is shown the same way an
- * error event is. A WebDAV connect carries the form's `login`, and no other
- * does.
+ * of `setup:account:probed` / `setup:account:error` /
+ * `setup:account:cancelled`. A rejection here is an immediate failure (no
+ * OAuth client configured) and is shown the same way an error event is. A
+ * WebDAV connect carries the form's `login`, and no other does.
  */
 export const setupConnect = (provider: Provider, login?: WebDavLogin): Promise<void> =>
   call('setup_connect', login ? { provider, login } : { provider })

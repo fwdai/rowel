@@ -250,6 +250,23 @@ describe('welcome', () => {
     expect(calls('setup_connect')).toEqual([])
   })
 
+  // Closing the folder dialog without a choice is the user's own "no", not
+  // a failure: the picker they came from is back, and nothing is said.
+  it('goes back to the picker when the folder dialog is dismissed', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'folder'] })
+    const unsubscribe = subscribeToEvents()
+    render(<Start />)
+    await openCloud()
+    await userEvent.click(screen.getByTestId('start-folder-button'))
+    expect(screen.getByTestId('drive-spinner')).toBeInTheDocument()
+
+    await act(async () => emitEvent('setup:account:cancelled', undefined))
+    expect(screen.getByTestId('start-folder-button')).toBeInTheDocument()
+    expect(screen.queryByTestId('drive-spinner')).not.toBeInTheDocument()
+    expect(screen.queryByText('The folder could not be used')).not.toBeInTheDocument()
+    unsubscribe()
+  })
+
   // The mascot belongs to the flow, not the screen: the same element stays
   // mounted from step to step and brightens as the steps go by.
   it('keeps one mascot through the steps and brightens it', async () => {

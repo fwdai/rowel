@@ -121,8 +121,10 @@ impl Store {
 /// Ask for the folder in the OS dialog and make it the account: `Rowel/` is
 /// made in it there and then, which every later call requires, and which
 /// fails at once on a folder this device cannot write. Opened from Rust, so
-/// the path is one the user chose and never one the webview named. Blocking:
-/// call it off the main thread, as every connect is.
+/// the path is one the user chose and never one the webview named. A dialog
+/// closed without a choice is [`Error::Cancelled`], which the connect ends on
+/// without a failure to show. Blocking: call it off the main thread, as every
+/// connect is.
 #[cfg(desktop)]
 pub fn pick(app: &tauri::AppHandle) -> Result<Tokens> {
     use tauri_plugin_dialog::DialogExt;
@@ -131,11 +133,11 @@ pub fn pick(app: &tauri::AppHandle) -> Result<Tokens> {
         .dialog()
         .file()
         .blocking_pick_folder()
-        .ok_or_else(|| Error::Other("no folder was chosen".into()))?;
-    let root = picked
+        .ok_or(Error::Cancelled)?
         .into_path()
         .map_err(|e| Error::Other(e.to_string()))?;
-    claim(&root)?;
+    let root = account_root(&picked);
+    claim(root)?;
     let account = root.to_str().ok_or_else(|| {
         Error::Other("this folder's path cannot be stored; choose another".into())
     })?;
@@ -144,6 +146,29 @@ pub fn pick(app: &tauri::AppHandle) -> Result<Tokens> {
         account: Some(account.to_string()),
         ..Tokens::default()
     })
+}
+
+/// The folder a pick stands for: the one picked, unless that is the `Rowel/`
+/// of a sync folder already in use (it holds a packs folder) or the packs
+/// folder inside one. Those are what a second computer's copy of the folder
+/// shows, and taken at its word such a pick would make a second `Rowel/`
+/// inside the first and read as an empty account. The folder that holds that
+/// `Rowel/` is the one meant.
+#[cfg(any(desktop, test))]
+fn account_root(picked: &Path) -> &Path {
+    let named = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
+    let packs_folder = |path: &Path| layout::PACKS_FOLDERS.iter().any(|name| named(path, name));
+    let rowel = match picked.parent() {
+        Some(parent) if packs_folder(picked) && named(parent, layout::ROOT_FOLDER) => parent,
+        _ => picked,
+    };
+    let in_use = layout::PACKS_FOLDERS
+        .iter()
+        .any(|name| is_dir(&rowel.join(name)));
+    match rowel.parent() {
+        Some(root) if named(rowel, layout::ROOT_FOLDER) && in_use => root,
+        _ => picked,
+    }
 }
 
 /// Make `<root>/Rowel`, unless it is already there as a folder of its own.
@@ -590,6 +615,33 @@ mod tests {
         assert!(is_dir(&dir.path().join(layout::ROOT_FOLDER)));
     }
 
+    // On a second computer the sync folder already holds `Rowel/Vaults/`, and
+    // either is an easy thing to pick in its place. The folder that holds
+    // them is the account, so the pack already there is found, and no second
+    // `Rowel/` is made inside the first.
+    #[test]
+    fn picking_the_rowel_or_packs_folder_means_the_folder_that_holds_it() {
+        let dir = picked();
+        block_on(Store::at(dir.path()).create(&layout::vault_file_name(ID), b"pack")).unwrap();
+        let rowel = dir.path().join(layout::ROOT_FOLDER);
+
+        assert_eq!(account_root(dir.path()), dir.path());
+        assert_eq!(account_root(&rowel), dir.path());
+        assert_eq!(account_root(&vaults(dir.path())), dir.path());
+
+        claim(account_root(&rowel)).unwrap();
+        assert!(!rowel.join(layout::ROOT_FOLDER).exists());
+
+        // A folder that only shares a name is the one picked: an empty
+        // `Rowel`, and a `Vaults` that is not inside one.
+        let fresh = tempfile::tempdir().unwrap();
+        for name in [layout::ROOT_FOLDER, layout::VAULTS_FOLDER] {
+            let own = fresh.path().join(name);
+            fs::create_dir(&own).unwrap();
+            assert_eq!(account_root(&own), own);
+        }
+    }
+
     // Conflict copies a file-sync tool leaves beside the pack are no pack to
     // the probe, and survive a delete everywhere and a cleared marker: only
     // the core's exact names are ever read or removed.
@@ -758,6 +810,47 @@ mod tests {
             assert_eq!(a.title("3").as_deref(), Some("from b"));
             assert!(sync(&b, dir.path()).unwrap().merged >= 1);
             assert_eq!(a.digest(), b.digest());
+        }
+
+        // The crossing the overwrite's two steps leave open on one shared
+        // folder: both devices hash the same old pack, both pass, and B's
+        // rename lands after A's, replacing A's push with a pack that never
+        // had A's change. No conflict copy is left, and nothing is lost: A
+        // still holds what it wrote. Its next look finds a revision it did
+        // not leave, and that run merges B's pack and pushes the union.
+        #[test]
+        fn a_push_replaced_on_a_shared_folder_is_put_back_by_its_devices_next_run() {
+            let dir = picked();
+            let (a, b) = (device("a"), device("b"));
+            a.write("1", "first");
+            sync(&a, dir.path()).unwrap();
+            sync(&b, dir.path()).unwrap();
+
+            // B's write is made from the pack as it stood before A's push…
+            let before = picked();
+            carry(dir.path(), before.path());
+            a.write("2", "from a");
+            let left = sync(&a, dir.path()).unwrap().revision;
+            b.write("3", "from b");
+            assert!(sync(&b, before.path()).unwrap().pushed);
+            // …and lands over it.
+            fs::copy(pack_path(before.path()), pack_path(dir.path())).unwrap();
+
+            // What a check compares: the folder's revision is not the one A
+            // left, so a whole run follows.
+            let found = a.remote(Store::at(dir.path())).head_revision().unwrap();
+            assert_ne!(found, Some(left));
+            let outcome = sync(&a, dir.path()).unwrap();
+            assert!(outcome.merged >= 1 && outcome.pushed);
+            assert!(sync(&b, dir.path()).unwrap().merged >= 1);
+
+            assert_eq!(a.digest(), b.digest());
+            for device in [&a, &b] {
+                assert_eq!(device.title("2").as_deref(), Some("from a"));
+                assert_eq!(device.title("3").as_deref(), Some("from b"));
+            }
+            assert!(!sync(&a, dir.path()).unwrap().pushed);
+            assert!(!sync(&b, dir.path()).unwrap().pushed);
         }
     }
 

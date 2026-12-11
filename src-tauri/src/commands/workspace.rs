@@ -29,7 +29,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
@@ -206,7 +205,7 @@ fn land_on_lock_screen(app: &AppHandle) -> Option<UnlockResult> {
 /// switch mid-flight would seal one workspace's account under another's
 /// directory, and the next sync from there would publish into the wrong pack.
 fn guard_sync_idle(state: &AppState) -> Result<()> {
-    if state.syncing.load(Ordering::SeqCst) {
+    if super::sync::claim_held(state) {
         return Err(Error::SyncBusy);
     }
     guard_sync_flows_idle(state)
@@ -409,9 +408,8 @@ fn open_account(app: &AppHandle, state: &AppState) -> Result<Option<(sync::Token
 // is the token file's name's to say: the file itself is what would not read.
 fn account_unreadable_error(provider: sync::Provider) -> String {
     format!(
-        "this workspace's {} account could not be read; disconnect and connect it again, then \
-         retry",
-        provider.account_name()
+        "this workspace's {} could not be read; disconnect and connect it again, then retry",
+        provider.account_phrase()
     )
 }
 
@@ -419,7 +417,7 @@ fn account_unreadable_error(provider: sync::Provider) -> String {
 fn disconnected_mid_restore_error(provider: sync::Provider) -> String {
     format!(
         "{} was disconnected while the vault was downloading; connect again and retry",
-        provider.display_name()
+        provider.subject()
     )
 }
 
@@ -1673,6 +1671,7 @@ mod tests {
     use super::*;
     use crate::store::{identity, VaultStore};
     use crate::workspace::PRIMARY_ID;
+    use std::sync::atomic::Ordering;
 
     fn store() -> SqliteStore {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
