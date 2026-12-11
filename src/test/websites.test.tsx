@@ -57,7 +57,7 @@ describe('Reading a login’s websites', () => {
     expect(screen.getByTestId('entry-value-website')).toHaveTextContent('https://acme.test')
     expect(screen.getAllByText('URL')).toHaveLength(1)
     expect(screen.getByTitle('Open')).toBeInTheDocument()
-    expect(screen.queryByTestId('website-note-0')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('entry-gloss-website')).not.toBeInTheDocument()
     expect(screen.queryByTestId('entry-value-website-1')).not.toBeInTheDocument()
   })
 
@@ -69,9 +69,9 @@ describe('Reading a login’s websites', () => {
     expect(screen.getByTestId('entry-value-website')).toHaveTextContent('https://acme.test')
     expect(screen.getByTestId('entry-value-website-1')).toHaveTextContent('https://portal.corp.test')
     expect(screen.getByTestId('entry-value-website-2')).toHaveTextContent('https://partner.test')
-    expect(screen.queryByTestId('website-note-0')).not.toBeInTheDocument()
-    expect(screen.getByTestId('website-note-1')).toHaveTextContent('Exact host only')
-    expect(screen.getByTestId('website-note-2')).toHaveTextContent('Never filled')
+    expect(screen.queryByTestId('entry-gloss-website')).not.toBeInTheDocument()
+    expect(screen.getByTestId('entry-gloss-website-1')).toHaveTextContent('Exact host only')
+    expect(screen.getByTestId('entry-gloss-website-2')).toHaveTextContent('Never filled')
     expect(screen.getAllByTitle('Open')).toHaveLength(3)
 
     await userEvent.click(screen.getByTestId('entry-value-website-2'))
@@ -209,7 +209,7 @@ describe('A login’s websites on the phone', () => {
     expect(await screen.findByTestId('entry-value-website-1')).toHaveTextContent(
       'https://portal.corp.test'
     )
-    expect(screen.getByTestId('website-note-2')).toHaveTextContent('Never filled')
+    expect(screen.getByTestId('entry-gloss-website-2')).toHaveTextContent('Never filled')
 
     await userEvent.click(screen.getByTestId('more-actions-button'))
     await userEvent.click(screen.getByTestId('edit-entry-button'))
