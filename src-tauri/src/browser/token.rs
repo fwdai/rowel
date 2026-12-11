@@ -15,8 +15,9 @@ use zeroize::Zeroizing;
 use rowel_broker::protocol::Code;
 use rowel_broker::token::{Exchange, Minted, MAX_ANSWER_BYTES};
 
-/// The whole exchange's deadline: an endpoint that stops answering holds the
-/// one request waiting on the token, and every other exchange behind it.
+/// The whole exchange's deadline, from the name looked up to the answer
+/// read: a resolver or an endpoint that stops answering holds the one request
+/// waiting on the token, and every other exchange behind it.
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `exchange`, made now, on the app's runtime: it is called from a broker
@@ -24,7 +25,12 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// by the endpoint's host and with no token material; the client hears
 /// `TokenUnavailable`.
 pub(super) fn mint(exchange: &Exchange) -> Result<Minted, Code> {
-    tauri::async_runtime::block_on(exchange_at_public(exchange)).map_err(|reason| {
+    let within_the_deadline = async {
+        tokio::time::timeout(TIMEOUT, exchange_at_public(exchange))
+            .await
+            .unwrap_or_else(|_| Err("the token endpoint did not answer in time".into()))
+    };
+    tauri::async_runtime::block_on(within_the_deadline).map_err(|reason| {
         log::warn!("token: no access token from {}: {reason}", exchange.host());
         Code::TokenUnavailable
     })
@@ -48,7 +54,6 @@ async fn exchange_at_public(exchange: &Exchange) -> Result<Minted, String> {
 async fn post(client: &Client, url: Url, exchange: &Exchange) -> Result<Minted, String> {
     let mut request = client
         .post(url)
-        .timeout(TIMEOUT)
         .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
         .header(ACCEPT, "application/json")
         .body(exchange.form().to_string());
@@ -225,6 +230,7 @@ mod tests {
                 "the token URL is not HTTPS to a public name",
                 "{url}"
             );
+            assert_eq!(mint(&exchange).err(), Some(Code::TokenUnavailable), "{url}");
         }
     }
 }
