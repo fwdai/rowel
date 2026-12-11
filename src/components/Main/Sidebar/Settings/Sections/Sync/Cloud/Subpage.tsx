@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useApp, setupAccountFailed, setupAccountReset } from '@/store'
+import {
+  useApp,
+  connectSync,
+  forgetAccount,
+  setupAccountFailed,
+  setupAccountReset,
+  typingWebDavSignIn
+} from '@/store'
 import { syncAdoptPending, syncErrorText, syncProvider } from '@/api/sync'
 import { providerShares } from '@/api/provider'
 import { describeError, errorKind } from '@/api/errors'
 import { useForgetAccountOnLeave } from '@/hooks/useForgetAccountOnLeave'
 import Note from '@/components/elements/Note'
 import SettingsGroup from '@/components/elements/SettingsGroup'
+import WebDavCard from '@/components/elements/WebDavForm/Card'
 import SubpageScroller from '../../../SubpageScroller'
 import AccountCard from './AccountCard'
 import Lockboxes from './Lockboxes'
@@ -67,17 +75,26 @@ export default function CloudSubpage() {
   const restoring = account.status === 'restoring'
   // Nothing connected and no connect under way: the choice of provider.
   const choosing = !sync.configured && !sync.pending && !probing && !offered
+  // WebDAV was picked: its form stands in the list's place until the probe
+  // answers, and says itself why a connect failed.
+  const signingIn = !sync.configured && typingWebDavSignIn(account)
 
   return (
     <SubpageScroller testid="settings-cloud">
       <section className="mb-7">
-        {choosing ? (
+        {signingIn ? (
+          <WebDavCard
+            testid="settings-webdav-form"
+            onConnect={login => connectSync('webDav', login)}
+            onCancel={forgetAccount}
+          />
+        ) : choosing ? (
           <Providers />
         ) : (
           <AccountCard probing={probing} offered={offered} restoring={restoring} />
         )}
         {syncFailure && <ErrorNote message={syncFailure} />}
-        {account.status === 'error' && (
+        {account.status === 'error' && !signingIn && (
           <ErrorNote message={account.error || t('Something went wrong')} />
         )}
       </section>

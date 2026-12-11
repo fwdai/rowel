@@ -1,5 +1,5 @@
 import { call } from './client'
-import type { Provider } from './provider'
+import type { Provider, WebDavLogin } from './provider'
 import type { UnlockResult } from './types'
 
 /**
@@ -31,10 +31,11 @@ export interface RemotePack {
  * this promise: it comes back as `setup:account:pending` and then exactly one
  * of `setup:account:probed` / `setup:account:error` /
  * `setup:account:cancelled`. A rejection here is an immediate failure (no
- * OAuth client configured) and is shown the same way an error event is.
+ * OAuth client configured) and is shown the same way an error event is. A
+ * WebDAV connect carries the form's `login`, and no other does.
  */
-export const setupConnect = (provider: Provider): Promise<void> =>
-  call('setup_connect', { provider })
+export const setupConnect = (provider: Provider, login?: WebDavLogin): Promise<void> =>
+  call('setup_connect', login ? { provider, login } : { provider })
 
 /** Forget the tokens `setupConnect` left pending (Go back, Switch account). */
 export const setupDisconnect = (): Promise<void> => call('setup_disconnect')

@@ -33,15 +33,19 @@ pub enum Provider {
     /// drive's desktop client). No sign-in: the folder's path is the account.
     /// Desktop only ([`Provider::supported`]).
     Folder,
+    /// A folder on a WebDAV server (Nextcloud, ownCloud, a Synology, ...),
+    /// named by its URL and signed in to with a user name and password.
+    WebDav,
 }
 
 impl Provider {
     /// Every provider, in the order a workspace's token files are looked for
     /// and the order the pickers offer them.
-    pub const ALL: [Provider; 5] = [
+    pub const ALL: [Provider; 6] = [
         Provider::GoogleDrive,
         Provider::Dropbox,
         Provider::ICloud,
+        Provider::WebDav,
         Provider::Folder,
         Provider::RowelServer,
     ];
@@ -61,23 +65,26 @@ impl Provider {
     }
 
     /// Whether this build can sync through the provider at all. Google,
-    /// Dropbox and the Rowel Server are HTTP and work everywhere; iCloud needs
-    /// Apple's CloudKit and a binary signed for it. A folder is picked in the
-    /// desktop's folder dialog, which a phone does not have.
+    /// Dropbox, WebDAV and the Rowel Server are HTTP and work everywhere;
+    /// iCloud needs Apple's CloudKit and a binary signed for it. A folder is
+    /// picked in the desktop's folder dialog, which a phone does not have.
     pub fn supported(self) -> bool {
         match self {
-            Provider::GoogleDrive | Provider::Dropbox | Provider::RowelServer => true,
+            Provider::GoogleDrive
+            | Provider::Dropbox
+            | Provider::WebDav
+            | Provider::RowelServer => true,
             Provider::ICloud => icloud::supported(),
             Provider::Folder => cfg!(desktop),
         }
     }
 
     /// Whether the account is something the user named, worth showing beside
-    /// the provider: a folder's path. A grant, the device's iCloud account or
-    /// a server an org lockbox came from is not.
+    /// the provider: a folder's path, a WebDAV folder's URL. A grant, the
+    /// device's iCloud account or a server an org lockbox came from is not.
     pub fn names_its_account(self) -> bool {
         match self {
-            Provider::Folder => true,
+            Provider::Folder | Provider::WebDav => true,
             Provider::GoogleDrive
             | Provider::Dropbox
             | Provider::ICloud
@@ -102,6 +109,7 @@ impl Provider {
             Provider::ICloud => "iCloud",
             Provider::RowelServer => "Rowel Server",
             Provider::Folder => "folder",
+            Provider::WebDav => "WebDAV",
         }
     }
 
@@ -113,7 +121,8 @@ impl Provider {
             Provider::GoogleDrive
             | Provider::Dropbox
             | Provider::ICloud
-            | Provider::RowelServer => self.display_name(),
+            | Provider::RowelServer
+            | Provider::WebDav => self.display_name(),
         }
     }
 
@@ -128,6 +137,7 @@ impl Provider {
             Provider::ICloud => "iCloud",
             Provider::RowelServer => "Rowel Server",
             Provider::Folder => "folder",
+            Provider::WebDav => "WebDAV",
         }
     }
 
@@ -140,7 +150,8 @@ impl Provider {
             Provider::GoogleDrive
             | Provider::Dropbox
             | Provider::ICloud
-            | Provider::RowelServer => format!("{} account", self.account_name()),
+            | Provider::RowelServer
+            | Provider::WebDav => format!("{} account", self.account_name()),
         }
     }
 
@@ -150,13 +161,15 @@ impl Provider {
     /// open — the packs are CloudKit records — so its adapter never looks a
     /// packs folder up and no copy names one; the root's name stands in. A
     /// Rowel Server has no folders at all — a pack is a resource under its
-    /// lockbox — and the same stand-in applies. In a folder it is the `Rowel`
-    /// folder inside the one picked.
+    /// lockbox — and the same stand-in applies. In a folder, local or on a
+    /// WebDAV server, it is the `Rowel` folder inside the one chosen.
     pub fn packs_root_label(self) -> &'static str {
         match self {
-            Provider::GoogleDrive | Provider::ICloud | Provider::RowelServer | Provider::Folder => {
-                super::layout::ROOT_FOLDER
-            }
+            Provider::GoogleDrive
+            | Provider::ICloud
+            | Provider::RowelServer
+            | Provider::Folder
+            | Provider::WebDav => super::layout::ROOT_FOLDER,
             Provider::Dropbox => dropbox::APP_FOLDER,
         }
     }
@@ -176,18 +189,20 @@ impl Provider {
             Provider::ICloud => storage::ICLOUD_FILE,
             Provider::RowelServer => storage::ROWEL_SERVER_FILE,
             Provider::Folder => storage::FOLDER_FILE,
+            Provider::WebDav => storage::WEBDAV_FILE,
         }
     }
 
     /// The OAuth client the provider's sign-in and token refresh talk to, or
-    /// `None` for a provider whose workspaces have no sign-in of their own:
-    /// iCloud, the Rowel Server, whose sign-in is the install's
-    /// (`org::client`), not a workspace's, and a folder, which is picked.
+    /// `None` for a provider whose workspaces have no OAuth sign-in of their
+    /// own: iCloud, the Rowel Server, whose sign-in is the install's
+    /// (`org::client`), not a workspace's, a folder, which is picked, and a
+    /// WebDAV server, whose user name and password are typed.
     pub fn oauth(self) -> Option<&'static OAuthConfig> {
         match self {
             Provider::GoogleDrive => Some(&gdrive::OAUTH),
             Provider::Dropbox => Some(&dropbox::OAUTH),
-            Provider::ICloud | Provider::RowelServer | Provider::Folder => None,
+            Provider::ICloud | Provider::RowelServer | Provider::Folder | Provider::WebDav => None,
         }
     }
 }
@@ -210,6 +225,7 @@ mod tests {
             "rowelServer"
         );
         assert_eq!(serde_json::to_value(Provider::Folder).unwrap(), "folder");
+        assert_eq!(serde_json::to_value(Provider::WebDav).unwrap(), "webDav");
     }
 
     // Google's file keeps the name it had before there was a choice, so an
@@ -224,6 +240,7 @@ mod tests {
             "auth/rowel-server.swftx"
         );
         assert_eq!(Provider::Folder.token_file_name(), "auth/folder.swftx");
+        assert_eq!(Provider::WebDav.token_file_name(), "auth/webdav.swftx");
     }
 
     #[test]
@@ -233,10 +250,21 @@ mod tests {
                 Some(config) => assert_eq!(config.provider, provider),
                 None => assert!(matches!(
                     provider,
-                    Provider::ICloud | Provider::RowelServer | Provider::Folder
+                    Provider::ICloud | Provider::RowelServer | Provider::Folder | Provider::WebDav
                 )),
             }
         }
+    }
+
+    // WebDAV is HTTP like the clouds, so every platform offers it, a phone
+    // included; its account is the folder's URL, which Settings shows.
+    #[test]
+    fn webdav_is_offered_everywhere_and_names_its_account() {
+        assert!(!Provider::WebDav.signs_in_with_oauth());
+        assert!(Provider::WebDav.supported());
+        assert!(Provider::available().contains(&Provider::WebDav));
+        assert!(Provider::WebDav.names_its_account());
+        assert_eq!(Provider::WebDav.packs_root_label(), "Rowel");
     }
 
     // iCloud and the Rowel Server are the providers without a browser sign-in

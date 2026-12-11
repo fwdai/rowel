@@ -78,11 +78,17 @@ export const connectTo = (t: TFunction, provider: Provider): string =>
     ? t('Sync to a folder')
     : t('Connect {{provider}}', { provider: providerName(provider) })
 
-/** A provider's row in a list of them, under its name; only a folder needs one. */
-export const providerHint = (t: TFunction, provider: Provider): string | undefined =>
-  provider === 'folder'
-    ? t('A folder on this computer, carried to your other devices by whatever you choose')
-    : undefined
+/**
+ * A provider's row in a list of them, under its name: only the two that are
+ * not a product need one, a folder and WebDAV.
+ */
+export const providerHint = (t: TFunction, provider: Provider): string | undefined => {
+  if (provider === 'folder')
+    return t('A folder on this computer, carried to your other devices by whatever you choose')
+  if (provider === 'webDav')
+    return t('A folder on your own server, such as Nextcloud, ownCloud or a Synology')
+  return undefined
+}
 
 /** The connect could not reach what it was pointed at. */
 export const didNotAnswer = (t: TFunction, provider: Provider): string =>
@@ -91,10 +97,11 @@ export const didNotAnswer = (t: TFunction, provider: Provider): string =>
     : t('{{provider}} did not answer', { provider: providerName(provider) })
 
 /** The first run found a vault where it meant to start a fresh one. */
-export const alreadyHasData = (t: TFunction, provider: Provider): string =>
-  provider === 'folder'
-    ? t('This folder already has Rowel data')
-    : t('This {{provider}} already has Rowel data', { provider: providerName(provider) })
+export const alreadyHasData = (t: TFunction, provider: Provider): string => {
+  if (provider === 'folder') return t('This folder already has Rowel data')
+  if (provider === 'webDav') return t('This WebDAV folder already has Rowel data')
+  return t('This {{provider}} already has Rowel data', { provider: providerName(provider) })
+}
 
 /** The first run's restore found nothing to restore. */
 export const holdsNoData = (t: TFunction, provider: Provider): string =>

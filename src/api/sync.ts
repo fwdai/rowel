@@ -1,6 +1,6 @@
 import { call } from './client'
 import { describeError, type BackendErrorKind } from './errors'
-import type { Provider } from './provider'
+import type { Provider, WebDavLogin } from './provider'
 
 /**
  * The whole of what the frontend knows about sync, carried by every
@@ -95,10 +95,11 @@ export const syncProvider = (sync: SyncStatus): Provider | null =>
  * reported as `sync:status`.
  *
  * A probe leaves the account's tokens pending and its vaults listed; whether
- * this vault may join the account is then `syncAdoptPending`'s to say.
+ * this vault may join the account is then `syncAdoptPending`'s to say. A
+ * WebDAV connect carries the form's `login`, as `setupConnect`'s does.
  */
-export const syncConnect = (provider: Provider): Promise<void> =>
-  call('sync_connect', { provider })
+export const syncConnect = (provider: Provider, login?: WebDavLogin): Promise<void> =>
+  call('sync_connect', login ? { provider, login } : { provider })
 
 export const syncDisconnect = (): Promise<void> => call('sync_disconnect')
 

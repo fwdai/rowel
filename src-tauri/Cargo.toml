@@ -95,6 +95,11 @@ rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"
 hmac = "0.13"
 url = "2"
 percent-encoding = "2"
+# The multistatus answers a WebDAV server gives to `PROPFIND`
+# (`sync::providers::webdav`). A pull parser with no DTD processing, so a
+# server's entity declarations are refused rather than expanded. Already in
+# the locked graph, under `plist`.
+quick-xml = "0.42"
 # Only for `StreamExt::buffer_unordered`, which is what gives the HIBP breach
 # check its bounded fan-out (`hibp::check_all`). Already in the locked graph
 # under reqwest, and `std` is the single feature `buffer_unordered` needs — the

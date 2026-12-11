@@ -1,7 +1,8 @@
 # Multi-provider sync: core + adapters
 
-Status: implemented. Google Drive, Dropbox (§3), iCloud (§9) and a folder on
-the computer (§10) sync through it; sharing is still Drive-only.
+Status: implemented. Google Drive, Dropbox (§3), iCloud (§9), a folder on
+the computer (§10) and a WebDAV server (§11) sync through it; sharing is
+still Drive-only.
 
 Goal: keep one sync engine and one set of rules about vault identity, naming
 and conflict resolution, and plug cloud providers in underneath. Google Drive
@@ -479,13 +480,13 @@ Commands (old → new):
 
 | Old | New | Args |
 |---|---|---|
-| `setup_drive_connect` | `setup_connect` | `{ provider }` |
+| `setup_drive_connect` | `setup_connect` | `{ provider, login? }` |
 | `setup_drive_disconnect` | `setup_disconnect` | — |
 | `setup_restore_from_drive` | `setup_restore_from_account` | `{ password, fileId }` |
-| `workspace_drive_connect` | `workspace_connect` | `{ provider }` |
+| `workspace_drive_connect` | `workspace_connect` | `{ provider, login? }` |
 | `workspace_restore_from_drive` | `workspace_restore_from_pending` | `{ name, password, fileId }` |
 | `workspace_restore_from_account` | unchanged | `{ name, password, fileId }` |
-| `sync_connect` | unchanged | `{ provider }` |
+| `sync_connect` | unchanged | `{ provider, login? }` (`login` with WebDAV only, §11) |
 | `sync_adopt_pending`, `sync_disconnect`, `sync_now` | unchanged | — |
 | — | `sync_check`, added with the folder (§10) | — |
 
@@ -676,5 +677,40 @@ folder as every provider: `<folder>/Rowel/Vaults/<vault-id>.rowel`.
 
 Not done: watching the folder for changes. Another device's write arrives
 with the next check (`sync_check`, every 15 minutes and when the window comes
-back, for every provider) or the next local write. WebDAV and OneDrive are
-separate adapters.
+back, for every provider) or the next local write. WebDAV is §11; OneDrive
+is a separate adapter.
+
+## 11. A WebDAV server
+
+Status: implemented (`sync/providers/webdav/`), every platform.
+
+A folder on any WebDAV server (Nextcloud, ownCloud, a Synology, Fastmail's
+files, Box), named by its URL and signed in to with a user name and password.
+The layout under it is every provider's: `<url>/Rowel/Vaults/<vault-id>.rowel`.
+
+- **Account.** No consent page: the pickers put up a form (the folder's URL,
+  the user name, the password) where a consent would open, and its answer
+  rides on the same connect command as `login: { url, user, password }`
+  (`setup_connect`, `sync_connect`, `workspace_connect`). Rust checks it
+  before anything is kept: `https://` (`http://` only to a loopback host), the
+  sign-in accepted, the URL a collection, `Rowel/` made and a file written and
+  deleted in it. Then the usual probe and join-don't-fork rules run. The
+  sealed `auth/webdav.swftx` holds `account` (the URL), `user` and
+  `password`; `SyncStatus.account` is `"<user> · <url>"`
+  (`Provider::names_its_account`).
+- **Calls.** `list_vaults`: `PROPFIND` depth 1. `stat`: `PROPFIND` depth 0,
+  the revision is the ETag. `read`: `GET`, capped before it is held whole.
+  `create`: `PUT` with `If-None-Match: *`. `update`: `PUT` with `If-Match:`
+  the strong ETag pulled, or `*` for a weak one or none; a `412` is the stale
+  write. `delete`: `DELETE`, a `404` counts as deleted. Folders: `MKCOL`, a
+  `405` is "already there". The packs folder is found with one `PROPFIND` of
+  `Rowel/` per store, so a check between runs is two `PROPFIND`s.
+- **Missing folders.** No `Rowel/` or packs folder is an empty account, as in
+  Dropbox; the folder the user named being gone fails the next push.
+- **Untrusted answers.** Multistatus bodies go through `quick-xml` with no
+  DTD, no entity but XML's five, and caps on size, depth and count; a listing
+  must name the folder asked about; `href`s outside it are dropped and never
+  used to build a URL.
+- **Not done.** Digest auth, client certificates, self-signed certificates the
+  OS does not trust, following redirects (none are, on any host), and upload
+  limits a server sets below the 256 MiB pack cap (its `413` is reported).

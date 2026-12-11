@@ -41,6 +41,7 @@ use crate::session::list_metas;
 use crate::state::AuthPurpose;
 use crate::state::{AppState, SyncFailure, SyncRun, SyncStatus};
 use crate::sync;
+use crate::sync::providers::webdav::Login;
 use crate::sync::setup::PackInfo;
 
 /// Connect a sync provider (OAuth) to the vault that is open.
@@ -66,10 +67,15 @@ use crate::sync::setup::PackInfo;
 ///
 /// The frontend always sends `provider`; it is an `Option` only because a Tauri
 /// argument can be omitted only when it is one, and `None` means Google Drive.
+/// `login` is the WebDAV form's answer, and only a WebDAV connect sends one.
 #[cfg(desktop)]
 #[tauri::command]
-pub fn sync_connect(app: AppHandle, provider: Option<sync::Provider>) -> Result<()> {
-    super::setup::connect_pending(&app, provider.unwrap_or_default())
+pub fn sync_connect(
+    app: AppHandle,
+    provider: Option<sync::Provider>,
+    login: Option<Login>,
+) -> Result<()> {
+    super::setup::connect_pending(&app, provider.unwrap_or_default(), login)
         .inspect_err(|e| failed(&app, e))
 }
 
@@ -90,8 +96,9 @@ pub fn sync_connect(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: Option<sync::Provider>,
+    login: Option<Login>,
 ) -> Result<()> {
-    super::setup::connect_pending(&app, &state, provider.unwrap_or_default())
+    super::setup::connect_pending(&app, &state, provider.unwrap_or_default(), login)
         .inspect_err(|e| failed(&app, e))
 }
 
@@ -805,11 +812,11 @@ pub(crate) fn status(app: &AppHandle) -> SyncStatus {
     let mut status = state.sync_run(|run| run.status(configured, provider));
     // The account's own name is sealed in the token file, so it is said only
     // while the key to read it is open, and only where it is one the user
-    // chose (a folder's path).
+    // chose (a folder's path, a WebDAV folder's URL and user name).
     if provider.is_some_and(sync::Provider::names_its_account) {
         status.account = cryptor
             .and_then(|cryptor| sync::account::read_tokens(app, &cryptor))
-            .and_then(|tokens| tokens.account);
+            .and_then(|tokens| tokens.account_label());
     }
     status
 }
