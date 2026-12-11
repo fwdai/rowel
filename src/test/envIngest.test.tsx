@@ -38,7 +38,7 @@ const drop = async (path: string) => {
 
 const MINE = ['# Database', 'DATABASE_URL=postgres://mine', 'DB_POOL=10', ''].join('\n')
 const THEIRS = ['DB_POOL=99', 'STRIPE_KEY=sk_live_1', ''].join('\n')
-const FILE = { fileName: '.env.production', body: THEIRS }
+const FILE = { fileName: '.env.production', body: THEIRS, title: 'api · production' }
 
 const keyInputs = () =>
   Array.from(document.querySelectorAll<HTMLInputElement>('input[name^="env-key-"]')).map(
@@ -197,7 +197,7 @@ describe('the editor drop zone', () => {
   })
 
   it('declines image and unrelated-text drops so their owning surfaces can handle them', async () => {
-    mockCommand('read_env_file', () => ({ fileName: 'notes.txt', body: 'hello\nworld\n' }))
+    mockCommand('read_env_file', () => ({ fileName: 'notes.txt', body: 'hello\nworld\n', title: 'me · notes.txt' }))
     const onSet = vi.fn()
     render(<Editor body={MINE} onSet={onSet} />)
 
@@ -242,9 +242,9 @@ describe('interactive env ingestion', () => {
       secondRun = result.current.drop('/tmp/second.env')
     })
     await act(async () => {
-      second.resolve({ fileName: 'second.env', body: 'SECOND=2\n' })
+      second.resolve({ fileName: 'second.env', body: 'SECOND=2\n', title: 'second' })
       await secondRun
-      first.resolve({ fileName: 'first.env', body: 'FIRST=1\n' })
+      first.resolve({ fileName: 'first.env', body: 'FIRST=1\n', title: 'first' })
       await firstRun
     })
 
@@ -270,7 +270,7 @@ describe('a .env dropped on the idle window', () => {
   })
 
   it('takes a file that only reads like one', async () => {
-    mockCommand('read_env_file', () => ({ fileName: 'keys.txt', body: 'A=1\nB=2\n' }))
+    mockCommand('read_env_file', () => ({ fileName: 'keys.txt', body: 'A=1\nB=2\n', title: 'me · keys.txt' }))
     seed()
     render(<Main />)
 
@@ -280,7 +280,7 @@ describe('a .env dropped on the idle window', () => {
   })
 
   it('ignores anything that is neither named nor written like one', async () => {
-    mockCommand('read_env_file', () => ({ fileName: 'notes.txt', body: 'hello\nworld\n' }))
+    mockCommand('read_env_file', () => ({ fileName: 'notes.txt', body: 'hello\nworld\n', title: 'me · notes.txt' }))
     seed()
     render(<Main />)
 

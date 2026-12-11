@@ -1,5 +1,6 @@
 import { useVault, useUi, startEntry, closeAddPicker, isModalOpen } from '@/store'
-import { ingestDroppedEnvFile, type IngestedEnv } from '@/kinds/env/ingest'
+import type { EnvFile } from '@/api/imports'
+import { ingestDroppedEnvFile } from '@/kinds/env/ingest'
 import { attachTarget, isAttachDrop } from '../Body/Aside/Show/Attachments/drop'
 
 /**
@@ -7,7 +8,7 @@ import { attachTarget, isAttachDrop } from '../Body/Aside/Show/Attachments/drop'
  * vault `prefill` road a scan takes, so `useDraft` seeds the body, the file
  * name and the proposed title as the initial model rather than as typing.
  */
-export const openEnvDraft = ({ body, fileName, title }: IngestedEnv) => {
+export const openEnvDraft = ({ body, fileName, title }: EnvFile) => {
   closeAddPicker()
   startEntry('env', { body, fileName, title })
 }

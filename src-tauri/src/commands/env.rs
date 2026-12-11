@@ -4,8 +4,8 @@
 //! contents are the secret.
 //!
 //! Where the app makes an env item of a file itself, rather than through the
-//! editor, the item is built here too ([`new_entry`]), named the way a drop
-//! of the same file names its draft.
+//! editor, the item is built here too ([`new_entry`]), under the title a drop
+//! of the same file is given for its draft ([`propose_title`]).
 
 use std::path::Path;
 
@@ -28,6 +28,8 @@ pub(crate) const MAX_BYTES: u64 = 1024 * 1024;
 pub struct EnvFile {
     pub file_name: String,
     pub body: String,
+    /// The title proposed for the item the file becomes ([`propose_title`]).
+    pub title: String,
 }
 
 /// `.env`, `.env.local`, `production.env` — what the env kind is named like.
@@ -53,10 +55,13 @@ fn is_var_line(line: &str) -> bool {
     let Some((key, _)) = rest.split_once('=') else {
         return false;
     };
-    let key = key.trim_end();
-    !key.is_empty()
-        && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    is_name(key.trim_end())
+}
+
+/// `[A-Za-z_][A-Za-z0-9_]*`, what the env kind takes a variable's name to be.
+pub(crate) fn is_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether text reads as a block of variables rather than as some other file —
@@ -87,9 +92,8 @@ fn looks_like_env(text: &str) -> bool {
 /// The title proposed for the env file at `path`: its folder, then which of
 /// the project's environments it is, so `~/code/api/.env.production` is
 /// `api · production`, a bare `.env` is `api` and `local.env` is `api ·
-/// local`. Mirrors `proposeTitle` in `src/kinds/env/ingest.ts`, which titles
-/// a dropped file's draft.
-#[cfg_attr(not(desktop), allow(dead_code))]
+/// local`. The one place a title is proposed: a dropped or picked file's
+/// draft takes it from [`EnvFile`].
 pub fn propose_title(path: &Path) -> String {
     let name_of = |path: Option<&Path>| {
         path.and_then(Path::file_name)
@@ -117,10 +121,10 @@ pub fn propose_title(path: &Path) -> String {
 
 /// A new env item holding `body`, the text of the file at `path` verbatim,
 /// under a fresh id, titled as [`propose_title`] proposes and carrying the
-/// file's name, stamped now.
+/// file's name, stamped now as a save stamps an entry.
 #[cfg_attr(not(desktop), allow(dead_code))]
 pub fn new_entry(path: &Path, body: String) -> Entry {
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = super::vault::now();
     Entry {
         id: migrate::new_entry_id(),
         kind: "env".into(),
@@ -151,7 +155,11 @@ pub fn read_env_text(path: &Path) -> Result<EnvFile> {
             "{file_name} is not a .env file"
         )));
     }
-    Ok(EnvFile { file_name, body })
+    Ok(EnvFile {
+        file_name,
+        body,
+        title: propose_title(path),
+    })
 }
 
 // Small as `.env` files are, this is still a `stat` and a read of a path the
@@ -280,7 +288,6 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
-    // The same titles `proposeTitle` gives a dropped file (`ingest.test.ts`).
     #[test]
     fn proposes_the_title_a_drop_of_the_file_would() {
         for (path, title) in [
