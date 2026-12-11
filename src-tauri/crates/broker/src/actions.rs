@@ -215,6 +215,16 @@ pub trait Host {
     /// A stable digest of the open vault, or `None` while locked. The
     /// extension keys its associations by it, so each workspace is its own.
     fn database_hash(&self) -> Option<String>;
+    /// The session the open vault is in: it changes whenever another vault,
+    /// or none, takes its place — a lock, a switch to another lockbox. A
+    /// request is let in and answered within one session
+    /// ([`Connection::handle`]), so that a client one lockbox let in is never
+    /// answered from the lockbox that took its place meanwhile. A host with
+    /// one vault, whose clients are the same whenever it is open, has one
+    /// session.
+    fn session(&self) -> u64 {
+        0
+    }
     /// The clients let into the open vault. Empty while locked.
     fn clients(&self) -> Vec<Client>;
     /// The clients whose pairing roams: it is good in every lockbox that
@@ -455,6 +465,9 @@ impl<H: Host> Connection<H> {
         if action == "change-public-keys" {
             return self.session.exchange(&request);
         }
+        // Read before anything of the vault is: the request is answered only
+        // if this is still the session when its answer is ready.
+        let session = self.host.session();
         // Everything else needs the vault open, and is refused before it is
         // even unsealed — as KeePassXC does. `triggerUnlock` rides on the
         // outside of the request for exactly this case.
@@ -472,6 +485,13 @@ impl<H: Host> Connection<H> {
             return protocol::error_reply(&action, Code::IncorrectAction);
         }
         match self.dispatch(&action, &message, &hash) {
+            // The vault the client was let into gave way to another, or to
+            // none, while the request was answered: what was read may be the
+            // next one's, which never let the client in, so none of it is
+            // sent. A lock the client asked for ends the session itself.
+            Ok(_) if action != "lock-database" && self.host.session() != session => {
+                protocol::error_reply(&action, Code::DatabaseNotOpened)
+            }
             Ok(params) => self.session.seal(&action, &nonce, params),
             Err(refusal) => {
                 let mut reply = protocol::error_reply(&action, refusal.code);
@@ -899,7 +919,14 @@ impl<H: Host> Connection<H> {
     // client comes first, kind and mark included; a roaming pairing among the
     // keys widens what that client reaches, and lets in one the open lockbox
     // does not know.
+    //
+    // The lists are one session's: reading the roaming pairings can take a
+    // moment, and a client the open lockbox let in is not let in by the
+    // lockbox that took its place meanwhile. So a session that ended while
+    // they were read lets nobody in, and whatever acts on the answer — a
+    // save, a passkey — is not reached.
     fn require_association(&mut self, message: &Map<String, Value>) -> Result<Admitted, Code> {
+        let session = self.host.session();
         let mut keys = self.proved.clone();
         keys.extend(
             message
@@ -916,6 +943,9 @@ impl<H: Host> Connection<H> {
         };
         let here = find(self.host.clients());
         let roaming = find(self.roaming_clients());
+        if self.host.session() != session {
+            return Err(Code::DatabaseNotOpened);
+        }
         for client in roaming.iter().chain(&here) {
             self.prove(&client.key);
         }

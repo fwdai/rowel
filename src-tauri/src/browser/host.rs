@@ -56,6 +56,12 @@ impl Host for AppHost {
         Some(beside::lockbox_hash(&workspace::active_id(&self.0)))
     }
 
+    fn session(&self) -> u64 {
+        let state = self.0.state::<AppState>();
+        let epoch = state.session.lock().unwrap().epoch();
+        epoch.into()
+    }
+
     fn clients(&self) -> Vec<Client> {
         clients(&self.0)
     }

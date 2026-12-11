@@ -2074,6 +2074,12 @@ unanswered. The extension is let in only if the user gives it a name.
 - **A lock during a fill.** The open lockbox's logins are read first and the
   others' after them. A lock in between drops the whole answer, the open
   lockbox's logins included.
+- **One session per request.** A request is let in and answered within one
+  session of the vault (`Host::session`, the app's session epoch). A lock or
+  a switch to another lockbox while the pairings are read lets nobody in,
+  and one that lands before the answer is ready drops the answer, so a
+  client the open lockbox let in is never answered from the lockbox that
+  took its place.
 
 ### Transport
 

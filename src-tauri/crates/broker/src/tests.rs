@@ -1155,6 +1155,54 @@ fn a_pairing_made_where_agents_are_served_stays_in_that_lockbox() {
     assert_eq!(reaches(&connection), [Reach::All, Reach::All, Reach::All]);
 }
 
+// A request is let in and answered in one session. A switch to another
+// lockbox while the roaming pairings are read leaves the client let in by a
+// lockbox that is no longer the open one, and one that lands while the logins
+// are read leaves them another session's: either way nothing is sent, and
+// nothing is written.
+#[test]
+fn a_session_that_ends_during_a_request_answers_nothing() {
+    let paired = || {
+        across(
+            Mock::unlocked()
+                .with_work()
+                .serving_agents()
+                .known("Chrome", "id-key"),
+            "id-key",
+            "Chrome",
+        )
+    };
+    for call in ["roaming_clients", "logins_for"] {
+        let (extension, mut connection) = paired();
+        connection.host().ends_session_in.set(Some(call));
+        let response = extension.send(&mut connection, "get-logins", json!({ "url": GH_LOGIN }));
+        assert_eq!(
+            error_code(&response),
+            Code::DatabaseNotOpened as u8,
+            "{call}"
+        );
+    }
+
+    let (extension, mut connection) = paired();
+    connection
+        .host()
+        .ends_session_in
+        .set(Some("roaming_clients"));
+    let saved = extension.send(
+        &mut connection,
+        "set-login",
+        json!({ "url": GH_LOGIN, "login": "x", "password": "y" }),
+    );
+    assert_eq!(error_code(&saved), Code::DatabaseNotOpened as u8);
+    assert!(connection.host().saves.borrow().is_empty());
+
+    // A lock the client asked for ends the session itself, and is answered.
+    let (extension, mut connection) = paired();
+    let locked = extension.send(&mut connection, "lock-database", json!({}));
+    assert!(locked.get("error").is_none());
+    assert_eq!(connection.host().locks.get(), 1);
+}
+
 // A key both the open lockbox and another let in is the open one's: marked
 // there as an agent's, its fill is a grant over the open lockbox alone.
 #[test]

@@ -104,6 +104,11 @@ pub struct Mock {
     pub serves_agents: bool,
     /// The reach of every request for a login, in order.
     pub reaches: RefCell<Vec<Reach>>,
+    /// The session the open vault is in, which a lock ends.
+    pub session: Cell<u64>,
+    /// The host call during which the session ends, as a switch to another
+    /// lockbox landing there ends it.
+    pub ends_session_in: Cell<Option<&'static str>>,
 }
 
 pub type Save = (Option<String>, String, String, String, String);
@@ -310,6 +315,8 @@ impl Mock {
             beside_hashes: Vec::new(),
             serves_agents: false,
             reaches: RefCell::new(Vec::new()),
+            session: Cell::new(0),
+            ends_session_in: Cell::new(None),
         }
     }
 
@@ -440,6 +447,13 @@ impl Mock {
         })
     }
 
+    /// End the session when `call` is the host call it is set to end in.
+    fn passing(&self, call: &str) {
+        if self.ends_session_in.get() == Some(call) {
+            self.session.set(self.session.get() + 1);
+        }
+    }
+
     /// The login `id` of a lockbox beside the open one, when `reach` takes
     /// in theirs.
     fn beside(&self, id: &str, reach: Reach) -> Option<&Login> {
@@ -499,7 +513,11 @@ impl Host for Mock {
     fn clients(&self) -> Vec<Client> {
         self.clients.borrow().clone()
     }
+    fn session(&self) -> u64 {
+        self.session.get()
+    }
     fn roaming_clients(&self) -> Vec<Client> {
+        self.passing("roaming_clients");
         let mut roaming = self.beside_clients.clone();
         if !self.serves_agents {
             roaming.extend(self.clients());
@@ -540,6 +558,7 @@ impl Host for Mock {
         self.seen.borrow_mut().push(key.to_string());
     }
     fn logins_for(&self, _page_url: &str, host: &str, reach: Reach) -> Vec<Login> {
+        self.passing("logins_for");
         self.reaches.borrow_mut().push(reach);
         if host != "github.com" {
             return Vec::new();
@@ -596,6 +615,7 @@ impl Host for Mock {
     }
     fn lock(&self) {
         self.locks.set(self.locks.get() + 1);
+        self.session.set(self.session.get() + 1);
     }
     fn unlock_requested(&self) {
         self.raises.set(self.raises.get() + 1);
