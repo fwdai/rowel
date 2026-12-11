@@ -2616,9 +2616,8 @@ The app hands iOS the names of its accounts so QuickType can suggest them
 (`credential_identities.rs`):
 
 - for each login with a password and a username (or, lacking one, an
-  email): that name under the domain of each of its websites it may be
-  filled on — one per website under the site or exact rule, none for a
-  website under never;
+  email): that name under the domain of each of its websites under the
+  site rule, and none for a website under exact or never;
 - for each passkey: its rpId, user name, credential id and user handle.
 
 No password, no private key and nothing sealed is handed over. The names
@@ -2629,10 +2628,11 @@ the session lock, and keeps nothing but the names.
 
 Which pages a suggestion appears on is iOS's decision, made against the
 domain it was published under; a tap then names that domain, not the page.
-So an `exact` website's suggestion may be shown on a page iOS matches to
-its domain, such as a subdomain, and the extension, checking the record
-against the domain it was published for, fills it there. The sheet's own
-list, where iOS names the page, holds `exact` to the host.
+That is the site rule's reach and no narrower, so only a website under
+the site rule is published. An `exact` website has no suggestion: one
+would be shown on a page iOS matches to its domain, such as a subdomain,
+and filled there. It is filled from the sheet's own list, where iOS names
+the page and the extension holds `exact` to the host.
 
 ### The shared container
 

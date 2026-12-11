@@ -1,6 +1,6 @@
 //! The credential identities iOS offers above the keyboard (QuickType) for the
-//! AutoFill extension, `app.rowel.mobile.autofill`: one per website a login
-//! with a username may be filled on, and one per passkey. An identity is only
+//! AutoFill extension, `app.rowel.mobile.autofill`: one per website under the
+//! site rule of a login with a username, and one per passkey. An identity is only
 //! a name for an account — a domain and a username, or a relying party and a
 //! credential id — and never a secret; tapping one is what makes the extension
 //! ask for the unlock and read the row the identity's record id names.
@@ -51,12 +51,13 @@ enum Identity {
 }
 
 /// The identities for one workspace's logins, each unsealed: which websites
-/// may be filled is under each website's rule, and the rules are sealed.
+/// are published is under each website's rule, and the rules are sealed.
 ///
 /// A password identity needs a name to sign in with (`Entry::login_name`, the
 /// rule the browser extension fills by) and a password, and is published once
-/// for each host the login may be filled on (`host::fillable_hosts`): none
-/// for a `never` website, and one for an `exact` one under its host. A login
+/// for each host the login has a website under the site rule on
+/// (`host::published_hosts`): none for a `never` website, and none for an
+/// `exact` one, which iOS would offer and fill on a subdomain. A login
 /// with no password — the passkey-only kind an import brings — gets none: a
 /// suggestion that fills an empty password is not one. A passkey whose id or
 /// handle will not decode is skipped rather than published as bytes that
@@ -70,7 +71,7 @@ fn identities(workspace: &str, logins: &[crate::models::Entry]) -> Vec<Identity>
         let record = format!("{workspace}/{}", login.id);
         let user = login.login_name().map(str::trim).filter(|u| !u.is_empty());
         if let Some(user) = user.filter(|_| login.has_password()) {
-            for host in rowel_core::host::fillable_hosts(login) {
+            for host in rowel_core::host::published_hosts(login) {
                 out.push(Identity::Password {
                     record: record.clone(),
                     host,
@@ -373,11 +374,12 @@ mod tests {
         );
     }
 
-    // One identity for each website a page may be filled from, under its
-    // host: none for a never website, one for an exact one, and a host two
-    // websites share once.
+    // One identity for each website under the site rule, under its host, a
+    // host two websites share once. None for a never website, and none for
+    // an exact one: iOS would offer it on a subdomain and the tap would not
+    // say so.
     #[test]
-    fn a_login_is_published_once_for_each_website_it_may_fill() {
+    fn a_login_is_published_once_for_each_website_under_the_site_rule() {
         let entry: Entry = serde_json::from_value(serde_json::json!({
             "id": "e1", "type": "login", "title": "Acme",
             "username": "alice", "password": "pw",
@@ -386,7 +388,8 @@ mod tests {
                 {"url": "https://acme.test", "match": "site"},
                 {"url": "https://portal.corp.test:8443", "match": "exact"},
                 {"url": "https://partner.test", "match": "never"},
-                {"url": "http://acme.test/other", "match": "site"}
+                {"url": "http://acme.test/other", "match": "site"},
+                {"url": "https://sso.acme.test", "match": "site"}
             ]
         }))
         .unwrap();
@@ -394,18 +397,20 @@ mod tests {
             identities("default", &[entry]),
             [
                 password("default/e1", "acme.test", "alice"),
-                password("default/e1", "portal.corp.test:8443", "alice"),
+                password("default/e1", "sso.acme.test", "alice"),
             ]
         );
 
-        let never: Entry = serde_json::from_value(serde_json::json!({
-            "id": "e2", "type": "login", "title": "Partner",
-            "username": "alice", "password": "pw",
-            "website": "https://partner.test",
-            "websites": [{"url": "https://partner.test", "match": "never"}]
-        }))
-        .unwrap();
-        assert!(identities("default", &[never]).is_empty());
+        for rule in ["exact", "never"] {
+            let only: Entry = serde_json::from_value(serde_json::json!({
+                "id": "e2", "type": "login", "title": "Partner",
+                "username": "alice", "password": "pw",
+                "website": "https://partner.test",
+                "websites": [{"url": "https://partner.test", "match": rule}]
+            }))
+            .unwrap();
+            assert!(identities("default", &[only]).is_empty(), "{rule}");
+        }
     }
 
     // No site, nothing for iOS to match a page or an app against.

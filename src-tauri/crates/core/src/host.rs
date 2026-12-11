@@ -127,7 +127,7 @@ pub fn host_of(website: &str) -> String {
 /// keeps, first one first, each cut by [`host_of`], without blanks or
 /// repeats. The one listing of a login's hosts: the `url_hosts` column is it
 /// for every website a page could be a candidate for, and
-/// [`fillable_hosts`] for every one this build fills.
+/// [`published_hosts`] for every one a login is named under ahead of a page.
 pub fn login_hosts(login: &Entry, keep: impl Fn(&Website) -> bool) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
     for website in login_websites(login).iter().filter(|site| keep(site)) {
@@ -139,12 +139,15 @@ pub fn login_hosts(login: &Entry, keep: impl Fn(&Website) -> bool) -> Vec<String
     hosts
 }
 
-/// The hosts of a login's websites that some page may be offered it on — every
-/// one but a `never` one, or one under a rule this build does not know.
-/// What a login is published under where a site names it ahead of any page
-/// (the QuickType identities iOS keeps).
-pub fn fillable_hosts(login: &Entry) -> Vec<String> {
-    login_hosts(login, |site| host_rule(&site.rule).is_some())
+/// The hosts a login is published under where a site names it ahead of any
+/// page (the QuickType identities iOS keeps): those of its websites under the
+/// site rule, and no other. iOS offers such a name on the host and on what it
+/// takes to be the same site beneath it, and a tap says which name was
+/// tapped, never which page — the site rule's reach, so nothing is filled
+/// there that the rule would not fill. An `exact` website published this way
+/// would be filled on a subdomain, with nothing left to refuse it by.
+pub fn published_hosts(login: &Entry) -> Vec<String> {
+    login_hosts(login, |site| site.rule == MATCH_SITE)
 }
 
 /// Whether a login's row may hold a website for a page on `site`, by its
@@ -791,25 +794,27 @@ mod tests {
         .unwrap();
         assert!(login_matches("https://login.acme.test/", &keyed));
         assert!(!login_matches("https://example.com/", &keyed));
-        assert_eq!(fillable_hosts(&keyed), ["acme.test"]);
+        assert_eq!(published_hosts(&keyed), ["acme.test"]);
 
         assert!(!login_matches("https://bank.com/", &Entry::default()));
-        assert!(fillable_hosts(&Entry::default()).is_empty());
+        assert!(published_hosts(&Entry::default()).is_empty());
     }
 
-    // What a login is published under ahead of any page: every website some
-    // page may be offered it on, as the column cuts it, once each.
+    // What a login is published under ahead of any page: its websites under
+    // the site rule, as the column cuts them, once each. Not an exact one,
+    // which a name published ahead of the page could not be held to.
     #[test]
-    fn a_login_is_published_under_its_fillable_websites() {
+    fn a_login_is_published_under_its_site_rule_websites() {
         let login = login(serde_json::json!([
             {"url": "https://bank.com/login", "match": "site"},
             {"url": "https://bank.com:8443", "match": "exact"},
             {"url": "http://bank.com/other", "match": "site"},
+            {"url": "https://sso.bank.com", "match": "site"},
             {"url": "https://partner.com", "match": "never"},
             {"url": "https://future.com", "match": "regex"},
             {"url": "  ", "match": "site"}
         ]));
-        assert_eq!(fillable_hosts(&login), ["bank.com", "bank.com:8443"]);
+        assert_eq!(published_hosts(&login), ["bank.com", "sso.bank.com"]);
     }
 
     // The columns pick the rows worth opening: any website's host, whatever
