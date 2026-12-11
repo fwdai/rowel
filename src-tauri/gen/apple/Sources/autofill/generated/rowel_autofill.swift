@@ -568,34 +568,43 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
 
 
 /**
- * An open vault. Lives as long as the extension's sheet.
+ * An open vault: the active lockbox first, then each other that fills beside
+ * it. Lives as long as the extension's sheet.
  */
 public protocol VaultProtocol: AnyObject, Sendable {
     
     /**
-     * Sign iOS's client data hash with the passkey picked. The account is
-     * resolved here, from the same list [`Self::passkeys_for`] gives, and
-     * the core is told the pick through its consent — so the core's own
-     * narrowing to that record is what signs.
+     * Sign iOS's client data hash with the passkey picked, in the lockbox it
+     * is in. The account is resolved here, from the same lists
+     * [`Self::passkeys_for`] gives, and the core is told the pick through
+     * its consent — so the core's own narrowing to that record is what
+     * signs. With no record, the site must leave exactly one account across
+     * the lockboxes.
      */
     func assertPasskey(request: PasskeyAssertion) throws  -> AssertedPasskey
     
     /**
      * The logins for the sites iOS names — each identifier a domain or a
      * URL, admitted by [`Sites`] — that have a password to fill
-     * ([`fills_password`]). The listing is read for all of them; a row is
-     * unsealed only when the listing cannot vouch for it, and then for the
-     * same two things the fill needs — the name it signs in with
+     * ([`fills_password`]), the active lockbox's first. The listing is read
+     * for all of them, and picks the rows a named site may be for by their
+     * hosts; each of those is unsealed, since only its sealed websites say
+     * which rule each is under. With no site named, a row is unsealed only
+     * when the listing cannot vouch for it. Unsealed, a row is read for the
+     * same things the fill needs — its websites, the name it signs in with
      * (`Entry::login_name`, the name the app publishes to QuickType for the
      * same row) and whether there is a password at all. The list carries the
-     * name, and nothing else of the payload.
+     * name, and nothing else of the payload. Another lockbox whose listing
+     * will not read is left out.
      */
     func credentialsFor(serviceIdentifiers: [String]) throws  -> [Credential]
     
     /**
      * The passkeys for `rp_id` that `allowed_credential_ids` admits (none is
-     * all of them), newest first: the list the authenticator itself picks
-     * from, so what the sheet offers is what can sign.
+     * all of them), the active lockbox's first and each lockbox's newest
+     * first: the lists the authenticator itself picks from, so what the
+     * sheet offers is what can sign. Another lockbox whose passkeys will not
+     * read is left out.
      */
     func passkeysFor(rpId: String, allowedCredentialIds: [Data]) throws  -> [PasskeyAccount]
     
@@ -611,9 +620,11 @@ public protocol VaultProtocol: AnyObject, Sendable {
     func password(record: String, serviceIdentifiers: [String]) throws  -> Password
     
     /**
-     * Make a passkey for the site and keep it: on the site's one login when
-     * it has exactly one, on a new login otherwise, as on the desktop. The
-     * user said yes on the sheet before this is called.
+     * Make a passkey for the site and keep it in the active lockbox: on the
+     * site's one login when it has exactly one, on a new login otherwise, as
+     * on the desktop. The user said yes on the sheet before this is called.
+     * Refused as excluded when any lockbox here holds a credential the site
+     * excludes.
      *
      * iOS only learns of the passkey for QuickType when the app next runs and
      * publishes its identities; until then the sheet's list offers it.
@@ -622,7 +633,8 @@ public protocol VaultProtocol: AnyObject, Sendable {
     
 }
 /**
- * An open vault. Lives as long as the extension's sheet.
+ * An open vault: the active lockbox first, then each other that fills beside
+ * it. Lives as long as the extension's sheet.
  */
 open class Vault: VaultProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -678,10 +690,12 @@ open class Vault: VaultProtocol, @unchecked Sendable {
 
     
     /**
-     * Sign iOS's client data hash with the passkey picked. The account is
-     * resolved here, from the same list [`Self::passkeys_for`] gives, and
-     * the core is told the pick through its consent — so the core's own
-     * narrowing to that record is what signs.
+     * Sign iOS's client data hash with the passkey picked, in the lockbox it
+     * is in. The account is resolved here, from the same lists
+     * [`Self::passkeys_for`] gives, and the core is told the pick through
+     * its consent — so the core's own narrowing to that record is what
+     * signs. With no record, the site must leave exactly one account across
+     * the lockboxes.
      */
 open func assertPasskey(request: PasskeyAssertion)throws  -> AssertedPasskey  {
     return try  FfiConverterTypeAssertedPasskey_lift(try rustCallWithError(FfiConverterTypeAutofillError_lift) {
@@ -696,12 +710,16 @@ open func assertPasskey(request: PasskeyAssertion)throws  -> AssertedPasskey  {
     /**
      * The logins for the sites iOS names — each identifier a domain or a
      * URL, admitted by [`Sites`] — that have a password to fill
-     * ([`fills_password`]). The listing is read for all of them; a row is
-     * unsealed only when the listing cannot vouch for it, and then for the
-     * same two things the fill needs — the name it signs in with
+     * ([`fills_password`]), the active lockbox's first. The listing is read
+     * for all of them, and picks the rows a named site may be for by their
+     * hosts; each of those is unsealed, since only its sealed websites say
+     * which rule each is under. With no site named, a row is unsealed only
+     * when the listing cannot vouch for it. Unsealed, a row is read for the
+     * same things the fill needs — its websites, the name it signs in with
      * (`Entry::login_name`, the name the app publishes to QuickType for the
      * same row) and whether there is a password at all. The list carries the
-     * name, and nothing else of the payload.
+     * name, and nothing else of the payload. Another lockbox whose listing
+     * will not read is left out.
      */
 open func credentialsFor(serviceIdentifiers: [String])throws  -> [Credential]  {
     return try  FfiConverterSequenceTypeCredential.lift(try rustCallWithError(FfiConverterTypeAutofillError_lift) {
@@ -715,8 +733,10 @@ open func credentialsFor(serviceIdentifiers: [String])throws  -> [Credential]  {
     
     /**
      * The passkeys for `rp_id` that `allowed_credential_ids` admits (none is
-     * all of them), newest first: the list the authenticator itself picks
-     * from, so what the sheet offers is what can sign.
+     * all of them), the active lockbox's first and each lockbox's newest
+     * first: the lists the authenticator itself picks from, so what the
+     * sheet offers is what can sign. Another lockbox whose passkeys will not
+     * read is left out.
      */
 open func passkeysFor(rpId: String, allowedCredentialIds: [Data])throws  -> [PasskeyAccount]  {
     return try  FfiConverterSequenceTypePasskeyAccount.lift(try rustCallWithError(FfiConverterTypeAutofillError_lift) {
@@ -750,9 +770,11 @@ open func password(record: String, serviceIdentifiers: [String])throws  -> Passw
 }
     
     /**
-     * Make a passkey for the site and keep it: on the site's one login when
-     * it has exactly one, on a new login otherwise, as on the desktop. The
-     * user said yes on the sheet before this is called.
+     * Make a passkey for the site and keep it in the active lockbox: on the
+     * site's one login when it has exactly one, on a new login otherwise, as
+     * on the desktop. The user said yes on the sheet before this is called.
+     * Refused as excluded when any lockbox here holds a credential the site
+     * excludes.
      *
      * iOS only learns of the passkey for QuickType when the app next runs and
      * publishes its identities; until then the sheet's list offers it.
@@ -896,14 +918,24 @@ public struct Credential: Equatable, Hashable {
     public var title: String
     public var user: String
     public var host: String
+    /**
+     * The name of the lockbox the login is in, when that is not the active
+     * one: what the sheet shows beside it.
+     */
+    public var lockbox: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(record: String, title: String, user: String, host: String) {
+    public init(record: String, title: String, user: String, host: String, 
+        /**
+         * The name of the lockbox the login is in, when that is not the active
+         * one: what the sheet shows beside it.
+         */lockbox: String?) {
         self.record = record
         self.title = title
         self.user = user
         self.host = host
+        self.lockbox = lockbox
     }
 
     
@@ -925,7 +957,8 @@ public struct FfiConverterTypeCredential: FfiConverterRustBuffer {
                 record: FfiConverterString.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
                 user: FfiConverterString.read(from: &buf), 
-                host: FfiConverterString.read(from: &buf)
+                host: FfiConverterString.read(from: &buf), 
+                lockbox: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -934,6 +967,7 @@ public struct FfiConverterTypeCredential: FfiConverterRustBuffer {
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterString.write(value.user, into: &buf)
         FfiConverterString.write(value.host, into: &buf)
+        FfiConverterOptionString.write(value.lockbox, into: &buf)
     }
 }
 
@@ -970,6 +1004,11 @@ public struct PasskeyAccount: Equatable, Hashable {
      * apart.
      */
     public var createdAt: String?
+    /**
+     * The name of the lockbox the passkey is in, when that is not the
+     * active one.
+     */
+    public var lockbox: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -977,12 +1016,17 @@ public struct PasskeyAccount: Equatable, Hashable {
         /**
          * RFC 3339, when the vault has it: what tells two same-named passkeys
          * apart.
-         */createdAt: String?) {
+         */createdAt: String?, 
+        /**
+         * The name of the lockbox the passkey is in, when that is not the
+         * active one.
+         */lockbox: String?) {
         self.record = record
         self.credentialId = credentialId
         self.userName = userName
         self.userDisplayName = userDisplayName
         self.createdAt = createdAt
+        self.lockbox = lockbox
     }
 
     
@@ -1005,7 +1049,8 @@ public struct FfiConverterTypePasskeyAccount: FfiConverterRustBuffer {
                 credentialId: FfiConverterData.read(from: &buf), 
                 userName: FfiConverterString.read(from: &buf), 
                 userDisplayName: FfiConverterString.read(from: &buf), 
-                createdAt: FfiConverterOptionString.read(from: &buf)
+                createdAt: FfiConverterOptionString.read(from: &buf), 
+                lockbox: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -1015,6 +1060,7 @@ public struct FfiConverterTypePasskeyAccount: FfiConverterRustBuffer {
         FfiConverterString.write(value.userName, into: &buf)
         FfiConverterString.write(value.userDisplayName, into: &buf)
         FfiConverterOptionString.write(value.createdAt, into: &buf)
+        FfiConverterOptionString.write(value.lockbox, into: &buf)
     }
 }
 
@@ -1458,8 +1504,8 @@ enum AutofillError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError 
      */
     case Recovering
     /**
-     * Nothing to fill under that record for that site: the login is gone,
-     * another workspace's, moved to another site, or has no password. For a
+     * Nothing to fill under that record for that site: the login is gone, in
+     * a lockbox not read here, moved to another site, or has no password. For a
      * passkey sign-in, no passkey for the site that the request admits (and
      * the record names, when it names one): iOS's `credentialIdentityNotFound`.
      */
@@ -1747,7 +1793,10 @@ public func appGroup() -> String  {
 })
 }
 /**
- * Open the vault at `location` with `key`, the bytes of its keychain item.
+ * Open the vault at `location` with `key`, the bytes of its keychain item:
+ * the active lockbox, and after it every other the registry has fill beside
+ * it that the key opens. One of those that does not open is left out, and
+ * only the active one's failure is the vault's.
  */
 public func openVault(location: VaultLocation, key: Data)throws  -> Vault  {
     return try  FfiConverterTypeVault_lift(try rustCallWithError(FfiConverterTypeAutofillError_lift) {
@@ -1789,25 +1838,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rowel_autofill_checksum_func_app_group() != 44287) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_func_open_vault() != 53464) {
+    if (uniffi_rowel_autofill_checksum_func_open_vault() != 38766) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rowel_autofill_checksum_func_vault_location() != 21941) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_method_vault_assert_passkey() != 1015) {
+    if (uniffi_rowel_autofill_checksum_method_vault_assert_passkey() != 25144) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_method_vault_credentials_for() != 37732) {
+    if (uniffi_rowel_autofill_checksum_method_vault_credentials_for() != 21864) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_method_vault_passkeys_for() != 50866) {
+    if (uniffi_rowel_autofill_checksum_method_vault_passkeys_for() != 46008) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rowel_autofill_checksum_method_vault_password() != 35864) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rowel_autofill_checksum_method_vault_register_passkey() != 4482) {
+    if (uniffi_rowel_autofill_checksum_method_vault_register_passkey() != 34779) {
         return InitializationResult.apiChecksumMismatch
     }
 

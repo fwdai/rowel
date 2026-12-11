@@ -25,12 +25,15 @@ export default function Header({ provider, probing, offered, restoring }: Props)
   const name = provider && providerName(provider)
 
   const waiting = waitingFor(t, provider)
+  // Where the account is one the user named (a folder's path), it is said in
+  // place of "Connected".
+  const named = !sync.pending && sync.configured ? sync.account : null
   // A connection the backend reports outranks a probe the press left pending:
   // the vault is this account's whatever the slice still says.
   const description = sync.pending
     ? waiting
     : sync.configured
-      ? t('Connected')
+      ? (named ?? t('Connected'))
       : probing
         ? waiting
         : offered
@@ -52,7 +55,14 @@ export default function Header({ provider, probing, offered, restoring }: Props)
           </span>
           <StatusPill sync={sync} />
         </div>
-        <div className={cx('mt-0.5', META)}>{description}</div>
+        {/* A folder's path can run long: one line, whole in the tooltip. */}
+        <div
+          data-testid="settings-account-description"
+          title={named ?? undefined}
+          className={cx('mt-0.5', META, named && 'truncate')}
+        >
+          {description}
+        </div>
       </div>
       <div className="flex-none">
         <Control probing={probing} offered={offered} restoring={restoring} />

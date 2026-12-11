@@ -11,6 +11,8 @@ use rowel_core::passkey;
 #[cfg(desktop)]
 mod agents;
 mod appkey;
+// A lockbox that is not open, opened beside the session with the ring's key.
+mod aside;
 // The master-password domain: the failed-unlock backoff and the rekey saga.
 mod auth;
 mod autolock;
@@ -358,6 +360,7 @@ pub fn run() {
             commands::attachments::attachment_usage,
             commands::import::import_entries,
             commands::import::import_exchange,
+            commands::import::import_qr_images,
             commands::import::exchange_held,
             commands::import::exchange_supported,
             commands::import::export_entries,
@@ -367,8 +370,12 @@ pub fn run() {
             commands::generator::generate_otp,
             commands::audit::get_audit,
             commands::tools::pick_file,
+            commands::tools::pick_files,
             commands::tools::scan_image,
             commands::tools::scan_image_bytes,
+            commands::tools::scan_otp_qr,
+            commands::tools::scan_otp_qr_bytes,
+            commands::tools::scan_otp_qr_clipboard,
             commands::tools::fetch_favicon,
             commands::tools::fetch_emblem,
             commands::clipboard::copy_to_clipboard,
@@ -383,6 +390,7 @@ pub fn run() {
             commands::sync::sync_connect,
             commands::sync::sync_disconnect,
             commands::sync::sync_now,
+            commands::sync::sync_check,
             commands::sync::sync_adopt_pending,
             commands::sync::sync_reupload,
             commands::password_sync::sync_adopt_password,
@@ -410,6 +418,7 @@ pub fn run() {
             commands::workspace::workspace_rename,
             commands::workspace::workspace_set_color,
             commands::workspace::workspace_set_agents,
+            commands::workspace::workspace_set_fill,
             commands::workspace::workspace_delete,
             commands::vault_password::workspace_adopt_vault_password,
             // A company's Rowel Server: the sign-in, this device's standing

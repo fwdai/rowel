@@ -178,6 +178,7 @@ export const initialApp: AppState = {
   sync: {
     configured: false,
     provider: null,
+    account: null,
     pending: false,
     inProgress: false,
     error: null,

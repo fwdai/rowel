@@ -28,8 +28,9 @@ pub fn expires_at(now_ms: i64) -> i64 {
 /// sender is told before upload, since a share over it could never be opened.
 pub const MAX_SHARE_BYTES: usize = 2 * 1024 * 1024;
 
-/// Every kind this build can store. A share carrying anything else is refused
-/// on receipt rather than saved as a row no view knows how to render.
+/// Every kind this build's webview has a view for. A share carrying anything
+/// else — `custom` among them, which this build stores but does not draw — is
+/// refused on receipt rather than saved as a row no view knows how to render.
 const KINDS: [&str; 7] = ["login", "note", "card", "identity", "ssh", "env", "apikey"];
 
 const KEY_LEN: usize = 32;
@@ -160,7 +161,9 @@ pub fn unseal(key: &ShareKey, blob: &[u8], now_ms: i64) -> Result<Entry> {
     if !KINDS.contains(&entry.kind.as_str()) {
         return Err(Error::ShareTooNew);
     }
-    Ok(sanitize(&entry))
+    // What comes back goes to the webview to be saved as a new row, and the
+    // keys this build does not know never go there (see `Entry::redacted`).
+    Ok(sanitize(&entry).redacted())
 }
 
 /// A whole share in one pasteable token: `rowel://share#v1.<fileId>.<key>`.
@@ -375,11 +378,31 @@ mod tests {
     #[test]
     fn an_unknown_kind_is_refused_on_receipt() {
         let key = ShareKey::generate();
-        let blob = crafted(&key, json!({"id": "", "type": "wallet", "title": "x"}));
-        assert!(matches!(
-            unseal(&key, &blob, NOW).unwrap_err(),
-            Error::ShareTooNew
-        ));
+        for kind in ["wallet", "custom"] {
+            let blob = crafted(&key, json!({"id": "", "type": kind, "title": "x"}));
+            assert!(matches!(
+                unseal(&key, &blob, NOW).unwrap_err(),
+                Error::ShareTooNew
+            ));
+        }
+    }
+
+    // A share from a newer build may carry keys this one does not know. The
+    // item is let in, as a new row the webview saves, and the keys are not
+    // handed to it; its websites and typed fields are this build's to keep.
+    #[test]
+    fn keys_this_build_does_not_know_are_not_handed_on_from_a_share() {
+        let key = ShareKey::generate();
+        let mut newer = serde_json::to_value(entry()).unwrap();
+        newer["recoveryCodes"] = json!(["a"]);
+        newer["websites"] = json!([{"url": "https://ex.com", "match": "exact"}]);
+        newer["extra"][0]["type"] = json!("date");
+        let back = unseal(&key, &crafted(&key, newer), NOW).unwrap();
+
+        let out = serde_json::to_value(&back).unwrap();
+        assert!(out.get("recoveryCodes").is_none());
+        assert_eq!(out["websites"][0]["match"], "exact");
+        assert_eq!(out["extra"][0]["type"], "date");
     }
 
     #[test]

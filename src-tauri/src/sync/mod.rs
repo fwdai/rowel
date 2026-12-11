@@ -460,6 +460,28 @@ pub(crate) fn fetch_pack(
     Ok((fetched?, store))
 }
 
+/// Whether the open workspace's account holds `vault_id`'s pack at any
+/// revision but `seen`: replaced, gone, or at one the provider will not name.
+/// One `stat`, nothing downloaded and no marker read — a moved pack is only a
+/// reason for a whole run, which reads everything. Blocking, like [`run`].
+pub(crate) fn pack_moved(
+    app: &AppHandle,
+    cryptor: Cryptor,
+    vault_id: String,
+    seen: &str,
+) -> Result<bool> {
+    use engine::Remote;
+    if !is_configured(app, &cryptor) {
+        return Err(Error::SyncNotConfigured);
+    }
+    let store = store_for(Auth::Sealed {
+        app: app.clone(),
+        cryptor,
+    });
+    let head = PackRemote::new(store, vault_id, Vec::new()).head_revision()?;
+    Ok(head.as_deref() != Some(seen))
+}
+
 /// Push this device's pack over the account's, whatever the account holds, and
 /// do nothing else: the user's explicit answer to a pack this device cannot
 /// open (`PasswordChangedRemotely`, `VaultUnderRetiredPassword`). Conditional
@@ -618,9 +640,9 @@ fn plan_vault_id(local: Option<&str>, live: &[&str]) -> VaultIdPlan {
 // restores one of them instead of syncing this vault to the account.
 fn account_has_vaults_error(provider: Provider) -> String {
     format!(
-        "this {} account already holds a {} vault; disconnect, then connect again to \
+        "this {} already holds a {} vault; disconnect, then connect again to \
          restore it on this device instead of syncing a second vault beside it",
-        provider.account_name(),
+        provider.account_phrase(),
         crate::app::APP_NAME
     )
 }
@@ -902,5 +924,7 @@ mod tests {
         );
         assert!(account_has_vaults_error(Provider::Dropbox)
             .starts_with("this Dropbox account already holds a "));
+        assert!(account_has_vaults_error(Provider::Folder)
+            .starts_with("this sync folder already holds a "));
     }
 }

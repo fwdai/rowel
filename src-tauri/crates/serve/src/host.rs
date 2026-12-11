@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use rowel_broker::actions::{Client, Hello, Host, Login, Refusal, VisibleRef};
+use rowel_broker::actions::{Client, Hello, Host, Login, Reach, Refusal, VisibleRef};
 use rowel_broker::agents::host::{self, AgentHost, Change, Unasked};
 use rowel_broker::agents::{self, now_ms, target_text, AccessState, AgentState, Asking, Verdict};
 use rowel_broker::grant::{Approval, GrantReply, GrantRequest, Mode, ResolveContext, VisibleItem};
@@ -645,7 +645,8 @@ impl Host for HeadlessHost {
         }
     }
 
-    fn logins_for(&self, page_url: &str, host: &str) -> Vec<Login> {
+    // One lockbox: every reach is the open one.
+    fn logins_for(&self, page_url: &str, host: &str, _reach: Reach) -> Vec<Login> {
         self.touch();
         let session = self.session();
         match &session.opened {
@@ -654,7 +655,7 @@ impl Host for HeadlessHost {
         }
     }
 
-    fn totp(&self, id: &str) -> Option<String> {
+    fn totp(&self, id: &str, _reach: Reach) -> Option<String> {
         self.touch();
         let session = self.session();
         let opened = session.opened.as_ref()?;
@@ -674,6 +675,7 @@ impl Host for HeadlessHost {
         host: &str,
         username: &str,
         password: &str,
+        _reach: Reach,
     ) -> Result<(), Code> {
         self.touch();
         let session = self.session();

@@ -9,7 +9,8 @@ import { CARD } from '@/components/elements/tokens'
 import { UploadGlyph } from '../../../../icons'
 
 interface Props {
-  onDrop: (path: string) => void
+  // Every file of the drop: pictures of QR codes come several at once.
+  onDrop: (paths: string[]) => void
   // While a preview or an import is under way: nothing new is taken, as with
   // the tiles.
   disabled: boolean
@@ -29,14 +30,13 @@ export default function DropZone({ onDrop, disabled }: Props) {
     if (payload.type === 'leave') setOver(false)
     else if (payload.type === 'drop') {
       setOver(false)
-      const [path] = payload.paths
-      if (path) onDrop(path)
+      if (payload.paths.length > 0) onDrop(payload.paths)
     } else setOver(true)
   }, !disabled)
 
   const pick = () =>
     pickImportFile().then(path => {
-      if (path) onDrop(path)
+      if (path) onDrop([path])
     })
 
   const body = (

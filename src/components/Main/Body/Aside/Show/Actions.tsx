@@ -1,11 +1,9 @@
 import type { Entry, EntryMeta } from '@/api/types'
 import { editEntry, openSend } from '@/store'
-import { useTranslation } from 'react-i18next'
-import Button from '@/components/elements/Button'
-import { CheckGlyph } from '../../../icons'
+import { isKnownKind } from '@/kinds'
 import Archived from './Archived'
 import MoreMenu from './MoreMenu'
-import { usePrimaryAction } from './usePrimaryAction'
+import PrimaryButton from './PrimaryButton'
 import { useTransferActions } from '../../../Transfer/useTransferActions'
 
 interface Props {
@@ -17,18 +15,18 @@ interface Props {
 }
 
 // The detail header's action cluster: an overflow menu (Edit, Share, Move to…,
-// Copy to…, Archive)
-// and the per-type primary copy action — or, for a tombstone, Restore and the
-// last delete. The phone shell spreads the same two across its nav row and
-// bottom button.
+// Copy to…, Archive) and the per-type primary copy action — or, for a
+// tombstone, Restore and the last delete. The phone shell spreads the same two
+// across its nav row and bottom button.
 export default function Actions({ entry, revealed, settling, onDelete }: Props) {
-  const { t } = useTranslation()
-  const { label, secret, copied, copy } = usePrimaryAction(entry, revealed, !settling)
   const transfer = useTransferActions([entry.id])
 
   // A tombstone is read-only, so it swaps the whole cluster rather than greying
   // parts of it out: nothing here applies to a row that is already archived.
   if (entry.deletedAt) return <Archived entry={entry} />
+  // An item of a kind this build does not know has nothing to edit, share or
+  // copy: archiving it is all there is.
+  if (!isKnownKind(entry.type)) return <MoreMenu onDelete={onDelete} />
 
   return (
     <div className="flex flex-none items-center gap-1.5">
@@ -38,17 +36,7 @@ export default function Actions({ entry, revealed, settling, onDelete }: Props) 
         onShare={() => openSend(entry.id)}
         {...transfer}
       />
-
-      <Button size="md" kbd="⏎" disabled={!secret} onClick={copy} testid="primary-action-button">
-        {copied ? (
-          <>
-            <CheckGlyph />
-            {t('Copied')}
-          </>
-        ) : (
-          t(label)
-        )}
-      </Button>
+      <PrimaryButton type={entry.type} revealed={revealed} settling={settling} />
     </div>
   )
 }

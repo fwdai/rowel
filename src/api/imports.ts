@@ -14,6 +14,9 @@ export type ImportFormat =
   | 'lastpass'
   | 'keepass'
   | '1password'
+  | 'google'
+  | 'aegis'
+  | '2fas'
 
 export type ExportFormat = 'bitwarden' | 'cxf' | 'csv'
 
@@ -25,6 +28,11 @@ export interface RowError {
 export interface ImportReport {
   total: number // parsed entries (would-be import on a dry run)
   imported: number // entries written (0 on a dry run)
+  /**
+   * An authenticator's codes that go onto logins the vault already holds,
+   * rather than in as new ones: counted on a dry run too.
+   */
+  attached: number
   skipped: number // rows that failed to parse
   duplicates: number // rows identical to an entry already in the vault
   dryRun: boolean
@@ -40,6 +48,16 @@ export const importEntries = (
   format: ImportFormat,
   dryRun: boolean
 ): Promise<ImportReport> => call('import_entries', { path, format, dryRun })
+
+/**
+ * `importEntries` for pictures of an authenticator's QR codes — Google
+ * Authenticator's transfer codes, or a site's own: the codes are read off the
+ * pictures in Rust and nothing of a picture comes back. Each path has to be one
+ * the user chose for this (`pickImportImages`, or a drop). Rejects as
+ * `unrecognized` when the pictures hold no such code.
+ */
+export const importQrImages = (paths: string[], dryRun: boolean): Promise<ImportReport> =>
+  call('import_qr_images', { paths, dryRun })
 
 /**
  * Whether this device can be handed another password manager's data by the
@@ -77,6 +95,16 @@ export const importExchange = (arrival: number, dryRun: boolean): Promise<Import
   call('import_exchange', { arrival, dryRun })
 
 /**
+ * Where an export was written (null when the save dialog was cancelled), and
+ * how many items it left out because the format cannot hold them: an item of
+ * a kind this build does not know, and a custom item in CSV.
+ */
+export interface ExportResult {
+  path: string | null
+  skipped: number
+}
+
+/**
  * Write the whole vault, in plaintext, to a file the user picks in the save
  * dialog. `password` must be the master password — the same proof the
  * encrypted `exportVault` asks for; a wrong one rejects `invalidPassword`.
@@ -85,7 +113,7 @@ export const exportEntries = (
   format: ExportFormat,
   password: string,
   path?: string
-): Promise<string | null> => call('export_entries', { path: path ?? null, format, password })
+): Promise<ExportResult> => call('export_entries', { path: path ?? null, format, password })
 
 // A `.env` file read whole as text, for the env kind's drop zone and picker.
 // The backend refuses anything over 1 MiB or not UTF-8; the body is the secret,

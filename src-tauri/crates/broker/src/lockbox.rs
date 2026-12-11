@@ -11,12 +11,13 @@ use zeroize::Zeroizing;
 
 use rowel_core::crypto::PayloadCipher;
 use rowel_core::error::{store_err, Error, Result};
+use rowel_core::host;
 use rowel_core::models::Entry;
 use rowel_core::store::{
     migrate, EntryMeta, Result as StoreResult, SqliteStore, StoreError, StoreTx, VaultStore,
 };
 
-use crate::actions::{self, Client, Login};
+use crate::actions::{Client, Login};
 use crate::policy::Rule;
 use crate::protocol::Code;
 use crate::reference::{self, Field};
@@ -28,7 +29,8 @@ pub fn save_failed(e: Error) -> Code {
 
 /// One row sealed and upserted, as `commands::vault::save_entry` writes one:
 /// over the login `id` — its username and password, the rest of the entry
-/// kept — or as a new login for `url` titled `host`. The stamps are the
+/// kept, every one of its websites included — or as a new login for `url`
+/// titled `host`. The stamps are the
 /// editor's: `updatedAt` on every save, and the rotation stamp and password
 /// history only when the password actually changed (the same
 /// `Entry::record_password_change` the editor's save goes through). `now` is
@@ -137,14 +139,13 @@ pub fn add_env_in(
 /// Every login in `store` for the page at `page_url` (whose host is `host`),
 /// secrets unsealed.
 ///
-/// Two passes. The plaintext `url_host` column picks the candidates cheaply,
-/// without unsealing a payload per row; but it is not authenticated — anyone
-/// holding the SQLCipher key could re-point a row at another site — so it
-/// only narrows. What decides is the website inside the sealed payload, which
-/// each candidate is checked against once it is open, by the full rule
-/// ([`actions::site_matches`]: host, then scheme and port). A login with no
-/// website is held to the passkey rpId its column was derived from, exactly
-/// as `migrate::build_record` derives it.
+/// Two passes. The plaintext host columns pick the candidates cheaply,
+/// without unsealing a payload per row ([`host::row_may_match`]: the host of
+/// any of a login's websites); but they are not authenticated — anyone
+/// holding the SQLCipher key could re-point a row at another site — and carry
+/// no rules, so they only narrow. What decides is the websites inside the
+/// sealed payload, which each candidate is checked against once it is open,
+/// each by its own rule ([`host::login_matches`]: host, then scheme and port).
 pub fn logins_in(
     store: &SqliteStore,
     cipher: &PayloadCipher,
@@ -159,10 +160,9 @@ pub fn logins_in(
         }
     };
     let mut logins = Vec::new();
-    for meta in metas
-        .iter()
-        .filter(|m| m.kind == "login" && actions::host_matches(host, &m.url_host))
-    {
+    for meta in metas.iter().filter(|m| {
+        m.kind == "login" && host::row_may_match(host, m.url_hosts.as_deref(), &m.url_host)
+    }) {
         let Ok(Some(record)) = store.get(&meta.id) else {
             continue;
         };
@@ -170,19 +170,7 @@ pub fn logins_in(
             log::warn!("browser host: entry {} does not open", meta.id);
             continue;
         };
-        let saved = entry
-            .website
-            .as_deref()
-            .filter(|website| !website.trim().is_empty())
-            .or_else(|| {
-                entry
-                    .passkeys
-                    .as_deref()
-                    .and_then(|keys| keys.first())
-                    .map(|key| key.rp_id.as_str())
-            })
-            .unwrap_or_default();
-        if !actions::site_matches(page_url, saved) {
+        if !host::login_matches(page_url, &entry) {
             continue;
         }
         let username = entry.login_name().unwrap_or_default().to_string();
@@ -192,6 +180,7 @@ pub fn logins_in(
             username,
             password: entry.password.clone().unwrap_or_default(),
             totp: otp_code(&entry),
+            lockbox: None,
         });
     }
     logins

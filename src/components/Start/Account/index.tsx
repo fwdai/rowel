@@ -8,7 +8,7 @@ import type { UnlockResult } from '@/api/types'
 import { setupRestoreFromAccount, setupRestoreFromAccountWithCode } from '@/api/setup'
 import RecoveryForm from '@/components/elements/RecoveryForm'
 import { providerName } from '@/api/provider'
-import { waitingFor } from '@/components/elements/providerCopy'
+import { didNotAnswer, holdsNoData, waitingFor } from '@/components/elements/providerCopy'
 import {
   useApp,
   selectedRemotePack,
@@ -99,7 +99,7 @@ export default function Account({ onStartFresh, onUseFile, onRestored, onRecover
         <StepHeader
           eyebrow={eyebrow}
           tone="bad"
-          title={t('{{provider}} did not answer', name)}
+          title={didNotAnswer(t, provider)}
           body={account.error || t('Something went wrong')}
         />
         <div className={ACTIONS}>
@@ -117,7 +117,7 @@ export default function Account({ onStartFresh, onUseFile, onRestored, onRecover
         <StepHeader
           eyebrow={eyebrow}
           title={t('Nothing here yet')}
-          body={t('This {{provider}} account has no Rowel data. Start fresh and it will sync here.', name)}
+          body={holdsNoData(t, provider)}
         />
         <div className={ACTIONS}>
           <Button block testid="drive-start-fresh-button" onClick={onStartFresh}>

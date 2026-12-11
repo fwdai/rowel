@@ -6,8 +6,8 @@ import {
   OtpField,
   PasskeysField,
   PasswordField,
-  UrlField,
   UsernameField,
+  WebsitesField,
   useFields
 } from '@/components/elements/fields'
 import { filled } from '@/components/elements/fields/formats'
@@ -46,7 +46,7 @@ export default function Fields() {
           <>
             <div data-gutter className={BAND_GUTTER} />
             <div>
-              <UrlField />
+              <WebsitesField />
               <EmailField />
               <NoteField label="Note" />
             </div>

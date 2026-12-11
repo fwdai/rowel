@@ -1,4 +1,3 @@
-import type { EntryType } from '@/api/types'
 import { scanImage, scanImageBytes } from '@/api/tools'
 import { errorKind } from '@/api/errors'
 import {
@@ -14,7 +13,7 @@ import { cleanFields } from './fields'
 
 // Which kind the detail pane is editing right now, if any — a new entry's
 // chosen kind, or the kind of the entry being edited.
-const editingKind = (): EntryType | null => {
+const editingKind = (): string | null => {
   const { creating, editing } = useVault.getState()
   if (creating) return creating
   return editing ? (selectCurrent(useVault.getState())?.type ?? null) : null
