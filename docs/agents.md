@@ -321,7 +321,10 @@ section. In short:
   API until it expires, whatever happens to the grant; Rowel does not revoke
   it. A provider that rotates refresh tokens has already spent the old one
   when Rowel saves the new one, so if saving fails the item's key no longer
-  works and has to be replaced.
+  works and has to be replaced. The same goes for an edit of the item left
+  open while a token is minted and saved afterwards, which puts the old key
+  back, and for a second device that mints before it has synced, with a
+  provider that revokes everything when a spent refresh token is used again.
 - **The redactor is a safety net, not a guarantee.** It catches the value
   printed as is or in the common encodings (base64, percent-encoding, JSON
   escaping). A value hashed, truncated, split or shown as pixels passes, and

@@ -2427,7 +2427,7 @@ and, optionally, a client secret, which is kept and obscured like the key.
 - The exchange (RFC 6749 §6) runs in the app's process, never in a sidecar,
   with the favicon fetcher's guards: a public HTTPS name whose addresses are
   all public, connected to those addresses, no redirects, a 15-second limit
-  and a 64 KiB answer. It runs with no lock held, one at a time, and its
+  on the whole of it, the name lookup included, and a 64 KiB answer. It runs with no lock held, one at a time, and its
   outcome counts only if the vault did not lock meanwhile and the item still
   says the exchange that was made. A failure releases nothing
   (`TokenUnavailable`, 50) and is logged by the token URL's host and the
@@ -2435,14 +2435,18 @@ and, optionally, a client secret, which is kept and obscured like the key.
 - The access token is held in memory per item until 30 seconds before the
   lifetime the provider gave (5 minutes when it gave none), dropped on lock,
   and not handed out once the item's key, token URL, client or scopes differ
-  from what it was minted from. Only it is released to the sidecar, as a counted use with a `used`
+  from what it was minted from. One that would end within those 30 seconds
+  is never handed out (`TokenUnavailable`). Only it is released to the sidecar, as a counted use with a `used`
   row; the refresh token and the client secret never leave the app.
 - A provider that rotates the refresh token gets the new one written into
   the item before the access token is released. The `minted` row and the
-  write are one step, and if either fails nothing is released. Only the
+  write are one step, and if either fails nothing is released. The write
+  does not wait on the grant: one that ended during the exchange is served
+  nothing, and the item still takes the new refresh token. Only the
   device that minted holds the new refresh token at first: another device
   of the same lockbox holds the old, spent one, and its exchanges fail,
-  until it syncs.
+  until it syncs. A provider that takes a spent refresh token presented
+  again for a stolen one revokes the new one with it.
 - `rowel serve` refuses token mode (`TokenUnsupported`, 51), and
   `rowel admin rules add` will not write a token rule.
 
@@ -2665,7 +2669,9 @@ live socket, and no two brokers write one lockbox under one install id.
   wrong one hands the key to whoever answers there; it must be public HTTPS.
   A provider that rotates refresh tokens has spent the old one by the time
   Rowel writes the new one, so a write that fails, or an item edited or a
-  vault locked during the exchange, leaves the item holding a dead key.
+  vault locked during the exchange, leaves the item holding a dead key. So
+  does an edit of the item opened before a rotation and saved after it: the
+  editor saves the whole item, the key it was opened with included.
 - **An older `rowel proxy`.** A proxy built before `body` mode names every
   resolve as a header's and is not held to the place. The command line ships
   with the app (on macOS and Linux, as a link to its binary), so the two are
