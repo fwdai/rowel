@@ -29,6 +29,8 @@ export interface FieldProps {
   type?: string
   maxLength?: number
   placeholder?: string
+  /** Editing only: the box takes the caret as it mounts — a row just added. */
+  autoFocus?: boolean
   prefix?: ReactNode
   /** Trailing controls shown in both modes. */
   actions?: ReactNode
@@ -80,6 +82,7 @@ export default function Field({
   type = 'text',
   maxLength,
   placeholder,
+  autoFocus,
   prefix,
   actions,
   below,
@@ -160,6 +163,7 @@ export default function Field({
               type={type}
               value={shown}
               placeholder={placeholder}
+              autoFocus={autoFocus}
               maxLength={maxLength}
               {...verbatimInput}
               {...suggest.input}
@@ -209,7 +213,9 @@ export default function Field({
               {masked ? <Mask /> : shown}
             </CopyValue>
             {gloss && (
-              <span className="min-w-0 flex-none truncate text-base leading-6 text-text3 max-md:text-md">
+              <span
+                data-testid={`entry-gloss-${name}`}
+                className="min-w-0 flex-none truncate text-base leading-6 text-text3 max-md:text-md">
                 · {gloss}
               </span>
             )}

@@ -34,7 +34,7 @@ each is matched by its own rule, set in the login's editor:
 | Rule | Filled on | Saved as `https://bank.com` |
 | --- | --- | --- |
 | Whole site (`site`, the default) | the host and its subdomains | `bank.com`, `www.bank.com`, `online.bank.com` |
-| Exact host (`exact`) | the host alone, `www.` aside | `bank.com`, `www.bank.com` |
+| Exact host (`exact`) | the host alone, one leading `www.` aside | `bank.com`, `www.bank.com`, not `www.www.bank.com` |
 | Never (`never`) | nothing | — |
 
 Under either of the first two, a login saved for `https://` is not filled on
