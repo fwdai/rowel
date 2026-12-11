@@ -87,9 +87,9 @@ pub(super) fn now() -> String {
 // core holds for that credential with something it can sign with itself.
 //
 // The payload keys this build does not know come off the stored row too (see
-// `Entry::keep_unknown`): the reveal never sent them. And the editor writes a
-// login's first website alone, so the list is brought in line with it (see
-// `Entry::settle_websites`).
+// `Entry::keep_unknown`): the reveal never sent them. And a login's `website`
+// and its list of websites are brought in line with whichever of the two the
+// caller edited, told by the stored row (see `Entry::settle_websites`).
 fn merge_stored(
     entry: &mut Entry,
     store: &SqliteStore,
@@ -114,7 +114,7 @@ fn merge_stored(
         .map(|record| cipher.unseal(&record.id, &record.payload))
         .transpose()?;
     entry.keep_unknown(stored.as_mut());
-    entry.settle_websites();
+    entry.settle_websites(stored.as_ref());
     entry.record_password_change(stored.as_mut(), now);
     entry.reconcile_ssh_public(stored.as_ref());
     entry.restore_passkey_keys(stored)
@@ -855,7 +855,7 @@ mod tests {
     // Today's editor edits a login's website and knows nothing of the list:
     // renaming the login keeps every website, and editing the website moves
     // the first one, the rest kept with their rules — the hosts column
-    // following both.
+    // following both, without the website that is never offered.
     #[test]
     fn editing_a_login_keeps_its_other_websites() {
         let dir = tempfile::tempdir().unwrap();
@@ -891,10 +891,37 @@ mod tests {
 
         let meta = store.row_meta("l1").unwrap().unwrap();
         assert_eq!(meta.url_host, "a2.test");
-        assert_eq!(
-            meta.url_hosts.as_deref(),
-            Some(r#"["a2.test","b.test","c.test"]"#)
-        );
+        assert_eq!(meta.url_hosts.as_deref(), Some(r#"["a2.test","b.test"]"#));
+    }
+
+    // An editor of the list sends `website` as it was revealed and the list
+    // changed: the list's first URL becomes the login's website, and the
+    // columns follow it.
+    #[test]
+    fn editing_the_list_of_websites_moves_the_website_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        let written: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test", "match": "site"},
+                {"url": "https://b.test", "match": "exact"}
+            ]
+        }))
+        .unwrap();
+        save(&store, &cipher, &written);
+
+        save_from_the_webview(&store, &cipher, |json| {
+            json["websites"].as_array_mut().unwrap().reverse();
+        });
+        let stored = stored_json(&store, &cipher);
+        assert_eq!(stored["website"], "https://b.test");
+        assert_eq!(stored["websites"][0]["match"], "exact");
+        assert_eq!(stored["websites"][1]["url"], "https://a.test");
+        let meta = store.row_meta("l1").unwrap().unwrap();
+        assert_eq!(meta.url_host, "b.test");
+        assert_eq!(meta.url_hosts.as_deref(), Some(r#"["b.test","a.test"]"#));
     }
 
     // A keyless passkey the stored row cannot account for — here a brand new
