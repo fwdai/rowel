@@ -13,6 +13,7 @@ import {
 import { filled } from '@/components/elements/fields/formats'
 import { BAND_GUTTER } from '@/components/elements/tokens'
 import { hasPasskey } from './meta'
+import OtherWebsites from './OtherWebsites'
 
 // One card in both modes, cut into bands wherever what the rows are for
 // changes, the way a grouped list is: the credentials first — the name, the
@@ -47,6 +48,7 @@ export default function Fields() {
             <div data-gutter className={BAND_GUTTER} />
             <div>
               <UrlField />
+              <OtherWebsites />
               <EmailField />
               <NoteField label="Note" />
             </div>
