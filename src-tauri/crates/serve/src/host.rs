@@ -730,9 +730,14 @@ impl Host for HeadlessHost {
     }
 
     // The app's three phases (`host::request_grant`), with the config's
-    // rules beside the lockbox's.
+    // rules beside the lockbox's. A `token` request is refused first: this
+    // host makes no outbound requests, so it has nothing to mint a token
+    // with, and an ask it could never serve is not put to anyone.
     fn request_grant(&self, client: &Client, req: GrantRequest) -> Result<GrantReply, Code> {
         self.touch();
+        if req.modes.contains(&Mode::Token) {
+            return Err(Code::TokenUnsupported);
+        }
         self.refresh();
         let extra = self.settings().config.rules.clone();
         host::request_grant(self, &self.0.lockbox.id, &extra, client, req)
@@ -917,8 +922,9 @@ impl AgentHost for HeadlessHost {
                 self.0.approvals.refuse_grants();
                 self.0.hub.notify_signals();
             }
-            // No list of clients to keep current.
-            Change::Clients => {}
+            // No list of clients to keep current, and no item written here:
+            // this host mints no token, so rotates no refresh token.
+            Change::Clients | Change::Items => {}
         }
     }
 }

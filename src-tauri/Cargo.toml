@@ -169,8 +169,10 @@ mdns-sd = { version = "0.22", default-features = false, features = ["logging"] }
 
 # Passkeys through the extension (`browser::passkeys`), where the host is the
 # WebAuthn client: tokio's current-thread runtime drives the authenticator's
-# async traits on the connection's own thread. Already in the locked graph.
-tokio = { version = "1", features = ["rt"] }
+# async traits on the connection's own thread. And the one deadline over a
+# token exchange (`browser::token`), its name lookup included. Already in the
+# locked graph.
+tokio = { version = "1", features = ["rt", "time"] }
 
 # Frameworks that exist on both macOS and iOS: Foundation, LocalAuthentication,
 # Vision and the Keychain.

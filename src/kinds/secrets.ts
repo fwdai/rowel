@@ -16,7 +16,7 @@ const SECRET_FIELDS: Record<EntryType, string[]> = {
   identity: ['number', 'personal_number'],
   ssh: ['privateKey', 'passphrase'],
   env: ['body'],
-  apikey: ['apiKey']
+  apikey: ['apiKey', 'clientSecret']
 }
 
 /**

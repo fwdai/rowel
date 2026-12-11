@@ -12,6 +12,9 @@ export const defaults: EntryDraft = {
   baseUrl: '',
   scopes: '',
   expiry_date: '',
+  tokenUrl: '',
+  clientId: '',
+  clientSecret: '',
   note: ''
 }
 

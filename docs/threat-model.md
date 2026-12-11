@@ -161,6 +161,7 @@ makes the request, over HTTPS.
 | iCloud, through CloudKit (the OS makes the connection) | Only when a lockbox is connected to iCloud | Encrypted packs, as records in the app's private CloudKit database |
 | A Rowel Server address the user enters | Only after connecting to a company's server | Sign-in, device enrollment, org-lockbox packs, approval answers. The command line in GitHub Actions also asks the runner's token endpoint for the workload token it presents. |
 | The hosts an approved agent grant names | From `rowel proxy` (the command line), only while it serves that grant | The request the agent sent, with the granted value put in |
+| The token URL the user enters on an API key item | From the app, only when a `token` grant resolves and no access token for that item is held | A `POST` with the refresh token (the item's key), the item's scopes as `scope`, and the client ID and client secret as HTTP Basic, or the client ID in the form when there is no secret. Only to a public HTTPS address, never an IP literal or a local-only name; redirects are not followed. |
 | The relying party's `/.well-known/webauthn` | From the browser extension, during a passkey ceremony | A request with no credential |
 | The local network | Only with nearby sync on and the vault unlocked | An mDNS advertisement, and TLS 1.3 connections (not HTTPS) to private addresses ([Nearby sync](#nearby-sync)) |
 
@@ -2424,12 +2425,13 @@ platform. An agent is refused while the Agents switch is off.
 An API key or a `.env` value reaches a command or an HTTP request without
 the agent holding it. The agent names it by a placeholder,
 `rowel://<lockbox>/<item>/<field>`, which is a name and not a capability,
-and asks for a grant in one of three modes, naming one place.
+and asks for a grant in one of four modes, naming one place.
 
 | Mode | The value goes | The place named |
 | --- | --- | --- |
 | `env` | Into one child process's environment | The full command line |
 | `header` | Into an HTTP request header | Host, path and methods |
+| `token` | Nowhere: a short-lived access token the app mints from it goes into an HTTP request header | Host, path and methods |
 | `body` | Into an HTTP request's JSON or form body | One endpoint: host and path with no `*` |
 
 The dialog shows that place. The person allows once, allows for N days (a
@@ -2475,6 +2477,40 @@ request named, where the proxy's response redaction never sees it.
   some.
 - A standing or operator rule for `header` does not cover `body`.
 
+**`token` keeps the key in the app** (`rowel_broker::token`). The item's key
+is an OAuth 2.0 refresh token, and the item names a token URL, a client ID
+and, optionally, a client secret, which is kept and obscured like the key.
+
+- A `token` grant is resolved at a header (`ResolveTarget::Http`) and covers
+  no body. Its request names a place as a `header` request does, and an item
+  with no HTTPS token URL or client ID is refused before anyone is asked
+  (`TokenNotSetUp`, 49).
+- The exchange (RFC 6749 §6) runs in the app's process, never in a sidecar,
+  with the favicon fetcher's guards: a public HTTPS name whose addresses are
+  all public, connected to those addresses, no redirects, a 15-second limit
+  on the whole of it, the name lookup included, and a 64 KiB answer. It runs with no lock held, one at a time, and its
+  outcome counts only if the vault did not lock meanwhile and the item still
+  says the exchange that was made. A failure releases nothing
+  (`TokenUnavailable`, 50) and is logged by the token URL's host and the
+  reason, never with token material.
+- The access token is held in memory per item until 30 seconds before the
+  lifetime the provider gave (5 minutes when it gave none), dropped on lock,
+  and not handed out once the item's key, token URL, client or scopes differ
+  from what it was minted from. One that would end within those 30 seconds
+  is never handed out (`TokenUnavailable`). Only it is released to the sidecar, as a counted use with a `used`
+  row; the refresh token and the client secret never leave the app.
+- A provider that rotates the refresh token gets the new one written into
+  the item before the access token is released. The `minted` row and the
+  write are one step, and if either fails nothing is released. The write
+  does not wait on the grant: one that ended during the exchange is served
+  nothing, and the item still takes the new refresh token. Only the
+  device that minted holds the new refresh token at first: another device
+  of the same lockbox holds the old, spent one, and its exchanges fail,
+  until it syncs. A provider that takes a spent refresh token presented
+  again for a stolen one revokes the new one with it.
+- `rowel serve` refuses token mode (`TokenUnsupported`, 51), and
+  `rowel admin rules add` will not write a token rule.
+
 **Host patterns** (`grant::host_pattern_matches`). A host in an HTTP grant
 or rule is exact, or `*.` and a parent. A `*.` match never reaches past one
 registrable domain. The public suffix list, its private section included
@@ -2498,8 +2534,9 @@ row naming the sidecar, the field and the place, never the value.
   encodings (base64 in both alphabets, percent-encoding, JSON escaping) with
   the placeholder.
 - **`rowel proxy`** listens on the loopback address only. It puts the value
-  into the outgoing request's headers under a `header` grant, or its JSON or
-  form body under a `body` grant, and never into the URL. It sends the
+  into the outgoing request's headers under a `header` grant (the minted
+  access token under a `token` grant), or its JSON or form body under a
+  `body` grant, and never into the URL. It sends the
   request straight to the host the grant covers, over TLS unless that host
   is this machine, and never through a proxy the environment or the system
   names, since whoever starts the proxy chooses its environment. It redacts
@@ -2539,12 +2576,14 @@ Every decision and every use is a row in the lockbox's `audit` table
 (`rowel_broker::audit`), inside the same SQLCipher file as the items.
 
 **Events.** `requested`, `granted`, `denied`, `used`, `exposed`, `ended` and
-`revoked` for grants; `associated` and `revoked_client` for clients;
+`revoked` for grants; `minted` for an access token a `token` grant got from
+the item's token URL, naming the host and whether the refresh token was
+rotated, never either token; `associated` and `revoked_client` for clients;
 `rule_added` and `rule_removed` for standing rules; `rate_limited`; and
 `pruned_through`.
 
 **The log fails closed.** A release (a grant going active; a login, code,
-value or passkey assertion served under one; a standing rule written; a key
+value, minted token or passkey assertion served under one; a standing rule written; a key
 a Rowel Server unwraps) happens only once its row is written, in the same
 locked section as the decision. A row that will not write refuses the
 release with `AuditUnavailable` (47). For an event that only restricts (a
@@ -2685,6 +2724,15 @@ live socket, and no two brokers write one lockbox under one install id.
   `X-Api-Key`, `api-key`). An API that forwards request headers to a third
   party can pass a header's value on. That is a property of the host the
   person approved.
+- **A minted access token.** It is a bearer credential at the API until it
+  expires, whatever becomes of the grant, and Rowel does not revoke it. The
+  token URL is the user's to enter and receives the refresh token, so a
+  wrong one hands the key to whoever answers there; it must be public HTTPS.
+  A provider that rotates refresh tokens has spent the old one by the time
+  Rowel writes the new one, so a write that fails, or an item edited or a
+  vault locked during the exchange, leaves the item holding a dead key. So
+  does an edit of the item opened before a rotation and saved after it: the
+  editor saves the whole item, the key it was opened with included.
 - **An older `rowel proxy`.** A proxy built before `body` mode names every
   resolve as a header's and is not held to the place. The command line ships
   with the app (on macOS and Linux, as a link to its binary), so the two are

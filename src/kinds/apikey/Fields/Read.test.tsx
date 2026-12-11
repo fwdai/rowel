@@ -70,6 +70,32 @@ describe('an API key, read', () => {
     expect(screen.queryByText('Expires')).toBeNull()
   })
 
+  it('says where a key that mints gets its tokens, the client secret sealed', async () => {
+    read({
+      ...KEY,
+      tokenUrl: 'https://auth.coupler.io/oauth/token',
+      clientId: 'rowel-cli',
+      clientSecret: 'cs_4f9a0b3c'
+    })
+    expect(screen.getByTestId('entry-value-tokenHost')).toHaveTextContent('auth.coupler.io')
+    expect(screen.getByTestId('entry-value-tokenUrl')).toHaveTextContent(
+      'https://auth.coupler.io/oauth/token'
+    )
+    expect(screen.getByTestId('entry-value-clientId')).toHaveTextContent('rowel-cli')
+    const secret = screen.getByTestId('entry-value-clientSecret')
+    expect(secret).not.toHaveTextContent('cs_4f9a0b3c')
+
+    await userEvent.click(screen.getByTestId('reveal-clientSecret'))
+    expect(secret).toHaveTextContent('cs_4f9a0b3c')
+  })
+
+  it('says nothing about tokens for a key that mints none', () => {
+    read()
+    expect(screen.queryByTestId('entry-value-tokenHost')).toBeNull()
+    expect(screen.queryByText('Token URL')).toBeNull()
+    expect(screen.queryByText('Client ID')).toBeNull()
+  })
+
   // Only an issuer's documented stamp is printed; a format the list does not
   // know is masked whole, dashes and all.
   it('shows a key of an unknown format as dots alone until revealed', () => {
