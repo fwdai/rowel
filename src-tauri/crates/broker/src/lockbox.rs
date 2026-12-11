@@ -320,9 +320,11 @@ pub fn field_value(entry: &Entry, field: &Field) -> Option<Zeroizing<String>> {
 /// skipped, an `export ` prefix is allowed, a value in single or double
 /// quotes is what is between them, an unquoted value ends at a ` #` comment,
 /// and the last assignment of the name wins, as it does for a shell, dotenv
-/// and `docker --env-file`. A tolerant parser rather than a shell: nothing is
-/// expanded, so a value is what was written and never what another variable
-/// held.
+/// and `docker --env-file`. In double quotes `\n`, `\"` and `\\` are a
+/// newline, a quote and a backslash, as dotenv reads them and as the env
+/// editor shows the value (`src/kinds/env/parse.ts`); any other backslash
+/// stays as written. A tolerant parser rather than a shell: nothing is
+/// expanded, so a value is never what another variable held.
 pub fn env_var(body: &str, key: &str) -> Option<String> {
     body.lines().rev().find_map(|line| {
         let line = line.trim();
@@ -335,14 +337,19 @@ pub fn env_var(body: &str, key: &str) -> Option<String> {
     })
 }
 
-/// One env file value, unquoted: what is between a quote and the last of its
-/// kind (a comment may follow), or up to a whitespace-led `#`.
+/// One env file value, unquoted: what is between a double quote and the one
+/// that closes it, with its escapes read; what is between a single quote and
+/// the last of its kind; or up to a whitespace-led `#`. A comment may follow
+/// a closing quote.
 fn env_value(value: &str) -> String {
-    for quote in ['"', '\''] {
-        if let Some(rest) = value.strip_prefix(quote) {
-            if let Some(end) = rest.rfind(quote) {
-                return rest[..end].to_string();
-            }
+    if let Some(rest) = value.strip_prefix('"') {
+        if let Some(end) = closing_double(rest) {
+            return unescape_double(&rest[..end]);
+        }
+    }
+    if let Some(rest) = value.strip_prefix('\'') {
+        if let Some(end) = rest.rfind('\'') {
+            return rest[..end].to_string();
         }
     }
     let end = [" #", "\t#"]
@@ -351,4 +358,39 @@ fn env_value(value: &str) -> String {
         .min()
         .unwrap_or(value.len());
     value[..end].trim_end().to_string()
+}
+
+/// Where a double-quoted value closes in `rest`, the text after its opening
+/// quote: at the first `"` with no backslash standing before it.
+pub fn closing_double(rest: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (at, c) in rest.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => return Some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The text between double quotes with its escapes read: `\n`, `\"` and
+/// `\\`. Any other backslash sequence is kept as written.
+fn unescape_double(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some(c @ ('"' | '\\')) => out.push(c),
+            Some(c) => out.extend(['\\', c]),
+            None => out.push('\\'),
+        }
+    }
+    out
 }

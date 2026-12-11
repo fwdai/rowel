@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use rowel_broker::lockbox::env_var;
+use rowel_broker::lockbox::{closing_double, env_var};
 use rowel_broker::reference::{Field, Reference};
 
 /// One line of the file, without its line ending.
@@ -65,11 +65,21 @@ fn is_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Where the value `quote` opened closes in `rest`, the text after that
+/// quote, as the broker reads one: a double quote at the first with no
+/// backslash before it, a single quote at the last.
+fn closes(rest: &str, quote: char) -> Option<usize> {
+    match quote {
+        '"' => closing_double(rest),
+        _ => rest.rfind(quote),
+    }
+}
+
 /// The quote `value` opens and does not close on its line.
 fn unclosed_quote(value: &str) -> Option<char> {
     let mut chars = value.chars();
     match chars.next() {
-        Some(quote @ ('"' | '\'')) => (!chars.as_str().contains(quote)).then_some(quote),
+        Some(quote @ ('"' | '\'')) => closes(chars.as_str(), quote).is_none().then_some(quote),
         _ => None,
     }
 }
@@ -93,7 +103,7 @@ fn trailing_comment(value: &str) -> Option<&str> {
     let rest = match value.chars().next() {
         Some(quote @ ('"' | '\'')) => {
             let inner = &value[1..];
-            &inner[inner.rfind(quote)? + 1..]
+            &inner[closes(inner, quote)? + 1..]
         }
         _ => {
             let at = [" #", "\t#"]
@@ -122,7 +132,7 @@ pub fn held(text: &str) -> Vec<String> {
     let mut open: Option<char> = None;
     for raw in text.lines() {
         if let Some(quote) = open {
-            if raw.contains(quote) {
+            if closes(raw, quote).is_some() {
                 open = None;
             }
             continue;
@@ -374,6 +384,34 @@ mod tests {
             preview(&rewritten, &held(text)),
             ["# A=", "B=rowel://lb/x/body.B"]
         );
+    }
+
+    // A moved value is served as the file gave it to whatever loaded it: a
+    // double-quoted value with its escapes read, as dotenv and the env editor
+    // read them, closed at its own quote and not at one in a comment after
+    // it.
+    #[test]
+    fn a_double_quoted_value_is_served_with_its_escapes_read() {
+        let text = "KEY=\"line one\\nline two\"\n\
+                    SAID=\"she said \\\"hi\\\"\" # as \"quoted\"\n\
+                    PATH_=\"C:\\\\dir\\tmp\"\n\
+                    RAW='a\\nb'\n";
+        assert_eq!(value_of(text, "KEY"), "line one\nline two");
+        assert_eq!(value_of(text, "SAID"), "she said \"hi\"");
+        assert_eq!(value_of(text, "PATH_"), "C:\\dir\\tmp");
+        assert_eq!(value_of(text, "RAW"), "a\\nb");
+        assert_eq!(held(text), ["KEY", "SAID", "PATH_", "RAW"]);
+        assert_eq!(
+            rewrite(text, "lb", "x").unwrap(),
+            "KEY=rowel://lb/x/body.KEY\n\
+             # as \"quoted\"\n\
+             SAID=rowel://lb/x/body.SAID\n\
+             PATH_=rowel://lb/x/body.PATH_\n\
+             RAW=rowel://lb/x/body.RAW\n"
+        );
+        // A quote a backslash stands before does not close the value, so the
+        // line opens one that runs on.
+        assert_eq!(rewrite("A=\"open\\\"\nB=1\n", "lb", "x"), None);
     }
 
     #[test]

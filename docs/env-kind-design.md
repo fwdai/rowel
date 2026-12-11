@@ -258,6 +258,12 @@ entirely in Rust (`plaintext::move_env`) and nothing passes through an editor:
   `export ` stay as they were. A comment after a value moves to its own line
   above it. A value that is already a placeholder is written without quotes.
   An empty assignment becomes a comment, so the variable is left unset.
+- A moved value is served as the file gave it to a dotenv loader, which is
+  how the env editor reads it too (`kinds/env/parse.ts`): in double quotes
+  `\n`, `\"` and `\\` are a newline, a quote and a backslash, and the value
+  ends at its own closing quote. Single-quoted and bare values are taken as
+  written. Nothing is expanded, so a value that names another variable
+  (`${OTHER}`) is served with that text in it.
 - A file with a value over several lines is listed but not moved: `rowel run`
   reads one line per variable.
 - The confirm sheet shows the file as it will read (placeholders only), and
