@@ -568,6 +568,43 @@ mod tests {
         assert_eq!(request.modes, vec![Mode::Body]);
     }
 
+    // A token is asked for at a header's target, and the hint says the proxy
+    // puts a minted token in the header, never the key, and nothing in the
+    // body.
+    #[test]
+    fn a_token_is_requested_at_a_header_target_and_the_hint_says_a_minted_token() {
+        let mut harness = known_agent(GrantAnswer::Active("stripe".into()));
+        let replies = served(
+            &mut harness,
+            &[call(
+                tools::REQUEST_SECRET,
+                json!({
+                    "ref": "rowel://lb/stripe/apiKey",
+                    "mode": "token",
+                    "target": "GET https://graph.example.com/v1/*",
+                }),
+            )],
+        );
+        let (result, is_error) = tool_result(&replies[0]);
+        assert!(!is_error, "{result}");
+        let hint = result["use"].as_str().unwrap();
+        assert!(hint.contains("Authorization: Bearer rowel://lb/stripe/apiKey"));
+        assert!(hint.contains("short-lived access token"));
+        assert!(hint.contains("a placeholder in the body is refused"));
+        let connection = harness.host();
+        let requests = connection.host().grant_requests.borrow();
+        let (_, request) = &requests[0];
+        assert_eq!(
+            request.targets,
+            vec![Target::Http {
+                host: "graph.example.com".into(),
+                path: "/v1/*".into(),
+                methods: vec!["GET".into()],
+            }]
+        );
+        assert_eq!(request.modes, vec![Mode::Token]);
+    }
+
     #[test]
     fn an_env_secret_is_requested_at_the_command_line_and_the_hint_is_the_run_command() {
         let mut harness = known_agent(GrantAnswer::Active("stripe".into()));
@@ -612,7 +649,7 @@ mod tests {
             ("ref", json!("rowel://lb/stripe")),
             ("ref", json!("stripe")),
             ("mode", json!("fill")),
-            ("mode", json!("token")),
+            ("mode", json!("passkey")),
             ("target", json!("")),
             ("target", json!("stripe balance | cat")),
             ("target", json!("echo $STRIPE_KEY")),
@@ -633,7 +670,7 @@ mod tests {
         // target that is a pattern rather than one endpoint.
         for (mode, target) in [
             ("header", "https://*.github.io/x"),
-            ("header", "GET https://*.com/v1/*"),
+            ("token", "GET https://*.com/v1/*"),
             ("body", "POST https://api.sendgrid.com/v3/*"),
             ("body", "POST https://*.stripe.com/v1/tokens"),
         ] {

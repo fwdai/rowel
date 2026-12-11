@@ -50,6 +50,9 @@ tokio = { version = "1", features = ["rt"] }
 zeroize = "1"
 # The vault the `test-support` fixtures open (`testing::vault`).
 tempfile = { version = "3", optional = true }
+# The `updatedAt` stamp an item takes when its token endpoint rotates its
+# refresh token, written as the app writes it. Already in the locked graph.
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 
 # Where the socket is (`socket`): desktop only, as the app's `browser` module
 # is. `interprocess` is the one API over the Unix socket and the Windows named

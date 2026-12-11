@@ -3918,6 +3918,19 @@ fn nobody_answering_has_a_code_of_its_own() {
     );
 }
 
+// A token that could not be served says why, in a code a client can name:
+// the item is not set up to mint, its endpoint issued nothing, or the host
+// mints for nobody.
+#[test]
+fn a_token_not_served_has_a_code_for_each_reason() {
+    assert_eq!(Code::from_number(49), Some(Code::TokenNotSetUp));
+    assert_eq!(Code::from_number(50), Some(Code::TokenUnavailable));
+    assert_eq!(Code::from_number(51), Some(Code::TokenUnsupported));
+    assert!(Code::TokenNotSetUp
+        .message()
+        .contains("token URL and a client ID"));
+}
+
 // An `associate` the dialog could not take is the refusal an older client
 // has always read as a no, with when to ask again beside it in the clear;
 // asked again then, it is put to the user.

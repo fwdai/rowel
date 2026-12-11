@@ -277,7 +277,8 @@ The `Approval`:
 
 `mode` is `fill`, `passkey`, `header`, `body`, `token` or `env`: `header`
 puts the value in a request header, `body` in the request's JSON or form
-body, and the dialog tells the person which (an app from before `body` reads
+body, `token` an access token minted from it in a request header, and the
+dialog tells the person which (an app from before `body` reads
 an approval in that mode as one it cannot read). A target is one of
 `{ "kind": "origin", "origin": "https://…" }`, `{ "kind": "http", "host",
 "path", "methods": [] }` or `{ "kind": "command", "line" }`, and `targets`

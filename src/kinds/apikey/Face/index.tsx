@@ -7,6 +7,7 @@ import Cell from '@/components/elements/Face/Cell'
 import Eye from '@/components/elements/Face/Eye'
 import FaceHeader from '@/components/elements/Face/Header'
 import { useField, useFields } from '@/components/elements/fields'
+import { hostOf } from '@/components/elements/fields/formats'
 import Mask from '@/components/elements/Mask'
 import { ENVIRONMENT_LABELS, environmentOf } from '../environment'
 import Environment from '../Fields/Environment'
@@ -18,8 +19,8 @@ import { hostPath, splitKey } from '../keyInfo'
  * The token strip is the card: the issuer's prefix in plain sight, the rest
  * sealed until the eye is pressed, and a press on the strip copies the whole,
  * as a press on any value on a face does. Under a rule, where the key is used —
- * its environment, loud when it is production, the API's address, and the day
- * it lapses. Editing, the strip is the box the key is pasted into and the foot
+ * its environment, loud when it is production, the API's address, the host it
+ * mints tokens at, and the day it lapses. Editing, the strip is the box the key is pasted into and the foot
  * is where its environment and expiry are set, in the same places; the
  * address is typed in full in the row under the card and printed here.
  */
@@ -34,12 +35,13 @@ export default function Face() {
   const key = useField('apiKey')
   const environment = environmentOf(useField('environment').value.trim())
   const baseUrl = useField('baseUrl').value.trim()
+  const tokenHost = hostOf(useField('tokenUrl').value.trim())
   const expires = useField('expiry_date')
 
   const { prefix, body } = splitKey(key.value)
   // Code points, not UTF-16 units: what a person would count.
   const size = [...key.value].length
-  const foot = editing || environment || baseUrl || expires.value.trim()
+  const foot = editing || environment || baseUrl || tokenHost || expires.value.trim()
 
   return (
     // The vault's shared face (see elements/Face) in its slate tone, like the
@@ -101,6 +103,9 @@ export default function Face() {
           {baseUrl && (
             <Cell name="baseHost" label="Base URL" value={baseUrl} display={hostPath(baseUrl)} />
           )}
+          {/* A key that mints says where its tokens come from, and no more:
+              the endpoint in full and the client are rows under the card. */}
+          {tokenHost && <Cell name="tokenHost" label="Tokens from" value={tokenHost} />}
           {(editing || expires.value.trim()) && (
             <Cell
               name="expiry_date"

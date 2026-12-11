@@ -209,6 +209,7 @@ fn rule_of(add: RuleAdd) -> Result<Rule, Failure> {
         Some("header") => Mode::Header,
         Some("body") => Mode::Body,
         Some("env") => Mode::Env,
+        Some("token") => Mode::Token,
         _ => return Err(usage("rules add needs --mode fill|passkey|header|body|env")),
     };
     let target = add
@@ -232,7 +233,12 @@ fn rule_of(add: RuleAdd) -> Result<Rule, Failure> {
             })?
         }
         Mode::Env => Target::Command(target.to_string()),
-        Mode::Token => return Err(usage("token mode is not served yet")),
+        // A rule rowel serve would never serve: only the app mints tokens.
+        Mode::Token => {
+            return Err(usage(
+                "token mode is served by the Rowel app only: rowel serve does not mint tokens",
+            ))
+        }
     };
     let approval = match add.approval.as_deref() {
         None | Some("auto") => Approval::Auto,
@@ -421,5 +427,18 @@ mod tests {
         ] {
             assert!(matches!(rule_of(bad), Err(Failure::Usage(_))));
         }
+    }
+
+    // A token rule is one the headless broker could never serve, and the
+    // operator is told why rather than given it.
+    #[test]
+    fn a_token_rule_is_refused_with_why() {
+        let Err(Failure::Usage(message)) = rule_of(add("token", "graph.example.com/v1/*")) else {
+            panic!("a token rule is usage");
+        };
+        assert!(
+            message.contains("rowel serve does not mint tokens"),
+            "{message}"
+        );
     }
 }

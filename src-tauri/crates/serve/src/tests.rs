@@ -385,6 +385,24 @@ fn a_config_auto_rule_issues_a_header_grant_without_an_ask() {
     );
 }
 
+// The headless broker mints no token: a `token` request is refused with the
+// code that says so, whatever the rules, and nobody is asked.
+#[test]
+fn a_token_request_is_refused_as_one_this_broker_does_not_serve() {
+    let data = seeded();
+    let mut rule = stripe_rule(AGENT_KEY, Approval::Auto);
+    rule.modes = vec![Mode::Token];
+    config_with(&data, vec![rule]);
+    let host = data.host(&Notices::default());
+    let mut agent = peer(&host, AGENT_KEY);
+    let mut request = header_request("call the API");
+    request["modes"] = json!(["token"]);
+    let outcome = agent.call("request-grant", request);
+    assert_eq!(refused(outcome.unwrap_err()), Code::TokenUnsupported);
+    assert!(host.pending().is_empty());
+    assert!(data.rows().is_empty());
+}
+
 // A grant whose window closed is ended by the first read of it, through the
 // engine's one expiry path, with its `ended` row; the tick after it finds
 // nothing left to write.

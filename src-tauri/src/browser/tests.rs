@@ -14,7 +14,7 @@ use crate::agents::{self, AccessState, AgentState};
 use crate::crypto::PayloadCipher;
 use crate::models::Entry;
 use crate::store::{migrate, SqliteStore, VaultStore};
-use rowel_broker::agents::switch_changed;
+use rowel_broker::agents::{switch_changed, Resolution, Resolving};
 use rowel_broker::grant::{
     Approval, CandidateItem, CreatedBy, Grant, GrantRequest, ItemSelector, Mode, ResolveContext,
     ResolveTarget, State, Target, Terms, VisibleItem,
@@ -1853,15 +1853,17 @@ fn resolve(
     reference: &str,
     ctx: &ResolveContext,
 ) -> Result<Zeroizing<String>, Code> {
-    resolved(
-        locked(store, held, now),
-        cipher,
-        &lockbox(),
-        &sidecar(),
+    let asked = Resolving {
+        lockbox: &lockbox(),
+        client: &sidecar(),
         grant_id,
-        &Reference::parse(reference).expect("a placeholder"),
-        ctx,
-    )
+        reference: &Reference::parse(reference).expect("a placeholder"),
+        rctx: ctx,
+    };
+    match resolved(locked(store, held, now), cipher, &asked)? {
+        Resolution::Value(value) => Ok(value),
+        Resolution::Mint { .. } => panic!("no token grant here"),
+    }
 }
 
 // The whole path: an agent holds a header grant for its Stripe key, the
@@ -2946,7 +2948,12 @@ fn a_request_whose_targets_do_not_fit_its_modes_is_denied_no_target() {
             vec![Mode::Header],
         ),
         secret_request("agent", &["gh"], vec![stripe(&[])], vec![Mode::Fill]),
-        secret_request("agent", &["stripe"], vec![stripe(&[])], vec![Mode::Token]),
+        secret_request(
+            "agent",
+            &["stripe"],
+            vec![origin.clone()],
+            vec![Mode::Token],
+        ),
         secret_request(
             "agent",
             &["gh", "stripe"],

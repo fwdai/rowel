@@ -22,8 +22,9 @@
 //! broker's host shell (`rowel_broker::agents::host`); a person's fill from
 //! the lockboxes beside the open one (`beside`); the one consent slot
 //! every ask waits in, and the prompt a passkey ceremony asks through
-//! (`consent`); the clients let in (`pairing`); and where the Safari
-//! extension's socket is (`safari`).
+//! (`consent`); the clients let in (`pairing`); where the Safari
+//! extension's socket is (`safari`); and the refresh-token exchange a
+//! `token` grant is served with (`token`).
 
 pub(crate) mod beside;
 mod consent;
@@ -33,6 +34,7 @@ mod safari;
 pub mod server;
 #[cfg(test)]
 mod tests;
+mod token;
 
 use std::path::Path;
 

@@ -9,14 +9,15 @@ import {
 import { filled } from '@/components/elements/fields/formats'
 import Face from '../Face'
 import Scopes from './Scopes'
+import Token from './Token'
 
 /**
  * An API key as an object, in both modes: the key card (see `Face`) across the
  * sheet, with the token and where it is used, then the rows a card has no room
  * for — the base URL in full, with somewhere to open it, and the scopes as
- * chips — and the note and the user's own rows in a panel of their own.
- * Editing fills the same places: reading, a panel with nothing in it is left
- * out.
+ * chips — then how the key mints tokens, when it does, and the note and the
+ * user's own rows in a panel of their own. Editing fills the same places:
+ * reading, a panel with nothing in it is left out.
  */
 export default function Fields() {
   const { entry, set } = useFields()
@@ -33,6 +34,7 @@ export default function Fields() {
           <Scopes />
         </Panel>
       )}
+      <Token />
       {more && (
         <Panel>
           <NoteField label="Note" />
