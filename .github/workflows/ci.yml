@@ -601,10 +601,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # NEEDRESTART_SUSPEND: see scripts/ci-apt-install.sh.
+      # NEEDRESTART_SUSPEND: see .github/actions/rust-setup/action.yml.
       - name: Install Linux system dependencies
         run: |
-          scripts/ci-apt-install.sh \
+          sudo apt-get update
+          sudo NEEDRESTART_SUSPEND=1 apt-get install -y \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \
