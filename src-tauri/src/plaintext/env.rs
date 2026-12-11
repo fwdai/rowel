@@ -25,8 +25,9 @@ enum Line<'a> {
         value: &'a str,
     },
     /// `NAME="…` with no closing quote: a value that runs over the lines
-    /// after it, which the broker would read the first line of and no more.
-    Opens { name: &'a str },
+    /// after it, up to the one that holds `quote`, which the broker would
+    /// read the first line of and no more.
+    Opens { name: &'a str, quote: char },
     /// Anything else: part of a value carried over from the line before, or
     /// no env line at all.
     Other,
@@ -52,8 +53,8 @@ fn line(text: &str) -> Line<'_> {
         return Line::Other;
     };
     let (head, value) = text.split_at(eq + 1);
-    if opens_a_quote_it_does_not_close(value.trim()) {
-        return Line::Opens { name };
+    if let Some(quote) = unclosed_quote(value.trim()) {
+        return Line::Opens { name, quote };
     }
     Line::Assignment { head, name, value }
 }
@@ -64,11 +65,12 @@ fn is_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn opens_a_quote_it_does_not_close(value: &str) -> bool {
+/// The quote `value` opens and does not close on its line.
+fn unclosed_quote(value: &str) -> Option<char> {
     let mut chars = value.chars();
     match chars.next() {
-        Some(quote @ ('"' | '\'')) => !chars.as_str().contains(quote),
-        _ => false,
+        Some(quote @ ('"' | '\'')) => (!chars.as_str().contains(quote)).then_some(quote),
+        _ => None,
     }
 }
 
@@ -110,12 +112,27 @@ fn trailing_comment(value: &str) -> Option<&str> {
 /// only a variable's last: a value a later assignment empties or replaces is
 /// in the file in plain text all the same. Empty for a file with none — every
 /// value empty or already a placeholder — which is not a finding.
+///
+/// The lines of a value that runs over several are part of that value, up to
+/// the one that closes its quote, and none of them is read as an assignment:
+/// a name is shown to the user, and a line of a private key that ends in
+/// `==` would otherwise be taken for one.
 pub fn held(text: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
+    let mut open: Option<char> = None;
     for raw in text.lines() {
+        if let Some(quote) = open {
+            if raw.contains(quote) {
+                open = None;
+            }
+            continue;
+        }
         let name = match line(raw) {
             Line::Assignment { name, .. } if is_secret(&value_of(raw, name)) => name,
-            Line::Opens { name } => name,
+            Line::Opens { name, quote } => {
+                open = Some(quote);
+                name
+            }
             _ => continue,
         };
         if !names.iter().any(|held| held == name) {
@@ -392,6 +409,27 @@ mod tests {
             let (_, value) = line.split_once('=').unwrap();
             assert!(Reference::parse(value.trim()).is_some(), "{line}");
         }
+    }
+
+    // A base64 line that ends in `==` has the shape of an assignment: a name
+    // and the value `=`. Inside a quoted value it is part of that value, and
+    // is not handed on as a name; what follows the closing quote is read as
+    // before.
+    #[test]
+    fn a_line_inside_a_quoted_value_is_not_read_as_an_assignment() {
+        let text = "KEY=\"-----BEGIN EC PRIVATE KEY-----\n\
+                    MIIBaAIBAQQgxPJRvO9\n\
+                    exshahHW4zNCaPYxnO2qqYy4QgndVyNq2Gf16w==\n\
+                    -----END EC PRIVATE KEY-----\"\n\
+                    AFTER=1\n";
+        assert_eq!(held(text), ["KEY", "AFTER"]);
+        assert_eq!(held(&text.replace('"', "'")), ["KEY", "AFTER"]);
+        // The same line on its own is an assignment, as any reader of the
+        // file takes it.
+        assert_eq!(
+            held("exshahHW4zNCaPYxnO2qqYy4QgndVyNq2Gf16w==\n"),
+            ["exshahHW4zNCaPYxnO2qqYy4QgndVyNq2Gf16w"]
+        );
     }
 
     #[test]
