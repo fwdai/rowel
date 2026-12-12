@@ -80,11 +80,14 @@ jobs:
               - *ci
               - *rust-src
               - 'scripts/**'
+            # The E2E build and its shards install their system packages
+            # with the apt helper, a script.
             e2e:
               - *ci
               - *frontend-src
               - *rust-src
               - 'tests/e2e/**'
+              - 'scripts/ci-apt-install.sh'
               - '.nvmrc'
             supply-chain:
               - *ci
@@ -601,11 +604,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # NEEDRESTART_SUSPEND: see .github/actions/rust-setup/action.yml.
+      # NEEDRESTART_SUSPEND: see scripts/ci-apt-install.sh.
       - name: Install Linux system dependencies
         run: |
-          sudo apt-get update
-          sudo NEEDRESTART_SUSPEND=1 apt-get install -y \
+          scripts/ci-apt-install.sh \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \

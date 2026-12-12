@@ -96,9 +96,7 @@ jobs:
 
       - name: Install Linux system dependencies
         if: matrix.platform == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+        run: scripts/ci-apt-install.sh libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
 
       # Same pinned toolchain as ci.yml and local dev (rust-toolchain.toml is
       # the single source of truth). The two Apple targets are release-only:
