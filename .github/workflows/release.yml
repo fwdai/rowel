@@ -67,12 +67,11 @@ jobs:
         # `<glob of the built file>=<name to publish it under>` pairs. A glob
         # that matches nothing fails the job: a silently missing copy would
         # leave a dead link on README.md and rowel.app.
-        # Every row carries `--config src-tauri/tauri.release.conf.json`: the
-        # sidecar the "Build the command line tool" step stages is declared
-        # there and nowhere else, so only a release build bundles it.
+        # Release-only overlays add the CLI beside the app. macOS must
+        # copy a separately signed file, not sign an externalBin as the app.
         include:
           - platform: macos-latest
-            args: '--target universal-apple-darwin --config src-tauri/tauri.release.conf.json'
+            args: '--target universal-apple-darwin --config src-tauri/tauri.release.macos.conf.json'
             bundlePath: src-tauri/target/universal-apple-darwin/release/bundle
             latestAssets: '*_universal.dmg=Rowel_universal.dmg'
           - platform: ubuntu-latest
@@ -137,15 +136,10 @@ jobs:
         if: matrix.platform == 'macos-latest'
         run: command -v xcodegen || brew install xcodegen
 
-      # The command line tool (`rowel-cli`, src-tauri/crates/cli) ships beside
-      # the app as a Tauri sidecar: Settings › General links it into the PATH,
-      # and coding agents reach the vault through its MCP server. Tauri wants
-      # a sidecar staged as `<name>-<target triple>` next to the config and
-      # strips the triple when it copies it into the bundle. The bundler is
-      # told about it only here, through tauri.release.conf.json merged with
-      # `--config`, so a dev build (`bun run tauri:dev`) never has to build it
-      # first. macOS builds one universal binary from both Apple targets, as
-      # tauri-action does for the app itself.
+      # Only releases stage the CLI. Windows and Linux use Tauri's
+      # externalBin convention (<name>-<target triple>). macOS stages one
+      # universal executable; beforeBundleCommand signs the nested code
+      # before Tauri seals the app, while preserving each target's policy.
       - name: Build the command line tool
         shell: bash
         run: |
@@ -153,17 +147,7 @@ jobs:
           mkdir -p src-tauri/binaries
           case "${{ matrix.platform }}" in
             macos-latest)
-              cargo build --release --locked -p rowel-cli --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin
-              cargo build --release --locked -p rowel-cli --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin
-              lipo -create \
-                src-tauri/target/aarch64-apple-darwin/release/rowel-cli \
-                src-tauri/target/x86_64-apple-darwin/release/rowel-cli \
-                -output src-tauri/binaries/rowel-cli-universal-apple-darwin
-              # A universal build compiles the app once per Apple target, and
-              # each pass's tauri-build checks for the sidecar under its own
-              # triple; only the bundler takes the universal one.
-              cp src-tauri/target/aarch64-apple-darwin/release/rowel-cli src-tauri/binaries/rowel-cli-aarch64-apple-darwin
-              cp src-tauri/target/x86_64-apple-darwin/release/rowel-cli src-tauri/binaries/rowel-cli-x86_64-apple-darwin
+              bash scripts/build-macos-cli.sh
               ;;
             ubuntu-latest)
               cargo build --release --locked -p rowel-cli --manifest-path src-tauri/Cargo.toml
@@ -283,7 +267,7 @@ jobs:
       # For a box without the app (docs/serve.md): the sidecar this job just
       # bundled, packed as `rowel`. macOS takes it out of the signed app, so
       # the archive holds the Developer ID-signed, hardened universal binary
-      # the bundler signed, and submits the zip for notarization: a bare
+      # signed before bundling, and submits the zip for notarization: a bare
       # binary cannot be stapled, so Gatekeeper looks its ticket up online.
       # Windows packs the exe the installer carries, unsigned like it. Linux's
       # are built in the `cli` job below, on an older Ubuntu.
@@ -301,13 +285,10 @@ jobs:
           case "${{ matrix.platform }}" in
             macos-latest)
               BIN="${{ matrix.bundlePath }}/macos/Rowel.app/Contents/MacOS/rowel-cli"
-              codesign --verify --strict --verbose=2 "$BIN"
-              INFO=$(codesign -dvv "$BIN" 2>&1)
-              echo "$INFO" | grep -q "TeamIdentifier=UFBL3F444A" || { echo "::error::rowel-cli not signed by team UFBL3F444A"; exit 1; }
-              echo "$INFO" | grep -q "flags=.*runtime" || { echo "::error::rowel-cli without hardened runtime"; exit 1; }
               cp "$BIN" cli-stage/rowel
               ARCHIVE="extra-assets/rowel-$VERSION-universal-apple-darwin.zip"
               ditto -c -k cli-stage "$ARCHIVE"
+              bash scripts/check-macos-cli.sh "$BIN" "$ARCHIVE"
               RESULT=$(xcrun notarytool submit "$ARCHIVE" --apple-id "$APPLE_ID" \
                 --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json)
               echo "$RESULT"

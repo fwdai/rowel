@@ -75,6 +75,9 @@ jobs:
             rust:
               - *ci
               - *rust-src
+              - 'scripts/*macos-cli*.sh'
+              - 'scripts/sign-macos-component.sh'
+              - '.github/workflows/release.yml'
             # The Linux job also runs the crypto cross-check, a script.
             rust-linux:
               - *ci
@@ -221,6 +224,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Test both sides of the CLI entitlement gate with real Mach-O
+      # signatures but no release secrets. Only the Intel slice of the
+      # second fixture has the app's entitlements. Never execute it.
+      - name: Test the macOS CLI entitlement policy
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          for arch in arm64 x86_64; do
+            echo 'int main(void) { return 0; }' | clang -arch "$arch" -x c - -o "$work/$arch"
+            codesign --force --sign - --options runtime "$work/$arch"
+          done
+          lipo -create "$work/arm64" "$work/x86_64" -output "$work/clean"
+          bash scripts/check-macos-cli-entitlements.sh "$work/clean"
+
+          codesign --force --sign - --options runtime --entitlements src-tauri/Entitlements.plist "$work/x86_64"
+          lipo -create "$work/arm64" "$work/x86_64" -output "$work/mixed"
+          if bash scripts/check-macos-cli-entitlements.sh "$work/mixed" 2>"$work/err"; then
+            echo "::error::accepted an Intel slice signed with desktop entitlements"
+            exit 1
+          fi
+          grep -q 'x86_64: expected a CLI without entitlements' "$work/err" || { cat "$work/err"; exit 1; }
 
       # Malformed XML in any of these only surfaces at build or upload time
       # otherwise, and a dropped privacy manifest is not an error at all — App
