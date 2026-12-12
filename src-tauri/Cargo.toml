@@ -334,7 +334,7 @@ windows = { version = "0.62", features = ["Security_Credentials", "Security_Cred
 keyring = { version = "3", features = ["windows-native"] }
 # The user's PATH the command line tool goes on is a registry value on
 # Windows (`cli::user_path`).
-windows-registry = "0.100"
+windows-registry = "0.101"
 
 [dev-dependencies]
 # The core's test seams (`MemoryVault`, `set_user_version`) for the app's tests.
