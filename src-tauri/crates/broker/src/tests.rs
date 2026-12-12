@@ -31,6 +31,7 @@ use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
 // Passkeys through the extension, end to end.
 mod ceremonies;
+mod switches;
 
 // --- what the host claims to be --------------------------------------------------
 

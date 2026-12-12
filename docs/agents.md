@@ -22,9 +22,15 @@ Two switches, both off by default:
    they need in it. In that lockbox's settings turn on **Agents can use items
    in this lockbox**. A lockbox with this off never answers an agent, whatever
    you approve elsewhere.
-2. **The Agents switch.** In Settings › Browser & agents turn on **Agents**.
-   With it off, every agent request is refused and the agent is told to turn
-   it on.
+2. **The Agents switch.** In Settings › Browser & agents turn on **Allow
+   access for the CLI and AI agents**. The CLI and MCP server work without
+   browser autofill. Turning on agent access does not register a browser
+   extension. Run `rowel status` to check the connection.
+
+For browser sign-ins, also turn on **Fill logins in your browser** and pair
+the extension in the profile the agent drives. Turning off autofill does not
+disconnect coding agents. Turning off agent access revokes their grants and
+leaves personal autofill alone.
 
 Agents are served only while Rowel is unlocked and the lockbox they use is the
 open one. Locking Rowel ends every grant.

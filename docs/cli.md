@@ -669,18 +669,20 @@ Cursor, in `.cursor/hooks.json` (project) or `~/.cursor/hooks.json`:
 
 ### Connecting an agent
 
-Two switches in Rowel first: Settings › Browser & agents › **Agents** must be
-on, and the lockbox the agent should see must have its agent access on. With
-Agents off, every tool call answers *Turn on Agents in Rowel › Settings ›
-Browser & agents*.
+For the local app, enable **Allow access for the CLI and AI agents** in
+Settings › Browser & agents, and turn on agent access in the open lockbox.
+The CLI and MCP server do not require browser autofill. `rowel status` tests
+the shared connection, not permission to use a secret: with only autofill on,
+the app is reachable but agent requests are refused. With both switches off,
+the app does not answer on the local socket.
 
 For Claude Code, Codex and Cursor, **Connect** in Settings › Browser & agents
 › AI agents writes the configuration below for you
 ([agents.md](agents.md#coding-agents)).
 
-A login is filled by the Rowel browser extension, so for `rowel_request_login`
-the agent must drive a browser profile that has the extension installed and
-connected to this app. A fresh profile an automation tool launches has none:
+For `rowel_request_login`, also enable **Fill logins in your browser**.
+The agent must drive a browser profile with the Rowel extension installed
+and connected to this app. A fresh profile an automation tool launches has none:
 install the extension in the profile the agent uses and let it connect first.
 When the grant ends, session end signs that profile out of the site's domain.
 

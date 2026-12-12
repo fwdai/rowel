@@ -36,7 +36,7 @@ impl std::fmt::Display for SafariSocketError {
 /// The directory of the Safari extension's socket, macOS only: the App Group
 /// container ([`group_socket_dir`]), the one place the sandboxed extension can
 /// connect to. A second listener, beside the data-directory one
-/// (`server::start`), so that nothing about it can keep Chrome and Firefox
+/// (`server::reconcile`), so that nothing about it can keep Chrome and Firefox
 /// from connecting.
 pub fn safari_socket_dir() -> std::result::Result<PathBuf, SafariSocketError> {
     if cfg!(debug_assertions) && std::env::var_os("ROWEL_DB_DIR").is_some() {

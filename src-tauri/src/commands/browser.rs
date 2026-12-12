@@ -43,10 +43,11 @@ fn status(app: &AppHandle) -> Result<BrowserStatus> {
 // The group goes back whole: a settings patch replaces a top-level key, so
 // sending one field would reset the other to its default. Settings sends one
 // change at a time, so nothing lands between the read and the write.
-fn save(app: &AppHandle, change: impl FnOnce(&mut BrowserSettings)) -> Result<BrowserSettings> {
+fn save(app: &AppHandle, change: impl FnOnce(&mut BrowserSettings)) -> Result<()> {
     let mut host = settings::current(app).browser;
     change(&mut host);
-    Ok(settings::set(app, &json!({ "browser": host }))?.browser)
+    settings::set(app, &json!({ "browser": host }))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -54,20 +55,11 @@ pub fn browser_status(app: AppHandle) -> Result<BrowserStatus> {
     status(&app)
 }
 
-/// Turn the host on — writing the manifests every browser here finds it by,
-/// and listening — or off, taking the manifests back. The listener stays up
-/// once started (see `browser::server`); off means every connection, the
-/// ones up included, is refused at its next request.
+/// Turn browser autofill and native messaging registration on or off.
+/// The CLI and agent connections are independent (`browser::server`).
 #[tauri::command]
 pub fn browser_set_enabled(enabled: bool, app: AppHandle) -> Result<BrowserStatus> {
-    let root = storage::root_dir(&app)?;
-    let host = save(&app, |host| host.enabled = enabled)?;
-    if enabled {
-        browser::register_host(&root, host.keepassxc_compat);
-        browser::server::start(&app);
-    } else {
-        browser::unregister_host(&root);
-    }
+    save(&app, |host| host.enabled = enabled)?;
     status(&app)
 }
 
@@ -76,16 +68,12 @@ pub fn browser_set_enabled(enabled: bool, app: AppHandle) -> Result<BrowserStatu
 /// With the host off there is nothing to write; the choice waits for it.
 #[tauri::command]
 pub fn browser_set_keepassxc_compat(enabled: bool, app: AppHandle) -> Result<BrowserStatus> {
-    let root = storage::root_dir(&app)?;
-    let host = save(&app, |host| host.keepassxc_compat = enabled)?;
-    if host.enabled {
-        browser::register_host(&root, host.keepassxc_compat);
-    }
+    save(&app, |host| host.keepassxc_compat = enabled)?;
     status(&app)
 }
 
-/// Let agents use logins through the extension — every fill in agent mode a
-/// grant — or stop. What a change of the switch does to the grants up and
+/// Let agents and the CLI connect, and allow grant-backed browser fills
+/// when autofill is also on. What a change of the switch does to the grants up and
 /// the ask on screen is the settings write's own business
 /// (`settings::set` → `agents::change_access`), the same whichever command
 /// patched it.

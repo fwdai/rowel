@@ -260,16 +260,6 @@ pub fn run() {
             // either — the registry below is the first thing that does.
             let root = storage::root_dir(app.handle())?;
             workspace::recover_interrupted_delete(&root);
-            // The extension host, when it was left on: the browsers' manifests
-            // are put right — an update moved the executable, a browser
-            // arrived since, a manifest went missing — and the listener is up
-            // from launch, so a browser that starts before the vault is
-            // unlocked finds the app and can ask for the unlock. Writing the
-            // manifests again is idempotent, and one another host owns is
-            // left alone (`browser::register_host`). A manifest from before Rowel
-            // had a host name of its own is rewritten or taken back here too.
-            // Never from a portable copy, whose settings may have come from
-            // an installed one with the host on (`browser::register_host`).
             // The command line tool's copies follow the app's own: an
             // AppImage's out of the mount, an update's onto the PATH. Off the
             // main thread, since a copy is the whole binary.
@@ -277,14 +267,10 @@ pub fn run() {
             if let Ok(local_data) = commands::cli::local_data(app.handle()) {
                 std::thread::spawn(move || cli::refresh(&local_data));
             }
+            // The local broker answers even before unlock, e.g. `rowel status`.
+            // Reconcile exactly as on a live change of either switch.
             #[cfg(desktop)]
-            {
-                let host = settings::current(app.handle()).browser;
-                if host.enabled && storage::portable_root().is_none() {
-                    browser::register_host(&root, host.keepassxc_compat);
-                    browser::server::start(app.handle());
-                }
-            }
+            browser::server::reconcile(app.handle());
             // The scanner's first recognition is its slow one; it is spent
             // here, behind the lock screen, rather than on the user's first
             // scan (see `scan::warm_up`).
