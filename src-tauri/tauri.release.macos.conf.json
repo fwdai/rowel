@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBundleCommand": "bash scripts/build-safari-extension.sh && bash scripts/sign-macos-component.sh cli"
+  },
+  "bundle": {
+    "macOS": {
+      "files": {
+        "MacOS/rowel-cli": "./binaries/rowel-cli"
+      }
+    }
+  }
+}

@@ -4,7 +4,9 @@ Rowel is a [Tauri 2](https://v2.tauri.app) app: a Rust core (`src-tauri/`, with 
 
 The Rowel Server, the broker in server mode, is not in this repository: it is a separate product that depends on this repository's `rowel-core`, `rowel-broker` and `rowel-serve` at a pinned revision. What stays here are its clients — the app's org lockbox support (`src-tauri/src/org`, tested against the in-process `org/fake_server.rs`) and the CLI's workload proof (`crates/cli/src/workload.rs`) — and the contract they speak, [docs/server-api.md](./server-api.md). A change to those three crates' public API is a change to the server's too.
 
-The command line tool ships only with the packaged app, as a Tauri sidecar: the release workflow builds `rowel-cli` for the target, stages it as `src-tauri/binaries/rowel-cli-<target triple>` (gitignored) and bundles it through `src-tauri/tauri.release.conf.json`, which only the release passes to `--config`. A dev build never needs it. To try it locally, `cd src-tauri && cargo build -p rowel-cli` puts `target/debug/rowel-cli` beside the dev binary, which is where Settings › General › Command line tool looks for it; *Install* there puts it on your PATH as `rowel` (a link on macOS and Linux, a copy on Windows; see [cli.md](cli.md#installing)).
+The release build stages `rowel-cli` in `src-tauri/binaries/` (gitignored) and adds it beside the app executable. Linux and Windows use Tauri's `externalBin` via `tauri.release.conf.json`; macOS uses `tauri.release.macos.conf.json` to [sign the tool independently](releasing.md#the-macos-command-line-tool). Neither release overlay is needed for development.
+
+To try it locally, `cd src-tauri && cargo build -p rowel-cli` puts `target/debug/rowel-cli` beside the dev binary, which is where Settings › General › Command line tool looks for it; *Install* there puts it on your PATH as `rowel` (a link on macOS and Linux, a copy on Windows; see [cli.md](cli.md#installing)).
 
 ## Vocabulary
 
