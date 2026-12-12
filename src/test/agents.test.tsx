@@ -70,26 +70,25 @@ describe('Settings › Browser & agents › Agents', () => {
 
     expect(screen.getByRole('heading', { name: 'Browser & agents' })).toBeInTheDocument()
     expect(toggle).toHaveAttribute('aria-checked', 'false')
-    expect(
-      screen.getByText(
-        'Let AI agents use logins through the browser extension'
-      )
-    ).toBeInTheDocument()
+    expect(toggle).toHaveAccessibleName('Allow access for the CLI and AI agents')
+    expect(screen.getByText(/The CLI works without browser autofill/)).toBeInTheDocument()
     expect(screen.getByTestId('settings-agents-days')).toBeDisabled()
     expect(screen.queryByTestId('settings-agents-rules-empty')).not.toBeInTheDocument()
     expect(screen.queryByTestId('settings-agents-grants-empty')).not.toBeInTheDocument()
   })
 
-  it('turns agents on, and then shows the empty lists', async () => {
-    mockCommand('browser_status', () => status())
+  it('turns agents on without enabling autofill, and shows the empty lists', async () => {
+    mockCommand('browser_status', () => status({ enabled: false }))
     mockCommand('browser_set_agents_enabled', ({ enabled }) =>
-      status({ agents: { enabled: enabled as boolean, defaultStandingDays: 7 } })
+      status({ enabled: false, agents: { enabled: enabled as boolean, defaultStandingDays: 7 } })
     )
     await openSection()
 
     await userEvent.click(screen.getByTestId('settings-agents-toggle'))
 
     expect(calls('browser_set_agents_enabled')).toEqual([{ enabled: true }])
+    expect(calls('browser_set_enabled')).toHaveLength(0)
+    expect(screen.getByTestId('settings-browser-toggle')).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByTestId('settings-agents-toggle')).toHaveAttribute('aria-checked', 'true')
     expect(await screen.findByTestId('settings-agents-rules-empty')).toBeInTheDocument()
     expect(await screen.findByTestId('settings-agents-grants-empty')).toBeInTheDocument()

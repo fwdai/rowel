@@ -201,12 +201,48 @@ pub struct VisibleRef {
     pub fields: Vec<String>,
 }
 
+/// Which families of clients the local broker serves. Sharing a socket is
+/// not sharing a permission: a stored pairing must still be enabled on each
+/// request, in addition to the action, lockbox and grant checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClientAccess {
+    pub extensions: bool,
+    pub agents: bool,
+}
+
+impl ClientAccess {
+    /// Whether there is any reason to listen on the data-directory socket.
+    pub fn listening(self) -> bool {
+        self.extensions || self.agents
+    }
+
+    pub fn check(self, kind: ClientKind) -> Result<(), Code> {
+        match kind {
+            ClientKind::Extension => self
+                .extensions
+                .then_some(())
+                .ok_or(Code::ActionCancelledOrDenied),
+            ClientKind::Agent | ClientKind::Sidecar => {
+                self.agents.then_some(()).ok_or(Code::AgentsDisabled)
+            }
+        }
+    }
+}
+
 /// The vault as the client host sees it.
 pub trait Host {
     /// Whether the host is still switched on. Asked before every request, so
     /// turning it off in Settings ends the connections that are up, not only
     /// the ones to come.
     fn enabled(&self) -> bool;
+    /// A desktop host has independent switches. Hosts without these switches
+    /// retain their own admission policy and the same per-kind vocabulary.
+    fn client_access(&self) -> ClientAccess {
+        ClientAccess {
+            extensions: true,
+            agents: true,
+        }
+    }
     /// The connections this host is served on, which its clear signals
     /// reach: every serving loop registers there, and only there, so a signal
     /// one host raises never reaches another host's connections in the same
@@ -472,7 +508,10 @@ impl<H: Host> Connection<H> {
         // even unsealed — as KeePassXC does. `triggerUnlock` rides on the
         // outside of the request for exactly this case.
         let Some(hash) = self.host.database_hash() else {
-            if action == "get-databasehash" && str_of(&request, "triggerUnlock") == "true" {
+            if action == "get-databasehash"
+                && str_of(&request, "triggerUnlock") == "true"
+                && self.host.client_access().extensions
+            {
                 self.host.unlock_requested();
             }
             return protocol::error_reply(&action, Code::DatabaseNotOpened);
@@ -527,7 +566,11 @@ impl<H: Host> Connection<H> {
                     return Err(Code::AssociationFailed.into());
                 }
                 let hello = hello_of(message)?;
+                // Check the proposed kind before a dialog, and the actual
+                // record afterwards: an existing key keeps its stored kind.
+                self.host.client_access().check(hello.kind)?;
                 let client = self.host.associate_on_channel(key, id_key, &hello)?;
+                self.host.client_access().check(client.kind)?;
                 let reply = association_reply(hash, &client);
                 self.prove(&client.key);
                 Ok(reply)
@@ -548,6 +591,7 @@ impl<H: Host> Connection<H> {
                         .find(named)
                         .ok_or(Code::AssociationFailed)?,
                 };
+                self.host.client_access().check(known.kind)?;
                 self.host.client_seen(key);
                 let reply = association_reply(hash, &known);
                 self.prove(key);
@@ -942,16 +986,24 @@ impl<H: Host> Connection<H> {
                 .find_map(|key| known.iter().find(|c| &c.key == key).cloned())
         };
         let here = find(self.host.clients());
-        let roaming = find(self.roaming_clients());
+        let mut roaming = find(self.roaming_clients());
         if self.host.session() != session {
             return Err(Code::DatabaseNotOpened);
         }
-        for client in roaming.iter().chain(&here) {
-            self.prove(&client.key);
-        }
+        // This is also the admission path for keys carried inline, without
+        // a test-associate, and proofs from before a switch changed. Never
+        // fall back to a different role if the open lockbox's record is off.
         let (is_here, roams) = (here.is_some(), roaming.is_some());
+        let client = here
+            .or_else(|| roaming.take())
+            .ok_or(Code::AssociationFailed)?;
+        self.host.client_access().check(client.kind)?;
+        if let Some(beside) = roaming {
+            self.prove(&beside.key);
+        }
+        self.prove(&client.key);
         Ok(Admitted {
-            client: here.or(roaming).ok_or(Code::AssociationFailed)?,
+            client,
             here: is_here,
             roams,
         })
@@ -966,6 +1018,9 @@ impl<H: Host> Connection<H> {
     /// The roaming clients that fill for a person, whatever the host lists:
     /// no other kind of pairing ever roams.
     fn roaming_clients(&self) -> Vec<Client> {
+        if !self.host.client_access().extensions {
+            return Vec::new();
+        }
         self.host
             .roaming_clients()
             .into_iter()
@@ -989,7 +1044,8 @@ impl<H: Host> Connection<H> {
             .filter_map(Value::as_str)
             .map(String::from)
             .collect();
-        let told = if held.iter().any(|hash| hash == open) {
+        let told = if !self.host.client_access().extensions || held.iter().any(|hash| hash == open)
+        {
             None
         } else {
             self.host.roaming_hash(&held)
