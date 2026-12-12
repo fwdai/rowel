@@ -67,6 +67,9 @@ mod org;
 // Android: a picked document copied into the app's cache, to be read as a
 // path, and the removal of that copy and of the camera's photos.
 mod picked;
+// Secrets kept in plain text in files on this computer, for Health.
+#[cfg(desktop)]
+mod plaintext;
 mod recovery;
 mod retired;
 mod save;
@@ -163,6 +166,13 @@ pub fn run() {
     #[cfg(not(target_os = "ios"))]
     {
         builder = builder.manage(commands::clipboard::ClipboardClear::default());
+    }
+
+    // What Health's last check for plain-text secrets found, which its
+    // actions are held to (see `plaintext`). Desktop only, like the check.
+    #[cfg(desktop)]
+    {
+        builder = builder.manage(plaintext::Findings::default());
     }
 
     // Android: the clipboard is the app's own Kotlin plugin, which this
@@ -485,6 +495,17 @@ pub fn run() {
             commands::local_agents::local_agent_connect,
             #[cfg(desktop)]
             commands::local_agents::local_agent_disconnect,
+            // Health's "On this computer": plain-text secrets in files.
+            #[cfg(desktop)]
+            commands::plaintext::plaintext_scan,
+            #[cfg(desktop)]
+            commands::plaintext::plaintext_move_env,
+            #[cfg(desktop)]
+            commands::plaintext::plaintext_reveal,
+            #[cfg(desktop)]
+            commands::plaintext::plaintext_add_folder,
+            #[cfg(desktop)]
+            commands::plaintext::plaintext_remove_folder,
             // E2E-only vault reset. `generate_handler!` honours per-command
             // attributes, so in a release build the match arm — and with it the
             // only reference to the (also cfg'd-out) module — simply is not

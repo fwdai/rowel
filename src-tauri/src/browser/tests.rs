@@ -3138,3 +3138,85 @@ fn the_identifier_is_the_one_tauri_builds_with() {
 fn a_missing_field_reads_as_empty() {
     assert_eq!(str_of(&Map::new(), "missing"), "");
 }
+
+// A `.env` moved in from Health names the lockbox by the vault id of its
+// data. Renaming the lockbox changes the slug it answers to, and promoting
+// it to primary changes its slot id, and the file resolves through both: the
+// values are in the lockbox by then, and nowhere else.
+#[cfg(desktop)]
+#[test]
+fn a_moved_env_file_resolves_after_its_lockbox_is_renamed_and_promoted() {
+    use crate::plaintext::{check, move_env};
+    use crate::store::identity;
+
+    let (_dir, store, cipher) = vault();
+    let vault_id = identity::assign_vault_id(&store).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("code/api/.env");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "A=first\n").unwrap();
+
+    // Moved while the lockbox is a secondary one, open in the slot `b3c9`.
+    let (_, files) = check(home.path(), &[home.path().join("code")]);
+    let item = move_env(&path, &files[&path], "b3c9", &store, &cipher).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(written, format!("A=rowel://{vault_id}/{item}/body.A\n"));
+    let placeholder = written.trim().strip_prefix("A=").unwrap();
+
+    // The primary is deleted since: this lockbox is `default` now, and has
+    // been renamed.
+    let promoted = Lockbox {
+        id: "default".into(),
+        name: Some("Renamed".into()),
+    };
+    let_in(&store, &[sidecar()]);
+    let now = 1_000;
+    let mut held = ready();
+    held.grants.push(Grant {
+        state: State::Active,
+        approver: Some("user".into()),
+        ..Grant::from_request(
+            "default",
+            secret_request(
+                "side",
+                &[&item],
+                vec![Target::Command("node deploy.js*".into())],
+                vec![Mode::Env],
+            ),
+            Terms {
+                approval: Approval::Ask,
+                ttl_ms: 900_000,
+                max_uses: None,
+                reason_required: false,
+                created_by: CreatedBy::User,
+            },
+            now,
+        )
+    });
+    let id = held.grants[0].id.clone();
+    let mut resolve_in = |reference: &str| {
+        let asked = Resolving {
+            lockbox: &promoted,
+            client: &sidecar(),
+            grant_id: &id,
+            reference: &Reference::parse(reference).expect("a placeholder"),
+            rctx: &run(DEPLOY),
+        };
+        match resolved(locked(&store, &mut held, now), &cipher, &asked)? {
+            Resolution::Value(value) => Ok(value),
+            Resolution::Mint { .. } => panic!("no token grant here"),
+        }
+    };
+
+    let value = resolve_in(placeholder).expect("served");
+    assert_eq!(&*value, "first");
+    // The slot it was moved in names nothing any more, and neither does
+    // another vault's id.
+    for lockbox in ["b3c9", &"0".repeat(vault_id.len())] {
+        assert_eq!(
+            resolve_in(&format!("rowel://{lockbox}/{item}/body.A")).err(),
+            Some(Code::GrantDenied),
+            "{lockbox}"
+        );
+    }
+}

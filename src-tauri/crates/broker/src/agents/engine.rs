@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use rowel_core::crypto::PayloadCipher;
 use rowel_core::host;
 use rowel_core::models::Entry;
-use rowel_core::store::{EntryMeta, SqliteStore, VaultStore};
+use rowel_core::store::{identity, EntryMeta, SqliteStore, VaultStore};
 
 use crate::actions::{self, Client, ClientKind, VisibleRef};
 use crate::audit::{Draft, Event};
@@ -129,19 +129,31 @@ pub struct Candidate {
 }
 
 /// The open lockbox as a placeholder may name it: by its id, or by the slug
-/// of its registry name when it has one.
+/// of its registry name when it has one. Both are this device's and may
+/// change — the name by a rename, the id when the lockbox is promoted to
+/// primary — so a placeholder that has to last names the vault id of the
+/// lockbox's data instead ([`Lockbox::is_named`]).
 pub struct Lockbox {
     pub id: String,
     pub name: Option<String>,
 }
 
 impl Lockbox {
-    fn is_named(&self, name: &str) -> bool {
+    /// Whether `name` names this lockbox, whose data is in `store`: its id,
+    /// its registry name as a slug, or the vault id of its data
+    /// (`rowel_core::store::identity`), the one name that stays with it
+    /// through a rename, a promotion to primary and a restore on another
+    /// device. What a `.env` moved in from Health is written with.
+    fn is_named(&self, store: &SqliteStore, name: &str) -> bool {
         name == self.id
             || self
                 .name
                 .as_deref()
                 .is_some_and(|registered| reference::slug(registered) == name)
+            || identity::vault_id(store)
+                .ok()
+                .flatten()
+                .is_some_and(|id| id == name)
     }
 }
 
@@ -1066,7 +1078,7 @@ fn releasable(
     let grant = held.find_mut(grant_id).ok_or(Code::GrantDenied)?;
     if !grant.is_active(now)
         || grant.lockbox_id != lockbox.id
-        || !lockbox.is_named(&reference.lockbox)
+        || !lockbox.is_named(store, &reference.lockbox)
     {
         return Err(Code::GrantDenied);
     }

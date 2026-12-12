@@ -15,6 +15,7 @@ import EmptyState from '@/components/elements/EmptyState'
 import { addEntry } from '@/components/Main/AddSecret/add'
 import Mascot from '@/components/elements/Mascot'
 import { ArchiveGlyph, SearchGlyph, ShieldGlyph, StarGlyph, TrashGlyph } from '../../icons'
+import PlaintextCard from '../../Health/Report/PlaintextCard'
 import Mark from './Mark'
 
 // First run — the one hero in the app. Nothing exists yet, so this is the only
@@ -89,16 +90,25 @@ export function SelectEmpty() {
 }
 
 // Health with no password to score yet. The badge is the rail tile's shield.
+// On the desktop the files on this computer are still worth checking, and a
+// new vault is where they are moved in, so their card stands under it.
 export function HealthEmpty() {
   const { t } = useTranslation()
   return (
-    <EmptyState
-      testid="empty-health"
-      mark={<Mark badge={ShieldGlyph} />}
-      title={t('Nothing to audit yet')}
-      body={t('Your score appears once a login with a password is saved.')}
-      primary={{ label: t(kindOf('login').addLabel), onClick: () => startEntry('login') }}
-    />
+    <>
+      <EmptyState
+        testid="empty-health"
+        mark={<Mark badge={ShieldGlyph} />}
+        title={t('Nothing to audit yet')}
+        body={t('Your score appears once a login with a password is saved.')}
+        primary={{ label: t(kindOf('login').addLabel), onClick: () => startEntry('login') }}
+      />
+      {!isMobile && (
+        <div className="relative w-full max-w-[560px]">
+          <PlaintextCard />
+        </div>
+      )}
+    </>
   )
 }
 

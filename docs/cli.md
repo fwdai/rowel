@@ -59,7 +59,9 @@ rowel://<lockbox>/<item>/<field>
 
 - `lockbox` — the open lockbox's id, or its name as a slug (`Work (2026)` is
   `work-2026`: lower case, every run of characters that is not a letter or
-  digit becomes one `-`).
+  digit becomes one `-`), or the vault id of its data. The id and the name
+  are this device's and can change; the vault id does not, and is what a
+  `.env` moved in from Health is written with.
 - `item` — the item's id, as `rowel_list_visible` returns it, or its title as
   a slug when that is unique in the lockbox.
 - `field` — `password` or `otp` of a login, `apiKey` of an API key,

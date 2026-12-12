@@ -60,7 +60,8 @@ export const DEFAULT_PREFS: Settings = {
     excludeSimilarCharacters: false
   },
   shortcuts: {},
-  passwordReentryDays: DEFAULT_REENTRY_DAYS
+  passwordReentryDays: DEFAULT_REENTRY_DAYS,
+  scanFolders: []
 }
 
 const isTheme = (value: unknown): value is ThemePreference =>
@@ -104,7 +105,10 @@ const sanitize = (raw: Partial<Settings>): Settings => {
     shortcuts: sanitizeShortcuts(raw.shortcuts),
     passwordReentryDays: REENTRY_DAYS.includes(raw.passwordReentryDays as number)
       ? (raw.passwordReentryDays as number)
-      : DEFAULT_REENTRY_DAYS
+      : DEFAULT_REENTRY_DAYS,
+    scanFolders: Array.isArray(raw.scanFolders)
+      ? raw.scanFolders.filter(folder => typeof folder === 'string')
+      : []
   }
 }
 
