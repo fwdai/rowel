@@ -14,7 +14,9 @@ import type { AgentGrantAsk } from '@/api/browser'
  * on. For a token it says what goes in the header instead: a short-lived
  * token from the item's token URL, the key itself staying in the app — or,
  * for an ask a Rowel Server routed, where the server holds the key, only
- * that the agent sees neither.
+ * that the agent sees neither. For an SSH signature it says who asks — the
+ * program's name, which is what it calls itself and no more — and that only a
+ * signature goes out.
  */
 export default function Target({ ask }: { ask: AgentGrantAsk }) {
   const { t } = useTranslation()
@@ -56,6 +58,15 @@ export default function Target({ ask }: { ask: AgentGrantAsk }) {
           : t(
               "The proxy puts a short-lived token from the item's token URL into a header of the request on the way out; the key stays in {{appName}}, and the agent never sees either."
             )}
+      </p>
+    )
+  }
+  if (ask.mode === 'sign') {
+    return (
+      <p className="mt-1.5 text-base text-text2" data-testid="agent-grant-placement">
+        {t('Asked by {{client}}. It gets one signature; the key stays in {{appName}}.', {
+          client: ask.clientName
+        })}
       </p>
     )
   }

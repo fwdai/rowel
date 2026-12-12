@@ -20,13 +20,14 @@ const TITLE_ID = 'agent-grant-title'
  * agent that wants the extension to log it in (a fill), or an agent that
  * wants a secret sent in requests to an API — in a header, as a token minted
  * from it in a header, or as data in the body — or given to one command
- * (env). The dialog names who asks and where
+ * (env), or the SSH agent asking for a key's signature (sign). The dialog
+ * names who asks and where
  * — and, for an agent, its own reason as text and, for a fill, the sign-out
  * that follows when it is done — offers the items when the policy admits
  * more than one (the first picked), and takes one of its answers: once, for
  * this run — offered only when the request named one — for N days, which
- * writes a standing rule and is offered for every mode but the body, or
- * no. Escape, the backdrop and the window's close count as a refusal, and
+ * writes a standing rule and is offered for every mode but the body and for
+ * every signature but one nothing vouched the purpose of, or no. Escape, the backdrop and the window's close count as a refusal, and
  * the answer goes back to Rust the one way every consent dialog's does
  * (`useConsentAnswer`). A step-up ask adds the verification Rust runs before
  * the yes counts: the biometric prompt, or the master password typed here and
@@ -156,6 +157,7 @@ export default function GrantDialog({ ask }: { ask: AgentGrantAsk }) {
 
         <Choices
           mode={ask.mode}
+          target={ask.targets[0]}
           several={ask.candidates.length > 1}
           days={days}
           onDays={setDays}

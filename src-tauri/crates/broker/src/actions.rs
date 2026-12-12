@@ -520,10 +520,15 @@ impl<H: Host> Connection<H> {
         match action {
             "associate" => {
                 // `key` is the session key the message is sealed under, sent
-                // again inside it; `idKey` is the one the client keeps.
+                // again inside it; `idKey` is the one the client keeps — and
+                // never the SSH agent's, which no client may be let in under.
                 let key = str_of(message, "key");
                 let id_key = str_of(message, "idKey");
-                if key.is_empty() || Some(key) != self.session.client_key() || id_key.is_empty() {
+                if key.is_empty()
+                    || Some(key) != self.session.client_key()
+                    || id_key.is_empty()
+                    || id_key == crate::ssh::CLIENT_KEY
+                {
                     return Err(Code::AssociationFailed.into());
                 }
                 let hello = hello_of(message)?;

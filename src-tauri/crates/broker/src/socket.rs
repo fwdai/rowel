@@ -12,6 +12,8 @@ use interprocess::local_socket::{prelude::*, Listener, ListenerOptions, Name, St
 /// here; a test holds it to `tauri.conf.json`.
 pub const IDENTIFIER: &str = "app.rowel.desktop";
 pub const SOCKET_FILE: &str = "browser.sock";
+/// The SSH agent's socket in the data directory (`ssh`).
+pub const SSH_AGENT_FILE: &str = "ssh-agent.sock";
 
 /// The app's data directory, resolved the way `storage::root_dir` resolves it
 /// but without Tauri: the debug override, then the platform's app-data
@@ -35,19 +37,52 @@ pub const SUN_PATH_MAX: usize = 104;
 /// Windows a named pipe whose name carries a digest of `root`, so a debug
 /// build and a release build — or a test — never share one.
 pub fn socket_name(root: &Path) -> io::Result<Name<'static>> {
+    named(root, SOCKET_FILE, "browser")
+}
+
+/// The SSH agent's socket in `root`, named as [`socket_name`] names the
+/// browser's: [`SSH_AGENT_FILE`] on Unix, a pipe of its own on Windows.
+pub fn ssh_agent_name(root: &Path) -> io::Result<Name<'static>> {
+    named(root, SSH_AGENT_FILE, "ssh-agent")
+}
+
+/// Where an SSH client finds the agent, as `IdentityAgent` in
+/// `~/.ssh/config` and `SSH_AUTH_SOCK` take it: the socket's path on Unix,
+/// the pipe's (`\\.\pipe\…`) on Windows.
+pub fn ssh_agent_path(root: &Path) -> String {
+    #[cfg(unix)]
+    {
+        root.join(SSH_AGENT_FILE).to_string_lossy().into_owned()
+    }
+    #[cfg(windows)]
+    {
+        format!(r"\\.\pipe\{}", pipe_name(root, "ssh-agent"))
+    }
+}
+
+/// The socket `file` in `root` on Unix; on Windows the pipe named for `what`
+/// and `root` ([`pipe_name`]).
+fn named(root: &Path, file: &str, what: &str) -> io::Result<Name<'static>> {
     #[cfg(unix)]
     {
         use interprocess::local_socket::GenericFilePath;
-        root.join(SOCKET_FILE).to_fs_name::<GenericFilePath>()
+        let _ = what;
+        root.join(file).to_fs_name::<GenericFilePath>()
     }
     #[cfg(windows)]
     {
         use interprocess::local_socket::GenericNamespaced;
-        use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(root.to_string_lossy().as_bytes());
-        format!("{IDENTIFIER}.browser.{}", hex::encode(&digest[..8]))
-            .to_ns_name::<GenericNamespaced>()
+        let _ = file;
+        pipe_name(root, what).to_ns_name::<GenericNamespaced>()
     }
+}
+
+/// A pipe's name: the identifier, what it is for, and a digest of `root`.
+#[cfg(windows)]
+fn pipe_name(root: &Path, what: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(root.to_string_lossy().as_bytes());
+    format!("{IDENTIFIER}.{what}.{}", hex::encode(&digest[..8]))
 }
 
 /// A listener at `name`, replacing a socket already there (the caller holds

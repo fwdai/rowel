@@ -1276,5 +1276,20 @@
   "{{count}} codes added to existing logins_one": "Dodano {{count}} kod do istniejącego loginu",
   "{{count}} codes added to existing logins_few": "Dodano {{count}} kody do istniejących loginów",
   "{{count}} codes added to existing logins_many": "Dodano {{count}} kodów do istniejących loginów",
-  "{{count}} codes added to existing logins_other": "Dodano {{count}} kodu do istniejących loginów"
+  "{{count}} codes added to existing logins_other": "Dodano {{count}} kodu do istniejących loginów",
+  "Sign in to {{host}} as {{user}} with {{key}}": "Zaloguj się do {{host}} jako {{user}} kluczem {{key}}",
+  "Sign a git commit with {{key}}": "Podpisz commit git kluczem {{key}}",
+  "Sign for {{namespace}} with {{key}}": "Podpisz dla {{namespace}} kluczem {{key}}",
+  "Sign with {{key}}": "Podpisz kluczem {{key}}",
+  "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.": "Prosi {{client}}. Otrzymuje jeden podpis; klucz zostaje w {{appName}}.",
+  "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.": "Zezwolenie na kilka dni zapisuje regułę: każdy program na tym komputerze może aż do tego czasu podpisywać tym kluczem dokładnie to, bez pytania. Możesz ją w każdej chwili usunąć w Ustawienia › Przeglądarka i agenci.",
+  "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.": "Nic nie mówi, do czego służy ten podpis, więc nigdy nie jest zapisywany jako reguła i za każdym razem zostaniesz zapytany.",
+  "as an SSH signature": "jako podpis SSH",
+  "SSH agent": "Agent SSH",
+  "Sign with SSH keys from the open lockbox": "Podpisuj kluczami SSH z otwartej skrytki",
+  "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.": "SSH i git proszą {{appName}} o każdy podpis: zgodę, którą zatwierdzasz, albo regułę, którą napisałeś. Klucz nigdy nie opuszcza {{appName}}. Domyślnie wyłączone.",
+  "Add at the top of ~/.ssh/config:": "Dodaj na początku ~/.ssh/config:",
+  "To sign git commits with SSH, run:": "Aby podpisywać commity git przez SSH, uruchom:",
+  "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Następnie skopiuj wiersz „Podpis git” z klucza SSH, którym podpisujesz. git podpisuje przez ssh-keygen, który znajduje agenta tylko przez SSH_AUTH_SOCK: ustaw tę zmienną na powyższą ścieżkę tam, gdzie działa git.",
+  "Git signing": "Podpis git"
 }

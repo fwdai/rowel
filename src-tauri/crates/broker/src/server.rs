@@ -118,16 +118,32 @@ fn make_root(root: &Path) -> io::Result<()> {
 /// it `0700` as well) — so nothing else could reach the file in it anyway.
 /// On Windows the pipe is owner-only from its creation ([`socket::listen`]).
 pub fn bind(root: &Path) -> io::Result<Listener> {
+    bind_file(root, socket_name(root)?, socket::SOCKET_FILE)
+}
+
+/// The listener at `root`'s SSH agent socket (`socket::ssh_agent_name`),
+/// made as [`bind`] makes the browser's: the directory `0700`, the socket
+/// file `0600`, the Windows pipe owner-only. A file already there is
+/// replaced: the app is one process per data directory, so it is one a
+/// crashed run left behind.
+pub fn bind_ssh_agent(root: &Path) -> io::Result<Listener> {
+    bind_file(root, socket::ssh_agent_name(root)?, socket::SSH_AGENT_FILE)
+}
+
+fn bind_file(
+    root: &Path,
+    name: interprocess::local_socket::Name<'_>,
+    file: &str,
+) -> io::Result<Listener> {
     make_root(root)?;
-    let listener = socket::listen(socket_name(root)?)?;
+    let listener = socket::listen(name)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            root.join(crate::socket::SOCKET_FILE),
-            std::fs::Permissions::from_mode(0o600),
-        )?;
+        std::fs::set_permissions(root.join(file), std::fs::Permissions::from_mode(0o600))?;
     }
+    #[cfg(not(unix))]
+    let _ = file;
     Ok(listener)
 }
 

@@ -1204,5 +1204,20 @@
   "{{count}} codes to add to existing logins_one": "Mevcut bir girişe eklenecek {{count}} kod",
   "{{count}} codes to add to existing logins_other": "Mevcut girişlere eklenecek {{count}} kod",
   "{{count}} codes added to existing logins_one": "Mevcut bir girişe {{count}} kod eklendi",
-  "{{count}} codes added to existing logins_other": "Mevcut girişlere {{count}} kod eklendi"
+  "{{count}} codes added to existing logins_other": "Mevcut girişlere {{count}} kod eklendi",
+  "Sign in to {{host}} as {{user}} with {{key}}": "{{host}} sunucusuna {{user}} olarak {{key}} ile giriş yap",
+  "Sign a git commit with {{key}}": "{{key}} ile bir git commit’ini imzala",
+  "Sign for {{namespace}} with {{key}}": "{{namespace}} için {{key}} ile imzala",
+  "Sign with {{key}}": "{{key}} ile imzala",
+  "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.": "{{client}} istiyor. Tek bir imza alır; anahtar {{appName}} içinde kalır.",
+  "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.": "Günlerce izin vermek bir kural yazar: bu bilgisayardaki herhangi bir program, o zamana kadar sormadan tam olarak bunun için bu anahtarla imza atabilir. Ayarlar › Tarayıcı ve ajanlar bölümünden istediğiniz zaman kaldırabilirsiniz.",
+  "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.": "Bu imzanın ne için olduğunu hiçbir şey söylemiyor; bu yüzden asla kural olarak saklanmaz ve her seferinde size sorulur.",
+  "as an SSH signature": "SSH imzası olarak",
+  "SSH agent": "SSH ajanı",
+  "Sign with SSH keys from the open lockbox": "Açık kilitli kutudaki SSH anahtarlarıyla imzala",
+  "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.": "SSH ve git her imzayı {{appName}} uygulamasından ister: onayladığınız bir izin ya da yazdığınız bir kural. Anahtar {{appName}} dışına asla çıkmaz. Varsayılan olarak kapalı.",
+  "Add at the top of ~/.ssh/config:": "~/.ssh/config dosyasının en üstüne ekleyin:",
+  "To sign git commits with SSH, run:": "git commit’lerini SSH ile imzalamak için şunu çalıştırın:",
+  "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Ardından imzaladığınız SSH anahtarından “Git imzası” satırını kopyalayın. git, ajanı yalnızca SSH_AUTH_SOCK üzerinden bulan ssh-keygen ile imzalar: git’in çalıştığı yerde bunu yukarıdaki yola ayarlayın.",
+  "Git signing": "Git imzası"
 }

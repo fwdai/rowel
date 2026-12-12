@@ -1240,5 +1240,20 @@
   "{{count}} codes to add to existing logins_other": "{{count}} codes à ajouter à des connexions existantes",
   "{{count}} codes added to existing logins_one": "{{count}} code ajouté à une connexion existante",
   "{{count}} codes added to existing logins_many": "{{count}} codes ajoutés à des connexions existantes",
-  "{{count}} codes added to existing logins_other": "{{count}} codes ajoutés à des connexions existantes"
+  "{{count}} codes added to existing logins_other": "{{count}} codes ajoutés à des connexions existantes",
+  "Sign in to {{host}} as {{user}} with {{key}}": "Se connecter à {{host}} en tant que {{user}} avec {{key}}",
+  "Sign a git commit with {{key}}": "Signer un commit git avec {{key}}",
+  "Sign for {{namespace}} with {{key}}": "Signer pour {{namespace}} avec {{key}}",
+  "Sign with {{key}}": "Signer avec {{key}}",
+  "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.": "Demandé par {{client}}. Il reçoit une signature ; la clé reste dans {{appName}}.",
+  "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.": "Autoriser pour plusieurs jours écrit une règle : tout programme de cet ordinateur peut signer avec cette clé exactement pour ceci, sans demander, jusque-là. Supprimez-la à tout moment dans Paramètres › Navigateur et agents.",
+  "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.": "Rien n’indique à quoi sert cette signature : elle n’est jamais conservée dans une règle et vous êtes interrogé à chaque fois.",
+  "as an SSH signature": "comme signature SSH",
+  "SSH agent": "Agent SSH",
+  "Sign with SSH keys from the open lockbox": "Signer avec les clés SSH du coffret ouvert",
+  "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.": "SSH et git demandent chaque signature à {{appName}} : une autorisation que vous approuvez, ou une règle que vous avez écrite. La clé ne quitte jamais {{appName}}. Désactivé par défaut.",
+  "Add at the top of ~/.ssh/config:": "Ajoutez en haut de ~/.ssh/config :",
+  "To sign git commits with SSH, run:": "Pour signer les commits git avec SSH, exécutez :",
+  "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Copiez ensuite la ligne « Signature git » de la clé SSH avec laquelle vous signez. git signe via ssh-keygen, qui ne trouve l’agent que par SSH_AUTH_SOCK : définissez-la sur le chemin ci-dessus là où git s’exécute.",
+  "Git signing": "Signature git"
 }

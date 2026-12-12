@@ -66,6 +66,17 @@ const ENV_ASK: AgentGrantAsk = {
   candidates: [{ id: 'ci', title: 'CI', username: null }]
 }
 
+/** The SSH agent's ask for a sign-in signature, the host named from known_hosts. */
+const SIGN_ASK: AgentGrantAsk = {
+  ...ASK,
+  id: 'ask-s',
+  clientName: 'SSH on this computer (ssh)',
+  clientKind: 'agent',
+  targets: [{ kind: 'sshLogin', user: 'git', host: 'github.com' }],
+  mode: 'sign',
+  candidates: [{ id: 'laptop', title: 'Laptop key', username: null }]
+}
+
 describe('the agent grant dialog', () => {
   const ask = async (payload: AgentGrantAsk = ASK) => {
     subscribeToEvents()
@@ -255,6 +266,67 @@ describe('the agent grant dialog', () => {
       { id: 'ask-e', answer: { itemId: 'ci', standingDays: null, forRun: false } },
       { id: 'ask-e2', answer: { itemId: 'ci', standingDays: 90, forRun: false } },
       { id: 'ask-e3', answer: null }
+    ])
+  })
+
+  // An SSH signature is named by what it is for and the key that makes it,
+  // with the program that asked under the title; a sign-in may be kept as a
+  // rule, and its note says that rule is any program's on this computer.
+  it('names an SSH sign-in by host, user and key, and may keep it for days', async () => {
+    await ask(SIGN_ASK)
+    expect(screen.getByTestId('agent-grant-title')).toHaveTextContent(
+      'Sign in to github.com as git with Laptop key'
+    )
+    expect(screen.getByTestId('agent-grant-placement')).toHaveTextContent(
+      'Asked by SSH on this computer (ssh). It gets one signature; the key stays in Rowel.'
+    )
+    expect(screen.queryByTestId('agent-grant-ends-session')).not.toBeInTheDocument()
+    expect(screen.getByTestId('agent-grant-standing-note')).toHaveTextContent(
+      'any program on this computer can sign with this key for exactly this'
+    )
+
+    await userEvent.click(screen.getByTestId('agent-grant-standing'))
+    expect(calls('agent_grant_respond')).toEqual([
+      { id: 'ask-s', answer: { itemId: 'laptop', standingDays: 7, forRun: false } }
+    ])
+  })
+
+  // A commit is the git namespace; a signature nothing vouched for is named
+  // by its key alone and is never offered as a rule.
+  it('names a commit signature, and offers no rule for an unvouched one', async () => {
+    await ask({ ...SIGN_ASK, targets: [{ kind: 'sshNamespace', namespace: 'git' }] })
+    expect(screen.getByTestId('agent-grant-title')).toHaveTextContent(
+      'Sign a git commit with Laptop key'
+    )
+
+    act(() =>
+      emitEvent(EVENTS.agentGrant, {
+        ...SIGN_ASK,
+        id: 'ask-s2',
+        targets: [{ kind: 'sshNamespace', namespace: 'file' }]
+      })
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('agent-grant-title')).toHaveTextContent(
+        'Sign for file with Laptop key'
+      )
+    )
+
+    act(() =>
+      emitEvent(EVENTS.agentGrant, { ...SIGN_ASK, id: 'ask-s3', targets: [{ kind: 'sshUnverified' }] })
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('agent-grant-title')).toHaveTextContent('Sign with Laptop key')
+    )
+    expect(screen.queryByTestId('agent-grant-standing')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('agent-grant-days')).not.toBeInTheDocument()
+    expect(screen.getByTestId('agent-grant-asked-each-time')).toHaveTextContent(
+      'Nothing says what this signature is for'
+    )
+
+    await userEvent.click(screen.getByTestId('agent-grant-once'))
+    expect(calls('agent_grant_respond')).toEqual([
+      { id: 'ask-s3', answer: { itemId: 'laptop', standingDays: null, forRun: false } }
     ])
   })
 

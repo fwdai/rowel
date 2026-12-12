@@ -7,7 +7,7 @@ use rowel_core::store::{Result as StoreResult, SqliteStore, StoreTx};
 
 use crate::actions::{clamp, Client, ClientKind};
 use crate::audit::{ActorKind, Draft, Event, Writer};
-use crate::grant::{Grant, ItemSelector, Mode, ResolveTarget, Target};
+use crate::grant::{Grant, ItemSelector, Mode, ResolveTarget, SshUse, Target};
 use crate::policy::{AgentSelector, Rule};
 use crate::protocol::Code;
 
@@ -16,12 +16,22 @@ use crate::protocol::Code;
 /// is written as an extension, the one kind there was before there were
 /// kinds, and the only kind that reaches the host without a record.
 pub fn draft(event: Event, key: &str, clients: &[Client]) -> Draft {
-    let client = clients.iter().find(|c| c.key == key);
-    let kind = client.map_or(ClientKind::Extension, |c| c.kind);
+    let client = client_of(clients, key);
+    let kind = client.as_ref().map_or(ClientKind::Extension, |c| c.kind);
     let mut draft = Draft::new(actor_kind(kind), event);
     draft.actor_id = Some(key.to_string());
-    draft.actor_name = Some(client.map_or_else(|| key_fingerprint(key), |c| c.name.clone()));
+    draft.actor_name = Some(client.map_or_else(|| key_fingerprint(key), |c| c.name));
     draft
+}
+
+/// The client holding `key` among `clients`, or else the SSH agent's
+/// (`ssh::client`), which no lockbox lists.
+fn client_of(clients: &[Client], key: &str) -> Option<Client> {
+    clients
+        .iter()
+        .find(|c| c.key == key)
+        .cloned()
+        .or_else(|| (key == crate::ssh::CLIENT_KEY).then(|| crate::ssh::client(None)))
 }
 
 /// The log's word for a client of `kind`.
@@ -168,15 +178,11 @@ pub fn site_origin(url: &str) -> String {
     }
 }
 
-/// What to call a client: the name the user gave it, or — for a key the open
-/// lockbox never let in, which a stale association can be — its two ends, as
-/// Settings shows a key.
+/// What to call a client: the name the user gave it, or the SSH agent's own
+/// name, or — for a key the open lockbox never let in, which a stale
+/// association can be — its two ends, as Settings shows a key.
 pub fn client_label(clients: &[Client], key: &str) -> String {
-    clients
-        .iter()
-        .find(|c| c.key == key)
-        .map(|c| c.name.clone())
-        .unwrap_or_else(|| key_fingerprint(key))
+    client_of(clients, key).map_or_else(|| key_fingerprint(key), |c| c.name)
 }
 
 fn key_fingerprint(key: &str) -> String {
@@ -193,18 +199,21 @@ fn key_fingerprint(key: &str) -> String {
 /// ([`audit_target`]); an HTTP pattern as `host/path`, cut the same way —
 /// a client may write a query into the path or a user name into the host —
 /// the methods being the row's own business; a command line whole
-/// ([`clamped_line`]).
+/// ([`clamped_line`]); an SSH use as Settings shows it, clamped the same way.
 pub fn audit_target_of(target: &Target) -> String {
     match target {
         Target::Origin(origin) => audit_target(origin),
         Target::Http { host, path, .. } => audit_target(&host_path(host, path)),
         Target::Command(line) => clamped_line(line),
+        Target::Ssh(_) => clamped_line(&target_text(target)),
     }
 }
 
 /// A target as Settings shows it: an origin as written; an HTTP pattern as
 /// `host/path`, led by the methods it names (`GET, POST api.stripe.com/v1/*`)
-/// when it names any; a command line as written.
+/// when it names any; a command line as written; an SSH sign-in as
+/// `user@host`, a namespace as `namespace git`, and a signature nothing
+/// named as `unverified`.
 pub fn target_text(target: &Target) -> String {
     match target {
         Target::Origin(origin) => origin.clone(),
@@ -219,6 +228,9 @@ pub fn target_text(target: &Target) -> String {
             methods,
         } => format!("{} {}", methods.join(", "), host_path(host, path)),
         Target::Command(line) => line.clone(),
+        Target::Ssh(SshUse::Login { user, host }) => format!("{user}@{host}"),
+        Target::Ssh(SshUse::Namespace(namespace)) => format!("namespace {namespace}"),
+        Target::Ssh(SshUse::Unverified) => "unverified".into(),
     }
 }
 

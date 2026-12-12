@@ -8,14 +8,12 @@ import Toggle from '@/components/elements/Toggle'
 import { inputClass } from '@/components/elements/formStyles'
 import { ShieldGlyph } from '@/components/Main/icons'
 import LocalAgents from './LocalAgents'
-import Rules from './Rules'
-import Grants from './Grants'
 
 // The Agents card: the switch under which every fill in agent mode is a
 // grant, the dialog's default length for "allow for N days", and — while the
-// switch is on — the agents to connect, the rules the user wrote and
-// the grants that are up. Off, the lists are not shown: nothing below the
-// switch answers, so there is nothing to list.
+// switch is on — the agents to connect. Off, they are not shown: nothing
+// below the switch answers, so there is nothing to list. The rules and the
+// grants are listed by the section, under this card and the SSH agent's.
 export default function Agents({
   agents,
   busy,
@@ -84,13 +82,7 @@ export default function Agents({
           }
         />
       </SettingsGroup>
-      {agents.enabled && (
-        <>
-          <LocalAgents />
-          <Rules />
-          <Grants />
-        </>
-      )}
+      {agents.enabled && <LocalAgents />}
     </>
   )
 }

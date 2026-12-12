@@ -1168,5 +1168,20 @@
   ".2fas backup, no password": ".2fas 备份，无密码",
   "No QR code with one-time codes in these pictures": "这些图片中没有包含一次性验证码的二维码",
   "{{count}} codes to add to existing logins_other": "{{count}} 个验证码将添加到现有登录项",
-  "{{count}} codes added to existing logins_other": "已将 {{count}} 个验证码添加到现有登录项"
+  "{{count}} codes added to existing logins_other": "已将 {{count}} 个验证码添加到现有登录项",
+  "Sign in to {{host}} as {{user}} with {{key}}": "登录 {{host}}，身份为 {{user}}，使用 {{key}}",
+  "Sign a git commit with {{key}}": "用 {{key}} 签名一次 git 提交",
+  "Sign for {{namespace}} with {{key}}": "为 {{namespace}} 用 {{key}} 签名",
+  "Sign with {{key}}": "用 {{key}} 签名",
+  "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.": "由 {{client}} 请求。它只得到一次签名；密钥留在 {{appName}} 中。",
+  "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.": "允许若干天会写入一条规则：在此之前，这台电脑上的任何程序都可以不经询问，用此密钥为这一用途签名。可随时在“设置 › 浏览器与代理”中移除。",
+  "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.": "没有任何信息说明此签名的用途，因此它永远不会保存为规则，每次都会询问你。",
+  "as an SSH signature": "作为 SSH 签名",
+  "SSH agent": "SSH 代理",
+  "Sign with SSH keys from the open lockbox": "用已打开保管箱中的 SSH 密钥签名",
+  "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.": "SSH 和 git 每次签名都会向 {{appName}} 请求：一次你批准的授权，或你写下的一条规则。密钥从不离开 {{appName}}。默认关闭。",
+  "Add at the top of ~/.ssh/config:": "添加到 ~/.ssh/config 顶部：",
+  "To sign git commits with SSH, run:": "要用 SSH 签名 git 提交，请运行：",
+  "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "然后从你用来签名的 SSH 密钥复制“Git 签名”这一行。git 通过 ssh-keygen 签名，而它只通过 SSH_AUTH_SOCK 找到代理：在运行 git 的环境中把它设为上面的路径。",
+  "Git signing": "Git 签名"
 }

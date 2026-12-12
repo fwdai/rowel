@@ -1204,5 +1204,20 @@
   "{{count}} codes to add to existing logins_one": "{{count}} code to add to an existing login",
   "{{count}} codes to add to existing logins_other": "{{count}} codes to add to existing logins",
   "{{count}} codes added to existing logins_one": "{{count}} code added to an existing login",
-  "{{count}} codes added to existing logins_other": "{{count}} codes added to existing logins"
+  "{{count}} codes added to existing logins_other": "{{count}} codes added to existing logins",
+  "Sign in to {{host}} as {{user}} with {{key}}": "Sign in to {{host}} as {{user}} with {{key}}",
+  "Sign a git commit with {{key}}": "Sign a git commit with {{key}}",
+  "Sign for {{namespace}} with {{key}}": "Sign for {{namespace}} with {{key}}",
+  "Sign with {{key}}": "Sign with {{key}}",
+  "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.": "Asked by {{client}}. It gets one signature; the key stays in {{appName}}.",
+  "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.": "Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.",
+  "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.": "Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.",
+  "as an SSH signature": "as an SSH signature",
+  "SSH agent": "SSH agent",
+  "Sign with SSH keys from the open lockbox": "Sign with SSH keys from the open lockbox",
+  "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.": "SSH and git ask {{appName}} for each signature: a grant you approve, or a rule you wrote. The key never leaves {{appName}}. Off by default.",
+  "Add at the top of ~/.ssh/config:": "Add at the top of ~/.ssh/config:",
+  "To sign git commits with SSH, run:": "To sign git commits with SSH, run:",
+  "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.",
+  "Git signing": "Git signing"
 }

@@ -53,6 +53,12 @@ tempfile = { version = "3", optional = true }
 # The `updatedAt` stamp an item takes when its token endpoint rotates its
 # refresh token, written as the app writes it. Already in the locked graph.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+# The SSH agent (`ssh`): the keys an `ssh` item holds, opened with its
+# passphrase when it has one (`encryption`), and the signatures they make,
+# through the `signature` traits ssh-key implements. The core's version and
+# curves, and no RSA (`deny.toml`).
+ssh-key = { version = "0.7.0", default-features = false, features = ["ed25519", "p256", "p384", "p521", "std", "encryption"] }
+signature = { version = "3", default-features = false }
 
 # Where the socket is (`socket`): desktop only, as the app's `browser` module
 # is. `interprocess` is the one API over the Unix socket and the Windows named
@@ -62,12 +68,19 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 dirs = "7"
 interprocess = "2"
 
+# Which process is on the other end of the SSH agent's socket, by name
+# (`ssh::peer`): the peer's pid and its process table entry.
+[target.'cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))'.dependencies]
+libc = "0.2"
+
 # The Windows pipe's name carries a digest of the data directory (`socket_name`),
 # and where a browser looks for a native messaging host there is a registry
-# key, not a file (`manifest`).
+# key, not a file (`manifest`). The SSH agent's peer is named from its image
+# path (`ssh::peer`).
 [target.'cfg(windows)'.dependencies]
 hex = "0.4"
 windows-registry = "0.100"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # The core's test seams (`MemoryVault`) for the `Mock` host.

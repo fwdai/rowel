@@ -229,6 +229,15 @@ that one site and never reaches past it: Rowel refuses to ask about `*.com`,
 `*.github.io` or any other suffix under which anyone can register a name, and
 a `*.amazonaws.com` grant does not reach a bucket under `s3.amazonaws.com`.
 
+## SSH keys
+
+Rowel can also be the SSH agent `ssh` and `git` sign with, the open
+lockbox's SSH items its keys. Every signature is a grant in the same dialog,
+listed with the same rules and grants and logged in the same activity
+panel. It has a switch of its own, under **SSH agent** in Settings › Browser
+& agents, and needs neither of the two above. See
+[`docs/ssh-agent.md`](./ssh-agent.md).
+
 ## Org lockboxes and a Rowel Server
 
 A company that runs a Rowel Server can hand you lockboxes it holds, so that
