@@ -59,7 +59,7 @@ pub fn reconcile(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     if applied.is_ok() && access.extensions && !runtime.safari_started {
         let started = super::safari_socket_dir()
-            .map_err(io::Error::other)
+            .map_err(|e| io::Error::other(e.to_string()))
             .and_then(|dir| bind(&dir))
             .and_then(|listener| listen(listener, app, "browser-host-safari", |a| a.extensions));
         match started {
