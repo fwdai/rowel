@@ -5,8 +5,12 @@
 set -euo pipefail
 
 bin=${1:?expected a universal CLI executable}
-lipo "$bin" -verify_arch arm64 x86_64
 for arch in arm64 x86_64; do
+  # One architecture per call: newer lipo takes a second name for a file.
+  if ! lipo "$bin" -verify_arch "$arch"; then
+    echo "check-macos-cli: $arch: expected a universal CLI, and this slice is missing" >&2
+    exit 1
+  fi
   entitlements=$(codesign -d --arch "$arch" --entitlements - --xml "$bin")
   if [[ -n "$entitlements" ]]; then
     echo "check-macos-cli: $arch: expected a CLI without entitlements" >&2

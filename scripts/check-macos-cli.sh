@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Verify what ships, not just the intermediate cargo output. Run with the
-# bundled CLI path and, when packing the standalone release, its actual ZIP.
+# Verify what ships, not just the intermediate cargo output: each copy must
+# be the signed input byte for byte, carry the release signature and no
+# entitlements on both architectures, and launch. Run with the signed input
+# itself before bundling (sign-macos-component.sh), with the bundled CLI
+# after, and with the standalone ZIP when the release packs one.
 set -euo pipefail
 
-BUNDLED=${1:?expected a path to Rowel.app/Contents/MacOS/rowel-cli}
+BUNDLED=${1:?expected a path to rowel-cli, staged or in Rowel.app/Contents/MacOS}
 ARCHIVE=${2:-}
 SCRIPT_DIR=$(dirname "$0")
 STAGED="$SCRIPT_DIR/../src-tauri/binaries/rowel-cli"

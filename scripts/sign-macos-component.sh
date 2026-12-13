@@ -68,3 +68,9 @@ else
 fi
 
 codesign --verify --strict --verbose=1 "$OUT"
+
+# The last point where a CLI macOS would refuse costs nothing: past this hook
+# Tauri seals it into the app, notarizes the app and the release uploads it.
+if [[ "$1" == cli ]]; then
+  bash scripts/check-macos-cli.sh "$OUT"
+fi

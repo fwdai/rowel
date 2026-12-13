@@ -169,10 +169,20 @@ signs the Safari extension with its own entitlements and the CLI with **none**
 through `bundle.macOS.files` before signing and notarizing the app with its
 usual profile. Never change nested code after the outer signature is sealed.
 
-`scripts/check-macos-cli.sh` checks the bundled CLI and, in CI, the unpacked
-`rowel` from the ZIP against the signed input. It inspects both architectures
-and runs each copy with `--help` on the host. A release must pass this check
-as well as notarization of both the app and the CLI archive.
+`scripts/check-macos-cli.sh` is the gate. It inspects both architectures for
+the release signature and for entitlements, and runs the tool with `--help` on
+the host. It runs three times:
+
+- on the signed input, in the pre-bundle hook, so a CLI macOS would refuse
+  stops the build before anything is bundled, notarized or uploaded;
+- on the bundled CLI, which must be that input byte for byte;
+- in CI, on the `rowel` unpacked from the ZIP, likewise.
+
+A release must pass it as well as notarization of both the app and the CLI
+archive. `scripts/test-macos-cli-gate.sh` proves the entitlement half of the
+gate on fixtures, a clean one it must accept and two it must refuse. Both
+release paths run it before the build, with the `lipo` and `codesign` of the
+machine doing the release, and CI's macOS job runs it too.
 
 ## The macOS provisioning profile
 

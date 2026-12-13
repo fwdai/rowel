@@ -127,6 +127,16 @@ jobs:
         if: matrix.platform == 'macos-latest'
         run: bun scripts/check-macos-entitlements.mjs
 
+      # The command line tool is the opposite case: it has no profile, so it
+      # must carry no entitlements, and a gate checks that before it is
+      # bundled and again on what ships (scripts/check-macos-cli.sh). Prove
+      # that gate here, on fixtures, with the lipo and codesign this runner
+      # has: one that accepts everything, or that a runner image broke, fails
+      # now and not after the build.
+      - name: Test the macOS CLI entitlement gate
+        if: matrix.platform == 'macos-latest'
+        run: bash scripts/test-macos-cli-gate.sh
+
       # The Safari web extension is built, and signed with the same Developer
       # ID identity, by scripts/build-safari-extension.sh, which Tauri runs as
       # beforeBundleCommand on macOS (tauri.macos.conf.json). It regenerates
