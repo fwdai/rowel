@@ -8,8 +8,9 @@
 //! with the lock let go.
 
 use rowel_core::crypto::PayloadCipher;
+use rowel_core::models::Entry;
 use rowel_core::store::{SqliteStore, VaultStore};
-use ssh_key::private::KeypairData;
+use ssh_key::public::KeyData;
 use ssh_key::PrivateKey;
 use zeroize::Zeroizing;
 
@@ -19,13 +20,6 @@ pub struct Sealed {
     pub title: String,
     private_key: Zeroizing<String>,
     passphrase: Option<Zeroizing<String>>,
-}
-
-/// An `ssh` item's key, opened: what the agent offers and signs with.
-pub struct Opened {
-    pub item_id: String,
-    pub title: String,
-    pub key: PrivateKey,
 }
 
 /// Every `ssh` item of the open lockbox, as it was sealed. An item that does
@@ -41,56 +35,60 @@ pub fn sealed_in(store: &SqliteStore, cipher: &PayloadCipher) -> Vec<Sealed> {
     metas
         .iter()
         .filter(|meta| meta.kind == "ssh")
-        .filter_map(|meta| {
-            let record = store.get(&meta.id).ok()??;
-            let entry = cipher.unseal(&record.id, &record.payload).ok()?;
-            Some(Sealed {
-                item_id: entry.id.clone(),
-                title: entry.title.clone(),
-                private_key: Zeroizing::new(entry.private_key.clone().unwrap_or_default()),
-                passphrase: entry
-                    .passphrase
-                    .clone()
-                    .filter(|passphrase| !passphrase.is_empty())
-                    .map(Zeroizing::new),
-            })
-        })
+        .filter_map(|meta| sealed_item(store, cipher, &meta.id))
         .collect()
 }
 
-impl Sealed {
-    /// The key, when the agent offers it: it reads as an OpenSSH key, opens
-    /// with the item's passphrase if it is encrypted, and is Ed25519 or
-    /// ECDSA.
-    pub fn open(self) -> Option<Opened> {
-        let key = PrivateKey::from_openssh(self.private_key.trim()).ok()?;
-        let key = match (key.is_encrypted(), &self.passphrase) {
-            (false, _) => key,
-            (true, Some(passphrase)) => key.decrypt(passphrase.as_bytes()).ok()?,
-            (true, None) => return None,
-        };
-        matches!(
-            key.key_data(),
-            KeypairData::Ed25519(_) | KeypairData::Ecdsa(_)
-        )
-        .then(|| Opened {
-            item_id: self.item_id,
-            title: self.title,
-            key,
-        })
-    }
-
-    /// The key's public blob, read without opening it: OpenSSH keeps a
-    /// key's public half in the clear.
-    pub fn public_blob(&self) -> Option<Vec<u8>> {
-        let key = PrivateKey::from_openssh(self.private_key.trim()).ok()?;
-        key.public_key().to_bytes().ok()
-    }
+/// The `ssh` item `id` as it is sealed now, or `None` when it is gone, is no
+/// longer an `ssh` item, or does not open.
+pub fn sealed_item(store: &SqliteStore, cipher: &PayloadCipher, id: &str) -> Option<Sealed> {
+    let record = store.get(id).ok()??;
+    let entry = cipher.unseal(&record.id, &record.payload).ok()?;
+    (entry.kind == "ssh").then(|| Sealed::of(&entry))
 }
 
-impl Opened {
-    pub fn public_blob(&self) -> Option<Vec<u8>> {
-        self.key.public_key().to_bytes().ok()
+impl Sealed {
+    fn of(entry: &Entry) -> Self {
+        Self {
+            item_id: entry.id.clone(),
+            title: entry.title.clone(),
+            private_key: Zeroizing::new(entry.private_key.clone().unwrap_or_default()),
+            passphrase: entry
+                .passphrase
+                .clone()
+                .filter(|passphrase| !passphrase.is_empty())
+                .map(Zeroizing::new),
+        }
+    }
+
+    /// The key's public blob when the agent offers the key, read without
+    /// opening it — OpenSSH keeps a key's public half in the clear, so
+    /// listing the keys costs no passphrase's key derivation: it reads as an
+    /// OpenSSH key, is Ed25519 or ECDSA, and, if it is encrypted, its item
+    /// keeps a passphrase to try. Whether that passphrase opens it is found
+    /// out when it signs ([`Sealed::open`]).
+    pub fn offered(&self) -> Option<Vec<u8>> {
+        let key = PrivateKey::from_openssh(self.private_key.trim()).ok()?;
+        if key.is_encrypted() && self.passphrase.is_none() {
+            return None;
+        }
+        match key.public_key().key_data() {
+            KeyData::Ed25519(_) | KeyData::Ecdsa(_) => key.public_key().to_bytes().ok(),
+            _ => None,
+        }
+    }
+
+    /// The key itself, to sign with: opened with the item's passphrase if it
+    /// is encrypted. `None` for a key the agent does not offer, and for a
+    /// passphrase that does not open it.
+    pub fn open(&self) -> Option<PrivateKey> {
+        self.offered()?;
+        let key = PrivateKey::from_openssh(self.private_key.trim()).ok()?;
+        match (key.is_encrypted(), &self.passphrase) {
+            (false, _) => Some(key),
+            (true, Some(passphrase)) => key.decrypt(passphrase.as_bytes()).ok(),
+            (true, None) => None,
+        }
     }
 }
 
@@ -109,36 +107,34 @@ mod tests {
         }
     }
 
-    // An Ed25519 key is offered as it is, an encrypted one when the item's
-    // passphrase opens it, and an RSA key, a key the passphrase does not
-    // open and text that is no key are not offered at all.
+    // Offered without being opened: an encrypted key is, whenever its item
+    // keeps a passphrase, right or wrong; only signing finds out which.
     #[test]
-    fn what_the_agent_offers() {
+    fn what_the_agent_offers_and_what_it_opens() {
         let key = ed25519(1, "");
         let locked = encrypted(&key, "hunter2");
+        let blob = key.public_key().to_bytes().unwrap();
+        assert_eq!(sealed(&openssh(&key), None).offered(), Some(blob.clone()));
+        assert_eq!(
+            sealed(&locked, Some("hunter2")).offered(),
+            Some(blob.clone())
+        );
+        assert_eq!(sealed(&locked, Some("wrong")).offered(), Some(blob));
+        assert!(sealed(&locked, None).offered().is_none());
+        assert!(sealed(OPENSSH_RSA, None).offered().is_none());
+        assert!(sealed("not a key", None).offered().is_none());
+
         assert!(sealed(&openssh(&key), None).open().is_some());
         assert!(sealed(&locked, Some("hunter2")).open().is_some());
         assert!(sealed(&locked, Some("wrong")).open().is_none());
         assert!(sealed(&locked, None).open().is_none());
         assert!(sealed(OPENSSH_RSA, None).open().is_none());
-        assert!(sealed("not a key", None).open().is_none());
     }
 
-    // An ECDSA key is offered and signs, as ssh verifies a signature.
     #[test]
     fn an_ecdsa_key_signs() {
         let opened = sealed(OPENSSH_P384, None).open().unwrap();
-        let signature = Signer::try_sign(&opened.key, b"data").unwrap();
-        assert!(Verifier::verify(opened.key.public_key(), b"data", &signature).is_ok());
-    }
-
-    // The public half of an encrypted key reads without its passphrase, and
-    // is the same key the passphrase opens.
-    #[test]
-    fn the_public_blob_needs_no_passphrase() {
-        let locked = encrypted(&ed25519(1, ""), "hunter2");
-        let blob = sealed(&locked, None).public_blob().unwrap();
-        let opened = sealed(&locked, Some("hunter2")).open().unwrap();
-        assert_eq!(opened.public_blob().unwrap(), blob);
+        let signature = Signer::try_sign(&opened, b"data").unwrap();
+        assert!(Verifier::verify(opened.public_key(), b"data", &signature).is_ok());
     }
 }

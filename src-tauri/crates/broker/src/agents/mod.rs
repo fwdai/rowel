@@ -45,8 +45,8 @@
 //! settles under another is refused whatever the switches say by then. A
 //! lock or a lockbox switch resets all of it ([`AgentState::reset`]). The
 //! SSH agent's client (`ssh::CLIENT_KEY`) is the one client neither switch
-//! gates: it answers to the SSH agent's own switch, which its host checks,
-//! and to the epoch ([`AgentState::access_for`]).
+//! gates: it answers to the SSH agent's own switch, held beside them and
+//! changed the same way, and to the epoch ([`AgentState::access_for`]).
 //!
 //! Lock order, everywhere a host takes them: the lockbox registry's lock →
 //! session → the agents' state → settings — the registry's lock is the outer

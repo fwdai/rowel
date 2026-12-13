@@ -1233,5 +1233,7 @@
   "Add at the top of ~/.ssh/config:": "Add at the top of ~/.ssh/config:",
   "To sign git commits with SSH, run:": "To sign git commits with SSH, run:",
   "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.",
-  "Git signing": "Git signing"
+  "Git signing": "Git signing",
+  "The host's key is {{fingerprint}}. A rule is kept for that key, whatever name the host goes by.": "The host's key is {{fingerprint}}. A rule is kept for that key, whatever name the host goes by.",
+  "{{appName}} offers the Ed25519 and ECDSA keys in the open lockbox. RSA keys are not offered, and no key is offered while {{appName}} is locked.": "{{appName}} offers the Ed25519 and ECDSA keys in the open lockbox. RSA keys are not offered, and no key is offered while {{appName}} is locked."
 }

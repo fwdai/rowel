@@ -38,8 +38,8 @@ use crate::policy::defaults;
 pub use hosts::host_name;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use hosts::user_known_hosts;
-use keys::{sealed_in, Opened, Sealed};
-use purpose::{purpose, Bindings};
+use keys::{sealed_in, sealed_item};
+use purpose::{fingerprint, purpose, Bindings};
 use wire::Request;
 
 /// The SSH agent's client key: no lockbox lists it, and no client may be let
@@ -73,8 +73,10 @@ pub fn client(process: Option<&str>) -> Client {
 
 /// What the SSH agent needs of its host beyond the grant engine's.
 pub trait SshHost: AgentHost {
-    /// Whether the SSH agent's switch is on: checked before every message,
-    /// and a connection ends at the first one that finds it off.
+    /// Whether the SSH agent's switch is on, as the host's settings say:
+    /// checked before every message, so a connection ends at the first one
+    /// that finds it off. What a signature answers to is the switch as the
+    /// session holds it, under the locks (`AgentState::access_for`).
     fn ssh_enabled(&self) -> bool;
 
     /// The open lockbox's id, for the grant; read before any lock is taken,
@@ -124,11 +126,13 @@ fn answer<H: SshHost>(host: &H, client: &Client, bindings: &mut Bindings, body: 
 
 /// The keys on offer, each named by its item's title: none while sealed.
 fn identities<H: SshHost>(host: &H) -> Vec<u8> {
-    let offered: Vec<(Vec<u8>, String)> = sealed(host)
-        .into_iter()
-        .filter_map(Sealed::open)
-        .filter_map(|opened| Some((opened.public_blob()?, opened.title)))
-        .collect();
+    let offered: Vec<(Vec<u8>, String)> = host.with_vault(None, |vault| match vault {
+        Ok((store, cipher)) => sealed_in(store, cipher)
+            .into_iter()
+            .filter_map(|sealed| Some((sealed.offered()?, sealed.title)))
+            .collect(),
+        Err(_) => Vec::new(),
+    });
     wire::identities(
         offered
             .iter()
@@ -139,8 +143,12 @@ fn identities<H: SshHost>(host: &H) -> Vec<u8> {
 /// `data` signed with the key whose public blob is `key`, once the grant
 /// engine says yes. `None` — `SSH_AGENT_FAILURE` — for a connection bound
 /// for forwarding, a key the agent does not offer, a no, a dialog nobody
-/// answered, and a vault sealed meanwhile. The key is opened before anyone
-/// is asked, so a key that does not open asks nobody anything.
+/// answered, and whatever [`signed`] finds changed since the item was found.
+///
+/// The grant names the key by its fingerprint, and the item is only where
+/// the key was found. The key is opened once before anyone is asked, so one
+/// that does not open asks nobody anything, and let go at once: none is
+/// kept while a person decides.
 fn sign<H: SshHost>(
     host: &H,
     client: &Client,
@@ -152,20 +160,27 @@ fn sign<H: SshHost>(
         return None;
     }
     let public = PublicKey::from_bytes(key).ok()?;
-    let opened = sealed(host)
-        .into_iter()
-        .find(|sealed| sealed.public_blob().as_deref() == Some(key))?
-        .open()?;
+    let session = host.with_session(|session, _| session);
+    let item_id = host.with_vault(Some(session), |vault| {
+        let (store, cipher) = vault.ok()?;
+        let sealed = sealed_in(store, cipher)
+            .into_iter()
+            .find(|sealed| sealed.offered().as_deref() == Some(key))?;
+        sealed.open().map(|_| sealed.item_id.clone())
+    })?;
     let known_hosts = host.known_hosts();
-    let target = purpose(data, &public, bindings, |host_key| {
+    let purpose = purpose(data, &public, bindings, |host_key| {
         host_name(&known_hosts, host_key)
     });
     let request = GrantRequest {
         client_key: CLIENT_KEY.to_string(),
         agent_id: None,
         acting_for: None,
-        items: ItemSelector::Ids(vec![opened.item_id.clone()]),
-        targets: vec![Target::Ssh(target)],
+        items: ItemSelector::Ids(vec![item_id.clone()]),
+        targets: vec![Target::Ssh {
+            key: fingerprint(&public),
+            purpose,
+        }],
         modes: vec![Mode::Sign],
         run_id: None,
         reason: None,
@@ -173,7 +188,7 @@ fn sign<H: SshHost>(
     if !granted(host, client, request) {
         return None;
     }
-    signed(&opened, data)
+    signed(host, session, &item_id, key, data)
 }
 
 /// Whether the grant engine lets `request` through: a grant this client
@@ -195,25 +210,35 @@ fn granted<H: SshHost>(host: &H, client: &Client, request: GrantRequest) -> bool
             Ok(reply) if reply.state == State::Pending && Instant::now() < until => {
                 let wait = reply.retry_after_ms.unwrap_or(BUSY_RETRY_MS);
                 std::thread::sleep(Duration::from_millis(wait));
-                if !host.ssh_enabled() {
-                    return false;
-                }
             }
             _ => return false,
         }
     }
 }
 
-fn signed(opened: &Opened, data: &[u8]) -> Option<Vec<u8>> {
-    let signature = opened.key.try_sign(data).ok()?;
-    wire::sign_response(&signature)
-}
-
-/// The open lockbox's `ssh` items as they were sealed: none while sealed.
-fn sealed<H: SshHost>(host: &H) -> Vec<Sealed> {
-    host.with_vault(None, |vault| match vault {
-        Ok((store, cipher)) => sealed_in(store, cipher),
-        Err(_) => Vec::new(),
+/// The signature the yes was for, made under the locks a grant is decided
+/// under and only if nothing it was decided on has moved: still the session
+/// `session` the item was found in — a lock, or another lockbox opened
+/// since, signs nothing — the SSH agent's switch still on as that session
+/// holds it, and the item `item_id` still holding the key whose public blob
+/// is `key`, read again here. The key is opened here and nowhere earlier,
+/// with the item's passphrase as it is now.
+fn signed<H: SshHost>(
+    host: &H,
+    session: H::Epoch,
+    item_id: &str,
+    key: &[u8],
+    data: &[u8],
+) -> Option<Vec<u8>> {
+    host.with_vault(Some(session), |vault| {
+        let (store, cipher) = vault.ok()?;
+        host.agents().access_for(CLIENT_KEY).ok()?;
+        let sealed = sealed_item(store, cipher, item_id)?;
+        if sealed.offered().as_deref() != Some(key) {
+            return None;
+        }
+        let signature = sealed.open()?.try_sign(data).ok()?;
+        wire::sign_response(&signature)
     })
 }
 

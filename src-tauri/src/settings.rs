@@ -339,6 +339,7 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
             let written = write(app, patch)?;
             if let Some(access) = access {
                 access.enabled = written.settings.browser.agents.enabled;
+                access.ssh = written.settings.browser.ssh_agent.enabled;
             }
             let changed = written.agents_changed || written.ssh_agent_changed;
             Ok((written, changed))

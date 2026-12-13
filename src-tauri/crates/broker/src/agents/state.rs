@@ -32,7 +32,7 @@ pub struct AgentState {
     pub tokens: HashMap<String, Held>,
     /// The switches, once the session's first request has read them from
     /// the files; authoritative from then on, changed only by the host's
-    /// one path for a change of either ([`super::change_under_locks`]),
+    /// one path for a change of any ([`super::change_under_locks`]),
     /// under the lock. `None` until then, and again after a seal — nothing
     /// is released on `None`.
     pub access: Option<AccessState>,
@@ -42,13 +42,16 @@ pub struct AgentState {
     pub access_epoch: u64,
 }
 
-/// The two switches as the session holds them.
+/// The switches as the session holds them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccessState {
     /// The app's Agents switch.
     pub enabled: bool,
     /// The open lockbox's agent access.
     pub lockbox_on: bool,
+    /// The SSH agent's switch: the one the SSH agent's own client answers
+    /// to, and no other client.
+    pub ssh: bool,
 }
 
 impl AgentState {
@@ -84,14 +87,16 @@ impl AgentState {
 
     /// [`AgentState::access_on`], for a release to the client holding
     /// `client_key`: the SSH agent's own client (`ssh::CLIENT_KEY`) answers
-    /// to the SSH agent's switch, which its host checks before anything is
-    /// asked, and to neither of these. A seal still ends whatever it holds
-    /// ([`AgentState::reset`]).
+    /// to the SSH agent's switch as the session holds it, and to neither of
+    /// the other two. Off, or not read yet, is `switch`.
     pub fn access_for(&self, client_key: &str) -> Result<(), &'static str> {
-        if client_key == crate::ssh::CLIENT_KEY {
-            return Ok(());
+        if client_key != crate::ssh::CLIENT_KEY {
+            return self.access_on();
         }
-        self.access_on()
+        match self.access {
+            Some(AccessState { ssh: true, .. }) => Ok(()),
+            _ => Err("switch"),
+        }
     }
 
     /// [`AgentState::access_since`], for the client holding `client_key`

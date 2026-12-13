@@ -39,8 +39,8 @@ use crate::{events, settings, storage, workspace};
 /// comes from the registry, under
 /// `workspace_lock` — the lockbox writer's outer lock, so the read and what
 /// the session then keeps cannot straddle a write — and the app's switch
-/// from the settings, under the agents lock, where the settings writer
-/// changes it. A session that already holds them is left with what it
+/// and the SSH agent's from the settings, under the agents lock, where the
+/// settings writer changes them. A session that already holds them is left with what it
 /// holds: that is the authoritative copy, and the files are not read again
 /// until the next session.
 pub fn initialise(app: &AppHandle) {
@@ -56,10 +56,11 @@ pub fn initialise(app: &AppHandle) {
         .is_some_and(|root| workspace::agents_enabled_locked(root, &active));
     let mut held = state.agents.lock().unwrap();
     if held.access.is_none() {
-        let enabled = settings::current(app).browser.agents.enabled;
+        let browser = settings::current(app).browser;
         held.initialise(AccessState {
-            enabled,
+            enabled: browser.agents.enabled,
             lockbox_on,
+            ssh: browser.ssh_agent.enabled,
         });
     }
 }

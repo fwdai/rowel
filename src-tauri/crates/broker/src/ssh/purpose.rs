@@ -7,14 +7,15 @@
 //! names a host that holds that key for that session and no other. A sign-in
 //! signs a `SSH_MSG_USERAUTH_REQUEST` that starts with the session's id; one
 //! whose id is a session the connection bound is a sign-in to that host, as
-//! that user. A signature `ssh-keygen -Y sign` asks for is an `SSHSIG` blob,
+//! that user. The host is its key, by fingerprint: the name it goes by in
+//! `known_hosts` is carried beside it for the dialog and decides nothing. A signature `ssh-keygen -Y sign` asks for is an `SSHSIG` blob,
 //! which names its namespace — `git` for a commit. Anything else, a sign-in
 //! included whose session nothing bound, is [`SshUse::Unverified`]: asked
 //! for every time, and never kept as a rule.
 
 use signature::Verifier;
 use ssh_key::encoding::{Decode, Decoder};
-use ssh_key::{PublicKey, Signature};
+use ssh_key::{HashAlg, PublicKey, Signature};
 
 use crate::grant::SshUse;
 
@@ -106,9 +107,14 @@ impl Bindings {
     }
 }
 
+/// A key's `SHA256:…` fingerprint: what a grant or a rule names a key by.
+pub fn fingerprint(key: &PublicKey) -> String {
+    key.fingerprint(HashAlg::Sha256).to_string()
+}
+
 /// What signing `data` with `key` is for: a sign-in to a bound session's host
-/// as the user the request names, the host named by `name_host`; a signature
-/// under a namespace; or unverified.
+/// as the user the request names, the host being its key and called what
+/// `name_host` calls it; a signature under a namespace; or unverified.
 pub fn purpose(
     data: &[u8],
     key: &PublicKey,
@@ -135,6 +141,7 @@ pub fn purpose(
     SshUse::Login {
         user: request.user,
         host: name_host(host_key),
+        host_key: fingerprint(host_key),
     }
 }
 
@@ -274,6 +281,7 @@ mod tests {
         let login = SshUse::Login {
             user: "git".into(),
             host: "github.com".into(),
+            host_key: fingerprint(host.public_key()),
         };
         assert_eq!(
             purpose(&data, user_key.public_key(), &bindings, named),

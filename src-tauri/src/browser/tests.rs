@@ -111,6 +111,7 @@ fn a_grant_ask_whose_access_moved_never_goes_up() {
     held.initialise(AccessState {
         enabled: true,
         lockbox_on: true,
+        ssh: false,
     });
     let decided_under = held.access_epoch;
     held.bump_access();
@@ -344,6 +345,7 @@ fn on() -> AccessState {
     AccessState {
         enabled: true,
         lockbox_on: true,
+        ssh: false,
     }
 }
 
@@ -557,6 +559,7 @@ fn an_auto_release_requires_the_switches_the_session_holds() {
     held.initialise(AccessState {
         enabled: true,
         lockbox_on: false,
+        ssh: false,
     });
     assert!(matches!(
         decided(&store, &mut held, now),
@@ -995,6 +998,7 @@ fn the_first_request_of_a_session_reads_the_switches_and_keeps_them() {
     let off = AccessState {
         enabled: false,
         lockbox_on: true,
+        ssh: false,
     };
     assert_eq!(held.initialise(off), off);
     assert_eq!(held.access_on(), Err("switch"));
@@ -1704,6 +1708,7 @@ fn visible_items_are_the_clients_own_rules_and_grants_never_the_baseline() {
     held.access = Some(AccessState {
         enabled: false,
         lockbox_on: true,
+        ssh: false,
     });
     assert_eq!(
         visible_in(&store, &held, &agent(), "default", now),
@@ -2152,6 +2157,7 @@ fn a_resolve_that_does_not_fit_the_grant_is_denied_with_no_row_and_no_use() {
     held.access = Some(AccessState {
         enabled: false,
         lockbox_on: true,
+        ssh: false,
     });
     denied(
         &mut held,

@@ -205,15 +205,16 @@ pub fn audit_target_of(target: &Target) -> String {
         Target::Origin(origin) => audit_target(origin),
         Target::Http { host, path, .. } => audit_target(&host_path(host, path)),
         Target::Command(line) => clamped_line(line),
-        Target::Ssh(_) => clamped_line(&target_text(target)),
+        Target::Ssh { .. } => clamped_line(&target_text(target)),
     }
 }
 
 /// A target as Settings shows it: an origin as written; an HTTP pattern as
 /// `host/path`, led by the methods it names (`GET, POST api.stripe.com/v1/*`)
 /// when it names any; a command line as written; an SSH sign-in as
-/// `user@host`, a namespace as `namespace git`, and a signature nothing
-/// named as `unverified`.
+/// `user@host` with the fingerprint of the host's key after the name it was
+/// given — the key is what the rule is for — a namespace as `namespace git`,
+/// and a signature nothing named as `unverified`.
 pub fn target_text(target: &Target) -> String {
     match target {
         Target::Origin(origin) => origin.clone(),
@@ -228,9 +229,20 @@ pub fn target_text(target: &Target) -> String {
             methods,
         } => format!("{} {}", methods.join(", "), host_path(host, path)),
         Target::Command(line) => line.clone(),
-        Target::Ssh(SshUse::Login { user, host }) => format!("{user}@{host}"),
-        Target::Ssh(SshUse::Namespace(namespace)) => format!("namespace {namespace}"),
-        Target::Ssh(SshUse::Unverified) => "unverified".into(),
+        Target::Ssh { purpose, .. } => match purpose {
+            SshUse::Login {
+                user,
+                host,
+                host_key,
+            } if host == host_key => format!("{user}@{host}"),
+            SshUse::Login {
+                user,
+                host,
+                host_key,
+            } => format!("{user}@{host} ({host_key})"),
+            SshUse::Namespace(namespace) => format!("namespace {namespace}"),
+            SshUse::Unverified => "unverified".into(),
+        },
     }
 }
 

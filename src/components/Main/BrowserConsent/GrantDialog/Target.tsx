@@ -16,7 +16,9 @@ import type { AgentGrantAsk } from '@/api/browser'
  * for an ask a Rowel Server routed, where the server holds the key, only
  * that the agent sees neither. For an SSH signature it says who asks — the
  * program's name, which is what it calls itself and no more — and that only a
- * signature goes out.
+ * signature goes out; for a sign-in to a host the title calls by a name, it
+ * also gives the host key's fingerprint, since the name is what the user's
+ * known_hosts says and the key is what a rule would be for.
  */
 export default function Target({ ask }: { ask: AgentGrantAsk }) {
   const { t } = useTranslation()
@@ -63,11 +65,21 @@ export default function Target({ ask }: { ask: AgentGrantAsk }) {
   }
   if (ask.mode === 'sign') {
     return (
-      <p className="mt-1.5 text-base text-text2" data-testid="agent-grant-placement">
-        {t('Asked by {{client}}. It gets one signature; the key stays in {{appName}}.', {
-          client: ask.clientName
-        })}
-      </p>
+      <>
+        <p className="mt-1.5 text-base text-text2" data-testid="agent-grant-placement">
+          {t('Asked by {{client}}. It gets one signature; the key stays in {{appName}}.', {
+            client: ask.clientName
+          })}
+        </p>
+        {target?.kind === 'sshLogin' && target.host !== target.hostKey && (
+          <p className="mt-1.5 text-sm text-text2 wrap-anywhere" data-testid="agent-grant-host-key">
+            {t(
+              "The host's key is {{fingerprint}}. A rule is kept for that key, whatever name the host goes by.",
+              { fingerprint: target.hostKey }
+            )}
+          </p>
+        )}
+      </>
     )
   }
   if (ask.mode === 'body') {

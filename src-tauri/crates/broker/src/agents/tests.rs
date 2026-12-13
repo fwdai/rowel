@@ -152,6 +152,7 @@ fn a_reset_forgets_what_the_session_held_and_moves_the_epoch() {
     state.initialise(AccessState {
         enabled: true,
         lockbox_on: true,
+        ssh: false,
     });
     state.grants.push(active("a", 0, 1_000));
     state.rate("ext").record_denial(0);
@@ -175,6 +176,7 @@ fn the_switches_the_session_holds_say_whether_a_release_may_go() {
     held.initialise(AccessState {
         enabled: true,
         lockbox_on: true,
+        ssh: false,
     });
     assert_eq!(held.access_on(), Ok(()));
     let epoch = held.access_epoch;
@@ -192,6 +194,7 @@ fn the_switches_the_session_holds_say_whether_a_release_may_go() {
     held.access = Some(AccessState {
         enabled: true,
         lockbox_on: true,
+        ssh: false,
     });
     held.bump_access();
     assert_eq!(held.access_on(), Ok(()), "on, for a new request");
@@ -445,6 +448,7 @@ fn covered_says_expired_of_a_grant_that_is_over_for_whoever_may_use_it() {
     held.initialise(AccessState {
         enabled: true,
         lockbox_on: true,
+        ssh: false,
     });
     held.grants.push(active("g1", 0, 1_000));
     let check = |held: &mut AgentState, key: &str, now| {
@@ -592,6 +596,7 @@ fn forget_setup() -> (tempfile::TempDir, SqliteStore, AgentState) {
     held.initialise(AccessState {
         enabled: true,
         lockbox_on: true,
+        ssh: false,
     });
     (dir, store, held)
 }
@@ -801,6 +806,7 @@ fn sealed_setup() -> (tempfile::TempDir, SqliteStore, PayloadCipher, AgentState)
     held.initialise(AccessState {
         enabled: true,
         lockbox_on: true,
+        ssh: false,
     });
     (dir, store, cipher, held)
 }
@@ -1022,10 +1028,14 @@ fn shaped_decided(
 #[test]
 fn only_the_ssh_agents_client_signs_and_it_only_signs() {
     let (_dir, store, mut held) = run_setup();
-    let sign_in = Target::Ssh(crate::grant::SshUse::Login {
-        user: "git".into(),
-        host: "github.com".into(),
-    });
+    let sign_in = Target::Ssh {
+        key: "SHA256:mine".into(),
+        purpose: crate::grant::SshUse::Login {
+            user: "git".into(),
+            host: "github.com".into(),
+            host_key: "SHA256:gh".into(),
+        },
+    };
     let signing = shaped(vec![sign_in], vec![Mode::Sign]);
     assert!(matches!(
         shaped_decided(&store, &mut held, signing),

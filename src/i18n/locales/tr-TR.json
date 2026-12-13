@@ -1233,5 +1233,7 @@
   "Add at the top of ~/.ssh/config:": "~/.ssh/config dosyasının en üstüne ekleyin:",
   "To sign git commits with SSH, run:": "git commit’lerini SSH ile imzalamak için şunu çalıştırın:",
   "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Ardından imzaladığınız SSH anahtarından “Git imzası” satırını kopyalayın. git, ajanı yalnızca SSH_AUTH_SOCK üzerinden bulan ssh-keygen ile imzalar: git’in çalıştığı yerde bunu yukarıdaki yola ayarlayın.",
-  "Git signing": "Git imzası"
+  "Git signing": "Git imzası",
+  "The host's key is {{fingerprint}}. A rule is kept for that key, whatever name the host goes by.": "Ana makinenin anahtarı {{fingerprint}}. Kural, ana makinenin adı ne olursa olsun bu anahtar için geçerlidir.",
+  "{{appName}} offers the Ed25519 and ECDSA keys in the open lockbox. RSA keys are not offered, and no key is offered while {{appName}} is locked.": "{{appName}}, açık kilitli kutudaki Ed25519 ve ECDSA anahtarlarını sunar. RSA anahtarları sunulmaz ve {{appName}} kilitliyken hiçbir anahtar sunulmaz."
 }

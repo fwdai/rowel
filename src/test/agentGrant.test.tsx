@@ -72,7 +72,15 @@ const SIGN_ASK: AgentGrantAsk = {
   id: 'ask-s',
   clientName: 'SSH on this computer (ssh)',
   clientKind: 'agent',
-  targets: [{ kind: 'sshLogin', user: 'git', host: 'github.com' }],
+  targets: [
+    {
+      kind: 'sshLogin',
+      key: 'SHA256:laptop',
+      user: 'git',
+      host: 'github.com',
+      hostKey: 'SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU'
+    }
+  ],
   mode: 'sign',
   candidates: [{ id: 'laptop', title: 'Laptop key', username: null }]
 }
@@ -294,7 +302,10 @@ describe('the agent grant dialog', () => {
   // A commit is the git namespace; a signature nothing vouched for is named
   // by its key alone and is never offered as a rule.
   it('names a commit signature, and offers no rule for an unvouched one', async () => {
-    await ask({ ...SIGN_ASK, targets: [{ kind: 'sshNamespace', namespace: 'git' }] })
+    await ask({
+      ...SIGN_ASK,
+      targets: [{ kind: 'sshNamespace', key: 'SHA256:laptop', namespace: 'git' }]
+    })
     expect(screen.getByTestId('agent-grant-title')).toHaveTextContent(
       'Sign a git commit with Laptop key'
     )
@@ -303,7 +314,7 @@ describe('the agent grant dialog', () => {
       emitEvent(EVENTS.agentGrant, {
         ...SIGN_ASK,
         id: 'ask-s2',
-        targets: [{ kind: 'sshNamespace', namespace: 'file' }]
+        targets: [{ kind: 'sshNamespace', key: 'SHA256:laptop', namespace: 'file' }]
       })
     )
     await waitFor(() =>
@@ -313,7 +324,11 @@ describe('the agent grant dialog', () => {
     )
 
     act(() =>
-      emitEvent(EVENTS.agentGrant, { ...SIGN_ASK, id: 'ask-s3', targets: [{ kind: 'sshUnverified' }] })
+      emitEvent(EVENTS.agentGrant, {
+        ...SIGN_ASK,
+        id: 'ask-s3',
+        targets: [{ kind: 'sshUnverified', key: 'SHA256:laptop' }]
+      })
     )
     await waitFor(() =>
       expect(screen.getByTestId('agent-grant-title')).toHaveTextContent('Sign with Laptop key')

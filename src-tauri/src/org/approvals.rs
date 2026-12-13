@@ -295,14 +295,27 @@ fn target_of(target: &events::AskTarget) -> Target {
             methods: methods.clone(),
         },
         events::AskTarget::Command { line } => Target::Command(line.clone()),
-        events::AskTarget::SshLogin { user, host } => Target::Ssh(SshUse::Login {
-            user: user.clone(),
-            host: host.clone(),
-        }),
-        events::AskTarget::SshNamespace { namespace } => {
-            Target::Ssh(SshUse::Namespace(namespace.clone()))
-        }
-        events::AskTarget::SshUnverified => Target::Ssh(SshUse::Unverified),
+        events::AskTarget::SshLogin {
+            key,
+            user,
+            host,
+            host_key,
+        } => Target::Ssh {
+            key: key.clone(),
+            purpose: SshUse::Login {
+                user: user.clone(),
+                host: host.clone(),
+                host_key: host_key.clone(),
+            },
+        },
+        events::AskTarget::SshNamespace { key, namespace } => Target::Ssh {
+            key: key.clone(),
+            purpose: SshUse::Namespace(namespace.clone()),
+        },
+        events::AskTarget::SshUnverified { key } => Target::Ssh {
+            key: key.clone(),
+            purpose: SshUse::Unverified,
+        },
     }
 }
 

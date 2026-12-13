@@ -1305,5 +1305,7 @@
   "Add at the top of ~/.ssh/config:": "Додайте на початок ~/.ssh/config:",
   "To sign git commits with SSH, run:": "Щоб підписувати коміти git через SSH, виконайте:",
   "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "Потім скопіюйте рядок «Підпис git» з SSH-ключа, яким підписуєте. git підписує через ssh-keygen, а він знаходить агента лише через SSH_AUTH_SOCK: задайте їй шлях вище там, де запускається git.",
-  "Git signing": "Підпис git"
+  "Git signing": "Підпис git",
+  "The host's key is {{fingerprint}}. A rule is kept for that key, whatever name the host goes by.": "Ключ хоста: {{fingerprint}}. Правило діє для цього ключа, хоч би під яким іменем був хост.",
+  "{{appName}} offers the Ed25519 and ECDSA keys in the open lockbox. RSA keys are not offered, and no key is offered while {{appName}} is locked.": "{{appName}} пропонує ключі Ed25519 та ECDSA з відкритої комірки. Ключі RSA не пропонуються, і поки {{appName}} заблоковано, не пропонується жоден ключ."
 }

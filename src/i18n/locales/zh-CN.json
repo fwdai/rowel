@@ -1197,5 +1197,7 @@
   "Add at the top of ~/.ssh/config:": "添加到 ~/.ssh/config 顶部：",
   "To sign git commits with SSH, run:": "要用 SSH 签名 git 提交，请运行：",
   "Then copy the Git signing line from the SSH key you sign with. git signs through ssh-keygen, which finds the agent only through SSH_AUTH_SOCK: set it to the path above where git runs.": "然后从你用来签名的 SSH 密钥复制“Git 签名”这一行。git 通过 ssh-keygen 签名，而它只通过 SSH_AUTH_SOCK 找到代理：在运行 git 的环境中把它设为上面的路径。",
-  "Git signing": "Git 签名"
+  "Git signing": "Git 签名",
+  "The host's key is {{fingerprint}}. A rule is kept for that key, whatever name the host goes by.": "主机密钥为 {{fingerprint}}。规则针对该密钥生效，与主机使用的名称无关。",
+  "{{appName}} offers the Ed25519 and ECDSA keys in the open lockbox. RSA keys are not offered, and no key is offered while {{appName}} is locked.": "{{appName}} 提供已打开保管箱中的 Ed25519 和 ECDSA 密钥。不提供 RSA 密钥，{{appName}} 锁定时不提供任何密钥。"
 }

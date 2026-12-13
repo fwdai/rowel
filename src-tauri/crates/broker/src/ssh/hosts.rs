@@ -1,6 +1,8 @@
-//! A host, named the way the user's `~/.ssh/known_hosts` names it: the
-//! dialog says "github.com", and a standing rule is for the name, not for
-//! the key behind it. The file is read, never written.
+//! A host, named the way the user's `~/.ssh/known_hosts` names it, so the
+//! dialog can say "github.com". The name is a label and nothing more: a
+//! grant or a rule is for the host's key (`grant::SshUse`), since any
+//! program of the user's can write a name into that file. The file is read,
+//! never written.
 
 use ssh_key::known_hosts::{HostPatterns, KnownHosts};
 use ssh_key::{HashAlg, PublicKey};

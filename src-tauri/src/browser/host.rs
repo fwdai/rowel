@@ -570,13 +570,25 @@ pub(super) fn ask_target(target: &Target) -> events::AskTarget {
             methods: methods.clone(),
         },
         Target::Command(line) => events::AskTarget::Command { line: line.clone() },
-        Target::Ssh(SshUse::Login { user, host }) => events::AskTarget::SshLogin {
-            user: user.clone(),
-            host: host.clone(),
-        },
-        Target::Ssh(SshUse::Namespace(namespace)) => events::AskTarget::SshNamespace {
-            namespace: namespace.clone(),
-        },
-        Target::Ssh(SshUse::Unverified) => events::AskTarget::SshUnverified,
+        Target::Ssh { key, purpose } => {
+            let key = key.clone();
+            match purpose {
+                SshUse::Login {
+                    user,
+                    host,
+                    host_key,
+                } => events::AskTarget::SshLogin {
+                    key,
+                    user: user.clone(),
+                    host: host.clone(),
+                    host_key: host_key.clone(),
+                },
+                SshUse::Namespace(namespace) => events::AskTarget::SshNamespace {
+                    key,
+                    namespace: namespace.clone(),
+                },
+                SshUse::Unverified => events::AskTarget::SshUnverified { key },
+            }
+        }
     }
 }
