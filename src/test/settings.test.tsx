@@ -4052,6 +4052,31 @@ describe('Settings › General › command line tool', () => {
     )
   })
 
+  // The tool reaches the app only while the Agents switch is on, wherever
+  // autofill stands: a tool that is here with it off says where to turn it on.
+  it('says Agents has to be on for the command to work, until it is', async () => {
+    mockCommand('cli_status', () => linked)
+    await open()
+    expect(await screen.findByTestId('settings-cli-agents-off')).toHaveTextContent(
+      'works only while Agents is on in Settings › Browser & agents'
+    )
+  })
+
+  it('says nothing about Agents once the switch is on, or with no tool here', async () => {
+    mockCommand('cli_status', () => linked)
+    mockCommand('browser_status', () => ({
+      enabled: false,
+      keepassxcCompat: true,
+      agents: { enabled: true, defaultStandingDays: 7 },
+      browsers: [],
+      clients: []
+    }))
+    await open()
+    expect(await screen.findByTestId('settings-cli-installed')).toBeInTheDocument()
+    expect(calls('browser_status')).toHaveLength(1)
+    expect(screen.queryByTestId('settings-cli-agents-off')).not.toBeInTheDocument()
+  })
+
   it('removes the command again', async () => {
     mockCommand('cli_status', () => linked)
     mockCommand('cli_uninstall', () => bundled)

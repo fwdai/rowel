@@ -932,6 +932,7 @@
   "Puts the rowel command on your PATH, so coding agents can connect through its MCP server.": "rowel komutunu PATH'inize ekler; böylece kodlama ajanları onun MCP sunucusu üzerinden bağlanabilir.",
   "The command line tool ships with the packaged app; this build has none beside it.": "Komut satırı aracı paketlenmiş uygulamayla birlikte gelir; bu derlemede bulunmuyor.",
   "Use this full path in an agent's MCP config:": "Bu tam yolu bir ajanın MCP yapılandırmasında kullanın:",
+  "The rowel command works only while Agents is on in Settings › Browser & agents.": "rowel komutu yalnızca Ayarlar › Tarayıcı ve ajanlar bölümünde Ajanlar açıkken çalışır.",
   "Agent activity": "Ajan etkinliği",
   "No agent activity in the last 7 days": "Son 7 günde ajan etkinliği yok",
   "Nothing was used or exposed in the last 7 days": "Son 7 günde hiçbir şey kullanılmadı veya açığa çıkmadı",

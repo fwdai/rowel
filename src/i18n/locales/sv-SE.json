@@ -932,6 +932,7 @@
   "Puts the rowel command on your PATH, so coding agents can connect through its MCP server.": "Lägger kommandot rowel i din PATH, så att kodagenter kan ansluta via dess MCP-server.",
   "The command line tool ships with the packaged app; this build has none beside it.": "Kommandoradsverktyget följer med den paketerade appen; det här bygget saknar det.",
   "Use this full path in an agent's MCP config:": "Använd den här fullständiga sökvägen i en agents MCP-konfiguration:",
+  "The rowel command works only while Agents is on in Settings › Browser & agents.": "Kommandot rowel fungerar bara när Agenter är påslaget i Inställningar › Webbläsare och agenter.",
   "Agent activity": "Agentaktivitet",
   "No agent activity in the last 7 days": "Ingen agentaktivitet de senaste 7 dagarna",
   "Nothing was used or exposed in the last 7 days": "Inget har använts eller exponerats de senaste 7 dagarna",

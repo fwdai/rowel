@@ -964,6 +964,7 @@
   "Puts the rowel command on your PATH, so coding agents can connect through its MCP server.": "Umieszcza polecenie rowel w Twojej zmiennej PATH, aby agenci do kodowania mogli łączyć się przez jego serwer MCP.",
   "The command line tool ships with the packaged app; this build has none beside it.": "Narzędzie wiersza poleceń jest dostarczane z aplikacją w wersji instalacyjnej; ta kompilacja go nie zawiera.",
   "Use this full path in an agent's MCP config:": "Użyj tej pełnej ścieżki w konfiguracji MCP agenta:",
+  "The rowel command works only while Agents is on in Settings › Browser & agents.": "Polecenie rowel działa tylko wtedy, gdy opcja Agenci jest włączona w Ustawienia › Przeglądarka i agenci.",
   "Agent activity": "Aktywność agentów",
   "No agent activity in the last 7 days": "Brak aktywności agentów w ciągu ostatnich 7 dni",
   "Nothing was used or exposed in the last 7 days": "W ciągu ostatnich 7 dni nic nie zostało użyte ani ujawnione",

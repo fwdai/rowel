@@ -964,6 +964,7 @@
   "Puts the rowel command on your PATH, so coding agents can connect through its MCP server.": "Додає команду rowel до PATH, щоб агенти для програмування могли підключатися через її MCP-сервер.",
   "The command line tool ships with the packaged app; this build has none beside it.": "Інструмент командного рядка постачається з пакованим застосунком; у цій збірці його немає.",
   "Use this full path in an agent's MCP config:": "Вкажіть цей повний шлях у конфігурації MCP агента:",
+  "The rowel command works only while Agents is on in Settings › Browser & agents.": "Команда rowel працює, лише коли «Агенти» ввімкнено в розділі Налаштування › Браузер і агенти.",
   "Agent activity": "Активність агентів",
   "No agent activity in the last 7 days": "За останні 7 днів агенти нічого не робили",
   "Nothing was used or exposed in the last 7 days": "За останні 7 днів нічого не було використано чи розкрито",

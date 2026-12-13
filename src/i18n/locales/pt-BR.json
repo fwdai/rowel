@@ -948,6 +948,7 @@
   "Puts the rowel command on your PATH, so coding agents can connect through its MCP server.": "Coloca o comando rowel no seu PATH, para que agentes de programação possam se conectar pelo servidor MCP dele.",
   "The command line tool ships with the packaged app; this build has none beside it.": "A ferramenta de linha de comando vem com o aplicativo empacotado; esta build não a inclui.",
   "Use this full path in an agent's MCP config:": "Use este caminho completo na configuração MCP de um agente:",
+  "The rowel command works only while Agents is on in Settings › Browser & agents.": "O comando rowel só funciona enquanto Agentes estiver ativado em Configurações › Navegador e agentes.",
   "Agent activity": "Atividade dos agentes",
   "No agent activity in the last 7 days": "Nenhuma atividade de agentes nos últimos 7 dias",
   "Nothing was used or exposed in the last 7 days": "Nada foi usado nem exposto nos últimos 7 dias",

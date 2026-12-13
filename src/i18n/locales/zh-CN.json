@@ -916,6 +916,7 @@
   "Puts the rowel command on your PATH, so coding agents can connect through its MCP server.": "将 rowel 命令放入你的 PATH，以便编程代理通过它的 MCP 服务器连接。",
   "The command line tool ships with the packaged app; this build has none beside it.": "命令行工具随打包版应用一起提供；此构建版本未附带该工具。",
   "Use this full path in an agent's MCP config:": "在代理的 MCP 配置中使用此完整路径：",
+  "The rowel command works only while Agents is on in Settings › Browser & agents.": "只有在“设置 › 浏览器与代理”中开启“代理”时，rowel 命令才能使用。",
   "Agent activity": "代理活动",
   "No agent activity in the last 7 days": "最近 7 天没有代理活动",
   "Nothing was used or exposed in the last 7 days": "最近 7 天没有任何内容被使用或暴露",
