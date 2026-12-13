@@ -175,7 +175,9 @@ export interface EnvEntry extends BaseEntry {
 // An API key. The token is the one secret; the rest says where it is sent and
 // what it may do there. `environment` is `test` or `production` (or empty),
 // `scopes` the granted scopes as typed — space- or comma-separated, split for
-// display — and the expiry rides in the identity's ISO date slot.
+// display — and the expiry rides in the identity's ISO date slot. A key that
+// mints short-lived tokens is a refresh token, exchanged at `tokenUrl` as
+// `clientId`, with `clientSecret` — the second secret — when the client has one.
 export interface ApiKeyEntry extends BaseEntry {
   type: 'apikey'
   apiKey: string
@@ -183,6 +185,9 @@ export interface ApiKeyEntry extends BaseEntry {
   baseUrl: string
   scopes: string
   expiry_date: string
+  tokenUrl: string
+  clientId: string
+  clientSecret: string
   note: string
 }
 

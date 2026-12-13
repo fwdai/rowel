@@ -111,29 +111,20 @@ pub fn save_login_in(
     store.upsert(&record).map_err(|e| save_failed(store_err(e)))
 }
 
-/// A new env item titled `title` whose file is `body`, sealed and upserted
-/// as `commands::vault::save_entry` writes a new one, created and updated
-/// `now`. Its id.
-pub fn add_env_in(
-    store: &SqliteStore,
+/// The row an API-key item becomes when its token endpoint rotated its
+/// refresh token: the same entry with `refresh_token` as its key and `now`
+/// as its `updatedAt`, sealed, for the caller to write in one transaction
+/// with the row that says so.
+pub fn rotated_record(
     cipher: &PayloadCipher,
-    title: &str,
-    body: &str,
+    mut entry: Entry,
+    refresh_token: &str,
     now: &str,
-) -> Result<String> {
-    let entry = Entry {
-        id: migrate::new_entry_id(),
-        kind: "env".into(),
-        title: title.to_string(),
-        body: Some(body.to_string()),
-        created_at: Some(now.to_string()),
-        updated_at: Some(now.to_string()),
-        ..Default::default()
-    };
+) -> Result<rowel_core::store::Record> {
+    entry.api_key = Some(refresh_token.to_string());
+    entry.updated_at = Some(now.to_string());
     let payload = cipher.seal(&entry)?;
-    let record = migrate::build_record(&entry, payload)?;
-    store.upsert(&record).map_err(store_err)?;
-    Ok(entry.id.clone())
+    migrate::build_record(&entry, payload)
 }
 
 /// Every login in `store` for the page at `page_url` (whose host is `host`),
@@ -345,55 +336,45 @@ pub fn field_value(entry: &Entry, field: &Field) -> Option<Zeroizing<String>> {
 /// skipped, an `export ` prefix is allowed, a value in single or double
 /// quotes is what is between them, an unquoted value ends at a ` #` comment,
 /// and the last assignment of the name wins, as it does for a shell, dotenv
-/// and `docker --env-file`. A tolerant parser rather than a shell: nothing is
-/// expanded, so a value is what was written and never what another variable
-/// held.
+/// and `docker --env-file`. In double quotes `\n`, `\"` and `\\` are a
+/// newline, a quote and a backslash, as dotenv reads them and as the env
+/// editor shows the value (`src/kinds/env/parse.ts`); any other backslash
+/// stays as written. A tolerant parser rather than a shell: nothing is
+/// expanded, so a value is never what another variable held.
 pub fn env_var(body: &str, key: &str) -> Option<String> {
     body.lines().rev().find_map(|line| {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            return None;
-        }
-        let line = line.strip_prefix("export ").map_or(line, str::trim_start);
-        let (name, value) = line.split_once('=')?;
-        (name.trim() == key).then(|| env_value(value.trim()))
+        let (name, value) = env_assignment(line)?;
+        (name == key).then(|| env_value(value))
     })
 }
 
-/// `key=value` as one line of an env file, written so that [`env_var`] reads
-/// `value` back, and the editor's parser shows it, as it is: bare when
-/// nothing in it would be read as a quote, a comment or trimmed space, else
-/// in single quotes, else in double quotes when it holds no `"` or `\`,
-/// which the editor's parser would take for an escape. `None` for a value no
-/// line holds: one with a line break, or with both kinds of quote and a
-/// backslash among the reasons to quote it.
-pub fn env_line(key: &str, value: &str) -> Option<String> {
-    if value.contains(['\n', '\r']) {
+/// One line of an env file as an assignment: its name, and its value as
+/// written, with its quotes and any comment after it. `None` for a blank
+/// line, a `#` comment and a line with no `=`.
+pub fn env_assignment(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
         return None;
     }
-    let bare = !value.contains('#')
-        && value.trim() == value
-        && !value.starts_with(['"', '\''])
-        && !value.ends_with(['"', '\'']);
-    if bare {
-        Some(format!("{key}={value}"))
-    } else if !value.contains('\'') {
-        Some(format!("{key}='{value}'"))
-    } else if !value.contains(['"', '\\']) {
-        Some(format!("{key}=\"{value}\""))
-    } else {
-        None
-    }
+    let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+    let (name, value) = line.split_once('=')?;
+    Some((name.trim(), value.trim()))
 }
 
-/// One env file value, unquoted: what is between a quote and the last of its
-/// kind (a comment may follow), or up to a whitespace-led `#`.
-fn env_value(value: &str) -> String {
-    for quote in ['"', '\''] {
-        if let Some(rest) = value.strip_prefix(quote) {
-            if let Some(end) = rest.rfind(quote) {
-                return rest[..end].to_string();
-            }
+/// One env file value, unquoted: what is between a double quote and the one
+/// that closes it, with its escapes read; what is between a single quote and
+/// the next, nothing being escaped between them; or up to a whitespace-led
+/// `#`. A comment may follow a closing quote, and a quote in it closes
+/// nothing.
+pub fn env_value(value: &str) -> String {
+    if let Some(rest) = value.strip_prefix('"') {
+        if let Some(end) = closing_double(rest) {
+            return unescape_double(&rest[..end]);
+        }
+    }
+    if let Some(rest) = value.strip_prefix('\'') {
+        if let Some(end) = rest.find('\'') {
+            return rest[..end].to_string();
         }
     }
     let end = [" #", "\t#"]
@@ -402,4 +383,51 @@ fn env_value(value: &str) -> String {
         .min()
         .unwrap_or(value.len());
     value[..end].trim_end().to_string()
+}
+
+/// Whether `value` opens a quote its line does not close: a value that runs
+/// over the lines after it, which [`env_value`] reads the first line of and
+/// no more.
+pub fn env_value_runs_on(value: &str) -> bool {
+    match value.strip_prefix('"') {
+        Some(rest) => closing_double(rest).is_none(),
+        None => value
+            .strip_prefix('\'')
+            .is_some_and(|rest| !rest.contains('\'')),
+    }
+}
+
+/// Where a double-quoted value closes in `rest`, the text after its opening
+/// quote: at the first `"` with no backslash standing before it.
+fn closing_double(rest: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (at, c) in rest.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => return Some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The text between double quotes with its escapes read: `\n`, `\"` and
+/// `\\`. Any other backslash sequence is kept as written.
+fn unescape_double(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some(c @ ('"' | '\\')) => out.push(c),
+            Some(c) => out.extend(['\\', c]),
+            None => out.push('\\'),
+        }
+    }
+    out
 }

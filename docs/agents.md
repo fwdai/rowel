@@ -22,9 +22,15 @@ Two switches, both off by default:
    they need in it. In that lockbox's settings turn on **Agents can use items
    in this lockbox**. A lockbox with this off never answers an agent, whatever
    you approve elsewhere.
-2. **The Agents switch.** In Settings › Browser & agents turn on **Agents**.
-   With it off, every agent request is refused and the agent is told to turn
-   it on.
+2. **The Agents switch.** In Settings › Browser & agents turn on **Allow
+   access for the CLI and AI agents**. The CLI and MCP server work without
+   browser autofill. Turning on agent access does not register a browser
+   extension. Run `rowel status` to check the connection.
+
+For browser sign-ins, also turn on **Fill logins in your browser** and pair
+the extension in the profile the agent drives. Turning off autofill does not
+disconnect coding agents. Turning off agent access revokes their grants and
+leaves personal autofill alone.
 
 Agents are served only while Rowel is unlocked and the lockbox they use is the
 open one. Locking Rowel ends every grant.
@@ -94,41 +100,10 @@ connect under **AI agents**: Claude Code, Codex and Cursor. **Connect** register
 server with that agent, under the name `rowel` and by the tool's full path, so
 nothing has to be on your `PATH`. Claude Code and Codex are asked to add it
 through their own `mcp add` commands; for Cursor, which has no such command,
-one entry is written to `~/.cursor/mcp.json`. Connect also adds Rowel's
-[hooks](#api-keys-and-env-values) to the agent's hooks file
-(`~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.cursor/hooks.json`),
-beside any hooks already there. **Disconnect** takes the server and those
-hooks out again, and nothing else. A session of the agent that is already
-open finds them the next time it starts. *Not found* means Rowel did not find the agent's command
+one entry is written to `~/.cursor/mcp.json`. **Disconnect** takes it out
+again. A session of the agent that is already open finds the server the next
+time it starts. *Not found* means Rowel did not find the agent's command
 (`claude`, `codex`) or its folder (`~/.cursor`).
-
-**Servers with keys in plain text.** When the section opens, Rowel reads each
-agent's MCP servers, and a connected agent's row says how many keep a key in
-plain text in their `env` (*2 servers keep keys in plain text*). Only stdio
-servers are looked at; an HTTP server's headers are not. **Secure…** lists
-them, each with a box per variable and the exact command line it will have;
-a name with KEY, TOKEN, SECRET, PASSWORD, PAT, AUTH or CREDENTIAL in it starts
-ticked. **Secure** puts the ticked values of each server into one `env` item
-of the open lockbox, titled after the server, and then changes the server to
-start as
-
-```
-rowel run --env GITHUB_TOKEN=rowel://<lockbox>/github/body.GITHUB_TOKEN -- <the command it had>
-```
-
-with the tool's full path, those variables gone from its `env` and the rest
-of its entry as it was. Your values are read by Rowel itself, never shown in
-the window. A secured server starts only while Rowel is unlocked and that
-lockbox is open, and the lockbox's agent access must be on: the dialog says
-so when it is off, with the switch to turn it on. When the command line tool
-has been let in already, securing also allows each server's command line for
-the default length of a standing rule, as **Allow for N days** would;
-otherwise its first start asks, and you can answer **Allow for N days**
-then. Once none is left, the row says how many servers start through Rowel.
-A Codex server is changed through `codex mcp add`, which writes the entry
-anew, so one that holds other settings (a timeout, a working directory) is
-listed as one to secure by hand. Renaming the lockbox or the item breaks the
-placeholders, and there is no undo: the values are in the item.
 
 The rest of this section connects an agent by hand: one Rowel does not list,
 or one it did not find.
@@ -225,17 +200,31 @@ slug; the exact rules and the field names per kind are in
   asked for the body, for that one endpoint; the dialog tells you the API
   receives the value as data and may keep or pass it on, and offers no
   **Allow for N days** for it. See [`rowel proxy`](./cli.md#rowel-proxy).
+- **For an API that takes short-lived tokens**: an API key item can say
+  where it mints them, under **Token URL** (an HTTPS address), **Client ID**
+  and, when the provider issued one, **Client secret**, with the key itself
+  being an OAuth refresh token and the item's scopes sent as `scope`. A grant
+  in `token` mode then puts an access token in a request header where the
+  placeholder stood: Rowel asks the token URL for one with the refresh token
+  (OAuth 2.0's refresh-token grant), keeps it until shortly before it
+  expires, Rowel locks or the key or token settings are edited, and the proxy
+  redacts it from responses like any value. The refresh token and the client secret never leave Rowel. When the
+  provider issues a new refresh token, Rowel saves it in the item before the
+  access token is used, and if it cannot save it, uses nothing. Only the app
+  makes the exchange, to a public HTTPS address, following no redirects;
+  `rowel serve` refuses token mode. A token grant covers request headers
+  only: never a body, and never a command's environment. An item with no
+  token URL or client ID is refused, saying so.
 - **Hooks**: with `rowel hook pre` and `rowel hook post` configured as the
   agent's shell hooks, a command the agent writes as `STRIPE_KEY=rowel://… cmd`
   is rewritten into the `rowel run` form before it runs, and a command whose
-  output shows a released value ends its grant. **Connect** configures them
-  for Claude Code, Codex and Cursor; the configuration for each platform, to
-  write by hand, is in [`rowel hook`](./cli.md#rowel-hook).
+  output shows a released value ends its grant. The configuration for each
+  platform is in [`rowel hook`](./cli.md#rowel-hook).
 
 Either way the dialog shows the exact place the secret goes: the full command
 line, or the host, path and methods and whether the value goes in a header or
-the body. The command line is shown whole, wrapped, with the answers after
-it; Rowel refuses to ask about one longer than 2,000 characters or holding a
+the body, or a token minted from it in a header. The command line is shown
+whole, wrapped, with the answers after it; Rowel refuses to ask about one longer than 2,000 characters or holding a
 newline, a tab or an invisible or bidirectional formatting character, which
 could make it read other than it runs, and the agent is told to put such a
 script in a file. **Allow for N days** writes a rule for exactly that place, and a rule
@@ -333,6 +322,15 @@ section. In short:
   header grant puts nothing in the body; an API that forwards request headers
   somewhere else is the one way around that, and a reason to approve only
   hosts you know.
+- **A minted token is a credential while it lasts.** A `token` grant keeps
+  the refresh token in Rowel, but the access token it sends is good at the
+  API until it expires, whatever happens to the grant; Rowel does not revoke
+  it. A provider that rotates refresh tokens has already spent the old one
+  when Rowel saves the new one, so if saving fails the item's key no longer
+  works and has to be replaced. The same goes for an edit of the item left
+  open while a token is minted and saved afterwards, which puts the old key
+  back, and for a second device that mints before it has synced, with a
+  provider that revokes everything when a spent refresh token is used again.
 - **The redactor is a safety net, not a guarantee.** It catches the value
   printed as is or in the common encodings (base64, percent-encoding, JSON
   escaping). A value hashed, truncated, split or shown as pixels passes, and
@@ -357,5 +355,6 @@ a config file and asks answered by `rowel approve`; see
 [`docs/serve.md`](./serve.md). The Rowel Server is a separate product, not
 part of this repository: the app and the command line connect to one over
 the API in [`docs/server-api.md`](./server-api.md). Not in this release: connecting to a server from the phone, approvals pushed to a phone,
-key rotation and offboarding at the server, OAuth token minting, and agents
-in remote browsers.
+key rotation and offboarding at the server, tokens minted any other way
+than from an OAuth refresh token (client credentials, cloud credentials, app
+installation tokens), and agents in remote browsers.

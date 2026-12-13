@@ -11,21 +11,18 @@ import LocalAgents from './LocalAgents'
 import Rules from './Rules'
 import Grants from './Grants'
 
-// The Agents card: the switch under which every fill in agent mode is a
-// grant, the dialog's default length for "allow for N days", and — while the
+// The Agents card: access for the CLI and AI agents, the grant's
+// default length for "allow for N days", and — while the
 // switch is on — the agents to connect, the rules the user wrote and
 // the grants that are up. Off, the lists are not shown: nothing below the
 // switch answers, so there is nothing to list.
 export default function Agents({
   agents,
-  sidecar,
   busy,
   onToggle,
   onDays
 }: {
   agents: AgentsSettings
-  /** The command line tool is let in, so securing a server can allow it ahead. */
-  sidecar: boolean
   busy: boolean
   onToggle: (enabled: boolean) => void
   onDays: (days: number) => void
@@ -42,7 +39,7 @@ export default function Agents({
     if (next !== agents.defaultStandingDays) onDays(next)
   }
 
-  const label = t('Let AI agents use logins through the browser extension')
+  const label = t('Allow access for the CLI and AI agents')
   const daysLabel = t('Default length of a standing rule')
 
   return (
@@ -53,7 +50,7 @@ export default function Agents({
           icon={<ShieldGlyph />}
           iconActive={agents.enabled}
           description={t(
-            'Every fill is a grant you approve in {{appName}}, or a rule you wrote. Off by default.'
+            'The CLI works without browser autofill. Agents need your approval or a rule in {{appName}} to use a secret.'
           )}
           control={
             <Toggle
@@ -89,7 +86,7 @@ export default function Agents({
       </SettingsGroup>
       {agents.enabled && (
         <>
-          <LocalAgents days={agents.defaultStandingDays} sidecar={sidecar} />
+          <LocalAgents />
           <Rules />
           <Grants />
         </>

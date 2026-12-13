@@ -138,13 +138,7 @@ export default function Browser() {
       </SettingsGroup>
       {status && (
         <>
-          <Agents
-            agents={status.agents}
-            sidecar={status.clients.some(client => client.kind === 'sidecar')}
-            busy={busy}
-            onToggle={toggleAgents}
-            onDays={setDays}
-          />
+          <Agents agents={status.agents} busy={busy} onToggle={toggleAgents} onDays={setDays} />
           <Browsers browsers={status.browsers} enabled={enabled} />
           <Clients
             clients={status.clients}

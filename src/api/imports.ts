@@ -121,6 +121,8 @@ export const exportEntries = (
 export interface EnvFile {
   fileName: string
   body: string
+  /** Proposed by Rust from the path; a draft keeps it only where its title is blank. */
+  title: string
 }
 
 export const readEnvFile = (path: string): Promise<EnvFile> =>

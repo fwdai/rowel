@@ -82,7 +82,7 @@ impl ClientKind {
         match action {
             "get-databasehash" | "generate-password" | "lock-database" => true,
             "get-logins" | "get-totp" | "set-login" | "passkeys-register" | "passkeys-get"
-            | "get-signals" | "report-exposure" => self == ClientKind::Extension,
+            | "has-passkey" | "get-signals" | "report-exposure" => self == ClientKind::Extension,
             "request-grant" | "wait-grant" | "end-grant" | "grant-status" | "list-visible"
             | "withdraw-request" => self != ClientKind::Extension,
             "resolve" => self == ClientKind::Sidecar,
@@ -185,7 +185,7 @@ impl std::fmt::Debug for Proof {
 /// so this is the one place a client learns the agent actions exist; an
 /// action added later adds a word here, so a client can tell a host that
 /// serves it from one that will refuse it.
-pub const BROKER_CAPABILITIES: [&str; 3] = ["grants", "signals", "resolve"];
+pub const BROKER_CAPABILITIES: [&str; 4] = ["grants", "signals", "resolve", "has-passkey"];
 
 /// An item as an agent may see it: a name to ask for it by, enough to tell the
 /// user which account it is, and which fields a grant could cover. Never a
@@ -201,12 +201,48 @@ pub struct VisibleRef {
     pub fields: Vec<String>,
 }
 
+/// Which families of clients the local broker serves. Sharing a socket is
+/// not sharing a permission: a stored pairing must still be enabled on each
+/// request, in addition to the action, lockbox and grant checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClientAccess {
+    pub extensions: bool,
+    pub agents: bool,
+}
+
+impl ClientAccess {
+    /// Whether there is any reason to listen on the data-directory socket.
+    pub fn listening(self) -> bool {
+        self.extensions || self.agents
+    }
+
+    pub fn check(self, kind: ClientKind) -> Result<(), Code> {
+        match kind {
+            ClientKind::Extension => self
+                .extensions
+                .then_some(())
+                .ok_or(Code::ActionCancelledOrDenied),
+            ClientKind::Agent | ClientKind::Sidecar => {
+                self.agents.then_some(()).ok_or(Code::AgentsDisabled)
+            }
+        }
+    }
+}
+
 /// The vault as the client host sees it.
 pub trait Host {
     /// Whether the host is still switched on. Asked before every request, so
     /// turning it off in Settings ends the connections that are up, not only
     /// the ones to come.
     fn enabled(&self) -> bool;
+    /// A desktop host has independent switches. Hosts without these switches
+    /// retain their own admission policy and the same per-kind vocabulary.
+    fn client_access(&self) -> ClientAccess {
+        ClientAccess {
+            extensions: true,
+            agents: true,
+        }
+    }
     /// The connections this host is served on, which its clear signals
     /// reach: every serving loop registers there, and only there, so a signal
     /// one host raises never reaches another host's connections in the same
@@ -309,9 +345,24 @@ pub trait Host {
     fn passkey_register(&self, client: &Client, registration: Registration) -> Result<Value, Code>;
     /// Sign in with a passkey from the open vault, asking the user first.
     fn passkey_get(&self, client: &Client, assertion: Assertion) -> Result<Value, Code>;
+    /// Whether the open vault holds at least one passkey for `rp_id`, an rpId
+    /// already checked against the page's origin: yes or no, and nothing
+    /// about which accounts. Not a use — nothing is signed and nobody is
+    /// asked — so it leaves no row. The default says no, so a host that has
+    /// not implemented it offers nothing by omission.
+    fn has_passkey(&self, _rp_id: &str) -> Result<bool, Code> {
+        Ok(false)
+    }
     fn lock(&self);
     /// The extension wants the vault open: bring the app forward.
     fn unlock_requested(&self);
+    /// A person clicked Unlock in the extension's own popup: unlock with
+    /// biometrics, the app left where it is, where the host can; otherwise
+    /// as [`Host::unlock_requested`], which is all the default does and all
+    /// a host without biometric unlock needs.
+    fn biometric_unlock_requested(&self) {
+        self.unlock_requested();
+    }
     /// A client asks to use items at targets in modes. Blocks for the user's
     /// answer in Tier 1, like `associate`; `pending` with `retry_after_ms`
     /// when another ask holds the dialog.
@@ -422,6 +473,17 @@ pub struct Connection<H> {
     /// does not let it in, ends its access with the next request, and what
     /// the client is stays the lockbox's word, not the connection's.
     proved: Vec<String>,
+    /// Whether a key this connection proved was an extension's. It admits
+    /// nothing, since every request is still checked against the lists, and
+    /// decides only that the connection ends once autofill is off
+    /// ([`Connection::ended`]).
+    extension: bool,
+    /// Whether a key this connection proved was not a person's extension's:
+    /// an agent's, a sidecar's, or an extension an agent drives. It admits
+    /// nothing either, and decides only that an unlock request here never
+    /// puts up the biometric prompt ([`Connection::unlock_requested`]), which
+    /// is asked while the vault is locked and the lists cannot be read.
+    agent: bool,
     /// The hash the last `get-databasehash` told the client, when it was not
     /// the open vault's: the open vault's at the time, and the one told. The
     /// replies that follow carry it while the open vault is still that one.
@@ -443,12 +505,22 @@ impl<H: Host> Connection<H> {
             host,
             session: Session::new(),
             proved: Vec::new(),
+            extension: false,
+            agent: false,
             told: None,
         }
     }
 
     pub fn host(&self) -> &H {
         &self.host
+    }
+
+    /// Whether the connection is over: the host is off, or autofill is and
+    /// this is an extension's connection. Asked before every request, and a
+    /// request that finds it so is not answered, so an extension sees the app
+    /// gone when autofill is turned off, whatever the Agents switch says.
+    pub fn ended(&self) -> bool {
+        !self.host.enabled() || (self.extension && !self.host.client_access().extensions)
     }
 
     /// One request in, one reply out, both JSON. Never fails: whatever cannot
@@ -472,8 +544,11 @@ impl<H: Host> Connection<H> {
         // even unsealed — as KeePassXC does. `triggerUnlock` rides on the
         // outside of the request for exactly this case.
         let Some(hash) = self.host.database_hash() else {
-            if action == "get-databasehash" && str_of(&request, "triggerUnlock") == "true" {
-                self.host.unlock_requested();
+            if action == "get-databasehash"
+                && str_of(&request, "triggerUnlock") == "true"
+                && self.host.client_access().extensions
+            {
+                self.unlock_requested(&request);
             }
             return protocol::error_reply(&action, Code::DatabaseNotOpened);
         };
@@ -527,9 +602,13 @@ impl<H: Host> Connection<H> {
                     return Err(Code::AssociationFailed.into());
                 }
                 let hello = hello_of(message)?;
+                // Check the proposed kind before a dialog, and the actual
+                // record afterwards: an existing key keeps its stored kind.
+                self.host.client_access().check(hello.kind)?;
                 let client = self.host.associate_on_channel(key, id_key, &hello)?;
+                self.host.client_access().check(client.kind)?;
                 let reply = association_reply(hash, &client);
-                self.prove(&client.key);
+                self.prove(&client);
                 Ok(reply)
             }
             "test-associate" => {
@@ -548,9 +627,10 @@ impl<H: Host> Connection<H> {
                         .find(named)
                         .ok_or(Code::AssociationFailed)?,
                 };
+                self.host.client_access().check(known.kind)?;
                 self.host.client_seen(key);
                 let reply = association_reply(hash, &known);
-                self.prove(key);
+                self.prove(&known);
                 Ok(reply)
             }
             "get-logins" => {
@@ -727,6 +807,19 @@ impl<H: Host> Connection<H> {
                     passkeys::assertion(message).and_then(|a| self.host.passkey_get(&client, a));
                 Ok(passkeys::reply(outcome))
             }
+            // Whether to offer the site's passkey in the field's dropdown: a
+            // yes or a no for an rpId checked as a sign-in checks it, never
+            // which accounts. Refused in agent mode, where the extension
+            // draws nothing in the page.
+            "has-passkey" => {
+                let client = self.admit(action, message)?;
+                if agent_mode(&client, message) {
+                    return Err(Code::NotPermittedForKind.into());
+                }
+                let rp_id = passkeys::relying_party(message)?;
+                let held = self.host.has_passkey(&rp_id)?;
+                Ok(params(json!({ "hasPasskey": held })))
+            }
             // Locking takes no secret, but it is the user's session to end:
             // a client that was never let in does not get to end it.
             //
@@ -851,6 +944,20 @@ impl<H: Host> Connection<H> {
         }
     }
 
+    /// A locked vault asked to open. `biometricUnlock` beside `triggerUnlock`
+    /// is the extension saying a person clicked Unlock in its own popup,
+    /// which may put up the host's biometric prompt. Who asks cannot be
+    /// proved while the vault is locked — the clients are inside it — so a
+    /// connection that proved a key of anything but an extension no agent
+    /// drives brings the app forward instead, whatever it says.
+    fn unlock_requested(&self, request: &Map<String, Value>) {
+        if !self.agent && flag_of(request, "biometricUnlock") {
+            self.host.biometric_unlock_requested();
+        } else {
+            self.host.unlock_requested();
+        }
+    }
+
     /// The client behind an action that needs one: associated in the open
     /// lockbox, and of a kind that may say `action`. The kind is checked
     /// second, so a stranger hears the refusal it always heard and a known
@@ -942,30 +1049,43 @@ impl<H: Host> Connection<H> {
                 .find_map(|key| known.iter().find(|c| &c.key == key).cloned())
         };
         let here = find(self.host.clients());
-        let roaming = find(self.roaming_clients());
+        let mut roaming = find(self.roaming_clients());
         if self.host.session() != session {
             return Err(Code::DatabaseNotOpened);
         }
-        for client in roaming.iter().chain(&here) {
-            self.prove(&client.key);
-        }
+        // This is also the admission path for keys carried inline, without
+        // a test-associate, and proofs from before a switch changed. Never
+        // fall back to a different role if the open lockbox's record is off.
         let (is_here, roams) = (here.is_some(), roaming.is_some());
+        let client = here
+            .or_else(|| roaming.take())
+            .ok_or(Code::AssociationFailed)?;
+        self.host.client_access().check(client.kind)?;
+        if let Some(beside) = roaming {
+            self.prove(&beside);
+        }
+        self.prove(&client);
         Ok(Admitted {
-            client: here.or(roaming).ok_or(Code::AssociationFailed)?,
+            client,
             here: is_here,
             roams,
         })
     }
 
-    /// Keep `key` as one this connection proved, ahead of the others.
-    fn prove(&mut self, key: &str) {
-        self.proved.retain(|proved| proved != key);
-        self.proved.insert(0, key.to_string());
+    /// Keep `client`'s key as one this connection proved, ahead of the others.
+    fn prove(&mut self, client: &Client) {
+        self.proved.retain(|proved| proved != &client.key);
+        self.proved.insert(0, client.key.clone());
+        self.extension |= client.kind == ClientKind::Extension;
+        self.agent |= !client.fills_for_a_person();
     }
 
     /// The roaming clients that fill for a person, whatever the host lists:
     /// no other kind of pairing ever roams.
     fn roaming_clients(&self) -> Vec<Client> {
+        if !self.host.client_access().extensions {
+            return Vec::new();
+        }
         self.host
             .roaming_clients()
             .into_iter()
@@ -989,7 +1109,8 @@ impl<H: Host> Connection<H> {
             .filter_map(Value::as_str)
             .map(String::from)
             .collect();
-        let told = if held.iter().any(|hash| hash == open) {
+        let told = if !self.host.client_access().extensions || held.iter().any(|hash| hash == open)
+        {
             None
         } else {
             self.host.roaming_hash(&held)

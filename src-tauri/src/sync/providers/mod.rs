@@ -8,6 +8,7 @@ pub mod folder;
 pub mod gdrive;
 pub mod icloud;
 pub mod rowel;
+pub mod webdav;
 
 /// The first deep-link scheme in this build's `plugins.deep-link.mobile`
 /// configuration that starts with `prefix`. A phone build registers one scheme

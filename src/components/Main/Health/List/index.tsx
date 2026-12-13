@@ -7,6 +7,7 @@ import { CheckGlyph, RefreshGlyph, ShieldGlyph } from '../../icons'
 import { useBreachCheck } from '../useBreachCheck'
 import { useHealthRows } from './useHealthRows'
 import Cluster from './Cluster'
+import Files from './Files'
 
 // What the column says when the filter leaves no rows: one line, as every
 // list column's empty state is, and never a hero — the report beside it is
@@ -64,15 +65,17 @@ function Nothing() {
 // each once, with every issue it has. Under Reused they come in runs, one per
 // shared password; under every other filter as one run, most urgent first.
 // The search field narrows them as it does any list, and a query that leaves
-// none says so in the words every list uses.
+// none says so in the words every list uses. Under "On this computer" it is
+// the files instead (`Files`), which the audit has nothing to say about.
 export default function HealthList() {
   const { t } = useTranslation()
   const audit = useVault(state => state.audit)
   const auditing = useVault(state => state.auditing)
-  const reused = useUi(state => state.healthFilter === 'reused')
+  const filter = useUi(state => state.healthFilter)
   const query = useUi(state => state.query.trim())
   const runs = useHealthRows()
 
+  if (filter === 'files') return <Files />
   if (!audit)
     return auditing ? (
       <EmptyState
@@ -97,7 +100,7 @@ export default function HealthList() {
 
   return (
     <div className="pb-6">
-      {reused
+      {filter === 'reused'
         ? runs.map(run => <Cluster key={run[0].id} entries={run} />)
         : runs[0].map(entry => <Item key={entry.id} entry={entry} issues />)}
     </div>

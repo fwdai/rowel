@@ -10,7 +10,9 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::actions::{Client, ClientKind, Hello, Host, Login, Reach, Refusal, VisibleRef};
+use super::actions::{
+    Client, ClientAccess, ClientKind, Hello, Host, Login, Reach, Refusal, VisibleRef,
+};
 use super::beside;
 use super::consent::{
     ask, busy_refusal, refuse_grant_ask, Answer, AskKind, AskUser, Busy, NotAsked, StepUp, CONSENT,
@@ -31,6 +33,7 @@ use rowel_broker::grant::{Approval, GrantReply, GrantRequest, Mode, ResolveConte
 use rowel_broker::lockbox::{mark_seen, save_failed, save_login_in, totp_in};
 use rowel_broker::policy::defaults;
 use rowel_broker::reference::Reference;
+use rowel_broker::token::{Exchange, Minted};
 use rowel_broker::Signal;
 
 /// The open vault, as [`Host`] sees it.
@@ -38,7 +41,11 @@ pub struct AppHost(pub AppHandle);
 
 impl Host for AppHost {
     fn enabled(&self) -> bool {
-        settings::current(&self.0).browser.enabled
+        self.client_access().listening()
+    }
+
+    fn client_access(&self) -> ClientAccess {
+        settings::current(&self.0).browser.client_access()
     }
 
     fn hub(&self) -> &rowel_broker::hub::Hub {
@@ -87,9 +94,7 @@ impl Host for AppHost {
     // holds is "ask again shortly", as it is for a grant.
     fn associate(&self, key: &str, who: &Hello) -> std::result::Result<Client, Refusal> {
         let app = &self.0;
-        if who.kind != ClientKind::Extension && !settings::current(app).browser.agents.enabled {
-            return Err(Code::AgentsDisabled.into());
-        }
+        self.client_access().check(who.kind)?;
         let state = app.state::<AppState>();
         let epoch = commands::unlocked_epoch(&state).map_err(|_| Code::DatabaseNotOpened)?;
         let known = {
@@ -100,6 +105,7 @@ impl Host for AppHost {
             clients_in(store).into_iter().find(|c| c.key == key)
         };
         if let Some(known) = known {
+            self.client_access().check(known.kind)?;
             return Ok(known);
         }
         let pairing = match ask(app, key, who) {
@@ -107,6 +113,8 @@ impl Host for AppHost {
             Ok(None) => return Err(Code::ActionCancelledOrDenied.into()),
             Err(Busy) => return Err(busy_refusal()),
         };
+        // The switch may have changed while the consent dialog was open.
+        self.client_access().check(who.kind)?;
         let driven_by_agent = pairing.driven_by_agent && who.kind == ClientKind::Extension;
         host::remember_client(self, epoch, key, who, pairing.name, driven_by_agent)
             .map_err(Refusal::from)
@@ -222,12 +230,20 @@ impl Host for AppHost {
         host::passkey_get(self, client, assertion, consent)
     }
 
+    fn has_passkey(&self, rp_id: &str) -> std::result::Result<bool, Code> {
+        host::has_passkey(self, rp_id)
+    }
+
     fn lock(&self) {
         session::lock(&self.0);
     }
 
     fn unlock_requested(&self) {
         window::raise(&self.0);
+    }
+
+    fn biometric_unlock_requested(&self) {
+        super::unlock::requested(&self.0);
     }
 
     // A fill in agent mode, as `associate` is asked: policy and the store
@@ -481,7 +497,26 @@ impl AgentHost for AppHost {
             }
             // Settings › Browser & agents, if it is open, lists it now.
             Change::Clients => events::browser_clients(app),
+            // A refresh token a token endpoint rotated is on its item: the
+            // list refreshed and the change on its way to the other devices,
+            // as after a save from the extension.
+            Change::Items => {
+                let state = app.state::<AppState>();
+                let (epoch, entries) = {
+                    let session = state.session.lock().unwrap();
+                    let listed = session.store().and_then(session::list_metas);
+                    let entries = listed.map_err(|e| log::warn!("browser host: {e}")).ok();
+                    (session.epoch(), entries)
+                };
+                self.written(epoch, entries);
+            }
         }
+    }
+
+    // Over the app's HTTP client, to a public HTTPS token URL only
+    // (`token::mint`).
+    fn mint(&self, exchange: &Exchange) -> std::result::Result<Minted, Code> {
+        super::token::mint(exchange)
     }
 }
 
@@ -494,9 +529,9 @@ impl AppHost {
         }
     }
 
-    /// A write from the extension, or one Settings made beside the editor,
-    /// is in, in the session `epoch` names.
-    pub(crate) fn written(&self, epoch: Epoch, entries: Option<Vec<EntryMetaDto>>) {
+    /// A write from the extension, or a refresh token a token endpoint
+    /// rotated, is in, in the session `epoch` names.
+    fn written(&self, epoch: Epoch, entries: Option<Vec<EntryMetaDto>>) {
         let state = self.0.state::<AppState>();
         // The list the frontend shows, refreshed the way a sync merge
         // refreshes it — for the session that wrote it. A lock or a workspace

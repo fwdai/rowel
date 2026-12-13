@@ -2,13 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { EVENTS } from '@/api/events'
-import type {
-  AgentGrant,
-  AgentRule,
-  BrowserStatus,
-  LocalAgent,
-  PlaintextServer
-} from '@/api/browser'
+import type { AgentGrant, AgentRule, BrowserStatus, LocalAgent } from '@/api/browser'
 import Settings from '@/components/Main/Sidebar/Settings'
 import { openSettings } from '@/store'
 import { subscribeToEvents } from '@/store/events'
@@ -76,26 +70,25 @@ describe('Settings › Browser & agents › Agents', () => {
 
     expect(screen.getByRole('heading', { name: 'Browser & agents' })).toBeInTheDocument()
     expect(toggle).toHaveAttribute('aria-checked', 'false')
-    expect(
-      screen.getByText(
-        'Let AI agents use logins through the browser extension'
-      )
-    ).toBeInTheDocument()
+    expect(toggle).toHaveAccessibleName('Allow access for the CLI and AI agents')
+    expect(screen.getByText(/The CLI works without browser autofill/)).toBeInTheDocument()
     expect(screen.getByTestId('settings-agents-days')).toBeDisabled()
     expect(screen.queryByTestId('settings-agents-rules-empty')).not.toBeInTheDocument()
     expect(screen.queryByTestId('settings-agents-grants-empty')).not.toBeInTheDocument()
   })
 
-  it('turns agents on, and then shows the empty lists', async () => {
-    mockCommand('browser_status', () => status())
+  it('turns agents on without enabling autofill, and shows the empty lists', async () => {
+    mockCommand('browser_status', () => status({ enabled: false }))
     mockCommand('browser_set_agents_enabled', ({ enabled }) =>
-      status({ agents: { enabled: enabled as boolean, defaultStandingDays: 7 } })
+      status({ enabled: false, agents: { enabled: enabled as boolean, defaultStandingDays: 7 } })
     )
     await openSection()
 
     await userEvent.click(screen.getByTestId('settings-agents-toggle'))
 
     expect(calls('browser_set_agents_enabled')).toEqual([{ enabled: true }])
+    expect(calls('browser_set_enabled')).toHaveLength(0)
+    expect(screen.getByTestId('settings-browser-toggle')).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByTestId('settings-agents-toggle')).toHaveAttribute('aria-checked', 'true')
     expect(await screen.findByTestId('settings-agents-rules-empty')).toBeInTheDocument()
     expect(await screen.findByTestId('settings-agents-grants-empty')).toBeInTheDocument()
@@ -211,6 +204,26 @@ describe('Settings › Browser & agents › Agents', () => {
     )
   })
 
+  // A token rule says on its row that what goes out is a short-lived token,
+  // not the key.
+  it('shows a token rule as a short-lived token in a request header', async () => {
+    mockCommand('browser_status', agentsOn)
+    mockCommand('agent_rules', () => [
+      rule({
+        id: 'r-token',
+        itemTitle: 'Microsoft Graph',
+        origin: null,
+        target: 'graph.microsoft.com/v1.0/*',
+        mode: 'token'
+      })
+    ])
+    await openSection()
+
+    expect(await screen.findByTestId('settings-agents-rule')).toHaveTextContent(
+      'graph.microsoft.com/v1.0/* · as a short-lived token in a request header · Work Chrome'
+    )
+  })
+
   it('re-reads both lists when Rust says they changed', async () => {
     mockCommand('browser_status', agentsOn)
     subscribeToEvents()
@@ -227,10 +240,9 @@ describe('Settings › Browser & agents › Agents', () => {
 })
 
 describe('Settings › Browser & agents › AI agents', () => {
-  const none = { plaintext: [], secured: 0 }
   const agents = (connected: boolean): LocalAgent[] => [
-    { id: 'claude-code', label: 'Claude Code', detected: true, connected, ...none },
-    { id: 'cursor', label: 'Cursor', detected: false, connected: false, ...none }
+    { id: 'claude-code', label: 'Claude Code', detected: true, connected },
+    { id: 'cursor', label: 'Cursor', detected: false, connected: false }
   ]
 
   it('is out of sight while agents are off', async () => {
@@ -279,144 +291,6 @@ describe('Settings › Browser & agents › AI agents', () => {
     expect(await screen.findByTestId('settings-local-agents-error')).toHaveTextContent(
       'not bundled with this build'
     )
-  })
-})
-
-describe('Settings › Browser & agents › AI agents › Secure', () => {
-  const TOOL = '/Applications/Rowel.app/Contents/MacOS/rowel-cli run'
-  const LINE = 'npx -y @modelcontextprotocol/server-github'
-  const flag = (server: string, name: string) =>
-    `--env ${name}=rowel://personal/${server}/body.${name}`
-  const github: PlaintextServer = {
-    name: 'github',
-    vars: [
-      { name: 'GITHUB_TOKEN', secret: true, flag: flag('github', 'GITHUB_TOKEN') },
-      { name: 'LOG_LEVEL', secret: false, flag: flag('github', 'LOG_LEVEL') }
-    ],
-    launch: TOOL,
-    line: LINE,
-    securable: true
-  }
-  const slow: PlaintextServer = {
-    name: 'slow',
-    vars: [{ name: 'API_KEY', secret: true, flag: flag('slow', 'API_KEY') }],
-    launch: TOOL,
-    line: 'uvx slow',
-    securable: false
-  }
-  const codex = (plaintext: PlaintextServer[], secured = 0): LocalAgent[] => [
-    { id: 'codex', label: 'Codex', detected: true, connected: true, plaintext, secured }
-  ]
-
-  // The open lockbox, with its agent access as given, as the app's status
-  // reads it.
-  const workspaces = (agents: boolean) => ({
-    workspaces: [{ id: 'default', name: null, agents }],
-    activeWorkspace: 'default'
-  })
-  const answers = (agents: boolean) =>
-    mockCommand('app_status', () => ({ ...appStatusDefault(), ...workspaces(agents) }))
-  const lockbox = (agents: boolean) => {
-    seedApp(workspaces(agents))
-    answers(agents)
-  }
-
-  const sidecar = {
-    name: 'rowel run',
-    key: 'SSSSbbbbCCCCddddEEEEffffGGGGhhhhIIIIjjjjKKK=',
-    kind: 'sidecar' as const,
-    createdAtMs: 0
-  }
-
-  it('offers to secure an agent’s servers by names and command lines', async () => {
-    lockbox(true)
-    mockCommand('browser_status', () =>
-      status({ agents: { enabled: true, defaultStandingDays: 7 }, clients: [sidecar] })
-    )
-    mockCommand('local_agents_status', () => codex([github, slow]))
-    mockCommand('local_agent_secure', () => codex([slow], 1))
-    await openSection()
-
-    expect(await screen.findByTestId('settings-local-agent-codex-plaintext')).toHaveTextContent(
-      '2 servers keep keys in plain text'
-    )
-    await userEvent.click(screen.getByTestId('settings-local-agent-codex-secure'))
-
-    const dialog = await screen.findByTestId('settings-local-agent-secure')
-    const server = 'settings-local-agent-secure-server-github'
-    const token = within(dialog).getByTestId(`${server}-var-GITHUB_TOKEN`)
-    const level = within(dialog).getByTestId(`${server}-var-LOG_LEVEL`)
-    expect(token).toHaveAttribute('aria-checked', 'true')
-    expect(level).toHaveAttribute('aria-checked', 'false')
-    const line = within(dialog).getByTestId(`${server}-line`)
-    expect(line).toHaveTextContent(`${TOOL} ${flag('github', 'GITHUB_TOKEN')} -- ${LINE}`)
-    expect(within(dialog).getByTestId('settings-local-agent-secure-server-slow')).toHaveTextContent(
-      'This one has to be secured by hand.'
-    )
-    expect(dialog).toHaveTextContent(
-      'These servers start only while Rowel is unlocked and this lockbox is open. ' +
-        'Each starts without asking for 7 days.'
-    )
-
-    // Unticking every box leaves the line as it is, and nothing to secure.
-    await userEvent.click(token)
-    expect(line.textContent).toBe(LINE)
-    expect(screen.getByTestId('settings-local-agent-secure-submit')).toBeDisabled()
-    await userEvent.click(level)
-    await userEvent.click(token)
-    expect(line).toHaveTextContent(
-      `${TOOL} ${flag('github', 'GITHUB_TOKEN')} ${flag('github', 'LOG_LEVEL')} -- ${LINE}`
-    )
-    await userEvent.click(screen.getByTestId('settings-local-agent-secure-submit'))
-
-    expect(calls('local_agent_secure')).toEqual([
-      { id: 'codex', server: 'github', vars: ['GITHUB_TOKEN', 'LOG_LEVEL'] }
-    ])
-    await waitFor(() =>
-      expect(screen.queryByTestId('settings-local-agent-secure')).not.toBeInTheDocument()
-    )
-    expect(screen.getByTestId('settings-local-agent-codex-plaintext')).toHaveTextContent(
-      '1 server keeps keys in plain text'
-    )
-  })
-
-  it('shows an agent whose servers all start through Rowel as done', async () => {
-    lockbox(true)
-    mockCommand('browser_status', agentsOn)
-    mockCommand('local_agents_status', () => codex([], 2))
-    await openSection()
-
-    expect(await screen.findByTestId('settings-local-agent-codex-secured')).toHaveTextContent(
-      '2 servers start through Rowel'
-    )
-    expect(screen.queryByTestId('settings-local-agent-codex-secure')).not.toBeInTheDocument()
-  })
-
-  // With no command line tool let in, nothing is allowed ahead: the dialog
-  // says the first start asks. With the lockbox's agent access off, it says
-  // the servers would not start and offers the lockbox's own switch.
-  it('says the first start asks, and offers agent access while it is off', async () => {
-    lockbox(false)
-    mockCommand('browser_status', agentsOn)
-    mockCommand('local_agents_status', () => codex([github]))
-    await openSection()
-
-    await userEvent.click(await screen.findByTestId('settings-local-agent-codex-secure'))
-    const dialog = await screen.findByTestId('settings-local-agent-secure')
-    expect(dialog).toHaveTextContent('Rowel asks you to allow each the first time it starts.')
-    expect(within(dialog).getByTestId('settings-local-agent-secure-access')).toHaveTextContent(
-      'Agents cannot use items in this lockbox yet, so these servers would not start.'
-    )
-    expect(screen.getByTestId('settings-local-agent-secure-submit')).toBeDisabled()
-
-    answers(true)
-    await userEvent.click(screen.getByTestId('settings-local-agent-secure-agents'))
-
-    expect(calls('workspace_set_agents')).toEqual([{ id: 'default', enabled: true }])
-    await waitFor(() =>
-      expect(screen.queryByTestId('settings-local-agent-secure-access')).not.toBeInTheDocument()
-    )
-    expect(screen.getByTestId('settings-local-agent-secure-submit')).toBeEnabled()
   })
 })
 

@@ -20,11 +20,11 @@ use crate::grant::{GrantReply, GrantRequest, Mode, ResolveContext, State, Target
 use crate::hub::Hub;
 use crate::passkeys::{self, Assertion, Registration};
 use crate::protocol::{Code, NONCE_LEN, VERSION};
-use crate::reference::Reference;
+use crate::reference::{Field, Reference};
 use crate::signal::Signal;
 use rowel_core::crypto::{PayloadCipher, VaultKey};
 use rowel_core::models::Entry;
-use rowel_core::passkey::store::MemoryVault;
+use rowel_core::passkey::store::{MemoryVault, PasskeyVault};
 use rowel_core::passkey::{Ceremony, UserConsent};
 use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
@@ -32,12 +32,16 @@ use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
 pub struct Mock {
     pub enabled: Cell<bool>,
+    pub extensions_enabled: Cell<bool>,
     pub locked: Cell<bool>,
     pub logins: Vec<Login>,
     /// What `resolve` serves, by (item id, field name as the placeholder
     /// writes it): the logins' secrets and an API key, in the one lockbox
     /// this host has open, [`LOCKBOX`].
     pub secrets: HashMap<(String, String), String>,
+    /// What a `token` grant is served in place of an item's key, by item id:
+    /// the access token the real host would mint from it.
+    pub tokens: HashMap<String, String>,
     pub clients: RefCell<Vec<Client>>,
     /// What the user answers an `associate` with.
     pub consent: Option<String>,
@@ -53,6 +57,8 @@ pub struct Mock {
     pub totp: Option<String>,
     pub locks: Cell<u32>,
     pub raises: Cell<u32>,
+    /// How many unlock requests asked for the biometric unlock.
+    pub biometric_unlocks: Cell<u32>,
     /// Every `save_login`: id, url, host, username, password.
     pub saves: RefCell<Vec<Save>>,
     /// Whether a save fails as a write, not as an unknown id.
@@ -66,6 +72,8 @@ pub struct Mock {
     pub passkey_asks: Arc<Mutex<Vec<String>>>,
     /// Which client each passkey ceremony was asked for.
     pub passkey_requests: RefCell<Vec<Client>>,
+    /// Every rpId `has_passkey` was asked about.
+    pub passkey_lookups: RefCell<Vec<String>>,
     /// What the host answers a grant request with.
     pub grant_answer: GrantAnswer,
     /// The dialog a grant request waits on before `grant_answer` is given,
@@ -274,6 +282,7 @@ impl Mock {
     pub fn unlocked() -> Self {
         Self {
             enabled: Cell::new(true),
+            extensions_enabled: Cell::new(true),
             locked: Cell::new(false),
             logins: vec![login("gh", "GitHub", "octocat", "hunter2", Some("123456"))],
             secrets: [
@@ -284,6 +293,7 @@ impl Mock {
             .into_iter()
             .map(|(item, field, value)| ((item.into(), field.into()), value.into()))
             .collect(),
+            tokens: HashMap::new(),
             clients: RefCell::new(Vec::new()),
             consent: Some("Chrome".into()),
             associate_busy: Cell::new(0),
@@ -293,6 +303,7 @@ impl Mock {
             totp: Some("654321".into()),
             locks: Cell::new(0),
             raises: Cell::new(0),
+            biometric_unlocks: Cell::new(0),
             saves: RefCell::new(Vec::new()),
             read_only: false,
             passkeys: MemoryVault::new(),
@@ -300,6 +311,7 @@ impl Mock {
             passkey_choice: 0,
             passkey_asks: Arc::default(),
             passkey_requests: RefCell::new(Vec::new()),
+            passkey_lookups: RefCell::new(Vec::new()),
             grant_answer: GrantAnswer::Disabled,
             dialog: None,
             grant_requests: RefCell::new(Vec::new()),
@@ -502,7 +514,13 @@ pub fn login(id: &str, title: &str, username: &str, password: &str, totp: Option
 
 impl Host for Mock {
     fn enabled(&self) -> bool {
-        self.enabled.get()
+        self.enabled.get() && self.client_access().listening()
+    }
+    fn client_access(&self) -> crate::actions::ClientAccess {
+        crate::actions::ClientAccess {
+            extensions: self.extensions_enabled.get(),
+            agents: self.agents_enabled.get(),
+        }
     }
     fn hub(&self) -> &Hub {
         &self.hub
@@ -613,12 +631,19 @@ impl Host for Mock {
         self.passkey_requests.borrow_mut().push(client.clone());
         passkeys::assert(&self.passkeys, self.answer(), assertion)
     }
+    fn has_passkey(&self, rp_id: &str) -> Result<bool, Code> {
+        self.passkey_lookups.borrow_mut().push(rp_id.to_string());
+        Ok(!self.passkeys.find(rp_id).unwrap().is_empty())
+    }
     fn lock(&self) {
         self.locks.set(self.locks.get() + 1);
         self.session.set(self.session.get() + 1);
     }
     fn unlock_requested(&self) {
         self.raises.set(self.raises.get() + 1);
+    }
+    fn biometric_unlock_requested(&self) {
+        self.biometric_unlocks.set(self.biometric_unlocks.get() + 1);
     }
     fn request_grant(&self, client: &Client, req: GrantRequest) -> Result<GrantReply, Code> {
         let mode = req.modes.first().copied().unwrap_or(Mode::Fill);
@@ -772,8 +797,10 @@ impl Host for Mock {
     }
     // The check as the real host makes it, in one word for every no: the
     // grant exists — anyone's, the id being the capability — and is active,
-    // in this lockbox, for this item, in the mode the target implies, at
-    // this target (or anywhere), and the item has the field. A yes is a use.
+    // in this lockbox, for this item, in a mode the target is served under,
+    // at this target (or anywhere), and the item has the field. A `token`
+    // grant is served the item's access token, and only for its key. A yes
+    // is a use.
     fn resolve(
         &self,
         _client: &Client,
@@ -787,15 +814,23 @@ impl Host for Mock {
         let covered = grant.state == State::Active
             && reference.lockbox == LOCKBOX
             && grant.item == reference.item
-            && grant.mode == ctx.target.mode()
+            && ctx.target.served_under(grant.mode)
             && (grant.targets.is_empty() || grant.targets.iter().any(|t| t.matches(&probe)));
         if !covered {
             return Err(Code::GrantDenied);
         }
-        let value = self
+        let secret = self
             .secrets
             .get(&(reference.item.clone(), reference.field.to_string()))
             .ok_or(Code::GrantDenied)?;
+        let value = match grant.mode {
+            Mode::Token if reference.field != Field::ApiKey => return Err(Code::GrantDenied),
+            Mode::Token => self
+                .tokens
+                .get(&reference.item)
+                .ok_or(Code::TokenNotSetUp)?,
+            _ => secret,
+        };
         if self.audit_fails.get() {
             return Err(Code::AuditUnavailable);
         }

@@ -385,6 +385,24 @@ fn a_config_auto_rule_issues_a_header_grant_without_an_ask() {
     );
 }
 
+// The headless broker mints no token: a `token` request is refused with the
+// code that says so, whatever the rules, and nobody is asked.
+#[test]
+fn a_token_request_is_refused_as_one_this_broker_does_not_serve() {
+    let data = seeded();
+    let mut rule = stripe_rule(AGENT_KEY, Approval::Auto);
+    rule.modes = vec![Mode::Token];
+    config_with(&data, vec![rule]);
+    let host = data.host(&Notices::default());
+    let mut agent = peer(&host, AGENT_KEY);
+    let mut request = header_request("call the API");
+    request["modes"] = json!(["token"]);
+    let outcome = agent.call("request-grant", request);
+    assert_eq!(refused(outcome.unwrap_err()), Code::TokenUnsupported);
+    assert!(host.pending().is_empty());
+    assert!(data.rows().is_empty());
+}
+
 // A grant whose window closed is ended by the first read of it, through the
 // engine's one expiry path, with its `ended` row; the tick after it finds
 // nothing left to write.
@@ -1089,6 +1107,62 @@ fn a_passkey_whose_row_will_not_write_is_not_kept() {
         entries,
         "nor on a login of its own"
     );
+    assert!(data.rows().is_empty());
+}
+
+// Whether to offer a site's passkey, read off the lockbox itself: yes where a
+// login holds one for the rpId, no elsewhere, and nothing on the log, since
+// nothing was used.
+#[test]
+fn has_passkey_reads_the_lockbox_and_leaves_no_row() {
+    let data = seeded();
+    let opened = data.open();
+    rowel_broker::testing::seed(
+        &opened.store,
+        &opened.cipher,
+        &rowel_core::models::Entry {
+            id: "site".into(),
+            kind: "login".into(),
+            title: "Example".into(),
+            website: Some("https://example.com".into()),
+            passkeys: Some(vec![rowel_core::models::Passkey {
+                credential_id: "Y3JlZC0x".into(),
+                rp_id: "example.com".into(),
+                rp_name: None,
+                user_handle: "YWxpY2U".into(),
+                user_name: "alice".into(),
+                user_display_name: String::new(),
+                private_key: String::new(),
+                counter: 0,
+                created_at: None,
+            }]),
+            ..Default::default()
+        },
+    );
+    testing::let_in(
+        &opened,
+        &[testing::client(
+            "Chrome",
+            "ext-key",
+            ClientKind::Extension,
+            "browser",
+        )],
+    );
+    drop(opened);
+    let host = data.host(&Notices::default());
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(host);
+    extension.exchange(&mut connection);
+    let mut ask = |origin: &str, rp_id: &str| {
+        extension.send(
+            &mut connection,
+            "has-passkey",
+            json!({ "origin": origin, "rpId": rp_id, "keys": [{ "id": "Chrome", "key": "ext-key" }] }),
+        )["hasPasskey"]
+            .clone()
+    };
+    assert_eq!(ask("https://login.example.com", "example.com"), true);
+    assert_eq!(ask("https://github.com", "github.com"), false);
     assert!(data.rows().is_empty());
 }
 

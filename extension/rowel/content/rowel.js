@@ -867,6 +867,7 @@ const initContentScript = async function() {
 
         await kpxc.updateDatabaseState();
         await kpxc.initCredentialFields();
+        document.dispatchEvent(new Event('rowel-content-ready')); // Rowel: the state and the page's logins are known, for a passkey answered before they were (content/passkeys-conditional.js)
 
         if (kpxc.settings.useObserver) {
             await kpxcObserverHelper.initObserver();

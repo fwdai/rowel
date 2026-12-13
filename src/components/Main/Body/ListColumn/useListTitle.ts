@@ -30,6 +30,7 @@ export const useListTitle = (): string => {
 
   if (view === 'items' && type) return t(kindOf(type).pluralLabel)
   if (view === 'tags' && tag) return tag
-  if (view === 'health' && issue !== 'all') return t(issueOf(issue).title)
+  if (view === 'health' && issue !== 'all')
+    return issue === 'files' ? t('On this computer') : t(issueOf(issue).title)
   return t(TITLES[view])
 }

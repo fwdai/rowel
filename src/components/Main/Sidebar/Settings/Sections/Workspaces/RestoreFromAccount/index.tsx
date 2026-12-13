@@ -5,7 +5,8 @@ import {
   forgetAccount,
   restoreWorkspaceFromPending,
   setupAccountSelect,
-  switchWorkspaceAccount
+  switchWorkspaceAccount,
+  typingWebDavSignIn
 } from '@/store'
 import { useForgetAccountOnLeave } from '@/hooks/useForgetAccountOnLeave'
 import SettingsRow from '@/components/elements/SettingsRow'
@@ -14,6 +15,7 @@ import AccountRestoreForm from '@/components/elements/AccountRestoreForm'
 import Note from '@/components/elements/Note'
 import ProviderList from '@/components/elements/ProviderList'
 import ProviderMark from '@/components/elements/ProviderMark'
+import WebDavCard from '@/components/elements/WebDavForm/Card'
 import { nothingToRestore, restoreFrom, waitingFor } from '@/components/elements/providerCopy'
 import { CARD } from '@/components/elements/tokens'
 import { CloudGlyph } from '@/components/Main/icons'
@@ -48,6 +50,16 @@ export default function RestoreFromAccount() {
         testid="workspace-restore"
         listTestid="workspace-restore-row"
         onPick={connectWorkspaceAccount}
+      />
+    )
+
+  // WebDAV's sign-in is typed, in a form where its consent would have opened.
+  if (typingWebDavSignIn(account))
+    return (
+      <WebDavCard
+        testid="workspace-restore-webdav-form"
+        onConnect={login => connectWorkspaceAccount('webDav', login)}
+        onCancel={forgetAccount}
       />
     )
 
