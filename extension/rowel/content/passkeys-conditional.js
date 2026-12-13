@@ -17,6 +17,11 @@
  * fills as ever and leaves the request waiting. The page's abort
  * ({ id, abort: true }) ends it, and a lock hands it to the browser.
  *
+ * The row is drawn from the request and the field that has focus, by `sync`
+ * alone, which runs whenever either changes: the host's answer, the
+ * request's end, the person's focus or click. So it does not matter which
+ * came first, and a dropdown already open gains or loses the row in place.
+ *
  * Loaded at document_start after passkeys-utils.js, so it hears a request a
  * page makes before the other content scripts are in; it reaches the
  * dropdown (content/credential-autocomplete.js) once they are.
@@ -31,7 +36,8 @@
     let installed = false;
 
     // Upstream's dropdown turns `autocomplete` off on the fields it takes
-    // (Autocomplete.create), and the token goes with it: those are kept.
+    // (Autocomplete.create), and the token goes with it: those are kept,
+    // as the token is seen here or as it is taken away.
     const webauthnFields = new WeakSet();
     new MutationObserver((records) => {
         for (const record of records) {
@@ -42,8 +48,13 @@
     }).observe(document, { subtree: true, attributeFilter: [ 'autocomplete' ], attributeOldValue: true });
 
     const isWebauthn = function(field) {
-        return field?.nodeName === 'INPUT'
-            && (webauthnFields.has(field) || WEBAUTHN.test(field.getAttribute('autocomplete') ?? ''));
+        if (field?.nodeName !== 'INPUT') {
+            return false;
+        }
+        if (WEBAUTHN.test(field.getAttribute('autocomplete') ?? '')) {
+            webauthnFields.add(field);
+        }
+        return webauthnFields.has(field);
     };
 
     // As upstream's passkey requests (isAllowedByPolicy): a frame of the
@@ -67,22 +78,10 @@
         }));
     };
 
-    const end = function() {
-        request = null;
-        const menu = dropdown();
-        if (menu?.list?.querySelector(`[uuid="${ROW}"]`)) {
-            menu.closeList();
-        }
-    };
-
-    const pick = function() {
-        if (!request?.held) {
-            return;
-        }
-
-        const { id } = request;
-        end();
-        answer(id, true);
+    const offered = function(field) {
+        return Boolean(request?.held) && isWebauthn(field)
+            && typeof kpxc === 'object' && kpxc.databaseState === DatabaseState.UNLOCKED
+            && !(typeof kpxcAgentMode === 'object' && kpxcAgentMode.isOn());
     };
 
     // What the row is made of: a login element as kpxc.prepareCredentials
@@ -96,15 +95,21 @@
         };
     };
 
-    const offered = function(field) {
-        return Boolean(request?.held) && isWebauthn(field)
-            && typeof kpxc === 'object' && kpxc.databaseState === DatabaseState.UNLOCKED
-            && !(typeof kpxcAgentMode === 'object' && kpxcAgentMode.isOn());
+    const drawnRow = function(menu) {
+        return menu.list?.querySelector(`[uuid="${ROW}"]`);
     };
 
-    // Once, on the first offer: the dropdown puts the row first for a
-    // webauthn field and leaves it out for any other, and picking it is the
-    // passkey, never a fill.
+    // The dropdown's rows for `field`: the passkey first where it is
+    // offered, and nowhere else.
+    const place = function(menu, field) {
+        menu.elements = menu.elements.filter(e => e.uuid !== ROW);
+        if (offered(field)) {
+            menu.elements.unshift(passkeyRow());
+        }
+    };
+
+    // Once, on the first passkey held: every draw of the dropdown places the
+    // row, and picking it is the passkey, never a fill.
     const install = function(menu) {
         if (installed) {
             return;
@@ -113,13 +118,9 @@
         installed = true;
         const upstream = Object.getPrototypeOf(menu);
         menu.updateList = async function() {
-            this.elements = this.elements.filter(e => e.uuid !== ROW);
-            if (offered(this.input)) {
-                this.elements.unshift(passkeyRow());
-            }
-
+            place(this, this.input);
             await upstream.updateList.call(this);
-            const row = this.list.querySelector(`[uuid="${ROW}"]`);
+            const row = drawnRow(this);
             if (row) {
                 this.list.prepend(row);
             }
@@ -135,21 +136,51 @@
         };
     };
 
-    const offer = function(ev) {
-        const field = ev.target;
+    // The dropdown brought in line with the request. It opens with the row
+    // on the webauthn field that has focus, and one already open is drawn
+    // again when the row it shows is not the row it should.
+    const sync = function() {
         const menu = dropdown();
-        if (!ev.isTrusted || !menu || !offered(field) || menu.input === field) {
+        if (!menu) {
+            return;
+        }
+        if (request?.held) {
+            install(menu);
+        }
+
+        const field = document.activeElement;
+        if (offered(field) && menu.input !== field) {
+            menu.create(field, false, menu.autoSubmit, menu.useCompactMode, menu.showGroup, menu.afterFillSort);
+            place(menu, field);
+            menu.showList(field);
+        } else if (menu.input && Boolean(drawnRow(menu)) !== offered(menu.input)) {
+            menu.updateList();
+        }
+    };
+
+    const end = function() {
+        request = null;
+        sync();
+    };
+
+    const pick = function() {
+        if (!request?.held) {
             return;
         }
 
-        install(menu);
-        menu.create(field, false, menu.autoSubmit, menu.useCompactMode, menu.showGroup, menu.afterFillSort);
-        menu.elements = [ passkeyRow(), ...menu.elements.filter(e => e.uuid !== ROW) ];
-        menu.showList(field);
+        const { id } = request;
+        end();
+        answer(id, true);
     };
 
-    document.addEventListener('focusin', offer, true);
-    document.addEventListener('click', offer, true);
+    const person = function(ev) {
+        if (ev.isTrusted) {
+            sync();
+        }
+    };
+
+    document.addEventListener('focusin', person, true);
+    document.addEventListener('click', person, true);
 
     document.addEventListener('rowel-passkeys-conditional', async (ev) => {
         const id = ev.detail?.id;
@@ -181,6 +212,7 @@
         }
 
         request.held = true;
+        sync();
     });
 
     // Rowel locked or gone (keepass.updateDatabaseHashToContent): the browser

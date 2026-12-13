@@ -342,6 +342,11 @@ its own passkey there:
   or Enter on it) answers the page, whose request then goes on as upstream's
   passkey sign-in: Rowel's dialog asks and picks the account. Picking a login
   fills it as ever, and the request keeps waiting.
+- The row is drawn in one place (`sync`), from the request and the field that
+  has focus, whenever either changes. So the order does not matter: a yes
+  that comes after the person is in the field opens the dropdown there, one
+  that comes after the dropdown is open puts the row above its logins, and
+  the request's end takes the row out and leaves the logins.
 - With a no — Rowel not running or locked, no passkey for the site, a host
   that does not know the action — the request goes to the browser, as
   upstream sends it. A lock while one waits hands it over too

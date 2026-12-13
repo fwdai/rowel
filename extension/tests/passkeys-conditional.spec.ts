@@ -70,6 +70,16 @@ async function open(page: Page, held: boolean, logins = false) {
     }, { replies: REPLIES, settings: SETTINGS, entry: ENTRY, held, logins });
 }
 
+// The host's answer to has-passkey held back, for the person to act before
+// it: window.answerHeld gives it.
+async function holdAnswer(page: Page) {
+    await page.evaluate(() => {
+        browserStub.replies.passkeys_has = () => new Promise((resolve) => Object.assign(window, { answerHeld: resolve }));
+    });
+}
+
+const answerHeld = (page: Page, held: boolean) => page.evaluate((held) => (window as any).answerHeld(held), held);
+
 // The page's conditional request; its outcome lands in window.outcome.
 async function request(page: Page) {
     await page.evaluate(() => {
@@ -151,6 +161,44 @@ test.describe('Passkeys in the field\'s dropdown', () => {
         await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
     });
 
+    test('An answer that comes after the dropdown is open puts the row in it', async ({ page }) => {
+        await open(page, true, true);
+        await holdAnswer(page);
+        await request(page);
+
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ 'login-1' ]);
+
+        await answerHeld(page, true);
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
+        await pickRow(page, PASSKEY_ROW);
+        await expect.poll(() => outcome(page)).toBe('credential cm93ZWwtY3JlZA');
+    });
+
+    test('An answer that comes after the field is focused opens the dropdown on it', async ({ page }) => {
+        await open(page, true);
+        await holdAnswer(page);
+        await request(page);
+
+        await page.click('#username');
+        expect(await rows(page)).toEqual([]);
+
+        await answerHeld(page, true);
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW ]);
+    });
+
+    test('A no that comes after the dropdown is open leaves the logins as they are', async ({ page }) => {
+        await open(page, true, true);
+        await holdAnswer(page);
+        await request(page);
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ 'login-1' ]);
+
+        await answerHeld(page, false);
+        await expect.poll(() => page.evaluate(() => (window as any).browserGets)).toEqual([ 'conditional' ]);
+        expect(await rows(page)).toEqual([ 'login-1' ]);
+    });
+
     test('No passkey in Rowel: the browser takes the request and no row is drawn', async ({ page }) => {
         await open(page, false);
         await request(page);
@@ -169,12 +217,22 @@ test.describe('Passkeys in the field\'s dropdown', () => {
 
         await page.evaluate(() => (window as any).controller.abort());
         await expect.poll(() => outcome(page)).toBe('AbortError');
-        expect(await rows(page)).toEqual([]);
+        await expect.poll(() => rows(page)).toEqual([]);
 
         await page.click('#password');
         await page.click('#username');
         expect(await rows(page)).toEqual([]);
         expect(await page.evaluate(() => (window as any).browserGets)).toEqual([]);
+    });
+
+    test('The page\'s abort takes the row out of an open dropdown and leaves its logins', async ({ page }) => {
+        await open(page, true, true);
+        await request(page);
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
+
+        await page.evaluate(() => (window as any).controller.abort());
+        await expect.poll(() => rows(page)).toEqual([ 'login-1' ]);
     });
 
     test('A lock hands the request to the browser', async ({ page }) => {
