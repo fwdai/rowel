@@ -27,7 +27,9 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::error::{Error, Result};
+#[cfg(desktop)]
+use crate::error::Error;
+use crate::error::Result;
 
 /// The longest key material a slot holds: the 88-byte legacy secret, the
 /// longest kind there is, with room to spare.
