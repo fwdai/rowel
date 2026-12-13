@@ -212,37 +212,6 @@ describe('reading a custom item', () => {
   })
 })
 
-describe('a Wi-Fi network’s join code', () => {
-  it('is drawn only once asked for, in a dialog, and gone once closed', async () => {
-    withEntries([customMeta()])
-    render(<Main />)
-    await open('Home')
-
-    await screen.findByTestId('entry-extra-value-0')
-    expect(screen.queryByTestId('wifi-code')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByTestId('wifi-code-button'))
-
-    const dialog = screen.getByTestId('wifi-code-modal')
-    expect(dialog).toHaveAccessibleName('Join “Home;Net”')
-    expect(within(dialog).getByTestId('wifi-code').querySelector('svg')).not.toBeNull()
-
-    await userEvent.keyboard('{Escape}')
-    await waitFor(() => expect(screen.queryByTestId('wifi-code-modal')).not.toBeInTheDocument())
-  })
-
-  it('is offered on a Wi-Fi network alone, and not while editing', async () => {
-    mockCommand('reveal_entry', () =>
-      customEntry({ template: 'bank_account', extra: WIFI } as Partial<Entry>)
-    )
-    withEntries([customMeta({ template: 'bank_account' })])
-    render(<Main />)
-    await open('Home')
-
-    await screen.findByTestId('entry-extra-value-0')
-    expect(screen.queryByTestId('wifi-code-button')).not.toBeInTheDocument()
-  })
-})
-
 describe('a custom item on the phone', () => {
   it('opens to its fields, and is added from the same template page', async () => {
     setLayout('compact')
@@ -252,7 +221,6 @@ describe('a custom item on the phone', () => {
 
     expect(await screen.findByTestId('entry-screen')).toBeInTheDocument()
     expect(await screen.findByTestId('entry-extra-value-0')).toHaveTextContent('Home;Net')
-    expect(screen.getByTestId('wifi-code-button')).toBeInTheDocument()
   })
 
   it('is added from the picker’s template page', async () => {

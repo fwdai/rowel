@@ -744,15 +744,10 @@ whole and its bytes would reach the webview on every reveal.
   attachments. Shares, the Bitwarden, CXF and CSV exports and the legacy
   `.swftx` export do not.
 - **Duplicate.** Duplicating an item (`duplicate_entry` in
-  `commands/vault.rs`) copies its files in Rust: each is unsealed and sealed
-  again under a fresh id bound to the copy, so the webview never holds the
-  bytes. The copy takes them only if all of them fit in what is left of the
-  128 MiB, and none otherwise. The item and its files are read under the
-  session lock, sealed again with it let go, and written in one transaction
-  into the session they were read from: a write that fails leaves nothing of
-  the copy, and a lock, a lockbox switch or a password change in between
-  writes nothing. The copy carries no passkey, so a credential never exists
-  on two items in a lockbox, and no password history. A copy into another
+  `commands/vault.rs`) is done in Rust from the stored row, under the session
+  lock, so the webview never supplies the copy's contents. The copy carries
+  no passkey, so a credential never exists on two items in a lockbox, no
+  password history, and none of the original's files. A copy into another
   lockbox (`commands/across.rs`) is a different act and carries the item
   whole.
 
@@ -1415,12 +1410,6 @@ once. A debug build never asks.
 The system's own windows that Rowel opens (a file dialog, the Touch ID or
 Windows Hello prompt) and the tray menu are not covered. Nothing here stops
 a keylogger.
-
-A Wi-Fi network's "Show QR code" draws the network's join code, which holds
-its password in the clear for anyone who can see the screen or photograph
-it. It is drawn in the webview from the revealed item, only when asked for,
-and is gone when the dialog closes or the vault locks; nothing is written to
-disk or sent anywhere.
 
 ## Starting and importing
 

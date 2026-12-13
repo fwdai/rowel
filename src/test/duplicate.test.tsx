@@ -12,11 +12,8 @@ const rows = () => screen.queryAllByTestId('entry-item')
 const open = (title: string) =>
   userEvent.click(rows().find(row => row.textContent?.includes(title))!)
 
-const duplicated = (skipped = 0) =>
-  mockCommand('duplicate_entry', ({ title }) => ({
-    entry: loginMeta({ id: 'l2', title: title as string }),
-    attachmentsSkipped: skipped
-  }))
+const duplicated = () =>
+  mockCommand('duplicate_entry', ({ title }) => loginMeta({ id: 'l2', title: title as string }))
 
 const duplicateFromMenu = async () => {
   await userEvent.click(await screen.findByTestId('more-actions-button'))
@@ -81,18 +78,6 @@ describe('Duplicate', () => {
     await duplicateFromMenu()
 
     expect(calls('duplicate_entry')).toEqual([{ id: 'l1', title: 'Google copy 2' }])
-  })
-
-  it('says so when the files were left behind', async () => {
-    duplicated(2)
-    withEntries([loginMeta()])
-    render(<Main />)
-    await open('Google')
-    await duplicateFromMenu()
-
-    expect(await screen.findByTestId('notice-toast')).toHaveTextContent(
-      'The copy was made without its attachments: they do not fit in this lockbox.'
-    )
   })
 
   it('says so when the copy could not be made, and stays on the item', async () => {

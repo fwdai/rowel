@@ -148,40 +148,15 @@ describe('a save in Favorites', () => {
   })
 })
 
-// A copy with files takes a while, and the user goes on working. Its answer
-// opens the copy only where it was asked from; an editor opened since, on
-// another item or on the original, is left with what was typed into it, and
-// so is another item merely opened.
-describe('a copy that lands after the user has moved on', () => {
-  const copyOf = (id: string) => ({ entry: meta(`${id}-copy`), attachmentsSkipped: 0 })
-
-  it.each([
-    ['another item being edited', () => (setCurrentEntry('b'), editEntry()), 'b', true],
-    ['the original being edited', () => editEntry(), 'a', true],
-    ['another item open', () => setCurrentEntry('b'), 'b', false]
-  ])('lists the copy and leaves %s as it is', async (_, moveOn, open, editing) => {
-    const answer = deferred<unknown>()
-    mockCommand('duplicate_entry', () => answer.promise)
-    setEntries([meta('a'), meta('b')])
-    setCurrentEntry('a')
-    const copied = duplicateEntry('a', 'a copy')
-
-    moveOn()
-    answer.resolve(copyOf('a'))
-    await copied
-
-    expect(useVault.getState().items.map(item => item.id)).toContain('a-copy')
-    expect(useVault.getState().currentId).toBe(open)
-    expect(useVault.getState().editing).toBe(editing)
-  })
-
-  it('opens the copy for editing when the original is still what is open', async () => {
-    mockCommand('duplicate_entry', () => copyOf('a'))
+describe('duplicateEntry', () => {
+  it('lists the copy and opens it for editing', async () => {
+    mockCommand('duplicate_entry', () => meta('a-copy'))
     setEntries([meta('a'), meta('b')])
     setCurrentEntry('a')
 
     await duplicateEntry('a', 'a copy')
 
+    expect(useVault.getState().items.map(item => item.id)).toContain('a-copy')
     expect(useVault.getState().currentId).toBe('a-copy')
     expect(useVault.getState().editing).toBe(true)
   })
@@ -202,7 +177,7 @@ describe('an answer that outlives its session', () => {
       'a duplicate',
       'duplicate_entry',
       () => duplicateEntry('a', 'Old lockbox copy'),
-      { entry: meta('late', 'Old lockbox copy'), attachmentsSkipped: 2 }
+      meta('late', 'Old lockbox copy')
     ]
   ])('%s is left out of the lockbox open now', async (_, command, write, answered) => {
     const answer = deferred<unknown>()
@@ -214,7 +189,7 @@ describe('an answer that outlives its session', () => {
     setEntries([meta('b')])
     answer.resolve(answered)
 
-    expect((await written) ?? 0).toBe(0)
+    await written
     expect(useVault.getState().items.map(item => item.id)).toEqual(['b'])
     expect(useVault.getState().currentId).toBeNull()
     expect(useVault.getState().editing).toBe(false)
@@ -228,7 +203,7 @@ describe('an answer that outlives its session', () => {
     clearSession()
     answer.reject({ kind: 'locked' })
 
-    await expect(written).resolves.toBe(0)
+    await expect(written).resolves.toBeUndefined()
   })
 })
 

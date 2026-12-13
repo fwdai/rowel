@@ -71,7 +71,6 @@ import {
   Phone,
   Plus,
   Puzzle,
-  QrCode,
   RefreshCw,
   ScanLine,
   ScanQrCode,
@@ -217,7 +216,6 @@ export const MatchNeverGlyph = glyph(Ban, 14)
 export const ShareGlyph = glyph(Share2, 14)
 // Another item like this one, made from it.
 export const DuplicateGlyph = glyph(CopyPlus, 14)
-export const QrCodeGlyph = glyph(QrCode, 14)
 // What a custom field holds, on its type menu. A secret wears the eye and an
 // e-mail address the @, as their rows already do.
 export const TextGlyph = glyph(Type, 14)

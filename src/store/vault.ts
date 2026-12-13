@@ -435,24 +435,23 @@ const each = async <T>(ids: readonly string[], op: (id: string) => Promise<T>) =
 
 export const saveEntry = async (draft: EntryDraft) => {
   const meta = await inSession(() => saveEntryCmd(buildEntry(draft)))
-  if (!meta) return
-  setEntries(upsert(useVault.getState().items, meta))
-  landOn(meta)
-  scheduleSync()
+  if (meta) landed(meta)
 }
 
-// A row just written — saved, or made as a copy — always lands somewhere the
-// user can see it, open: a filter or a view that would hide it is left rather
-// than silently swallowing it. A kind filter that is not its kind is dropped.
-// The Tags view without its tag — an edit dropped it — is nothing, and
-// Favorites does not list a row with no star, which a copy never has: both
-// give way to All Items.
-const landOn = (meta: EntryMeta) => {
+// A row just written — saved, or made as a copy — is listed, queued for sync
+// and opened somewhere the user can see it: a filter or a view that would hide
+// it is left rather than silently swallowing it. A kind filter that is not its
+// kind is dropped. The Tags view without its tag — an edit dropped it — is
+// nothing, and Favorites does not list a row with no star, which a copy never
+// has: both give way to All Items.
+const landed = (meta: EntryMeta) => {
+  setEntries(upsert(useVault.getState().items, meta))
   const { view, filterType, filterTag } = useUi.getState()
   if (filterType && filterType !== meta.type) setFilterType(null)
   if (filterTag && !meta.tags.includes(filterTag)) setView('items')
   if (view === 'favorites' && !meta.favorite) setView('items')
   setCurrentEntry(meta.id)
+  scheduleSync()
 }
 
 // Writes an entry's tags back without an editor — the phone's picker. The
@@ -574,27 +573,12 @@ export const clearPasswordHistory = async (id: string) => {
 }
 
 // Copies an item into a new one and opens the copy in the editor, where its
-// title is the first thing to change. Answers how many of the original's
-// files did not come along (see `Duplicated`), and nothing of a copy asked
-// for in a session that is gone (`inSession`).
-//
-// A copy with files takes a while, and the user is not held for it. The copy
-// is opened only if the screen is still where it was asked from: the original
-// open, nothing being edited or drafted. Anywhere else — another item open,
-// an editor with whatever was typed into it — the copy is listed and left at
-// that, rather than taking the screen from what the user has gone on to.
-export const duplicateEntry = async (id: string, title: string): Promise<number> => {
-  const duplicated = await inSession(() => duplicateEntryCmd(id, title))
-  if (!duplicated) return 0
-  const { entry, attachmentsSkipped } = duplicated
-  setEntries(upsert(useVault.getState().items, entry))
-  const { currentId, editing, creating } = useVault.getState()
-  if (currentId === id && !editing && creating === null) {
-    landOn(entry)
-    edit(false)
-  }
-  scheduleSync()
-  return attachmentsSkipped
+// title is the first thing to change.
+export const duplicateEntry = async (id: string, title: string) => {
+  const meta = await inSession(() => duplicateEntryCmd(id, title))
+  if (!meta) return
+  landed(meta)
+  edit(false)
 }
 
 // --- attachments ----------------------------------------------------------------

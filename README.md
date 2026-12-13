@@ -89,8 +89,8 @@ Down the road there may be a paid option for professional teams that need extra 
 ### And all the essentials
 
 - Logins, credit cards, identities and documents, secure notes, and file attachments
-- Custom items from templates (bank accounts, Wi-Fi networks, software licenses, crypto wallets, memberships, servers, databases and addresses) or from scratch, with typed fields (text, secret, multiline, date, URL, e-mail, phone) on every item. A Wi-Fi network shows the QR code a phone joins it from
-- Duplicate any item into a new one, its files included
+- Custom items from templates (bank accounts, Wi-Fi networks, software licenses, crypto wallets, memberships, servers, databases and addresses) or from scratch, with typed fields (text, secret, multiline, date, URL, e-mail, phone) on every item
+- Duplicate any item into a new one
 - Passkeys and TOTP codes, set up by pasting the secret or reading the site's QR code from a screenshot or a photo, plus a password and passphrase generator
 - Health: a report on weak, reused and breached passwords, with the items that share a password listed together; each flagged item says what is wrong with it and offers a new password; an optional private breach check that never sends your password; and on the desktop, a check of this computer for secrets kept in plain text: `.env` files in folders you choose, which move into Rowel with placeholders left in their place, and SSH keys with no passphrase
 - Browser autofill and passkeys for Chrome, Edge, Brave, Vivaldi and Firefox, plus Safari on macOS ([details](docs/browser-extension.md)). A login can hold several websites, each filled on the whole site, on its exact host only, or never. Passkeys are on by default from extension 0.1.1; an earlier install turns them on in the extension's options. A site that offers passkey autofill gets your Rowel passkey in its sign-in field's list, and on a Mac with Touch ID on, the extension's Unlock button unlocks Rowel without leaving the browser

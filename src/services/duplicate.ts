@@ -18,15 +18,12 @@ export const copyTitle = (title: string, taken: ReadonlySet<string>): string => 
 
 /**
  * "Duplicate", from an item's More menu: a copy beside it, opened for
- * editing. A copy made without the original's files, which would not fit in
- * the lockbox, says so; one that could not be made at all says that.
+ * editing. One that could not be made says so.
  */
 export const duplicate = async (entry: EntryMeta) => {
   const taken = new Set(useVault.getState().items.map(item => item.title))
   try {
-    const skipped = await duplicateEntry(entry.id, copyTitle(entry.title, taken))
-    if (skipped > 0)
-      showNotice(t('The copy was made without its attachments: they do not fit in this lockbox.'))
+    await duplicateEntry(entry.id, copyTitle(entry.title, taken))
   } catch {
     showNotice(t('Could not duplicate. Please try again.'))
   }

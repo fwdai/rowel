@@ -7,18 +7,15 @@ use crate::models::{Entry, EntryMetaDto, VaultData};
 use crate::org::lockboxes::is_org_lockbox_dir;
 use crate::session::{list_deleted_metas, list_metas, meta_dto_of, store_err, Session};
 use crate::state::AppState;
-use crate::store::{migrate, Attachment, Record, SqliteStore, VaultStore};
+use crate::store::{migrate, Record, SqliteStore, VaultStore};
 use crate::sync::engine::WorkspaceVault;
 use crate::workspace::{self, Registry};
 use crate::{auth, credential_identities, crypto, save, storage, sync};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
-
-use super::across::{refiled, Ciphers, Stored};
-use super::attachments::MAX_VAULT_ATTACHMENT_BYTES;
 
 // Decrypt one entry on demand (view/edit): fetch its payload and unseal it with
 // the session payload key. Nothing is cached in the session.
@@ -29,13 +26,7 @@ use super::attachments::MAX_VAULT_ATTACHMENT_BYTES;
 #[tauri::command]
 pub fn reveal_entry(id: String, state: State<'_, AppState>) -> Result<Entry> {
     let session = state.session.lock().unwrap();
-    let cipher = session.payload_cipher()?;
-    let record = session
-        .store()?
-        .get(&id)
-        .map_err(store_err)?
-        .ok_or(Error::NotFound)?;
-    let mut entry = cipher.unseal(&record.id, &record.payload)?;
+    let mut entry = stored(session.store()?, &session.payload_cipher()?, &id)?;
     // A key saved before this was done on save shows its plate, and a public
     // line that is not its own is not shown as if it were; the next save
     // writes what this settles.
@@ -56,13 +47,23 @@ pub fn save_entry(
     let store = session.store()?;
 
     merge_stored(&mut entry, store, &cipher, &now())?;
-    let payload = cipher.seal(&entry)?;
-    let record = migrate::build_record(&entry, payload)?;
-    store.upsert(&record).map_err(store_err)?;
+    write(store, &cipher, &entry)?;
     // Off this thread, so it reads the vault once this lock is let go.
     credential_identities::publish(&app);
 
-    meta_dto_of(store, &record.id)
+    meta_dto_of(store, &entry.id)
+}
+
+// The live entry `id`, unsealed.
+fn stored(store: &SqliteStore, cipher: &PayloadCipher, id: &str) -> Result<Entry> {
+    let record = store.get(id).map_err(store_err)?.ok_or(Error::NotFound)?;
+    cipher.unseal(&record.id, &record.payload)
+}
+
+// `entry` sealed into a fresh payload and written as its one row.
+fn write(store: &SqliteStore, cipher: &PayloadCipher, entry: &Entry) -> Result<()> {
+    let record = migrate::build_record(entry, cipher.seal(entry)?)?;
+    store.upsert(&record).map_err(store_err)
 }
 
 // This moment, as the stamps on an entry are written.
@@ -140,144 +141,45 @@ fn clear_history_in(
     id: &str,
     now: &str,
 ) -> Result<()> {
-    let record = store.get(id).map_err(store_err)?.ok_or(Error::NotFound)?;
-    let mut entry = cipher.unseal(&record.id, &record.payload)?;
+    let mut entry = stored(store, cipher, id)?;
     entry.password_history = None;
     entry.updated_at = Some(now.to_string());
-    let payload = cipher.seal(&entry)?;
-    store
-        .upsert(&migrate::build_record(&entry, payload)?)
-        .map_err(store_err)
-}
-
-/// What a duplicate hands the list: the new row, and how many of the
-/// original's files it went without because together they did not fit the
-/// lockbox's attachment budget.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Duplicated {
-    pub entry: EntryMetaDto,
-    pub attachments_skipped: usize,
+    write(store, cipher, &entry)
 }
 
 // Copy a live entry into a new one titled `title` (the webview's translated
-// "X copy"), its files with it. Made here rather than as a save of what a
-// reveal hands out, which carries neither the payload keys this build does
-// not know nor the files.
-//
-// In the three steps a copy into another lockbox takes (`across`), with its
-// pieces: the item and its files are read as they are stored, under the
-// session lock; sealed again with the lock let go, since the files of a
-// lockbox near its budget are tens of megabytes; and written in one
-// transaction, into the session they were read from and no other — a lock,
-// another lockbox opened or a password changed meanwhile writes nothing.
-//
-// What a copy carries is not what a copy into another lockbox carries
-// (`across::resealed`): there the item arrives whole, passkeys included, as
-// the one holder of them in that lockbox. Here the copy sits beside its
-// original, and leaves behind what can belong to one item only
-// (`Entry::duplicate`).
+// "X copy"). Made here rather than as a save of what a reveal hands out, which
+// carries no payload keys this build does not know. The copy leaves behind
+// what can belong to one item only (`Entry::duplicate`), and the original's
+// files: it is the item that is copied, not what is attached to it.
 #[tauri::command]
-pub async fn duplicate_entry(
+pub fn duplicate_entry(
     id: String,
     title: String,
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<Duplicated> {
-    let epoch = super::unlocked_epoch(&state)?;
-    let handle = app.clone();
-    let duplicated = super::blocking(move || {
-        let state = handle.state::<AppState>();
-        let (stored, ciphers, room) = {
-            let session = state.session.lock().unwrap();
-            let store = session.store_at(epoch)?;
-            (
-                Stored::read(store, &id)?,
-                Ciphers::of(session.key()?),
-                attachment_room(store)?,
-            )
-        };
-        let copy = duplicate_of(&stored, &ciphers, &title, &now(), room)?;
-        let session = state.session.lock().unwrap();
-        let store = session.store_at(epoch)?;
-        let attachments_skipped = write_duplicate(store, &copy)?;
-        Ok(Duplicated {
-            entry: meta_dto_of(store, &copy.record.id)?,
-            attachments_skipped,
-        })
-    })
-    .await?;
+) -> Result<EntryMetaDto> {
+    let session = state.session.lock().unwrap();
+    let store = session.store()?;
+    let copy = duplicate_in(store, &session.payload_cipher()?, &id, title, &now())?;
     credential_identities::publish(&app);
-    Ok(duplicated)
+    meta_dto_of(store, &copy)
 }
 
-/// What is left of `store`'s budget for files.
-fn attachment_room(store: &SqliteStore) -> Result<u64> {
-    let used = store.attachment_bytes().map_err(store_err)?;
-    Ok(MAX_VAULT_ATTACHMENT_BYTES.saturating_sub(used))
-}
-
-/// A copy of an item, sealed and not yet written.
-struct Duplicate {
-    record: Record,
-    files: Vec<Attachment>,
-    /// How many of the original's files were left behind.
-    skipped: usize,
-}
-
-/// The copy of `stored` under a new id and `title`, sealed with the ciphers
-/// it was sealed with. Its files come with it, each sealed again under an id
-/// of its own, since a seal is bound to its id: all of them or none, and none
-/// when together they do not fit `room`, with nothing unsealed for it.
-fn duplicate_of(
-    stored: &Stored,
-    ciphers: &Ciphers,
-    title: &str,
+// The id of the copy written.
+fn duplicate_in(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    id: &str,
+    title: String,
     now: &str,
-    room: u64,
-) -> Result<Duplicate> {
+) -> Result<String> {
     if title.trim().is_empty() {
         return Err(Error::Unsupported("a copy needs a title".into()));
     }
-    let copy = ciphers
-        .items
-        .unseal(&stored.record.id, &stored.record.payload)?
-        .duplicate(migrate::new_entry_id(), title.to_string(), now);
-    let record = migrate::build_record(&copy, ciphers.items.seal(&copy)?)?;
-    if stored.files_size() > room {
-        return Ok(Duplicate {
-            record,
-            files: Vec::new(),
-            skipped: stored.files.len(),
-        });
-    }
-    let files = stored
-        .files
-        .iter()
-        .map(|file| refiled(file, &record.id, ciphers, ciphers, record.updated_at))
-        .collect::<Result<_>>()?;
-    Ok(Duplicate {
-        record,
-        files,
-        skipped: 0,
-    })
-}
-
-/// `copy` written in one transaction, its row and its files together, so a
-/// write that fails leaves nothing of it. The budget is asked about again
-/// here, under the lock the write is made under: files that fitted when they
-/// were read and no longer do are left behind like any that do not fit. How
-/// many files the copy went without.
-fn write_duplicate(store: &SqliteStore, copy: &Duplicate) -> Result<usize> {
-    let size: u64 = copy.files.iter().map(|f| f.meta.size.max(0) as u64).sum();
-    let files: &[Attachment] = match size > attachment_room(store)? {
-        true => &[],
-        false => &copy.files,
-    };
-    store
-        .merge(std::slice::from_ref(&copy.record), files, &[])
-        .map_err(store_err)?;
-    Ok(copy.skipped + copy.files.len() - files.len())
+    let copy = stored(store, cipher, id)?.duplicate(migrate::new_entry_id(), title, now);
+    write(store, cipher, &copy)?;
+    Ok(copy.id)
 }
 
 // Tombstone one entry (retained for sync); it drops out of the list.
@@ -813,10 +715,9 @@ pub async fn save_env_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::attachments::MAX_VAULT_ATTACHMENT_BYTES;
-    use crate::crypto::{AttachmentCipher, KdfParams, VaultKey};
+    use crate::crypto::{KdfParams, VaultKey};
     use crate::models::{Passkey, PasswordHistoryItem};
-    use crate::store::{Attachment, AttachmentMeta, SqliteStore};
+    use crate::store::SqliteStore;
     use crate::workspace::{dir_of, statuses, PRIMARY_ID};
 
     fn passkey(credential_id: &str, private_key: &str) -> Passkey {
@@ -843,12 +744,8 @@ mod tests {
         }
     }
 
-    fn legacy_key() -> VaultKey {
-        VaultKey::legacy_from_password("pw")
-    }
-
     fn open(dir: &tempfile::TempDir) -> (SqliteStore, PayloadCipher) {
-        let key = legacy_key();
+        let key = VaultKey::legacy_from_password("pw");
         let store = SqliteStore::open(&dir.path().join("vault.db"), key.sqlcipher_key().as_slice())
             .unwrap();
         (store, key.payload_cipher())
@@ -1272,98 +1169,6 @@ mod tests {
 
     // --- the duplicate ------------------------------------------------------
 
-    fn read(store: &SqliteStore, cipher: &PayloadCipher, id: &str) -> Entry {
-        let record = store.get(id).unwrap().unwrap();
-        cipher.unseal(&record.id, &record.payload).unwrap()
-    }
-
-    fn files_key() -> VaultKey {
-        VaultKey::Argon2 {
-            master: Zeroizing::new(vec![3u8; 32]),
-        }
-    }
-
-    // A vault whose key seals files, as every one but a legacy vault's does.
-    fn open_with_files(dir: &tempfile::TempDir) -> (SqliteStore, PayloadCipher, AttachmentCipher) {
-        let key = files_key();
-        let store = SqliteStore::open(&dir.path().join("vault.db"), key.sqlcipher_key().as_slice())
-            .unwrap();
-        (
-            store,
-            key.payload_cipher(),
-            key.attachment_cipher().unwrap(),
-        )
-    }
-
-    // A file on `l1`, sealed as an add seals it.
-    fn attach(store: &SqliteStore, files: &AttachmentCipher, id: &str, name: &str, bytes: &[u8]) {
-        store
-            .insert_attachment(&Attachment {
-                meta: AttachmentMeta {
-                    id: id.into(),
-                    entry_id: "l1".into(),
-                    name: name.into(),
-                    mime: None,
-                    size: bytes.len() as i64,
-                    created_at: 0,
-                    updated_at: 0,
-                    deleted_at: None,
-                },
-                blob: files.seal(id, bytes).unwrap(),
-            })
-            .unwrap();
-    }
-
-    // Another item whose one file takes the lockbox's budget for files down
-    // to `left` bytes. The budget counts sizes, so the file need not hold
-    // the bytes.
-    fn fill(store: &SqliteStore, cipher: &PayloadCipher, left: u64) {
-        save(
-            store,
-            cipher,
-            &Entry {
-                id: "other".into(),
-                ..login(vec![])
-            },
-        );
-        let used = store.attachment_bytes().unwrap();
-        store
-            .import_attachments(&[Attachment {
-                meta: AttachmentMeta {
-                    id: "big".into(),
-                    entry_id: "other".into(),
-                    name: "big.bin".into(),
-                    mime: None,
-                    size: (MAX_VAULT_ATTACHMENT_BYTES - used - left) as i64,
-                    created_at: 1,
-                    updated_at: 1,
-                    deleted_at: None,
-                },
-                blob: b"sealed".to_vec(),
-            }])
-            .unwrap();
-    }
-
-    // stored, sealed again, written.
-    fn duplicate_in(
-        store: &SqliteStore,
-        key: &VaultKey,
-        id: &str,
-        title: &str,
-        now: &str,
-    ) -> Result<(String, usize)> {
-        let stored = Stored::read(store, id)?;
-        let copy = duplicate_of(
-            &stored,
-            &Ciphers::of(key),
-            title,
-            now,
-            attachment_room(store)?,
-        )?;
-        let skipped = write_duplicate(store, &copy)?;
-        Ok((copy.record.id.clone(), skipped))
-    }
-
     // A copy is a new row holding everything the original holds, a newer
     // build's keys among it, under its own id, title and stamps; the original
     // is left as it was.
@@ -1381,11 +1186,10 @@ mod tests {
         save(&store, &cipher, &original);
         let before = stored_json(&store, &cipher);
 
-        let (id, skipped) = duplicate_in(&store, &legacy_key(), "l1", "Bank copy", NOW).unwrap();
+        let id = duplicate_in(&store, &cipher, "l1", "Bank copy".into(), NOW).unwrap();
         assert_ne!(id, "l1");
-        assert_eq!(skipped, 0);
 
-        let mut copy = serde_json::to_value(read(&store, &cipher, &id)).unwrap();
+        let mut copy = serde_json::to_value(stored(&store, &cipher, &id).unwrap()).unwrap();
         assert_eq!(copy["id"], id.as_str());
         assert_eq!(copy["title"], "Bank copy");
         assert_eq!(copy["createdAt"], NOW);
@@ -1433,8 +1237,8 @@ mod tests {
             },
         );
 
-        let (id, _) = duplicate_in(&store, &legacy_key(), "l1", "Site copy", NOW).unwrap();
-        let copy = read(&store, &cipher, &id);
+        let id = duplicate_in(&store, &cipher, "l1", "Site copy".into(), NOW).unwrap();
+        let copy = stored(&store, &cipher, &id).unwrap();
         assert_eq!(copy.password.as_deref(), Some("new"));
         assert!(copy.passkeys.is_none());
         assert!(copy.password_history.is_none());
@@ -1460,115 +1264,20 @@ mod tests {
         save(&store, &cipher, &login(vec![]));
 
         assert!(matches!(
-            duplicate_in(&store, &legacy_key(), "l1", "  ", NOW),
+            duplicate_in(&store, &cipher, "l1", "  ".into(), NOW),
             Err(Error::Unsupported(_))
         ));
         assert!(matches!(
-            duplicate_in(&store, &legacy_key(), "missing", "Copy", NOW),
+            duplicate_in(&store, &cipher, "missing", "Copy".into(), NOW),
             Err(Error::NotFound)
         ));
         store.delete("l1").unwrap();
         assert!(matches!(
-            duplicate_in(&store, &legacy_key(), "l1", "Copy", NOW),
+            duplicate_in(&store, &cipher, "l1", "Copy".into(), NOW),
             Err(Error::NotFound)
         ));
         assert!(list_metas(&store).unwrap().is_empty());
         assert_eq!(list_deleted_metas(&store).unwrap().len(), 1);
-    }
-
-    // The files go with the copy, each sealed again under an id of its own,
-    // and open to the same bytes; the original keeps its own.
-    #[test]
-    fn a_duplicate_copies_the_files_that_fit() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, cipher, files) = open_with_files(&dir);
-        save(&store, &cipher, &login(vec![]));
-        attach(&store, &files, "a1", "scan.pdf", b"the scan");
-        attach(&store, &files, "a2", "photo.png", b"the photo");
-
-        let (id, skipped) = duplicate_in(&store, &files_key(), "l1", "Site copy", NOW).unwrap();
-        assert_eq!(skipped, 0);
-
-        let mut copied: Vec<(String, Vec<u8>)> = store
-            .list_attachments(&id)
-            .unwrap()
-            .into_iter()
-            .map(|meta| {
-                assert!(meta.id != "a1" && meta.id != "a2");
-                assert_eq!(meta.entry_id, id);
-                let file = store.get_attachment(&meta.id).unwrap().unwrap();
-                let bytes = files.unseal(&meta.id, &file.blob).unwrap().to_vec();
-                (meta.name, bytes)
-            })
-            .collect();
-        copied.sort();
-        assert_eq!(
-            copied,
-            [
-                ("photo.png".to_string(), b"the photo".to_vec()),
-                ("scan.pdf".to_string(), b"the scan".to_vec())
-            ]
-        );
-
-        let originals: Vec<String> = store
-            .list_attachments("l1")
-            .unwrap()
-            .into_iter()
-            .map(|meta| meta.id)
-            .collect();
-        assert_eq!(originals, ["a1", "a2"]);
-        assert_eq!(store.attachment_bytes().unwrap(), 2 * (8 + 9));
-    }
-
-    // Files that together would take the lockbox past its budget are all
-    // left behind, even where one alone would fit; the copy is made all the
-    // same, and the list is told how many it went without.
-    #[test]
-    fn a_duplicate_whose_files_do_not_fit_goes_without_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, cipher, files) = open_with_files(&dir);
-        save(&store, &cipher, &login(vec![]));
-        attach(&store, &files, "a1", "a.txt", b"1234");
-        attach(&store, &files, "a2", "b.txt", b"5678");
-        // Room for one more four-byte file, not two.
-        fill(&store, &cipher, 7);
-
-        let (id, skipped) = duplicate_in(&store, &files_key(), "l1", "Site copy", NOW).unwrap();
-        assert_eq!(skipped, 2);
-        assert!(store.list_attachments(&id).unwrap().is_empty());
-        assert_eq!(read(&store, &cipher, &id).title, "Site copy");
-        assert_eq!(store.list_attachments("l1").unwrap().len(), 2);
-        assert_eq!(
-            store.attachment_bytes().unwrap(),
-            MAX_VAULT_ATTACHMENT_BYTES - 7
-        );
-    }
-
-    // The files are sealed with the lock let go, so the budget can fill up
-    // between the read and the write. The write asks again: files that no
-    // longer fit are left behind, and the copy is made without them, rather
-    // than written over the budget.
-    #[test]
-    fn a_duplicate_whose_files_stopped_fitting_is_written_without_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, cipher, files) = open_with_files(&dir);
-        save(&store, &cipher, &login(vec![]));
-        attach(&store, &files, "a1", "a.txt", b"1234");
-
-        let stored = Stored::read(&store, "l1").unwrap();
-        let room = attachment_room(&store).unwrap();
-        let copy =
-            duplicate_of(&stored, &Ciphers::of(&files_key()), "Site copy", NOW, room).unwrap();
-        assert_eq!((copy.files.len(), copy.skipped), (1, 0));
-
-        fill(&store, &cipher, 3);
-        assert_eq!(write_duplicate(&store, &copy).unwrap(), 1);
-        assert!(store.list_attachments(&copy.record.id).unwrap().is_empty());
-        assert_eq!(read(&store, &cipher, &copy.record.id).title, "Site copy");
-        assert_eq!(
-            store.attachment_bytes().unwrap(),
-            MAX_VAULT_ATTACHMENT_BYTES - 3
-        );
     }
 
     // --- the backup ---------------------------------------------------------
