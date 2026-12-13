@@ -30,10 +30,10 @@ pub struct AppStatus {
     /// two that drift apart.
     sync: SyncStatus,
     /// The providers this build can connect, in the order the pickers offer
-    /// them. Google Drive and Dropbox always; iCloud only on an Apple device
-    /// whose binary is signed for CloudKit, and a folder only on desktop
-    /// (`sync::Provider::supported`), so the frontend never offers a connect
-    /// that cannot start.
+    /// them. Google Drive, Dropbox and WebDAV always; iCloud only on an Apple
+    /// device whose binary is signed for CloudKit, and a folder only on
+    /// desktop (`sync::Provider::supported`), so the frontend never offers a
+    /// connect that cannot start.
     providers: Vec<crate::sync::Provider>,
     /// Whether this build can sign in to a company's Rowel Server: on
     /// desktop, where the sign-in comes back to a loopback listener; not yet

@@ -237,7 +237,11 @@ pub fn remote_for(app: &AppHandle, cryptor: Cryptor) -> Option<AnyShareRemote> {
             app.clone(),
             cryptor,
         ))),
-        Provider::Dropbox | Provider::ICloud | Provider::Folder | Provider::RowelServer => None,
+        Provider::Dropbox
+        | Provider::ICloud
+        | Provider::Folder
+        | Provider::WebDav
+        | Provider::RowelServer => None,
     }
 }
 
