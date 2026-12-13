@@ -165,7 +165,7 @@
   "Discard changes?": "Odrzucić zmiany?",
   "Close": "Zamknij",
   "Back": "Wstecz",
-  "Run a command": "Uruchom polecenie",
+  "Search commands and items": "Szukaj poleceń i elementów",
   "No results": "Brak wyników",
   "Lock vault": "Zablokuj sejf",
   "Toggle theme": "Przełącz motyw",
@@ -1290,5 +1290,7 @@
   "{{count}} codes added to existing logins_one": "Dodano {{count}} kod do istniejącego loginu",
   "{{count}} codes added to existing logins_few": "Dodano {{count}} kody do istniejących loginów",
   "{{count}} codes added to existing logins_many": "Dodano {{count}} kodów do istniejących loginów",
-  "{{count}} codes added to existing logins_other": "Dodano {{count}} kodu do istniejących loginów"
+  "{{count}} codes added to existing logins_other": "Dodano {{count}} kodu do istniejących loginów",
+  "Items": "Elementy",
+  "Save or discard your changes before opening another item.": "Zapisz lub odrzuć zmiany, zanim otworzysz inny element."
 }

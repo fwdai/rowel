@@ -7,13 +7,17 @@ import {
 } from "../helpers";
 
 // The command palette: its chord is the only way in (nothing else calls
-// `openPalette`), it lists commands and nothing else — entries belong to the
-// list column's search field (`search-and-scopes.spec.ts`) — and running a
-// command has to actually reach the app, so both commands asserted here are
-// checked by their effect, not by the row disappearing.
+// `openPalette`), it lists the commands a query matches and, below them, the
+// items it matches, and choosing either has to actually reach the app, so
+// each one asserted here is checked by its effect, not by the row
+// disappearing. Every match of a query is the list column's search field's
+// (`search-and-scopes.spec.ts`).
 
 const MASTER_PASSWORD = "Fy2$dLw9kXn6bVc!";
 const ENTRY_TITLE = "Palette Target Login";
+// Saved after the target, so it is the one open when a test starts: the
+// target being opened from the palette is then a change that can be seen.
+const OTHER_TITLE = "Another Login";
 
 async function openPalette(): Promise<void> {
   await chord("k");
@@ -40,6 +44,21 @@ async function query(text: string, label: string): Promise<void> {
   });
 }
 
+/** The item result whose text contains `label`, or null while none does. */
+async function findEntry(label: string) {
+  const rows = await $$('[data-testid="palette-entry"]').getElements();
+  for (const row of rows) {
+    if ((await row.getText()).includes(label)) return row;
+  }
+  return null;
+}
+
+/** The title of the row the list has open, or "" when none is. */
+async function openTitle(): Promise<string> {
+  const selected = await $('[data-testid="entry-item"][aria-selected="true"]');
+  return (await selected.isExisting()) ? selected.getText() : "";
+}
+
 /** Run the result matching `label`. */
 async function runItem(label: string): Promise<void> {
   const row = await findItem(label);
@@ -59,25 +78,38 @@ describe("command palette", () => {
       username: "palette@example.com",
       password: "P4lette-Search-Key-3!",
     });
+    await createLogin({
+      title: OTHER_TITLE,
+      username: "other@example.com",
+      password: "0ther-Login-Key-7!",
+    });
   });
 
-  it("does not surface vault entries", async () => {
-    await openPalette();
-
-    // The seeded entry's title is in the vault and would match, but only the
-    // list column searches entries — here it scores nothing at all.
-    await $('[data-testid="command-palette-input"]').setValue("Palette Target");
+  it("lists an item its query matches, and opens it", async () => {
+    // The other login is the one open, so the check below cannot pass on
+    // what the setup left selected.
     await browser.waitUntil(
-      async () =>
-        (await $$('[data-testid="palette-item"]').getElements()).length === 0,
-      {
-        timeout: 10_000,
-        timeoutMsg: `"${ENTRY_TITLE}" still surfaces as a palette result`,
-      },
+      async () => (await openTitle()).includes(OTHER_TITLE),
+      { timeout: 10_000, timeoutMsg: `"${OTHER_TITLE}" is not the open item` },
     );
 
-    await browser.keys("Escape");
+    await openPalette();
+    await $('[data-testid="command-palette-input"]').setValue("Palette Target");
+    await browser.waitUntil(async () => (await findEntry(ENTRY_TITLE)) !== null, {
+      timeout: 10_000,
+      timeoutMsg: `"${ENTRY_TITLE}" never surfaced as an item`,
+    });
+    expect(await findEntry(OTHER_TITLE)).toBeNull();
+    await (await findEntry(ENTRY_TITLE))!.click();
+
     await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
+    await browser.waitUntil(
+      async () => (await openTitle()).includes(ENTRY_TITLE),
+      {
+        timeout: 10_000,
+        timeoutMsg: `"${ENTRY_TITLE}" was not opened from the palette`,
+      },
+    );
   });
 
   it("runs Lock vault", async () => {
