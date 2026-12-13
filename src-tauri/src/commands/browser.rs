@@ -13,7 +13,7 @@ use crate::browser::{self, manifest, Client, GrantAnswer, Pairing, StepUp};
 use crate::error::{Error, Result};
 use crate::settings::{self, AgentsSettings, BrowserSettings, MAX_STANDING_DAYS};
 use crate::state::AppState;
-use crate::{biometrics, ssh_agent, storage};
+use crate::{biometrics, storage};
 
 use super::blocking;
 
@@ -111,15 +111,13 @@ pub fn browser_set_agents_standing_days(days: u32, app: AppHandle) -> Result<Bro
 }
 
 /// Turn the SSH agent on — listening on its socket from then on — or off,
-/// which drops every connection at its next message. A change of the switch
-/// settles the SSH agent's ask on screen as a no, as a change of the Agents
-/// switch does (`settings::set`).
+/// which drops every connection at its next message. What a change of the
+/// switch does to the session's copy of it, to the ask on screen and to the
+/// listener is the settings write's own business (`settings::set` →
+/// `agents::change_access`, `browser::server::reconcile`).
 #[tauri::command]
 pub fn browser_set_ssh_agent_enabled(enabled: bool, app: AppHandle) -> Result<BrowserStatus> {
     save(&app, |host| host.ssh_agent.enabled = enabled)?;
-    if enabled {
-        ssh_agent::start(&app);
-    }
     status(&app)
 }
 

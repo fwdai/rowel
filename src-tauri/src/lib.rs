@@ -280,10 +280,6 @@ pub fn run() {
             if storage::portable_root().is_none() {
                 browser::server::reconcile(app.handle());
             }
-            #[cfg(desktop)]
-            if settings::current(app.handle()).browser.ssh_agent.enabled {
-                ssh_agent::start(app.handle());
-            }
             // The scanner's first recognition is its slow one; it is spent
             // here, behind the lock screen, rather than on the user's first
             // scan (see `scan::warm_up`).

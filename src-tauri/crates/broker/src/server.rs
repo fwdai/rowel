@@ -124,8 +124,8 @@ pub fn bind(root: &Path) -> io::Result<Listener> {
 /// The listener at `root`'s SSH agent socket (`socket::ssh_agent_name`),
 /// made as [`bind`] makes the browser's: the directory `0700`, the socket
 /// file `0600`, the Windows pipe owner-only. A file already there is
-/// replaced: the app is one process per data directory, so it is one a
-/// crashed run left behind.
+/// replaced: the caller holds the [`Lock`], so it is one a dead process left
+/// behind.
 pub fn bind_ssh_agent(root: &Path) -> io::Result<Listener> {
     bind_file(root, socket::ssh_agent_name(root)?, socket::SSH_AGENT_FILE)
 }
