@@ -32,8 +32,8 @@ export default function Input({ value, onChange, onKeyDown, listId, activeId }: 
         value={value}
         onChange={e => onChange(e.target.value)}
         onKeyDown={onKeyDown}
-        placeholder={t('Run a command')}
-        aria-label={t('Run a command')}
+        placeholder={t('Search commands and items')}
+        aria-label={t('Search commands and items')}
         data-testid="command-palette-input"
         className="min-w-0 flex-1 border-0 bg-transparent text-lg text-text caret-accent outline-none placeholder:text-text2"
       />

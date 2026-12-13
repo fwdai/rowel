@@ -163,7 +163,7 @@
   "Discard changes?": "Änderungen verwerfen?",
   "Close": "Schließen",
   "Back": "Zurück",
-  "Run a command": "Befehl ausführen",
+  "Search commands and items": "Befehle und Einträge durchsuchen",
   "No results": "Keine Ergebnisse",
   "Lock vault": "Tresor sperren",
   "Toggle theme": "Design wechseln",
@@ -1282,5 +1282,7 @@
   "{{count}} codes to add to existing logins_one": "{{count}} Code für ein vorhandenes Login",
   "{{count}} codes to add to existing logins_other": "{{count}} Codes für vorhandene Logins",
   "{{count}} codes added to existing logins_one": "{{count}} Code zu einem vorhandenen Login hinzugefügt",
-  "{{count}} codes added to existing logins_other": "{{count}} Codes zu vorhandenen Logins hinzugefügt"
+  "{{count}} codes added to existing logins_other": "{{count}} Codes zu vorhandenen Logins hinzugefügt",
+  "Items": "Einträge",
+  "Save or discard your changes before opening another item.": "Speichern oder verwerfen Sie Ihre Änderungen, bevor Sie einen anderen Eintrag öffnen."
 }

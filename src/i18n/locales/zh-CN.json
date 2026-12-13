@@ -163,7 +163,7 @@
   "Discard changes?": "放弃更改？",
   "Close": "关闭",
   "Back": "返回",
-  "Run a command": "执行命令",
+  "Search commands and items": "搜索命令和条目",
   "No results": "没有结果",
   "Lock vault": "锁定保险库",
   "Toggle theme": "切换主题",
@@ -1246,5 +1246,7 @@
   ".2fas backup, no password": ".2fas 备份，无密码",
   "No QR code with one-time codes in these pictures": "这些图片中没有包含一次性验证码的二维码",
   "{{count}} codes to add to existing logins_other": "{{count}} 个验证码将添加到现有登录项",
-  "{{count}} codes added to existing logins_other": "已将 {{count}} 个验证码添加到现有登录项"
+  "{{count}} codes added to existing logins_other": "已将 {{count}} 个验证码添加到现有登录项",
+  "Items": "条目",
+  "Save or discard your changes before opening another item.": "请先保存或放弃更改，再打开其他条目。"
 }

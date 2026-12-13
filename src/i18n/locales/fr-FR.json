@@ -163,7 +163,7 @@
   "Discard changes?": "Abandonner ?",
   "Close": "Fermer",
   "Back": "Retour",
-  "Run a command": "Exécuter une commande",
+  "Search commands and items": "Chercher des commandes et des éléments",
   "No results": "Aucun résultat",
   "Lock vault": "Verrouiller le coffre",
   "Toggle theme": "Changer de thème",
@@ -1318,5 +1318,7 @@
   "{{count}} codes to add to existing logins_other": "{{count}} codes à ajouter à des connexions existantes",
   "{{count}} codes added to existing logins_one": "{{count}} code ajouté à une connexion existante",
   "{{count}} codes added to existing logins_many": "{{count}} codes ajoutés à des connexions existantes",
-  "{{count}} codes added to existing logins_other": "{{count}} codes ajoutés à des connexions existantes"
+  "{{count}} codes added to existing logins_other": "{{count}} codes ajoutés à des connexions existantes",
+  "Items": "Éléments",
+  "Save or discard your changes before opening another item.": "Enregistrez ou abandonnez vos modifications avant d’ouvrir un autre élément."
 }

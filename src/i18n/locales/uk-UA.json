@@ -163,7 +163,7 @@
   "Discard changes?": "Скасувати зміни?",
   "Close": "Закрити",
   "Back": "Назад",
-  "Run a command": "Виконати команду",
+  "Search commands and items": "Пошук команд і записів",
   "No results": "Нічого не знайдено",
   "Lock vault": "Замкнути сховище",
   "Toggle theme": "Змінити тему",
@@ -1354,5 +1354,7 @@
   "{{count}} codes added to existing logins_one": "{{count}} код додано до наявного логіна",
   "{{count}} codes added to existing logins_few": "{{count}} коди додано до наявних логінів",
   "{{count}} codes added to existing logins_many": "{{count}} кодів додано до наявних логінів",
-  "{{count}} codes added to existing logins_other": "{{count}} коду додано до наявних логінів"
+  "{{count}} codes added to existing logins_other": "{{count}} коду додано до наявних логінів",
+  "Items": "Записи",
+  "Save or discard your changes before opening another item.": "Збережіть або скасуйте зміни, перш ніж відкривати інший запис."
 }
