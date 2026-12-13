@@ -40,7 +40,7 @@ const SLOT_LEN: usize = 128;
 #[cfg(desktop)]
 const SLOTS: usize = 64;
 /// The whole region: 8 KiB, two pages on x86 and half a page on Apple
-/// silicon, well inside the smallest locked-memory limit a system ships.
+/// silicon, inside every default locked-memory limit.
 #[cfg(desktop)]
 const REGION_LEN: usize = SLOT_LEN * SLOTS;
 
@@ -212,15 +212,14 @@ mod desktop {
         let mut free = None;
         for (index, holder) in holders.iter().enumerate() {
             let Some((holder, len)) = holder else {
-                free = free.or(Some(index));
+                free.get_or_insert(index);
                 continue;
             };
             let held = &slot(&page, index)[..*len];
-            // Only a match is upgraded, and it is handed out rather than
-            // dropped: a holder dropped here could be the last, and its `Drop`
-            // would wait on the lock this holds. A slot whose last holder is
-            // already dropping waits on this lock to be wiped, so it is
-            // neither shared nor reused.
+            // Only a match is upgraded, and it is returned, never dropped
+            // here: dropping a last holder runs `Slot::drop`, which waits on
+            // this lock. A slot whose last holder is mid-drop fails to upgrade
+            // and is neither shared nor reused.
             if bool::from(held.ct_eq(material)) {
                 if let Some(existing) = holder.upgrade() {
                     return Some(existing);
@@ -256,8 +255,8 @@ mod desktop {
     }
 
     /// The soft limit on locked memory up to the hard one, which an
-    /// unprivileged process may always do. Linux caps it at 64 KiB on older
-    /// kernels and 8 MiB on newer; macOS has a limit of its own besides.
+    /// unprivileged process may always do. Linux defaults it to 8 MiB on
+    /// current kernels and 64 KiB on older ones.
     #[cfg(unix)]
     fn raise_limit() -> std::io::Result<()> {
         let mut limit = libc::rlimit {

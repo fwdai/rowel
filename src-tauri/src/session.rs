@@ -252,8 +252,8 @@ impl Session {
             return;
         };
         if self.backgrounded {
-            // A region that will not unseal leaves the store open, as it
-            // was, rather than parked without a key to come back with.
+            // Parking needs the key: if the region will not unseal, the store
+            // stays open as it was.
             let Ok(key) = key.key() else {
                 return;
             };

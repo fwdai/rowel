@@ -244,9 +244,9 @@ pub fn run() {
             // record a measure the system refused (`rowel_core::harden`). The
             // relay above holds only sealed frames and is left as it is.
             rowel_core::harden::process(rowel_core::harden::Program::App);
-            // Also before anything holds a key: an unlock only writes into
-            // memory locked here, so a lock the system refuses is refused
-            // once, now, and not at an unlock (`keyslots`).
+            // Also before anything holds a key: the memory keys are kept in is
+            // locked here, once, so an unlock never asks for a lock the system
+            // could refuse (`keyslots`).
             keyslots::reserve();
             // Preferences first: the shell and the auto-lock both open on them.
             settings::boot(app.handle());

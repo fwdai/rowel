@@ -864,8 +864,8 @@ What can reach the disk while the vault is unlocked:
   `RLIMIT_MEMLOCK` up to the hard one; the working set on Windows), so an
   unlock only writes into memory already locked and is never refused a
   lock. If the system refuses the region at start, the keys are held as
-  before, on the heap, and the log says so once; a key too long for a slot,
-  or past the region's 64, is held there too.
+  before, on the heap, and the log says so once. So is a key too long for a
+  slot, or one past the region's 64 slots.
 - **The Rust copies made for one operation** (a `VaultKey` read out of the
   region, and the subkeys derived from it) are `Zeroizing` buffers, scrubbed
   when dropped but not locked, so the OS may write them to swap while they

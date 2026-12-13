@@ -40,8 +40,7 @@ impl AppHost {
             .unwrap()
             .key()
             .ok()
-            .as_ref()
-            .map(material);
+            .map(|key| material(&key));
         let ring = state.keyring.lock().unwrap();
         workspaces
             .into_iter()
