@@ -23,8 +23,8 @@ import type { Glyph, Kind } from '../types'
  * name in the list; an id this list does not have (a newer build's) is an
  * item made from no template here.
  *
- * The keys are the stable names other code finds a field by, whatever the
- * user calls it: an address's are what a web form is filled from.
+ * The keys are the stable names a field is found by, whatever the user
+ * calls it: a key never changes once released.
  */
 
 export const TEMPLATE_IDS = [

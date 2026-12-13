@@ -10,12 +10,9 @@
 //! in English whatever the UI language, never by its `title`. Whatever has no
 //! slot travels as a labelled extra, concealed when 1Password conceals it and
 //! otherwise of the type its kind says (a date, an email, a phone number…).
-//! A category that is one of the app's templates (a bank account, a software
-//! license…) is that template's item, its keys filled by field id the same
-//! way (see [`TEMPLATES`]) — unless the item holds a password, which makes it
-//! a login as it does for any category with no kind of its own. A login's sites are its websites. Tags come across as tags;
-//! in an export of more than one vault, the vault's name is a tag too, so the
-//! items keep their homes apart.
+//! A login's sites are its websites. Tags come across as tags; in an export of
+//! more than one vault, the vault's name is a tag too, so the items keep their
+//! homes apart.
 //!
 //! Attachments are not read: an item that has any still imports, and the row
 //! carries a warning, so the user knows to keep the export file for them. Nor
@@ -28,10 +25,7 @@ use std::io::{Cursor, Read, Seek};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{
-    lenient_string, non_empty, rfc3339, EntryKind, ImportResult, ImportedEntry, Importer, Template,
-    TemplateKeys, BANK_ACCOUNT, CRYPTO_WALLET, MEMBERSHIP, SOFTWARE_LICENSE,
-};
+use super::{lenient_string, non_empty, rfc3339, EntryKind, ImportResult, ImportedEntry, Importer};
 use crate::models::{
     ExtraField, PasswordHistoryItem, Website, FIELD_DATE, FIELD_EMAIL, FIELD_MULTILINE,
     FIELD_PHONE, FIELD_SECRET, FIELD_TEXT, FIELD_URL, MATCH_SITE, PASSWORD_HISTORY_CAP,
@@ -536,25 +530,20 @@ impl Importer for Onepux {
                     password: details.password,
                     history: details.password_history,
                 };
-                let template = TEMPLATES.iter().find(|(c, ..)| *c == category);
-                let mut entry = match (category.as_str(), template) {
-                    ("002", _) => card(base, fields),
-                    ("003" | "006", _) => note(base, fields),
-                    ("103", _) => identity(base, fields, "driver_license"),
-                    ("106", _) => identity(base, fields, "passport"),
-                    ("112", _) => api_key(base, fields, site.url),
-                    ("114", _) => ssh(base, fields),
-                    ("001" | "005", _) => login(base, fields, site),
-                    // An item that holds a password is a login to the site it
-                    // names, whatever its category — a Server, a Database, a
-                    // Wireless Router, and a template's item too: only a login
-                    // keeps the password's history, is offered in the browser
-                    // and to agents, and is checked by Health.
+                let mut entry = match category.as_str() {
+                    "002" => card(base, fields),
+                    "003" | "006" => note(base, fields),
+                    "103" => identity(base, fields, "driver_license"),
+                    "106" => identity(base, fields, "passport"),
+                    "112" => api_key(base, fields, site.url),
+                    "114" => ssh(base, fields),
+                    "001" | "005" => login(base, fields, site),
+                    // Identity (a person and their addresses), Bank Account,
+                    // Server, Email Account and the rest have no shape of
+                    // their own here: one that holds a password is a login to
+                    // the site it names, and anything else is a note that
+                    // keeps every field it had.
                     _ if has_password => login(base, fields, site),
-                    (_, Some((_, template, keys))) => templated(base, fields, template, keys),
-                    // Identity (a person and their addresses), Email Account
-                    // and the rest have no shape of their own here: a note
-                    // that keeps every field it had.
                     _ => note(base, fields),
                 };
                 // Every site the item names: a login's websites, the one that
@@ -872,82 +861,6 @@ fn ssh(mut entry: ImportedEntry, fields: Vec<Field>) -> ImportedEntry {
         entry.extra.extend(field.into_extra());
     }
     entry
-}
-
-/// The categories that are one of the app's templates, and the field id that
-/// fills each of its keys. A field with no key here — a membership's PIN — is
-/// kept after the template's, as on a note. Server, Database and Wireless
-/// Router are not here: an item of theirs holds a password, and is a login.
-const TEMPLATES: &[(&str, &Template, TemplateKeys)] = &[
-    (
-        "101",
-        &BANK_ACCOUNT,
-        &[
-            ("bankName", "bank_name"),
-            ("owner", "account_holder"),
-            ("accountNo", "account_number"),
-            ("iban", "iban"),
-            ("swift", "swift"),
-            ("routingNo", "routing_number"),
-            ("telephonePin", "pin"),
-            ("branchPhone", "phone"),
-        ],
-    ),
-    (
-        "100",
-        &SOFTWARE_LICENSE,
-        &[
-            ("reg_code", "license_key"),
-            ("reg_name", "licensed_to"),
-            ("reg_email", "email"),
-            ("order_date", "purchase_date"),
-            ("product_version", "version"),
-            ("publisher_website", "website"),
-        ],
-    ),
-    (
-        "115",
-        &CRYPTO_WALLET,
-        &[
-            ("recoveryPhrase", "recovery_phrase"),
-            ("walletAddress", "address"),
-        ],
-    ),
-    (
-        "105",
-        &MEMBERSHIP,
-        &[
-            ("org_name", "organization"),
-            ("membership_no", "member_number"),
-            ("member_name", "member_name"),
-            ("expiry_date", "expiry_date"),
-            ("phone", "phone"),
-            ("website", "website"),
-        ],
-    ),
-];
-
-// A field fills the key its id names, under its own title or, untitled, the
-// template's label rather than the id.
-fn templated(
-    entry: ImportedEntry,
-    fields: Vec<Field>,
-    template: &Template,
-    keys: TemplateKeys,
-) -> ImportedEntry {
-    let fields = fields.into_iter().filter_map(|field| {
-        let key = keys
-            .iter()
-            .find(|(id, _)| *id == field.id())
-            .map(|&(_, key)| key);
-        let untitled = field.title.as_deref().is_none_or(str::is_empty);
-        let mut extra = field.into_extra()?;
-        if key.is_some() && untitled {
-            extra.label.clear();
-        }
-        Some((key, extra))
-    });
-    template.fill(entry, fields)
 }
 
 // Every field is kept: a note's fields are the user's own, and so are those of

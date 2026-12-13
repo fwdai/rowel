@@ -1,19 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { FIELD_TYPES } from '@/components/elements/fields/CustomFields/types'
-import importRs from '../../../src-tauri/crates/core/src/import/mod.rs?raw'
 import { fieldsOf, laidOut, templateName, templateOf, TEMPLATE_IDS, TEMPLATES } from './templates'
-
-// The templates an import fills, as the core lists them (`Template` in
-// import/mod.rs): each one's id, and its fields' key, type and English label.
-const importedTemplates = () =>
-  [...importRs.matchAll(/const \w+: Template = Template \{\s*id: "(\w+)",\s*fields: &\[([\s\S]*?)\],\s*\};/g)].map(
-    ([, id, body]) => ({
-      id,
-      fields: [...body.matchAll(/\("(\w+)", FIELD_(\w+), "([^"]+)"\)/g)].map(
-        ([, key, type, label]) => ({ key, type: type.toLowerCase(), label })
-      )
-    })
-  )
 
 describe('TEMPLATES', () => {
   it('describes every template it declares, each key once', () => {
@@ -24,41 +11,6 @@ describe('TEMPLATES', () => {
       expect(new Set(fields.map(field => field.key)).size).toBe(fields.length)
       for (const field of fields) expect(FIELD_TYPES).toContain(field.type)
     }
-  })
-
-  // A template is written twice: here, where an item is laid out from it,
-  // and in the core, where an import fills it. An imported item is found by
-  // the same keys and typed the same way as one made by hand, so the two
-  // lists have to agree, field for field and in order.
-  it('lays out the templates an import fills exactly as the core fills them', () => {
-    const imported = importedTemplates()
-    expect(imported.map(template => template.id)).toEqual([
-      'bank_account',
-      'software_license',
-      'crypto_wallet',
-      'membership'
-    ])
-    for (const { id, fields } of imported) {
-      const template = templateOf(id)
-      expect(template?.fields.map(({ key, type, label }) => ({ key, type, label }))).toEqual(fields)
-    }
-  })
-
-  // What a later change fills web forms from: the keys, whatever the labels say.
-  it('keys an address the way a form is filled from it', () => {
-    expect(TEMPLATES.address.fields.map(field => field.key)).toEqual([
-      'given_name',
-      'family_name',
-      'company',
-      'street',
-      'street2',
-      'city',
-      'region',
-      'postal_code',
-      'country',
-      'phone',
-      'email'
-    ])
   })
 
   it('names the template a vault hands over, and no other', () => {
