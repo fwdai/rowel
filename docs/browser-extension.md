@@ -342,11 +342,15 @@ its own passkey there:
   or Enter on it) answers the page, whose request then goes on as upstream's
   passkey sign-in: Rowel's dialog asks and picks the account. Picking a login
   fills it as ever, and the request keeps waiting.
-- The row is drawn in one place (`sync`), from the request and the field that
-  has focus, whenever either changes. So the order does not matter: a yes
-  that comes after the person is in the field opens the dropdown there, one
-  that comes after the dropdown is open puts the row above its logins, and
-  the request's end takes the row out and leaves the logins.
+- The row is drawn in one place (`sync`), from the request, the field that
+  has focus and the other content scripts' state, whenever one of them
+  changes. So the order does not matter: a yes that comes after the person is
+  in the field opens the dropdown there, one that comes after the dropdown is
+  open puts the row above its logins, and the request's end takes the row out
+  and leaves the logins. A yes that comes before the other content scripts
+  are in, for a field the page focused itself, is drawn when upstream's
+  `initContentScript` has the database state and the page's logins, which it
+  says with the `rowel-content-ready` event (a Rowel line).
 - With a no — Rowel not running or locked, no passkey for the site, a host
   that does not know the action — the request goes to the browser, as
   upstream sends it. A lock while one waits hands it over too
@@ -408,8 +412,8 @@ the field icon's hover text) are reworded in its `OVERRIDES`.
 
 ## Developing against a debug Rowel
 
-1. Run the app: `bun run tauri:dev`. In **Settings › Browser extension**, turn
-   it on. Rowel then registers the `app.rowel.browser` native messaging host
+1. Run the app: `bun run tauri:dev`. In **Settings › Browser & agents**, turn
+   on **Fill logins in your browser**. Rowel then registers the `app.rowel.browser` native messaging host
    for each browser it finds, pointing at the running debug binary (see
    `src-tauri/src/browser/manifest.rs`). Rowel is the native host itself: the
    browser launches the same executable.
@@ -497,7 +501,7 @@ surface, and each file has a set way to resolve it:
 | `rowel/background/event.js` | Keep `sender` as the third argument of the handler call in `onMessage`: `page.retrieveCredentials`, `page.getLoginId`, `page.setLoginId` and `grants.totpFields` key by the asking frame |
 | `rowel/background/page.js` | Keep `passkeys: true` and `agentMode: false` in `defaultSettings`. Upstream ships passkeys off; Rowel's host always serves them (it reports 2.7.7, the version upstream gates the feature on), so a new install has them on. A setting already stored keeps its value. Keep the origin pin on the tab's cached logins, so a document only ever gets logins fetched for its own origin: in `retrieveCredentials` the `sender` parameter, the `origin` check (from `sender.url`; `[]` when it is missing, opaque or not the origin of the `url` argument) before the cache, `credentialsOrigin === origin` in the cache hit and `credentialsOrigin: origin` stored with `credentials`; in `setLoginId` the `sender` parameter and `loginIdOrigin` stored with `loginId`; in `getLoginId` the `sender` parameter, `loginId` returned only when `loginIdOrigin` is the sender's origin, and `credentialsOrigin === origin` in the single-login shortcut. In `isIframeAllowed`, keep `onBaseDomain` (the base domain itself or a name ending in `.` + it) for both hostnames, in place of upstream's bare `endsWith(baseDomain)` |
 | `rowel/common/global.js` | Keep `EXTENSION_NAME` and the notification title as `Rowel` |
-| `rowel/content/rowel.js` | Keep the four Rowel lines: `await kpxcAgentMode.onPageLoad()` after `kpxc.isFirefox = …` in `initContentScript`; the `if (kpxcAgentMode.isOn()) { return kpxcAgentMode.fill(); }` block after the empty-credentials check in `prepareCredentials`; `\|\| kpxcAgentMode.isOn()` in `initLoginPopup`'s first `if`; `(kpxc.settings.autoRetrieveCredentials \|\| kpxcAgentMode.isOn())` in `retrieveCredentials`'s condition, so agent mode retrieves on its own with the setting off |
+| `rowel/content/rowel.js` | Keep the five Rowel lines: `await kpxcAgentMode.onPageLoad()` after `kpxc.isFirefox = …` in `initContentScript`; `document.dispatchEvent(new Event('rowel-content-ready'))` after `await kpxc.initCredentialFields()` in `initContentScript`, which `content/passkeys-conditional.js` draws a waiting passkey row on; the `if (kpxcAgentMode.isOn()) { return kpxcAgentMode.fill(); }` block after the empty-credentials check in `prepareCredentials`; `\|\| kpxcAgentMode.isOn()` in `initLoginPopup`'s first `if`; `(kpxc.settings.autoRetrieveCredentials \|\| kpxcAgentMode.isOn())` in `retrieveCredentials`'s condition, so agent mode retrieves on its own with the setting off |
 | `rowel/content/fill.js` | Keep `await kpxcAgentMode.afterFill(combination, selectedCredentials)` right before `performAutoSubmit` in `fillInCredentials`, `await kpxcAgentMode.noteTotp(val)` after the empty-credentials check in `setTOTPValue`, and in `fillAttributeToActiveElementWith` the check that one of the frame's own `kpxc.credentials` carries the attribute (the context menu's attribute items are the last frame's to ask, whatever its origin) |
 | `rowel/content/banner.js` (the update list) | In the entry's click handler keep `credentials.url` itself as the `retrieve_credentials` argument, in place of upstream's `url` cut to 50 characters (a display form: cut inside the host it names another origin, which is served nothing). Keep `sameOrigin` (`credentials.url` is the document's origin, as "save domain only" stores it, or starts with it and a `/`): the count check against `retrieve_credentials` applies only while the banner is on the origin that submitted, since another origin is served none of those logins |
 | `rowel/content/icon-handler.js`, `content/totp-field.js` | Keep the `kpxcAgentMode.isOn()` gate: `\|\| kpxcAgentMode.isOn()` in `kpxcIcons.initIcons`'s first `if`, and the `if (kpxcAgentMode.isOn()) { return; }` at the top of `kpxcTOTPIcons.newIcon` |

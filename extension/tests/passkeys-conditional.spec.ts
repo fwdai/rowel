@@ -187,6 +187,27 @@ test.describe('Passkeys in the field\'s dropdown', () => {
         await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW ]);
     });
 
+    test('An answer that comes before the content scripts are up is drawn once they are', async ({ page }) => {
+        await open(page, true);
+        await page.evaluate(({ settings, entry }) => {
+            // As at document_start: the page focused its field and nothing
+            // is known of Rowel yet.
+            kpxc.databaseState = DatabaseState.DISCONNECTED;
+            Object.assign(browserStub.replies, {
+                get_status: { keePassXCAvailable: true, databaseClosed: false },
+                is_iframe_allowed: true,
+                load_settings: { ...settings, autoRetrieveCredentials: true },
+                retrieve_credentials: [ entry ]
+            });
+            document.getElementById('username').focus();
+        }, { settings: SETTINGS, entry: ENTRY });
+        await request(page);
+        expect(await rows(page)).toEqual([]);
+
+        await page.evaluate(() => initContentScript());
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
+    });
+
     test('A no that comes after the dropdown is open leaves the logins as they are', async ({ page }) => {
         await open(page, true, true);
         await holdAnswer(page);

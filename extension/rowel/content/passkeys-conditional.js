@@ -17,14 +17,17 @@
  * fills as ever and leaves the request waiting. The page's abort
  * ({ id, abort: true }) ends it, and a lock hands it to the browser.
  *
- * The row is drawn from the request and the field that has focus, by `sync`
- * alone, which runs whenever either changes: the host's answer, the
- * request's end, the person's focus or click. So it does not matter which
- * came first, and a dropdown already open gains or loses the row in place.
+ * The row is drawn from the request, the field that has focus and the
+ * other content scripts' state, by `sync` alone, which runs whenever one of
+ * them changes: the host's answer, the request's end, the person's focus or
+ * click, the content scripts coming up. So it does not matter which came
+ * first, and a dropdown already open gains or loses the row in place.
  *
  * Loaded at document_start after passkeys-utils.js, so it hears a request a
- * page makes before the other content scripts are in; it reaches the
- * dropdown (content/credential-autocomplete.js) once they are.
+ * page makes before the other content scripts are in. It reaches the
+ * dropdown (content/credential-autocomplete.js) once they are, which
+ * upstream's initContentScript says with `rowel-content-ready`, a Rowel
+ * line in content/rowel.js.
  */
 (() => {
     const ROW = 'rowel-passkey';
@@ -181,6 +184,11 @@
 
     document.addEventListener('focusin', person, true);
     document.addEventListener('click', person, true);
+
+    // The other content scripts are in, with the database state and the
+    // page's logins: a passkey the host answered for before then, on a field
+    // the page focused itself, is drawn now.
+    document.addEventListener('rowel-content-ready', () => sync());
 
     document.addEventListener('rowel-passkeys-conditional', async (ev) => {
         const id = ev.detail?.id;
