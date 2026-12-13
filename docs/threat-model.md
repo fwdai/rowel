@@ -2118,7 +2118,8 @@ unanswered. The extension is let in only if the user gives it a name.
   open lockbox's clients), switching to a lockbox it is paired with
   nowhere, or turning off the fill switch, or turning on agent access, of
   the lockbox it was let into, ends that pairing's reach at its next
-  request. Switching the host off ends open connections.
+  request. Turning **Fill logins in your browser** off ends an extension's
+  open connections at their next request, whatever the Agents switch says.
 - **The hash it is told.** An extension keys its associations by the hash
   of the lockbox it paired with, and proves one only under the hash it is
   told. `get-databasehash` tells it the open lockbox's hash, unless the
@@ -2145,6 +2146,16 @@ unanswered. The extension is let in only if the user gives it a name.
 
 ### Transport
 
+- **When the app listens.** While **Fill logins in your browser** or the
+  **Agents** switch is on (`BrowserSettings::client_access`); with both off,
+  the default, it opens no socket. Sharing the socket shares no permission:
+  a client's stored kind is checked against its own switch when it is let
+  in and on every request (`ClientAccess::check`), so with only Agents on
+  an extension is refused, and with only autofill on an agent and the
+  command line are. Only autofill writes the native messaging manifests,
+  serves Safari's socket and lets a locked app be asked to unlock. Once
+  bound a socket stays for the life of the process, and with both switches
+  off nothing that arrives on it is answered.
 - **macOS and Linux.** A local socket beside the vault, created owner-only
   (`browser.sock`, mode `0600`).
 - **macOS, for Safari.** A second socket, served identically, in the App
@@ -2395,7 +2406,8 @@ A coding agent reaches the same socket through the `rowel` command line
 (`rowel mcp`, a stdio MCP server for Claude Code, Codex and Cursor). It
 associates as an extension does, declaring what it is
 (`hello { kind: "agent", platform }`). The dialog names the kind and
-platform. An agent is refused while the Agents switch is off.
+platform. An agent is refused while the Agents switch is off, and needs no
+other switch: browser autofill can stay off.
 
 - **Re-association.** An `associate` for a key the open lockbox already lets
   in is answered with its record and no dialog, because the key alone

@@ -33,10 +33,6 @@ static RUNTIME: Mutex<Runtime> = Mutex::new(Runtime::new());
 /// settings lock is held during registration or bind. Binding before the
 /// command returns lets a CLI launched immediately afterwards connect.
 pub fn reconcile(app: &AppHandle) {
-    // A portable copy may have inherited the installed app's preferences.
-    if storage::portable_root().is_some() {
-        return;
-    }
     let mut runtime = RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
     let browser = settings::current(app).browser;
     let access = browser.client_access();
