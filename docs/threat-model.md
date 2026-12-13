@@ -2768,8 +2768,9 @@ offered; RSA is not. Keys are listed from their public half, which OpenSSH
 keeps in the clear, so listing opens none; a key encrypted with a passphrase
 is offered when its item keeps one. A private key is opened, with the item's
 own passphrase field, only for a sign request: once before anyone is asked,
-so a key that does not open raises no dialog, and again to sign. None is
-held while a person decides. A locked vault offers no keys. Outside the data
+so a key that does not open raises no dialog, and again to sign, neither
+time under the session lock. None is held while a person decides. A locked
+vault offers no keys. Outside the data
 directory it reads `~/.ssh/known_hosts` (never writes it) to name a host,
 and the peer's process name as above.
 
@@ -2814,10 +2815,13 @@ with its process, its item the key, and its target `user@host (host key
 fingerprint)`, `namespace <name>` or `unverified`.
 
 **The signature is made under the session lock, after the yes.** The item is
-read again there and signs only if it is still the session the request began
-in, the switch is still on as that session holds it, and the item still
-holds the key the request named. A key replaced in its item while the dialog
-was up, a lock, or a lockbox switch signs nothing.
+read again, and its key opened with no lock held: a key under a passphrase
+takes a key derivation to open, and the session lock is what locking the
+vault waits on. Then, under the lock, the key signs only if it is still the
+session the request began in, the switch is still on as that session holds
+it, and the item still holds the very key that was opened. A key replaced in
+its item while the dialog was up or while it was being opened, a lock, or a
+lockbox switch signs nothing.
 
 **What it does not defend against.**
 

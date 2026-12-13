@@ -78,9 +78,18 @@ impl Sealed {
         }
     }
 
+    /// Whether `other` is this very key as it is sealed: the same text, under
+    /// the same passphrase. What a key opened from one read of an item is
+    /// held to before it signs for a later one.
+    pub fn is(&self, other: &Sealed) -> bool {
+        self.private_key == other.private_key && self.passphrase == other.passphrase
+    }
+
     /// The key itself, to sign with: opened with the item's passphrase if it
-    /// is encrypted. `None` for a key the agent does not offer, and for a
-    /// passphrase that does not open it.
+    /// is encrypted, which derives a key from the passphrase and is slow by
+    /// design — so never under a lock anything else waits on. `None` for a
+    /// key the agent does not offer, and for a passphrase that does not open
+    /// it.
     pub fn open(&self) -> Option<PrivateKey> {
         self.offered()?;
         let key = PrivateKey::from_openssh(self.private_key.trim()).ok()?;

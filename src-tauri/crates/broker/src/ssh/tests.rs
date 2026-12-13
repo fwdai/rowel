@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use rowel_core::crypto::PayloadCipher;
@@ -41,6 +41,10 @@ struct TestHost {
     says: Mutex<Says>,
     /// What happens while the next ask is up, before it is answered.
     meanwhile: Mutex<Option<Meanwhile>>,
+    /// How many times a named session's vault has been reached for
+    /// (`with_vault(Some(_))`), and what happens just before one of them.
+    reaches: AtomicUsize,
+    before_reach: Mutex<Option<(usize, Meanwhile)>>,
     asked: Mutex<Vec<(String, Vec<Target>)>>,
     known_hosts: String,
 }
@@ -67,6 +71,8 @@ impl TestHost {
             enabled: AtomicBool::new(true),
             says: Mutex::new(Says::Once),
             meanwhile: Mutex::new(None),
+            reaches: AtomicUsize::new(0),
+            before_reach: Mutex::new(None),
             asked: Mutex::new(Vec::new()),
             known_hosts: String::new(),
         };
@@ -112,6 +118,13 @@ impl TestHost {
         *self.meanwhile.lock().unwrap() = Some(Box::new(what));
     }
 
+    /// Run `what` just before the `nth` reach for a named session's vault
+    /// from now, counted from one.
+    fn before_reach(&self, nth: usize, what: impl FnOnce(&TestHost) + Send + 'static) {
+        self.reaches.store(0, Ordering::SeqCst);
+        *self.before_reach.lock().unwrap() = Some((nth, Box::new(what)));
+    }
+
     fn says(&self, says: Says) {
         *self.says.lock().unwrap() = says;
     }
@@ -154,6 +167,17 @@ impl AgentHost for TestHost {
         at: Option<u64>,
         op: impl FnOnce(Result<(&SqliteStore, &PayloadCipher)>) -> T,
     ) -> T {
+        if at.is_some() {
+            let reach = self.reaches.fetch_add(1, Ordering::SeqCst) + 1;
+            let due = self
+                .before_reach
+                .lock()
+                .unwrap()
+                .take_if(|(nth, _)| *nth == reach);
+            if let Some((_, what)) = due {
+                what(self);
+            }
+        }
         let moved = at.is_some_and(|at| at != self.session.load(Ordering::SeqCst));
         match self.sealed.load(Ordering::SeqCst) || moved {
             true => op(Err(Error::Locked)),
@@ -562,6 +586,45 @@ fn nothing_is_signed_when_what_the_yes_was_for_has_moved() {
     assert_eq!(conn.send(&sign_request(&key, b"data")), FAILURE);
     assert_eq!(host.asked().len(), 1);
     host.switch(true);
+    assert!(verifies(
+        &conn.send(&sign_request(&key, b"data")),
+        &key,
+        b"data"
+    ));
+}
+
+// A key under a passphrase is opened with no lock held, so the item can
+// change while it is being opened. The key signs only for the item as it is
+// when the signature is made: one replaced in that gap, or the switch turned
+// off in it, signs nothing. A signature reaches for the vault three times —
+// to find the key, to read it again after the yes, and to sign.
+#[test]
+fn a_key_opened_for_an_item_that_changed_since_signs_nothing() {
+    let (key, replacement) = (ed25519(1, ""), ed25519(2, ""));
+    let locked = encrypted(&key, "hunter2");
+    let host = TestHost::new(&[("gh", locked.clone(), Some("hunter2"))]);
+    let mut conn = Conn::new(&host);
+    assert!(verifies(
+        &conn.send(&sign_request(&key, b"data")),
+        &key,
+        b"data"
+    ));
+
+    let other = openssh(&replacement);
+    host.before_reach(3, move |host| host.put("gh", &other, None));
+    assert_eq!(conn.send(&sign_request(&key, b"data")), FAILURE);
+
+    host.put("gh", &locked, Some("hunter2"));
+    host.before_reach(3, |host| host.switch(false));
+    assert_eq!(conn.send(&sign_request(&key, b"data")), FAILURE);
+    host.switch(true);
+
+    // The same key under another passphrase is another sealed key.
+    let rewrapped = encrypted(&key, "correct horse");
+    host.before_reach(3, move |host| {
+        host.put("gh", &rewrapped, Some("correct horse"))
+    });
+    assert_eq!(conn.send(&sign_request(&key, b"data")), FAILURE);
     assert!(verifies(
         &conn.send(&sign_request(&key, b"data")),
         &key,

@@ -148,7 +148,9 @@ fn identities<H: SshHost>(host: &H) -> Vec<u8> {
 /// The grant names the key by its fingerprint, and the item is only where
 /// the key was found. The key is opened once before anyone is asked, so one
 /// that does not open asks nobody anything, and let go at once: none is
-/// kept while a person decides.
+/// kept while a person decides. It is opened with no lock held, here and in
+/// [`signed`]: a key under a passphrase takes a key derivation to open, and
+/// the session lock is what locking the vault waits on.
 fn sign<H: SshHost>(
     host: &H,
     client: &Client,
@@ -161,13 +163,14 @@ fn sign<H: SshHost>(
     }
     let public = PublicKey::from_bytes(key).ok()?;
     let session = host.with_session(|session, _| session);
-    let item_id = host.with_vault(Some(session), |vault| {
+    let sealed = host.with_vault(Some(session), |vault| {
         let (store, cipher) = vault.ok()?;
-        let sealed = sealed_in(store, cipher)
+        sealed_in(store, cipher)
             .into_iter()
-            .find(|sealed| sealed.offered().as_deref() == Some(key))?;
-        sealed.open().map(|_| sealed.item_id.clone())
+            .find(|sealed| sealed.offered().as_deref() == Some(key))
     })?;
+    sealed.open()?;
+    let item_id = sealed.item_id.clone();
     let known_hosts = host.known_hosts();
     let purpose = purpose(data, &public, bindings, |host_key| {
         host_name(&known_hosts, host_key)
@@ -217,12 +220,15 @@ fn granted<H: SshHost>(host: &H, client: &Client, request: GrantRequest) -> bool
 }
 
 /// The signature the yes was for, made under the locks a grant is decided
-/// under and only if nothing it was decided on has moved: still the session
-/// `session` the item was found in — a lock, or another lockbox opened
-/// since, signs nothing — the SSH agent's switch still on as that session
-/// holds it, and the item `item_id` still holding the key whose public blob
-/// is `key`, read again here. The key is opened here and nowhere earlier,
-/// with the item's passphrase as it is now.
+/// under and only if nothing it was decided on has moved.
+///
+/// The item `item_id` is read again as it is sealed now, and has to hold the
+/// key whose public blob is `key`. That key is opened with the locks let go
+/// ([`Sealed::open`]). Then, under them: it is still the session `session`
+/// the item was found in — a lock, or another lockbox opened since, signs
+/// nothing — the SSH agent's switch is still on as that session holds it,
+/// and the item still holds the very key that was opened. Only then does the
+/// key sign, which is quick.
 fn signed<H: SshHost>(
     host: &H,
     session: H::Epoch,
@@ -230,15 +236,21 @@ fn signed<H: SshHost>(
     key: &[u8],
     data: &[u8],
 ) -> Option<Vec<u8>> {
+    let sealed = host.with_vault(Some(session), |vault| {
+        let (store, cipher) = vault.ok()?;
+        sealed_item(store, cipher, item_id)
+    })?;
+    if sealed.offered().as_deref() != Some(key) {
+        return None;
+    }
+    let opened = sealed.open()?;
     host.with_vault(Some(session), |vault| {
         let (store, cipher) = vault.ok()?;
         host.agents().access_for(CLIENT_KEY).ok()?;
-        let sealed = sealed_item(store, cipher, item_id)?;
-        if sealed.offered().as_deref() != Some(key) {
+        if !sealed_item(store, cipher, item_id)?.is(&sealed) {
             return None;
         }
-        let signature = sealed.open()?.try_sign(data).ok()?;
-        wire::sign_response(&signature)
+        wire::sign_response(&opened.try_sign(data).ok()?)
     })
 }
 
