@@ -231,7 +231,8 @@ and for each key there is — each agent platform's, the shared agent key of an
 earlier release if no platform has taken it over yet, and the sidecar's —
 where it lives (`in the login keychain`, `in Credential Manager`, or the
 file's path) and whether the app has let it in. Exits 0 when the app is
-reachable, 1 when it is not. It changes nothing — a key the app does not know
+reachable, 1 when it is not, and then says what to check: that Rowel is open
+and Agents is on in Settings › Browser & agents. It changes nothing — a key the app does not know
 yet is reported, not associated, and the shared key is not taken over.
 
 ## `rowel mcp`
@@ -674,7 +675,8 @@ Settings › Browser & agents, and turn on agent access in the open lockbox.
 The CLI and MCP server do not require browser autofill. `rowel status` tests
 the shared connection, not permission to use a secret: with only autofill on,
 the app is reachable but agent requests are refused. With both switches off,
-the app does not answer on the local socket.
+the app does not answer on the local socket, and the command line reports it
+as not reachable and names the switch to turn on.
 
 For Claude Code, Codex and Cursor, **Connect** in Settings › Browser & agents
 › AI agents writes the configuration below for you
