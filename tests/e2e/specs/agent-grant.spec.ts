@@ -1,5 +1,5 @@
 import { createLogin, resetEmpty, unlock, waitFor } from "../helpers";
-import { Agent, Refused } from "../helpers/agent";
+import { Agent, Refused, turnAgentsOn } from "../helpers/agent";
 
 /**
  * The grant dialog, raised the way a coding agent raises it: a client of
@@ -13,17 +13,6 @@ const SITE = "https://github.com";
 const GRANT_DENIED = 40;
 
 const testid = (id: string) => $(`[data-testid="${id}"]`);
-
-// The extension host listening, the Agents switch and the lockbox's agent
-// access, through the dev-only bridge (src/lib/e2e.ts).
-async function turnAgentsOn(): Promise<void> {
-  const failure = await browser.executeAsync(function (done: (error: string | null) => void) {
-    (window as unknown as { __e2eAgents: () => Promise<void> })
-      .__e2eAgents()
-      .then(() => done(null), (error: unknown) => done(String(error)));
-  });
-  if (failure) throw new Error(`[e2e] turning agents on failed: ${failure}`);
-}
 
 async function dialogUp(): Promise<void> {
   await waitFor("agent-grant-dialog", 30_000);

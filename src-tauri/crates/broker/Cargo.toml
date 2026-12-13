@@ -79,7 +79,7 @@ libc = "0.2"
 # path (`ssh::peer`).
 [target.'cfg(windows)'.dependencies]
 hex = "0.4"
-windows-registry = "0.100"
+windows-registry = "0.101"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]

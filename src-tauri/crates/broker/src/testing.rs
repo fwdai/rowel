@@ -24,7 +24,7 @@ use crate::reference::{Field, Reference};
 use crate::signal::Signal;
 use rowel_core::crypto::{PayloadCipher, VaultKey};
 use rowel_core::models::Entry;
-use rowel_core::passkey::store::MemoryVault;
+use rowel_core::passkey::store::{MemoryVault, PasskeyVault};
 use rowel_core::passkey::{Ceremony, UserConsent};
 use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
@@ -32,6 +32,7 @@ use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
 pub struct Mock {
     pub enabled: Cell<bool>,
+    pub extensions_enabled: Cell<bool>,
     pub locked: Cell<bool>,
     pub logins: Vec<Login>,
     /// What `resolve` serves, by (item id, field name as the placeholder
@@ -56,6 +57,8 @@ pub struct Mock {
     pub totp: Option<String>,
     pub locks: Cell<u32>,
     pub raises: Cell<u32>,
+    /// How many unlock requests asked for the biometric unlock.
+    pub biometric_unlocks: Cell<u32>,
     /// Every `save_login`: id, url, host, username, password.
     pub saves: RefCell<Vec<Save>>,
     /// Whether a save fails as a write, not as an unknown id.
@@ -69,6 +72,8 @@ pub struct Mock {
     pub passkey_asks: Arc<Mutex<Vec<String>>>,
     /// Which client each passkey ceremony was asked for.
     pub passkey_requests: RefCell<Vec<Client>>,
+    /// Every rpId `has_passkey` was asked about.
+    pub passkey_lookups: RefCell<Vec<String>>,
     /// What the host answers a grant request with.
     pub grant_answer: GrantAnswer,
     /// The dialog a grant request waits on before `grant_answer` is given,
@@ -277,6 +282,7 @@ impl Mock {
     pub fn unlocked() -> Self {
         Self {
             enabled: Cell::new(true),
+            extensions_enabled: Cell::new(true),
             locked: Cell::new(false),
             logins: vec![login("gh", "GitHub", "octocat", "hunter2", Some("123456"))],
             secrets: [
@@ -297,6 +303,7 @@ impl Mock {
             totp: Some("654321".into()),
             locks: Cell::new(0),
             raises: Cell::new(0),
+            biometric_unlocks: Cell::new(0),
             saves: RefCell::new(Vec::new()),
             read_only: false,
             passkeys: MemoryVault::new(),
@@ -304,6 +311,7 @@ impl Mock {
             passkey_choice: 0,
             passkey_asks: Arc::default(),
             passkey_requests: RefCell::new(Vec::new()),
+            passkey_lookups: RefCell::new(Vec::new()),
             grant_answer: GrantAnswer::Disabled,
             dialog: None,
             grant_requests: RefCell::new(Vec::new()),
@@ -506,7 +514,13 @@ pub fn login(id: &str, title: &str, username: &str, password: &str, totp: Option
 
 impl Host for Mock {
     fn enabled(&self) -> bool {
-        self.enabled.get()
+        self.enabled.get() && self.client_access().listening()
+    }
+    fn client_access(&self) -> crate::actions::ClientAccess {
+        crate::actions::ClientAccess {
+            extensions: self.extensions_enabled.get(),
+            agents: self.agents_enabled.get(),
+        }
     }
     fn hub(&self) -> &Hub {
         &self.hub
@@ -617,12 +631,19 @@ impl Host for Mock {
         self.passkey_requests.borrow_mut().push(client.clone());
         passkeys::assert(&self.passkeys, self.answer(), assertion)
     }
+    fn has_passkey(&self, rp_id: &str) -> Result<bool, Code> {
+        self.passkey_lookups.borrow_mut().push(rp_id.to_string());
+        Ok(!self.passkeys.find(rp_id).unwrap().is_empty())
+    }
     fn lock(&self) {
         self.locks.set(self.locks.get() + 1);
         self.session.set(self.session.get() + 1);
     }
     fn unlock_requested(&self) {
         self.raises.set(self.raises.get() + 1);
+    }
+    fn biometric_unlock_requested(&self) {
+        self.biometric_unlocks.set(self.biometric_unlocks.get() + 1);
     }
     fn request_grant(&self, client: &Client, req: GrantRequest) -> Result<GrantReply, Code> {
         let mode = req.modes.first().copied().unwrap_or(Mode::Fill);

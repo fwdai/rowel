@@ -38,6 +38,7 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       rust: ${{ steps.filter.outputs.rust }}
       rust-linux: ${{ steps.filter.outputs.rust-linux }}
+      rust-macos: ${{ steps.filter.outputs.rust-macos }}
       e2e: ${{ steps.filter.outputs.e2e }}
       supply-chain: ${{ steps.filter.outputs.supply-chain }}
       extension: ${{ steps.filter.outputs.extension }}
@@ -69,12 +70,20 @@ jobs:
             frontend:
               - *ci
               - *frontend-src
-            # The macOS, Windows and Android jobs. src-tauri/ also holds the
-            # Xcode and Gradle projects, the app metadata and the Safari relay
-            # those jobs check, so the one filter covers them.
+            # The Windows and Android jobs, and the Rust, iOS and Safari steps
+            # of the macOS one. src-tauri/ also holds the Xcode and Gradle
+            # projects, the app metadata and the Safari relay those check, so
+            # the one filter covers them.
             rust:
               - *ci
               - *rust-src
+            # The macOS job also proves the CLI signing gate: a script, and
+            # the script it calls.
+            rust-macos:
+              - *ci
+              - *rust-src
+              - 'scripts/test-macos-cli-gate.sh'
+              - 'scripts/check-macos-cli-entitlements.sh'
             # The Linux job also runs the crypto cross-check, a script.
             rust-linux:
               - *ci
@@ -215,17 +224,33 @@ jobs:
     if: >-
       !cancelled() && (
         needs.changes.result != 'success' ||
-        needs.changes.outputs.rust == 'true'
+        needs.changes.outputs.rust-macos == 'true'
       )
+    # The job starts for a wider set of files than most of its steps read: an
+    # edit to the CLI gate's scripts alone changes nothing the Rust, iOS and
+    # Safari steps check, so each of those runs only when its own inputs
+    # changed (or could not be told), and that run is the gate's test alone.
+    # The name must not start with RUST or CARGO: rust-cache hashes every
+    # variable that does into its key, and this job would lose its cache.
+    env:
+      SOURCES_CHANGED: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # The gate a release trusts to keep the app's entitlements off the
+      # command line tool (docs/releasing.md), proven on fixtures: seconds, no
+      # release secret, and in the one macOS job rather than a second. The
+      # release proves it again on its own runner.
+      - name: Test the macOS CLI entitlement gate
+        run: bash scripts/test-macos-cli-gate.sh
+
       # Malformed XML in any of these only surfaces at build or upload time
       # otherwise, and a dropped privacy manifest is not an error at all — App
       # Store Connect just rejects the submission by email days later.
       - name: Validate the iOS app metadata
+        if: env.SOURCES_CHANGED == 'true'
         run: |
           set -euo pipefail
           plutil -lint \
@@ -240,18 +265,22 @@ jobs:
       # Parses the committed project.pbxproj and proves the scheme the release
       # build names still exists.
       - name: Validate the Xcode project
+        if: env.SOURCES_CHANGED == 'true'
         run: xcodebuild -list -project src-tauri/gen/apple/rowel.xcodeproj
 
       - uses: ./.github/actions/rust-setup
+        if: env.SOURCES_CHANGED == 'true'
         with:
           targets: aarch64-apple-ios-sim
           nextest: 'true'
 
       - name: Clippy
+        if: env.SOURCES_CHANGED == 'true'
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Build
+        if: env.SOURCES_CHANGED == 'true'
         working-directory: src-tauri
         run: cargo build --locked
 
@@ -261,12 +290,14 @@ jobs:
       # tests touches the real secure store: the one that would
       # (`crates/cli/tests/serve.rs`) is ignored off Linux.
       - name: Test the CLI, broker and core
+        if: env.SOURCES_CHANGED == 'true'
         working-directory: src-tauri
         run: |
           cargo nextest run --locked --profile ci -p rowel-core -p rowel-broker -p rowel-cli
           cargo nextest run --locked --profile ci -p rowel --lib cli::
 
       - name: Clippy (iOS simulator)
+        if: env.SOURCES_CHANGED == 'true'
         working-directory: src-tauri
         run: cargo clippy --target aarch64-apple-ios-sim --all-targets -- -D warnings
 
@@ -275,6 +306,7 @@ jobs:
       # aborts the extension at its first Rust call. A doc-comment edit
       # (114c3458) and a uniffi bump (#563) each shipped one.
       - name: AutoFill UniFFI bindings are current
+        if: env.SOURCES_CHANGED == 'true'
         run: |
           set -euo pipefail
           sh src-tauri/crates/autofill/bindgen.sh
@@ -291,6 +323,7 @@ jobs:
       # target runs the real HostConnection against a fake app on a Unix socket.
       # Ad-hoc signed; nothing here needs the web extension or a certificate.
       - name: Test the Safari relay
+        if: env.SOURCES_CHANGED == 'true'
         run: >-
           xcodebuild test
           -project src-tauri/gen/safari/rowel_safari.xcodeproj
@@ -501,7 +534,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -617,7 +650,7 @@ jobs:
             unzip
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
 

@@ -13,8 +13,7 @@
 // (docs/browser-extension.md): its status logic still shows and hides
 // #database-not-opened and #error-encountered, the screens below are added at
 // the end of `.container`, and a body class puts one in place of upstream's
-// block (popup.css). Their buttons click upstream's, so what they do stays
-// upstream's.
+// block (popup.css). Try again clicks upstream's reload; Unlock is Rowel's.
 (() => {
     const LOCKED = 'rowel-locked';
     const NOT_RUNNING = 'rowel-not-running';
@@ -94,16 +93,19 @@
 
     const container = document.querySelector('.container');
 
-    // Unlocking happens in the app: upstream's reopen button asks the host to
-    // bring Rowel's window forward (`triggerUnlock`), and the browser closes
-    // the popup as Rowel takes focus.
-    container.append(screen(
-        LOCKED,
-        'fa-lock',
-        tr('rowelLockedTitle'),
-        tr('rowelLockedText'),
-        proxyButton('btn btn-primary', tr('rowelUnlockButton'), tr('rowelUnlockButtonTitle'), 'reopen-database-button')
-    ));
+    // Unlocking happens in the app, and the extension never sees the
+    // password. The person's click asks Rowel to unlock with Touch ID and
+    // stay behind the browser where it can, and to come forward otherwise
+    // (`rowel_unlock`, background/rowel-actions.js); the popup closes as the
+    // prompt or the window takes focus.
+    const unlockButton = element('button', 'btn btn-primary', tr('rowelUnlockButton'));
+    unlockButton.type = 'button';
+    unlockButton.title = tr('rowelUnlockButtonTitle');
+    unlockButton.addEventListener('click', async () => {
+        await browser.runtime.sendMessage({ action: 'rowel_unlock' });
+        window.close();
+    });
+    container.append(screen(LOCKED, 'fa-lock', tr('rowelLockedTitle'), tr('rowelLockedText'), unlockButton));
 
     if (typeof statusResponse !== 'function') {
         // popup_login.html and popup_httpauth.html show the locked block only

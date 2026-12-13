@@ -9,11 +9,11 @@ import { inputClass } from '@/components/elements/formStyles'
 import { ShieldGlyph } from '@/components/Main/icons'
 import LocalAgents from './LocalAgents'
 
-// The Agents card: the switch under which every fill in agent mode is a
-// grant, the dialog's default length for "allow for N days", and — while the
-// switch is on — the agents to connect. Off, they are not shown: nothing
-// below the switch answers, so there is nothing to list. The rules and the
-// grants are listed by the section, under this card and the SSH agent's.
+// The Agents card: access for the CLI and AI agents, the grant's default
+// length for "allow for N days", and — while the switch is on — the agents to
+// connect. Off, they are not shown: nothing below the switch answers, so
+// there is nothing to list. The rules and the grants are listed by the
+// section, under this card and the SSH agent's.
 export default function Agents({
   agents,
   busy,
@@ -37,7 +37,7 @@ export default function Agents({
     if (next !== agents.defaultStandingDays) onDays(next)
   }
 
-  const label = t('Let AI agents use logins through the browser extension')
+  const label = t('Allow access for the CLI and AI agents')
   const daysLabel = t('Default length of a standing rule')
 
   return (
@@ -48,7 +48,7 @@ export default function Agents({
           icon={<ShieldGlyph />}
           iconActive={agents.enabled}
           description={t(
-            'Every fill is a grant you approve in {{appName}}, or a rule you wrote. Off by default.'
+            'The CLI works without browser autofill. Agents need your approval or a rule in {{appName}} to use a secret.'
           )}
           control={
             <Toggle

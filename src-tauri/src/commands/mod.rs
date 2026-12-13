@@ -23,9 +23,10 @@ pub mod clipboard;
 // The agents on this machine the tool's MCP server is registered with. Desktop only.
 #[cfg(desktop)]
 pub mod local_agents;
-// E2E-only reset seam. Compiled out of release builds entirely (see e2e.rs for
-// the full gating rationale); the registration in lib.rs carries the same cfg.
-#[cfg(debug_assertions)]
+// E2E-only reset seam. Compiled out of release builds entirely, and out of a
+// phone's, which the suite does not drive (see e2e.rs for the full gating
+// rationale); the registration in lib.rs carries the same cfg.
+#[cfg(all(debug_assertions, desktop))]
 pub mod e2e;
 pub mod env;
 pub mod generator;

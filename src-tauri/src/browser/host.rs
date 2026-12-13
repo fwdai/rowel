@@ -10,7 +10,9 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-use super::actions::{Client, ClientKind, Hello, Host, Login, Reach, Refusal, VisibleRef};
+use super::actions::{
+    Client, ClientAccess, ClientKind, Hello, Host, Login, Reach, Refusal, VisibleRef,
+};
 use super::beside;
 use super::consent::{
     ask, busy_refusal, refuse_grant_ask, Answer, AskKind, AskUser, Busy, NotAsked, StepUp, CONSENT,
@@ -41,7 +43,11 @@ pub struct AppHost(pub AppHandle);
 
 impl Host for AppHost {
     fn enabled(&self) -> bool {
-        settings::current(&self.0).browser.enabled
+        self.client_access().listening()
+    }
+
+    fn client_access(&self) -> ClientAccess {
+        settings::current(&self.0).browser.client_access()
     }
 
     fn hub(&self) -> &rowel_broker::hub::Hub {
@@ -90,9 +96,7 @@ impl Host for AppHost {
     // holds is "ask again shortly", as it is for a grant.
     fn associate(&self, key: &str, who: &Hello) -> std::result::Result<Client, Refusal> {
         let app = &self.0;
-        if who.kind != ClientKind::Extension && !settings::current(app).browser.agents.enabled {
-            return Err(Code::AgentsDisabled.into());
-        }
+        self.client_access().check(who.kind)?;
         let state = app.state::<AppState>();
         let epoch = commands::unlocked_epoch(&state).map_err(|_| Code::DatabaseNotOpened)?;
         let known = {
@@ -103,6 +107,7 @@ impl Host for AppHost {
             clients_in(store).into_iter().find(|c| c.key == key)
         };
         if let Some(known) = known {
+            self.client_access().check(known.kind)?;
             return Ok(known);
         }
         let pairing = match ask(app, key, who) {
@@ -110,6 +115,8 @@ impl Host for AppHost {
             Ok(None) => return Err(Code::ActionCancelledOrDenied.into()),
             Err(Busy) => return Err(busy_refusal()),
         };
+        // The switch may have changed while the consent dialog was open.
+        self.client_access().check(who.kind)?;
         let driven_by_agent = pairing.driven_by_agent && who.kind == ClientKind::Extension;
         host::remember_client(self, epoch, key, who, pairing.name, driven_by_agent)
             .map_err(Refusal::from)
@@ -225,12 +232,20 @@ impl Host for AppHost {
         host::passkey_get(self, client, assertion, consent)
     }
 
+    fn has_passkey(&self, rp_id: &str) -> std::result::Result<bool, Code> {
+        host::has_passkey(self, rp_id)
+    }
+
     fn lock(&self) {
         session::lock(&self.0);
     }
 
     fn unlock_requested(&self) {
         window::raise(&self.0);
+    }
+
+    fn biometric_unlock_requested(&self) {
+        super::unlock::requested(&self.0);
     }
 
     // A fill in agent mode, as `associate` is asked: policy and the store

@@ -240,7 +240,7 @@ pub async fn serve_connection<H, R, W>(
         let _slot = slot;
         let mut connection = Connection::new(host);
         while let Some(request) = requests.blocking_recv() {
-            if !connection.host().enabled() {
+            if connection.ended() {
                 break;
             }
             let reply = connection.handle(&request);
