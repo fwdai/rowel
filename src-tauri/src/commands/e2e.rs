@@ -6,10 +6,12 @@
 //!
 //! Triple-gated, because a "wipe the data dir" command is exactly the thing that
 //! must never reach a user:
-//!   1. `#[cfg(debug_assertions)]` on the module *and* on the `invoke_handler`
-//!      registration in `lib.rs` — a release binary does not contain it at all.
-//!      (The suite drives the debug binary, which is also the only build that
-//!      carries the in-app WebDriver server.)
+//!   1. `#[cfg(all(debug_assertions, desktop))]` on the module *and* on the
+//!      `invoke_handler` registration in `lib.rs` — a release binary does not
+//!      contain it at all, and neither does a phone's debug build. (The suite
+//!      drives the desktop debug binary, the only build that carries the
+//!      in-app WebDriver server, so the module is free to name what only a
+//!      desktop build links: the broker, here.)
 //!   2. `ROWEL_E2E=1` must be set — a developer's own `tauri dev` run is a
 //!      debug build too, and must not expose this to a stray `invoke`.
 //!   3. `ROWEL_DB_DIR` must be set — the wipe targets *that* dir and nothing
@@ -60,15 +62,11 @@ fn e2e_data_dir() -> Result<PathBuf> {
 // What a listening broker holds open in the directory: its socket and its
 // one-broker lock. Neither is state a spec starts from, and the listener is
 // bound once per process, so a socket file unlinked under it would leave every
-// later spec that turns a switch on with nothing to connect to. A phone has no
-// broker, and nothing to keep.
-#[cfg(desktop)]
+// later spec that turns a switch on with nothing to connect to.
 const BROKER_FILES: [&str; 2] = [
     rowel_broker::socket::SOCKET_FILE,
     rowel_broker::server::LOCK_FILE,
 ];
-#[cfg(mobile)]
-const BROKER_FILES: [&str; 0] = [];
 
 // Empty the directory without removing the directory itself (the app already
 // holds its path). Covers the DB triple, both sidecars, the biometric marker,
@@ -185,7 +183,6 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
 
-    #[cfg(desktop)]
     #[test]
     fn wipe_leaves_a_listening_brokers_socket_and_lock() {
         let dir = tmp_dir();

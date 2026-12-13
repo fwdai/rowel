@@ -502,7 +502,7 @@ pub fn run() {
             // attributes, so in a release build the match arm — and with it the
             // only reference to the (also cfg'd-out) module — simply is not
             // generated. See `commands/e2e.rs` for the runtime gates.
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, desktop))]
             commands::e2e::e2e_reset,
         ])
         .build(context)
