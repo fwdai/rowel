@@ -67,7 +67,7 @@ interprocess = "2"
 # key, not a file (`manifest`).
 [target.'cfg(windows)'.dependencies]
 hex = "0.4"
-windows-registry = "0.100"
+windows-registry = "0.101"
 
 [dev-dependencies]
 # The core's test seams (`MemoryVault`) for the `Mock` host.
