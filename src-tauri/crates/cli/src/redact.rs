@@ -14,6 +14,13 @@
 //! more output comes or the stream ends. Nothing flushes the tail on a timer
 //! either: a program that prints a value slowly would have it printed in
 //! pieces, each too short to match.
+//!
+//! One exception settles more: when no needle holds a newline byte, no match
+//! can span one, so everything up to the last newline read is decided and
+//! released. A line-delimited protocol — a stdio MCP server's JSON-RPC, a
+//! server-sent event — then reaches its reader a whole line at a time instead
+//! of waiting for the next line to push it out. A value that holds a newline
+//! keeps the constant lag for the whole stream.
 
 use std::io::{self, Read, Write};
 
@@ -48,6 +55,9 @@ pub struct Redactor {
     needles: Vec<Needle>,
     placeholders: Vec<String>,
     longest: usize,
+    /// Whether some needle holds a newline byte, so that a match could span
+    /// one and a newline settles nothing.
+    multiline: bool,
     /// The tail of the last chunk, shorter than the longest needle, not yet
     /// decided. It may hold part of a value, so it is wiped like one.
     carry: Zeroizing<Vec<u8>>,
@@ -63,6 +73,7 @@ impl Redactor {
             needles: Vec::new(),
             placeholders: Vec::new(),
             longest: 0,
+            multiline: false,
             carry: Zeroizing::new(Vec::new()),
         };
         for (value, placeholder) in values {
@@ -83,6 +94,7 @@ impl Redactor {
             return;
         }
         self.longest = self.longest.max(bytes.len());
+        self.multiline |= bytes.contains(&b'\n');
         self.needles.push(Needle { bytes, placeholder });
     }
 
@@ -93,7 +105,8 @@ impl Redactor {
 
     /// Scan `chunk` after what was carried over, writing out everything that
     /// is settled: text before a match and the placeholder for a match, up
-    /// to the tail too short to hold the longest needle.
+    /// to the tail too short to hold the longest needle — or through the
+    /// last newline, when that is further and no needle holds one.
     pub fn feed(&mut self, chunk: &[u8], out: &mut impl Write) -> io::Result<()> {
         if self.is_empty() {
             out.write_all(chunk)?;
@@ -126,11 +139,26 @@ impl Redactor {
     /// tell whoever writes the input whether their guess is a prefix of the
     /// value — a secret recovered a byte at a time. At a constant lag, what
     /// is written and when depends on the values only through a whole match.
+    ///
+    /// When no needle holds a newline, every place before the buffer's last
+    /// newline is decided too: a match starting there would have to end
+    /// before the newline, inside the buffer. How far that releases depends
+    /// on where the input put its newline, never on the values, since a
+    /// guess cut short by a newline is no prefix of anything a needle can
+    /// still grow into.
     fn write_redacted(&self, buffer: &[u8], out: &mut impl Write, end: bool) -> io::Result<usize> {
+        let settled = if self.multiline {
+            0
+        } else {
+            buffer
+                .iter()
+                .rposition(|&byte| byte == b'\n')
+                .map_or(0, |at| at + 1)
+        };
         let (mut at, mut written) = (0, 0);
         while at < buffer.len() {
             let hay = &buffer[at..];
-            if !end && hay.len() < self.longest {
+            if !end && at >= settled && hay.len() < self.longest {
                 break;
             }
             match self
@@ -484,6 +512,81 @@ mod tests {
         }
         r.finish(&mut out).unwrap();
         assert_eq!(out, input.as_bytes(), "the end decides the rest");
+    }
+
+    // A line-delimited reply — a stdio MCP server's JSON-RPC — is shorter
+    // than the lag, and nothing follows it until the client answers: no
+    // needle holds a newline, so the line goes out whole as soon as its
+    // newline is read, redacted, and only what follows it is held.
+    #[test]
+    fn a_line_is_released_whole_when_no_value_holds_a_newline() {
+        let mut r = redactor(&[(KEY, REF)]);
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+        assert!(reply.len() < r.longest);
+        assert_eq!(
+            fed(&mut r, format!("{reply}\n").as_bytes()),
+            format!("{reply}\n").as_bytes()
+        );
+
+        let line = format!("{{\"key\":\"{KEY}\"}}\n");
+        assert_eq!(
+            fed(&mut r, format!("{line}{{\"next").as_bytes()),
+            format!("{{\"key\":\"{REF}\"}}\n").as_bytes()
+        );
+        let mut out = Vec::new();
+        r.finish(&mut out).unwrap();
+        assert_eq!(out, b"{\"next", "what follows the newline waited");
+    }
+
+    // A value split across two reads is still caught when a newline comes
+    // between the reads elsewhere: the first read releases through its own
+    // newline and holds the start of the value, the second finishes it.
+    #[test]
+    fn a_value_split_across_reads_around_a_newline_is_still_caught() {
+        let mut r = redactor(&[(KEY, REF)]);
+        let (head, tail) = KEY.split_at(10);
+        assert_eq!(fed(&mut r, format!("one\nkey={head}").as_bytes()), b"one\n");
+        assert_eq!(
+            fed(&mut r, format!("{tail} two\n").as_bytes()),
+            format!("key={REF} two\n").as_bytes()
+        );
+    }
+
+    // A newline settles nothing about a guess either: a prefix of the value
+    // and another guess of its length, each cut short by a newline, release
+    // the same bytes.
+    #[test]
+    fn a_newline_releases_the_same_after_a_prefix_as_after_any_guess() {
+        for len in 1..KEY.len() {
+            let prefix = format!("{}\nrest", &KEY[..len]);
+            let other = format!("{}\nrest", "z".repeat(len));
+            let from_prefix = fed(&mut redactor(&[(KEY, REF)]), prefix.as_bytes());
+            let from_other = fed(&mut redactor(&[(KEY, REF)]), other.as_bytes());
+            assert_eq!(from_prefix.len(), from_other.len(), "at {len}");
+            assert_eq!(from_prefix.len(), len + 1, "at {len}");
+        }
+    }
+
+    // A value that holds a newline could be matched across one, so a newline
+    // settles nothing and the constant lag stands for the whole stream: the
+    // value is caught across the reads it spans and its lines are never
+    // printed on their own.
+    #[test]
+    fn a_value_that_holds_a_newline_keeps_the_constant_lag() {
+        let pem = "-----BEGIN KEY-----\nmock-line-one\nmock-line-two\n-----END KEY-----";
+        let mut r = redactor(&[(pem, "<pem>")]);
+        assert_eq!(fed(&mut r, b"short\n"), b"", "held, newline or not");
+
+        let text = format!("a {pem} b\n");
+        for split in 0..=text.len() {
+            let mut r = redactor(&[(pem, "<pem>")]);
+            let (head, tail) = text.as_bytes().split_at(split);
+            assert_eq!(
+                through(&mut r, &[head, tail]),
+                "a <pem> b\n",
+                "split at {split}"
+            );
+        }
     }
 
     #[test]
