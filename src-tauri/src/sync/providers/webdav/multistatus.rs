@@ -4,17 +4,28 @@
 //! Only what the store asks for is taken: each `<response>`'s `<href>`, and
 //! from a `<propstat>` whose status is 2xx the resource type, `getetag`,
 //! `getcontentlength` and `getlastmodified`. Elements outside the `DAV:`
-//! namespace are skipped. Refused outright: a body that is not UTF-8, whose
-//! root is not `DAV:multistatus`, that declares a document type (where entity
-//! expansion would live), that names an entity other than XML's five, or that
-//! runs past [`MAX_RESPONSES`] resources, [`MAX_DEPTH`] levels or
-//! [`MAX_FIELD`] bytes in one value. Which of the resources are inside the
-//! folder that was asked about is [`super::client`]'s to settle.
+//! namespace are skipped.
+//!
+//! A status says one of three things ([`Said`]), of a resource or of the
+//! properties asked for: here it is, there is none (`404`), or anything else,
+//! which is the server not telling. Only the second is absence. The third is
+//! kept on the resource ([`Resource::withheld`]) for whoever reads the
+//! listing to refuse: a pack the server would not describe is not a pack
+//! that is not there.
+//!
+//! Refused outright: a body that is not UTF-8, whose root is not
+//! `DAV:multistatus`, that declares a document type (where entity expansion
+//! would live), that names an entity other than XML's five, that carries a
+//! status that is not one, or that runs past [`MAX_RESPONSES`] resources,
+//! [`MAX_DEPTH`] levels or [`MAX_FIELD`] bytes in one value. Which of the
+//! resources are inside the folder that was asked about is
+//! [`super::client`]'s to settle.
 
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::NsReader;
+use reqwest::StatusCode;
 
 use crate::error::{Error, Result};
 
@@ -34,6 +45,10 @@ pub(super) struct Resource {
     /// The `href` as the server wrote it, entities resolved, still
     /// percent-encoded.
     pub href: String,
+    /// The status the server gave instead of the resource, or of a property
+    /// asked for, when it was neither a success nor a `404`: what follows
+    /// does not describe the resource, and its absence least of all.
+    pub withheld: Option<StatusCode>,
     pub collection: bool,
     /// The entity-tag, exactly as the server spelled it (`"…"` or `W/"…"`);
     /// `None` when there was none, or one that is not an entity-tag.
@@ -80,23 +95,48 @@ fn tag(ns: &ResolveResult<'_>, local: &str) -> Tag {
     }
 }
 
-/// The values one `<propstat>` carries, kept only if its status is 2xx.
+/// What a `<status>` says of the resource, or of the properties, it stands
+/// beside.
+enum Said {
+    Given,
+    /// `404`: there is none.
+    Absent,
+    /// Anything else: the server did not say.
+    Withheld(StatusCode),
+}
+
+/// `HTTP/1.1 200 OK` and the like, by the code in the second word.
+fn said(status: &str) -> Result<Said> {
+    let code: StatusCode = status
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| unreadable("it carries a status that is not one"))?;
+    Ok(match code {
+        code if code.is_success() => Said::Given,
+        StatusCode::NOT_FOUND => Said::Absent,
+        code => Said::Withheld(code),
+    })
+}
+
+/// The values one `<propstat>` carries, and what its status says of them.
 #[derive(Default)]
 struct Props {
     collection: bool,
     etag: Option<String>,
     length: Option<u64>,
     modified: String,
-    ok: bool,
+    said: Option<Said>,
 }
 
 /// One `<response>` while it is being read.
 #[derive(Default)]
 struct Draft {
-    href: Option<String>,
+    /// One, or several that share a response-level `<status>`.
+    hrefs: Vec<String>,
     resource: Resource,
-    /// A response-level `<status>` that is not 2xx: the resource is not there.
-    failed: bool,
+    /// A response-level `<status>` of `404`: the resources are not there.
+    absent: bool,
 }
 
 fn unreadable(why: impl std::fmt::Display) -> Error {
@@ -130,12 +170,7 @@ pub(super) fn parse(body: &[u8]) -> Result<Vec<Resource>> {
                 match (parent, tag) {
                     (None, Tag::Multistatus) if !rooted => rooted = true,
                     (None, _) => return Err(unreadable("it is not a multistatus")),
-                    (Some(Tag::Multistatus), Tag::Response) => {
-                        if resources.len() >= MAX_RESPONSES {
-                            return Err(unreadable("it lists too many resources"));
-                        }
-                        draft = Some(Draft::default());
-                    }
+                    (Some(Tag::Multistatus), Tag::Response) => draft = Some(Draft::default()),
                     (Some(Tag::Response), Tag::Propstat) => props = Some(Props::default()),
                     (Some(Tag::ResourceType), Tag::Collection) => {
                         if let Some(props) = props.as_mut() {
@@ -155,17 +190,21 @@ pub(super) fn parse(body: &[u8]) -> Result<Vec<Resource>> {
                 match (parent, tag) {
                     (Some(Tag::Response), Some(Tag::Href)) => {
                         if let Some(draft) = draft.as_mut() {
-                            draft.href = Some(value.to_string());
+                            draft.hrefs.push(value.to_string());
                         }
                     }
                     (Some(Tag::Response), Some(Tag::Status)) => {
                         if let Some(draft) = draft.as_mut() {
-                            draft.failed = !is_success(value);
+                            match said(value)? {
+                                Said::Given => {}
+                                Said::Absent => draft.absent = true,
+                                Said::Withheld(status) => draft.resource.withheld = Some(status),
+                            }
                         }
                     }
                     (Some(Tag::Propstat), Some(Tag::Status)) => {
                         if let Some(props) = props.as_mut() {
-                            props.ok = is_success(value);
+                            props.said = Some(said(value)?);
                         }
                     }
                     (Some(Tag::Prop), Some(Tag::GetEtag)) => {
@@ -185,26 +224,41 @@ pub(super) fn parse(body: &[u8]) -> Result<Vec<Resource>> {
                     }
                     (Some(Tag::Response), Some(Tag::Propstat)) => {
                         if let (Some(draft), Some(props)) = (draft.as_mut(), props.take()) {
-                            if props.ok {
-                                let resource = &mut draft.resource;
-                                resource.collection |= props.collection;
-                                resource.etag = props.etag.or(resource.etag.take());
-                                resource.length = props.length.or(resource.length);
-                                if !props.modified.is_empty() {
-                                    resource.modified = props.modified;
+                            let resource = &mut draft.resource;
+                            match props.said {
+                                Some(Said::Given) => {
+                                    resource.collection |= props.collection;
+                                    resource.etag = props.etag.or(resource.etag.take());
+                                    resource.length = props.length.or(resource.length);
+                                    if !props.modified.is_empty() {
+                                        resource.modified = props.modified;
+                                    }
+                                }
+                                // Properties the resource does not have.
+                                Some(Said::Absent) => {}
+                                Some(Said::Withheld(status)) => {
+                                    resource.withheld.get_or_insert(status);
+                                }
+                                None => {
+                                    return Err(unreadable("it carries no status for a property"))
                                 }
                             }
                         }
                     }
                     (Some(Tag::Multistatus), Some(Tag::Response)) => {
-                        if let Some(Draft {
-                            href: Some(href),
-                            mut resource,
-                            failed: false,
-                        }) = draft.take()
-                        {
-                            resource.href = href;
-                            resources.push(resource);
+                        let Draft {
+                            hrefs,
+                            resource,
+                            absent,
+                        } = draft.take().unwrap_or_default();
+                        if !absent {
+                            if resources.len() + hrefs.len() > MAX_RESPONSES {
+                                return Err(unreadable("it lists too many resources"));
+                            }
+                            resources.extend(hrefs.into_iter().map(|href| Resource {
+                                href,
+                                ..resource.clone()
+                            }));
                         }
                     }
                     _ => {}
@@ -264,15 +318,6 @@ fn push(field: &mut String, text: &str) -> Result<()> {
     }
     field.push_str(text);
     Ok(())
-}
-
-/// `HTTP/1.1 200 OK` and the like: a 2xx code in the second word.
-fn is_success(status: &str) -> bool {
-    status
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse::<u16>().ok())
-        .is_some_and(|code| (200..300).contains(&code))
 }
 
 /// `value` if it is an entity-tag (RFC 9110 §8.8.3): optionally `W/`, then
@@ -345,6 +390,7 @@ mod tests {
             vec![
                 Resource {
                     href: "/remote.php/dav/files/alex/Rowel/Vaults/".into(),
+                    withheld: None,
                     collection: true,
                     etag: Some("\"65f1\"".into()),
                     length: None,
@@ -352,6 +398,7 @@ mod tests {
                 },
                 Resource {
                     href: "/remote.php/dav/files/alex/Rowel/Vaults/a1b2.rowel".into(),
+                    withheld: None,
                     collection: false,
                     etag: Some("\"9c0e4\"".into()),
                     length: Some(2048),
@@ -378,7 +425,7 @@ mod tests {
 
     // A resource the server reports as missing, or with no href, is not one.
     #[test]
-    fn a_failed_or_nameless_response_is_left_out() {
+    fn a_missing_or_nameless_response_is_left_out() {
         let body = multistatus(
             r#"<d:response><d:href>/gone</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>
                <d:response><d:propstat><d:prop/><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
@@ -392,17 +439,70 @@ mod tests {
         assert_eq!(hrefs, ["/kept"]);
     }
 
-    // A propstat that is not 2xx contributes nothing, whatever it holds.
+    // A propstat that is not 2xx contributes nothing, whatever it holds. A
+    // `404` is properties the resource does not have; any other status is
+    // the server not saying, and the resource carries it.
     #[test]
     fn only_a_successful_propstat_is_read() {
-        let body = multistatus(
-            r#"<d:response><d:href>/f</d:href><d:propstat><d:prop><d:getetag>"x"</d:getetag>
-               <d:resourcetype><d:collection/></d:resourcetype></d:prop>
-               <d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat></d:response>"#,
+        let propstat = |status: &str| {
+            let body = multistatus(&format!(
+                r#"<d:response><d:href>/f</d:href><d:propstat><d:prop><d:getetag>"x"</d:getetag>
+                   <d:resourcetype><d:collection/></d:resourcetype></d:prop>
+                   <d:status>HTTP/1.1 {status}</d:status></d:propstat></d:response>"#
+            ));
+            parse(body.as_bytes()).unwrap().remove(0)
+        };
+        for status in ["404 Not Found", "403 Forbidden"] {
+            let resource = propstat(status);
+            assert_eq!(resource.etag, None, "{status}");
+            assert!(!resource.collection, "{status}");
+        }
+        assert_eq!(propstat("404 Not Found").withheld, None);
+        assert_eq!(
+            propstat("403 Forbidden").withheld,
+            Some(StatusCode::FORBIDDEN)
         );
-        let resource = &parse(body.as_bytes()).unwrap()[0];
-        assert_eq!(resource.etag, None);
-        assert!(!resource.collection);
+    }
+
+    // Only a `404` says a resource is not there. Any other failure stays in
+    // the listing, marked, under every `href` it was given for: left out, a
+    // pack the server would not show would read as a pack that is gone.
+    #[test]
+    fn a_resource_the_server_would_not_describe_is_kept_and_marked() {
+        let body = multistatus(
+            r#"<d:response><d:href>/a</d:href><d:href>/b</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response>
+               <d:response><d:href>/c</d:href><d:status>HTTP/1.1 423 Locked</d:status></d:response>
+               <d:response><d:href>/d</d:href><d:href>/e</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>
+               <d:response><d:href>/f</d:href><d:status>HTTP/1.1 200 OK</d:status></d:response>"#,
+        );
+        let said: Vec<(String, Option<u16>)> = parse(body.as_bytes())
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.href, r.withheld.map(|status| status.as_u16())))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("/a".to_string(), Some(403)),
+                ("/b".to_string(), Some(403)),
+                ("/c".to_string(), Some(423)),
+                ("/f".to_string(), None),
+            ]
+        );
+    }
+
+    // A status that cannot be read, or a propstat with none, could be either
+    // answer, so the body is refused rather than guessed at.
+    #[test]
+    fn a_status_that_is_not_one_is_refused() {
+        for bad in [
+            r#"<d:response><d:href>/a</d:href><d:status>gone</d:status></d:response>"#,
+            r#"<d:response><d:href>/a</d:href><d:status>HTTP/1.1 OK</d:status></d:response>"#,
+            r#"<d:response><d:href>/a</d:href><d:propstat><d:prop/><d:status/></d:propstat></d:response>"#,
+            r#"<d:response><d:href>/a</d:href><d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>"#,
+        ] {
+            assert!(parse(multistatus(bad).as_bytes()).is_err(), "{bad}");
+        }
     }
 
     // The classic expansion attack and an external entity: the document type

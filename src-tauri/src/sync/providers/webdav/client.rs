@@ -113,7 +113,7 @@ impl Dav {
     /// The resources at `url` (and directly inside it, at [`Depth::One`]),
     /// or `None` when there is nothing there.
     pub(super) async fn propfind(&self, url: &Url, depth: Depth) -> Result<Option<Vec<Resource>>> {
-        let method = Method::from_bytes(b"PROPFIND").expect("a valid method");
+        let method = propfind_method();
         let request = self
             .request(method.clone(), url)
             .header(
@@ -233,6 +233,10 @@ impl Dav {
     }
 }
 
+fn propfind_method() -> Method {
+    Method::from_bytes(b"PROPFIND").expect("a valid method")
+}
+
 /// A status no call here expects, as a sentence. A `403` says whether it was
 /// a read or a write that was refused.
 fn status_error(status: StatusCode, method: &Method) -> Error {
@@ -345,11 +349,16 @@ pub(super) struct Listing {
     pub children: Vec<(String, Resource)>,
 }
 
-/// Sort `resources` by where their `href`s point. The resource asked about
-/// has to be among them: an answer that does not name it is not about it, and
-/// reading it as an empty folder could have a run upload a lockbox again
-/// beside the one already there. Anything that is neither it nor directly
-/// inside it, or not on its host, is left out.
+/// Sort `resources` by where their `href`s point. Anything that is neither
+/// the resource asked about nor directly inside it, or not on its host, is
+/// left out.
+///
+/// What is left is the whole of what is there, or an error. The resource
+/// asked about has to be among them, and the server has to have described it
+/// and each of the ones inside it ([`Resource::withheld`]): an answer that
+/// leaves a pack or the packs folder out is not one that says it is gone, and
+/// reading it so could have a run upload a lockbox again beside the one
+/// already there.
 pub(super) fn listing(url: &Url, resources: Vec<Resource>) -> Result<Listing> {
     let own = segments(url).ok_or_else(|| Error::Other(NOT_DAV.into()))?;
     let mut this = None;
@@ -358,16 +367,20 @@ pub(super) fn listing(url: &Url, resources: Vec<Resource>) -> Result<Listing> {
         let Some(path) = resolve(url, &resource.href) else {
             continue;
         };
-        if path == own {
-            this = Some(resource);
-        } else if path.len() == own.len() + 1 && path.starts_with(&own) {
-            let name = path
-                .last()
-                .expect("one longer than the folder's own")
-                .clone();
-            if plain_name(&name) {
-                children.push((name, resource));
-            }
+        // Directly inside, under a name a pack or the packs folder could
+        // have.
+        let name = (path.len() == own.len() + 1 && path.starts_with(&own))
+            .then(|| path.last().filter(|name| plain_name(name)).cloned())
+            .flatten();
+        if name.is_none() && path != own {
+            continue;
+        }
+        if let Some(status) = resource.withheld {
+            return Err(status_error(status, &propfind_method()));
+        }
+        match name {
+            Some(name) => children.push((name, resource)),
+            None => this = Some(resource),
         }
     }
     let this = this.ok_or_else(|| {
@@ -449,6 +462,59 @@ mod tests {
         )
         .unwrap();
         assert!(names(&listing).is_empty(), "{:?}", names(&listing));
+    }
+
+    // A folder, a pack or the packs folder the server answered a refusal for
+    // is an error in the server's words for it, never a listing without it.
+    // What is refused outside the folder is none of the store's business.
+    #[test]
+    fn an_answer_that_withholds_what_is_in_the_folder_is_refused() {
+        let dir = Url::parse(DIR).unwrap();
+        let withheld = |href: &str, status| Resource {
+            withheld: Some(status),
+            ..resource(href)
+        };
+        let path = "/remote.php/dav/files/alex%40example.com/Rowel/Vaults/";
+        for (answer, why) in [
+            (
+                vec![
+                    resource(DIR),
+                    withheld(&format!("{path}a1b2.rowel"), StatusCode::FORBIDDEN),
+                ],
+                REFUSED.to_string(),
+            ),
+            (
+                vec![withheld(DIR, StatusCode::UNAUTHORIZED)],
+                WRONG_LOGIN.to_string(),
+            ),
+            (
+                vec![
+                    resource(DIR),
+                    withheld(&format!("{path}old/"), StatusCode::LOCKED),
+                ],
+                "the WebDAV server answered 423 Locked to PROPFIND".to_string(),
+            ),
+        ] {
+            match listing(&dir, answer) {
+                Err(e) => assert_eq!(e.to_string(), why),
+                Ok(_) => panic!("read as a listing: {why}"),
+            }
+        }
+
+        let listing = listing(
+            &dir,
+            vec![
+                resource(DIR),
+                resource(&format!("{path}a1b2.rowel")),
+                withheld(
+                    "/remote.php/dav/files/bob/Rowel/Vaults/e5f6.rowel",
+                    StatusCode::FORBIDDEN,
+                ),
+                withheld(&format!("{path}deep/a1b2.rowel"), StatusCode::FORBIDDEN),
+            ],
+        )
+        .unwrap();
+        assert_eq!(names(&listing), ["a1b2.rowel"]);
     }
 
     // An answer that never names the folder asked about is no answer about

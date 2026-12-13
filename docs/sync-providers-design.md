@@ -710,7 +710,9 @@ The layout under it is every provider's: `<url>/Rowel/Vaults/<vault-id>.rowel`.
 - **Untrusted answers.** Multistatus bodies go through `quick-xml` with no
   DTD, no entity but XML's five, and caps on size, depth and count; a listing
   must name the folder asked about; `href`s outside it are dropped and never
-  used to build a URL.
+  used to build a URL. Inside a `207`, only a `404` says a resource or a
+  property is not there: any other status for the folder or for something
+  directly in it fails the listing with that status.
 - **Not done.** Digest auth, client certificates, self-signed certificates the
   OS does not trust, following redirects (none are, on any host), and upload
   limits a server sets below the 256 MiB pack cap (its `413` is reported).

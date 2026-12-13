@@ -476,6 +476,55 @@ fn a_hostile_listing_offers_nothing_and_is_never_an_empty_account() {
     assert!(block_on(Store::over(&tokens).list_vaults()).is_err());
 }
 
+// A server that answers `403` for the packs folder, or for a pack in it,
+// inside a `207` has not said they are gone: the probe fails with the
+// refusal, rather than finding an account with no lockbox in it to start
+// fresh in or to connect the open one beside.
+#[test]
+fn a_pack_the_server_will_not_show_is_never_an_empty_account() {
+    let (server, tokens) = connected();
+    remote(&tokens).upload(b"pack", None).unwrap();
+    let home = super::fake::HOME;
+    let folder = |path: &str| {
+        format!(
+            r#"<d:response><d:href>{home}{path}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#
+        )
+    };
+    let forbidden = |path: &str| {
+        format!(
+            r#"<d:response><d:href>{home}{path}</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response>"#
+        )
+    };
+    let probe = |store: &Store| match block_on(crate::sync::setup::find_packs(store)) {
+        Err(e) => e.to_string(),
+        Ok(found) => panic!("read as an account holding {} lockboxes", found.len()),
+    };
+    let refused = "the WebDAV server does not let this user open that folder";
+
+    // The packs folder itself.
+    server.answer_propfind_with(&format!(
+        r#"<d:multistatus xmlns:d="DAV:">{}{}</d:multistatus>"#,
+        folder("Rowel/"),
+        forbidden("Rowel/Vaults/")
+    ));
+    assert_eq!(probe(&Store::over(&tokens)), refused);
+
+    // A pack in it.
+    server.answer_propfind_with(&format!(
+        r#"<d:multistatus xmlns:d="DAV:">{}{}</d:multistatus>"#,
+        folder("Rowel/"),
+        folder("Rowel/Vaults/")
+    ));
+    let store = Store::over(&tokens);
+    block_on(store.packs()).unwrap().unwrap();
+    server.answer_propfind_with(&format!(
+        r#"<d:multistatus xmlns:d="DAV:">{}{}</d:multistatus>"#,
+        folder("Rowel/Vaults/"),
+        forbidden(&pack())
+    ));
+    assert_eq!(probe(&store), refused);
+}
+
 // A pack larger than the cap is refused before it is held whole.
 #[test]
 fn a_download_over_the_cap_is_refused() {

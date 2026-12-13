@@ -1579,7 +1579,10 @@ the same encrypted bytes any provider holds.
   pull parser that refuses a document type (no entity is ever expanded),
   any entity but XML's five, more than 10,000 resources, 32 levels or 4 MiB.
   A listing has to name the folder it was asked about, or it is an error
-  rather than an empty account; an `href` on another host, outside the folder
+  rather than an empty account, and so is one that answers anything but a
+  `404` (a `403`, say) in place of the folder, of a pack or of the packs
+  folder: a lockbox the server will not show is never read as one that is
+  not there; an `href` on another host, outside the folder
   or more than one level down is left out; no request URL is ever built from
   an `href`, only from the folder the user named and a plain file name.
 - **A missing `Rowel/` is an empty account**, as in Dropbox: the next push
