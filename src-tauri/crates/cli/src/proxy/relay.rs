@@ -424,11 +424,12 @@ fn with_causes(error: &dyn Error) -> String {
 
 /// An upstream's body on its way to the client: each chunk through the
 /// redactor as it comes, and on as soon as the redactor releases it, so the
-/// client reads a stream while it runs. The redactor holds back a constant
-/// tail, fewer bytes than the longest form of a value (`redact`), until more
-/// comes or the body ends: the end of a server-sent event waits for the
-/// next event's first bytes, or the stream's end, and never for a timer,
-/// which would release a value slow to arrive in pieces too short to match.
+/// client reads a stream while it runs. The redactor holds back a tail,
+/// fewer bytes than the longest form of a value (`redact`), until more comes
+/// or the body ends — but when no value holds a newline it settles through
+/// the last newline read, so a server-sent event goes on as soon as its
+/// closing blank line arrives. Nothing is released on a timer, which would
+/// let a value slow to arrive out in pieces too short to match.
 /// A body that fails — the upstream gone, or silent past the idle timeout —
 /// fails the client's, the held tail withheld: the status went out with the
 /// headers, so a connection closed before the body's end is how the client
