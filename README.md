@@ -97,7 +97,7 @@ Down the road there may be a paid option for professional teams that need extra 
 - An SSH agent for `ssh` and git commit signing, off by default: the keys stay in the vault, and every signature is a grant you approve or a rule you wrote ([details](docs/ssh-agent.md))
 - Touch ID, Face ID or Windows Hello unlock
 - Locks itself when you're inactive and clears copied secrets from the clipboard
-- Export to CSV, FIDO CXF, or Bitwarden-compatible JSON, plus encrypted backups
+- Export to CSV, FIDO CXF, or Bitwarden-compatible JSON, plus encrypted backups, which on desktop can be made automatically once a day into a folder you choose
 - Move to a new device by signing in to your cloud account, or on desktop by restoring a backup file
 - A recovery kit: a code you keep on paper that opens your vault if you forget your master password, and stops working when you replace it or change the password
 - Master-password changes are crash-safe, and an interrupted one rolls back

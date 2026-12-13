@@ -253,6 +253,25 @@ describe('the account listing a sync run reported', () => {
   })
 })
 
+// A backup lands whenever it is due, with Settings closed as a rule. The
+// lockbox's "last saved" is the probe's to carry, so the probe is read again
+// from here, whatever is on screen.
+describe('backup:auto', () => {
+  it('rereads the probe that carries when each lockbox was last saved', () => {
+    clearCalls('app_status')
+
+    handlerFor(EVENTS.backupAuto)({
+      seq: 1,
+      enabled: true,
+      folder: '/Users/me/Documents/Rowel Backups',
+      lastAt: '2026-12-13T10:00:00.000Z',
+      failed: null
+    })
+
+    expect(calls('app_status')).toHaveLength(1)
+  })
+})
+
 describe('oslock:status', () => {
   it('follows the listener coming up, then being lost', () => {
     setApp(appStatusDefault())
