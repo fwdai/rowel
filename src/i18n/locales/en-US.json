@@ -1220,5 +1220,13 @@
   "{{count}} codes added to existing logins_one": "{{count}} code added to an existing login",
   "{{count}} codes added to existing logins_other": "{{count}} codes added to existing logins",
   "Items": "Items",
-  "Save or discard your changes before opening another item.": "Save or discard your changes before opening another item."
+  "Save or discard your changes before opening another item.": "Save or discard your changes before opening another item.",
+  "Back up automatically": "Back up automatically",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.",
+  "Backup folder": "Backup folder",
+  "The last automatic backup failed: the folder is missing.": "The last automatic backup failed: the folder is missing.",
+  "The last automatic backup failed: the folder cannot be written to.": "The last automatic backup failed: the folder cannot be written to.",
+  "The last automatic backup failed.": "The last automatic backup failed.",
+  "Last automatic backup {{when}}": "Last automatic backup {{when}}",
+  "No automatic backup yet": "No automatic backup yet"
 }

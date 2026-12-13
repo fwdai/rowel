@@ -206,6 +206,7 @@ the options page and set to "never".
   - [Screen capture](#screen-capture)
 - [Starting and importing](#starting-and-importing)
 - [Cloud sync](#cloud-sync)
+- [Automatic backups](#automatic-backups)
 - [Other network requests](#other-network-requests)
 - [What Rowel defends against](#what-rowel-defends-against)
 - [Sharing a secret](#sharing-a-secret)
@@ -1686,6 +1687,46 @@ with AES-256-GCM under a subkey of the lockbox's key
 - A forged or replayed marker can therefore stop sync and nothing more. The
   UI then offers to re-upload the device's copy, which clears the marker, or
   to delete it locally.
+
+## Automatic backups
+
+On the desktop, with Settings › Sync & backup › Back up automatically on,
+the open lockbox is written as a `.rowel` backup into a folder at most once
+a calendar day while it changes (`backup.rs`). Off by default.
+
+- **A backup is a pack.** The same file a manual backup and a sync push
+  write: the plaintext KDF descriptor, the recovery slot if the lockbox has
+  one, and the SQLCipher snapshot. It opens
+  with the master password the lockbox had when it was written, and whoever
+  has the file can guess that password offline at Argon2id's cost per guess,
+  as with any pack. After a password change, the backups already written
+  stay under the old password, and open to a recovery code the lockbox had
+  then.
+- **As private as the folder.** Each file is written owner-only and by
+  atomic rename (`storage::atomic_write_private`). The default folder is
+  "Rowel Backups" in the user's Documents (their home directory on a system
+  that names no Documents folder), which the OS may itself sync to a
+  cloud (iCloud Drive's Desktop & Documents, OneDrive's folder backup); a
+  portable copy uses its data folder, on the drive it travels with. The folder
+  is chosen with the OS dialog opened from Rust and kept in `settings.json`
+  in plaintext; the webview cannot set it.
+- **What is kept.** The ten newest automatic backups of each lockbox. A
+  file's name is the manual backup's, then a tag of eight random hex
+  characters that is that lockbox's alone, then " automatic" before the
+  extension. Older ones are deleted by that tag and mark; no other file in
+  the folder is touched. Two lockboxes of one name are two sets of files, and
+  a lockbox renamed since still rotates the backups made under its old name.
+- **Bookkeeping beside the vault.** `vault.auto-backup.json` holds when the
+  last one was written, the folder it went into (another folder is given a
+  backup at the next check), the lockbox's tag, a SHA-256 digest over the
+  lockbox's rows as it held them with a short one of its recovery slot (what
+  tells a changed lockbox, or one given a recovery kit, from one that has
+  not), and why the last try failed. Plaintext, like the last-backup date: a
+  time, a path, a random tag, hashes over sealed data, and a reason. A missing or unwritable folder is reported on
+  the Settings row only.
+- **Under the session.** A backup is packed only while the vault is
+  unlocked, from a connection keyed as the session is, and is not written if
+  the vault's key changed while it was being made.
 
 ## Other network requests
 

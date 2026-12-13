@@ -6,6 +6,7 @@ import i18n, { changeLocale } from '@/i18n'
 import { dates } from '@/utils/time'
 import { setSettings } from '@/api/app'
 import type { SyncStatus } from '@/api/sync'
+import type { AutoBackupStatus } from '@/api/backup'
 import type { RemotePack } from '@/api/setup'
 import {
   auditDone,
@@ -775,6 +776,126 @@ describe('Settings › sync', () => {
       )
       expect(screen.getByTestId('settings-drive-connect')).toBeInTheDocument()
       expect(useApp.getState().sync.configured).toBe(false)
+    })
+  })
+
+  describe('automatic backups', () => {
+    const status = (over: Partial<AutoBackupStatus> = {}): AutoBackupStatus => ({
+      seq: 0,
+      enabled: true,
+      folder: '/Users/me/Documents/Rowel Backups',
+      lastAt: null,
+      failed: null,
+      ...over
+    })
+    const toggle = () => screen.getByTestId('settings-auto-backup-toggle')
+
+    // Off on a fresh install, with the folder they would go to said; on, the
+    // row says there is none yet.
+    it('are off until switched on, and say where they go', async () => {
+      await openBackup()
+      expect(await screen.findByTestId('settings-auto-backup')).toHaveTextContent(
+        'Back up automatically'
+      )
+      expect(toggle()).toHaveAttribute('aria-checked', 'false')
+      expect(toggle()).toHaveAccessibleName('Back up automatically')
+      expect(screen.getByTestId('settings-auto-backup-folder')).toHaveTextContent(
+        '/Users/me/Documents/Rowel Backups'
+      )
+      expect(screen.queryByTestId('settings-auto-backup-last')).not.toBeInTheDocument()
+
+      await userEvent.click(toggle())
+
+      expect(calls('auto_backup_set_enabled')).toEqual([{ enabled: true }])
+      expect(toggle()).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByTestId('settings-auto-backup-last')).toHaveTextContent(
+        'No automatic backup yet'
+      )
+    })
+
+    // The folder is the OS dialog's answer, asked of Rust: the webview sends
+    // no path, and shows the one it is handed back.
+    it('take their folder from the dialog Rust opens', async () => {
+      mockCommand('auto_backup_choose_folder', () => status({ folder: '/Volumes/Backup/Rowel' }))
+      await openBackup()
+      await userEvent.click(await screen.findByTestId('settings-auto-backup-change'))
+
+      expect(calls('auto_backup_choose_folder')).toEqual([{}])
+      expect(screen.getByTestId('settings-auto-backup-folder')).toHaveTextContent(
+        '/Volumes/Backup/Rowel'
+      )
+    })
+
+    // When the last one was made, and — from the next try on, as Rust
+    // announces it — why one failed; a try that lands moves "last saved".
+    it('say when the last one was made, or why the last try failed', async () => {
+      subscribeToEvents()
+      mockCommand('auto_backup_status', () => status({ lastAt: daysAgo(1) }))
+      await openBackup()
+      expect(await screen.findByTestId('settings-auto-backup-last')).toHaveTextContent(
+        'Last automatic backup 1 day ago'
+      )
+      clearCalls('app_status')
+
+      act(() => emitEvent(EVENTS.backupAuto, status({ lastAt: daysAgo(1), failed: 'folderMissing' })))
+      expect(screen.getByTestId('settings-auto-backup-failed')).toHaveTextContent(
+        'The last automatic backup failed: the folder is missing.'
+      )
+
+      act(() => emitEvent(EVENTS.backupAuto, status({ failed: 'folderUnwritable' })))
+      expect(screen.getByTestId('settings-auto-backup-failed')).toHaveTextContent(
+        'The last automatic backup failed: the folder cannot be written to.'
+      )
+      expect(calls('app_status')).toHaveLength(2)
+    })
+
+    // Turning backups on starts a check, and the check's event can land
+    // before the command's own answer, which was read before the backup was
+    // made: the later status is the one kept, whichever arrived last.
+    it('keep the later status when an older answer arrives after a newer event', async () => {
+      const answer = deferred<AutoBackupStatus>()
+      mockCommand('auto_backup_set_enabled', () => answer.promise)
+      await openBackup()
+      await userEvent.click(await screen.findByTestId('settings-auto-backup-toggle'))
+
+      act(() => emitEvent(EVENTS.backupAuto, status({ seq: 2, lastAt: daysAgo(1) })))
+      expect(screen.getByTestId('settings-auto-backup-last')).toHaveTextContent(
+        'Last automatic backup 1 day ago'
+      )
+
+      await act(async () => answer.resolve(status({ seq: 1 })))
+      expect(screen.getByTestId('settings-auto-backup-last')).toHaveTextContent(
+        'Last automatic backup 1 day ago'
+      )
+      expect(toggle()).toHaveAttribute('aria-checked', 'true')
+    })
+
+    // A system that offers no default folder leaves the row empty, and the
+    // switch and the way to choose one stay where they are: choosing a folder
+    // is the way out.
+    it('keep their controls when there is no folder yet', async () => {
+      mockCommand('auto_backup_status', () => status({ enabled: false, folder: '' }))
+      mockCommand('auto_backup_choose_folder', () =>
+        status({ enabled: false, folder: '/mnt/backups' })
+      )
+      await openBackup()
+
+      expect(await screen.findByTestId('settings-auto-backup-toggle')).toBeInTheDocument()
+      expect(screen.getByTestId('settings-auto-backup-folder')).toBeEmptyDOMElement()
+      await userEvent.click(screen.getByTestId('settings-auto-backup-change'))
+      expect(screen.getByTestId('settings-auto-backup-folder')).toHaveTextContent('/mnt/backups')
+    })
+
+    it('say so when a change does not take', async () => {
+      mockCommand('auto_backup_set_enabled', () =>
+        Promise.reject({ kind: 'other', message: 'no' })
+      )
+      await openBackup()
+      await userEvent.click(await screen.findByTestId('settings-auto-backup-toggle'))
+      expect(await screen.findByTestId('settings-auto-backup-error')).toHaveTextContent(
+        'Could not save. Please try again.'
+      )
+      expect(toggle()).toHaveAttribute('aria-checked', 'false')
     })
   })
 

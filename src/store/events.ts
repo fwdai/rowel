@@ -91,6 +91,11 @@ export const subscribeToEvents = (): (() => void) => {
     // made here (`RenameRow`).
     on(EVENTS.workspacesRenamed, () => void refreshApp()),
     on(EVENTS.recoveryChanged, () => void refreshApp()),
+    // An automatic backup was tried. One that landed moved the lockbox's
+    // "last saved", which the probe carries — and it lands whenever it is
+    // due, with Settings closed as a rule, so the probe is read again from
+    // here rather than from the page that shows it.
+    on(EVENTS.backupAuto, () => void refreshApp()),
     // The one reaction to a lock, whoever asked for it: the lock command, the
     // inactivity autolock, the tray, a workspace switch. Every one of them ends
     // in `session::lock` on the Rust side, so none of them has to hand-roll

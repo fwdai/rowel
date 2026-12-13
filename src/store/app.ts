@@ -244,9 +244,10 @@ const lockboxIds = (workspaces: AppStatus['workspaces']) => workspaces.map(w => 
  * before a transition can resolve after the event that transition emitted;
  * without this it would put the older state back on screen. Equal sequence
  * numbers mean the same transition, and the incoming copy is taken so a
- * `configured` that changed without a transition still lands.
+ * `configured` that changed without a transition still lands. The same holds
+ * for any status that reaches the webview both as an answer and as an event.
  */
-const newer = <T extends { seq: number }>(held: T, incoming: T): T =>
+export const newer = <T extends { seq: number }>(held: T, incoming: T): T =>
   incoming.seq >= held.seq ? incoming : held
 
 /**
