@@ -57,10 +57,19 @@ fn e2e_data_dir() -> Result<PathBuf> {
     }
 }
 
+// What a listening broker holds open in the directory: its socket and its
+// one-broker lock. Neither is state a spec starts from, and the listener is
+// bound once per process, so a socket file unlinked under it would leave every
+// later spec that turns a switch on with nothing to connect to.
+const BROKER_FILES: [&str; 2] = [
+    rowel_broker::socket::SOCKET_FILE,
+    rowel_broker::server::LOCK_FILE,
+];
+
 // Empty the directory without removing the directory itself (the app already
 // holds its path). Covers the DB triple, both sidecars, the biometric marker,
-// the preferences file, cached icons, sync scratch — everything, so no spec
-// inherits a stray file.
+// the preferences file, cached icons, sync scratch — everything but the
+// broker's own two files, so no spec inherits a stray file.
 fn wipe_dir(dir: &Path) -> Result<()> {
     if !dir.exists() {
         fs::create_dir_all(dir)?;
@@ -68,6 +77,9 @@ fn wipe_dir(dir: &Path) -> Result<()> {
     }
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
+        if BROKER_FILES.iter().any(|name| entry.file_name() == *name) {
+            continue;
+        }
         // `file_type` here does not follow symlinks, so a link is unlinked
         // rather than recursed into.
         if entry.file_type()?.is_dir() {
@@ -167,6 +179,24 @@ mod tests {
 
         assert!(dir.exists(), "the data dir itself must survive");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn wipe_leaves_a_listening_brokers_socket_and_lock() {
+        let dir = tmp_dir();
+        fs::write(dir.join("settings.json"), "{}").unwrap();
+        for name in BROKER_FILES {
+            fs::write(dir.join(name), "").unwrap();
+        }
+
+        wipe_dir(&dir).unwrap();
+
+        let mut left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["broker.lock", "browser.sock"]);
     }
 
     #[test]
