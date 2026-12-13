@@ -458,6 +458,11 @@ pub struct Connection<H> {
     /// does not let it in, ends its access with the next request, and what
     /// the client is stays the lockbox's word, not the connection's.
     proved: Vec<String>,
+    /// Whether a key this connection proved was an extension's. It admits
+    /// nothing, since every request is still checked against the lists, and
+    /// decides only that the connection ends once autofill is off
+    /// ([`Connection::ended`]).
+    extension: bool,
     /// The hash the last `get-databasehash` told the client, when it was not
     /// the open vault's: the open vault's at the time, and the one told. The
     /// replies that follow carry it while the open vault is still that one.
@@ -479,12 +484,21 @@ impl<H: Host> Connection<H> {
             host,
             session: Session::new(),
             proved: Vec::new(),
+            extension: false,
             told: None,
         }
     }
 
     pub fn host(&self) -> &H {
         &self.host
+    }
+
+    /// Whether the connection is over: the host is off, or autofill is and
+    /// this is an extension's connection. Asked before every request, and a
+    /// request that finds it so is not answered, so an extension sees the app
+    /// gone when autofill is turned off, whatever the Agents switch says.
+    pub fn ended(&self) -> bool {
+        !self.host.enabled() || (self.extension && !self.host.client_access().extensions)
     }
 
     /// One request in, one reply out, both JSON. Never fails: whatever cannot
@@ -572,7 +586,7 @@ impl<H: Host> Connection<H> {
                 let client = self.host.associate_on_channel(key, id_key, &hello)?;
                 self.host.client_access().check(client.kind)?;
                 let reply = association_reply(hash, &client);
-                self.prove(&client.key);
+                self.prove(&client);
                 Ok(reply)
             }
             "test-associate" => {
@@ -594,7 +608,7 @@ impl<H: Host> Connection<H> {
                 self.host.client_access().check(known.kind)?;
                 self.host.client_seen(key);
                 let reply = association_reply(hash, &known);
-                self.prove(key);
+                self.prove(&known);
                 Ok(reply)
             }
             "get-logins" => {
@@ -999,9 +1013,9 @@ impl<H: Host> Connection<H> {
             .ok_or(Code::AssociationFailed)?;
         self.host.client_access().check(client.kind)?;
         if let Some(beside) = roaming {
-            self.prove(&beside.key);
+            self.prove(&beside);
         }
-        self.prove(&client.key);
+        self.prove(&client);
         Ok(Admitted {
             client,
             here: is_here,
@@ -1009,10 +1023,11 @@ impl<H: Host> Connection<H> {
         })
     }
 
-    /// Keep `key` as one this connection proved, ahead of the others.
-    fn prove(&mut self, key: &str) {
-        self.proved.retain(|proved| proved != key);
-        self.proved.insert(0, key.to_string());
+    /// Keep `client`'s key as one this connection proved, ahead of the others.
+    fn prove(&mut self, client: &Client) {
+        self.proved.retain(|proved| proved != &client.key);
+        self.proved.insert(0, client.key.clone());
+        self.extension |= client.kind == ClientKind::Extension;
     }
 
     /// The roaming clients that fill for a person, whatever the host lists:

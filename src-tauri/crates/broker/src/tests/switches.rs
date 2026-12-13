@@ -173,3 +173,29 @@ fn an_agent_stays_an_agent_when_autofill_is_off() {
     }
     assert!(connection.host().grant_requests.borrow().is_empty());
 }
+
+#[test]
+fn turning_autofill_off_ends_an_extension_connection_and_no_other() {
+    // As when autofill was the host's one switch, locked or not.
+    let (_, connection) = associated();
+    assert!(!connection.ended());
+    connection.host().extensions_enabled.set(false);
+    assert!(connection.ended());
+    connection.host().locked.set(true);
+    assert!(connection.ended());
+    connection.host().locked.set(false);
+    connection.host().extensions_enabled.set(true);
+    assert!(!connection.ended());
+
+    // The command line's connections go on, and so does one no key was
+    // proved on, which is all `rowel status` needs.
+    let (_, agent) = agent_associated(GrantAnswer::Denied);
+    let (_, sidecar) = sidecar_associated(Mock::unlocked(), GrantAnswer::Denied);
+    let unproved = Connection::new(Mock::unlocked());
+    for connection in [&agent, &sidecar, &unproved] {
+        connection.host().extensions_enabled.set(false);
+        assert!(!connection.ended());
+        connection.host().agents_enabled.set(false);
+        assert!(connection.ended());
+    }
+}
