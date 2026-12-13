@@ -829,6 +829,7 @@ describe('Settings › sync', () => {
     // When the last one was made, and — from the next try on, as Rust
     // announces it — why one failed; a try that lands moves "last saved".
     it('say when the last one was made, or why the last try failed', async () => {
+      subscribeToEvents()
       mockCommand('auto_backup_status', () => status({ lastAt: daysAgo(1) }))
       await openBackup()
       expect(await screen.findByTestId('settings-auto-backup-last')).toHaveTextContent(

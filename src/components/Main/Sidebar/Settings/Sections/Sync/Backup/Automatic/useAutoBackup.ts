@@ -6,7 +6,7 @@ import {
   type AutoBackupStatus
 } from '@/api/backup'
 import { on, EVENTS } from '@/api/events'
-import { newer, refreshApp } from '@/store'
+import { newer } from '@/store'
 
 export interface AutoBackup {
   /** How they stand, or null until Rust has said. */
@@ -19,9 +19,10 @@ export interface AutoBackup {
 
 /**
  * Automatic backups as Rust has them, followed live: every try announces how
- * they stand (`backup:auto`), and one that lands moves the lockbox's last
- * saved backup too, which the app probe carries. A command's answer and that
- * event are two routes for the same status, so whichever way one arrives it
+ * they stand (`backup:auto`). One that lands moves the lockbox's last saved
+ * backup too; the app-wide listener rereads the probe that carries it
+ * (`store/events`), since a backup lands with this page closed as a rule. A
+ * command's answer and that event are two routes for the same status, so whichever way one arrives it
  * is kept only if it is not older than the one held (`newer`): turning
  * backups on starts a check whose event can land before the command's own
  * answer does.
@@ -38,10 +39,7 @@ export function useAutoBackup(): AutoBackup {
     autoBackupStatus()
       .then(next => active && take(next))
       .catch(() => active && setFailed(true))
-    const pending = on(EVENTS.backupAuto, next => {
-      take(next)
-      void refreshApp()
-    })
+    const pending = on(EVENTS.backupAuto, take)
     return () => {
       active = false
       pending.then(unlisten => unlisten()).catch(() => {})

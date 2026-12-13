@@ -204,15 +204,18 @@ fn run(app: &AppHandle) -> Result<()> {
     // lockbox, one predating descriptors) is not due.
     //
     // Under the setup step, which a password change holds from its first
-    // write to its last: a change finishing between the descriptor being read
-    // and the session's key being taken would pair the old descriptor with
-    // the new key, in a backup neither password opens. The step is waited
-    // for ([`step_when_free`]): the unlock that asked for this check is
-    // still holding it.
+    // write to its last, and held here until the database has been copied.
+    // A change finishing between the descriptor being read and the session's
+    // key being taken would pair the old descriptor with the new key, in a
+    // backup neither password opens. One under way during the copy has
+    // sealed the items under the new key before it re-keys the database: a
+    // copy of that, should the change then roll back, is a backup that opens
+    // and whose items do not. The step is waited for ([`step_when_free`]):
+    // the unlock that asked for this check is still holding it.
     let (folder, make) = folder_of(app, &config)?;
     let into = folder.to_string_lossy().into_owned();
+    let step = step_when_free(&state)?;
     let (target, digest, tag, pack, key) = {
-        let _step = step_when_free(&state)?;
         let _paths = state.workspace_lock.lock().unwrap();
         let active = workspace::active_id(app);
         let target = backup_target(&root, &Registry::load(&root), &active, None, |_| true)?;
@@ -232,10 +235,12 @@ fn run(app: &AppHandle) -> Result<()> {
         (target, digest, tag, pack, key)
     };
 
-    // Packed without the guard, as a sync's pack is, and then held to the key
-    // it was made under: one a password change has left is not written, and
-    // the next check backs the lockbox up under the new one.
+    // Packed without the session guard, as a sync's pack is, so nothing
+    // waits on the session for a copy of the whole database; the step is let
+    // go once the copy is made. The pack is then held to the key it was made
+    // under: a session that has ended or changed since writes nothing.
     let packed = pack();
+    drop(step);
     {
         let session = state.session.lock().unwrap();
         if *key != *session.key()?.sqlcipher_key() {
@@ -460,19 +465,21 @@ mod tests {
     }
 
     // The descriptor a backup is headed with and the key its database is
-    // sealed under are read in one go, under the step a password change
-    // holds: taken before either is read, it keeps a change from finishing
-    // between the two and leaving a backup neither password opens.
+    // sealed under are read, and the database copied, under the step a
+    // password change holds: taken before any of it and let go after the
+    // copy, it keeps a change from landing in between, or a copy from
+    // catching one half done.
     #[test]
     fn the_descriptor_and_the_key_are_read_under_the_setup_step() {
         use crate::session::lock_scope::body_of;
         let body = body_of(include_str!("backup.rs"), "fn run(");
         let step = body.find("step_when_free(").expect("run takes the step");
-        for read in ["backup_target(", "session.key()", "pack_open("] {
+        let let_go = body.find("drop(step)").expect("run lets the step go");
+        for read in ["backup_target(", "session.key()", "pack_open(", "pack()"] {
             let at = body
                 .find(read)
                 .unwrap_or_else(|| panic!("run calls {read}"));
-            assert!(step < at, "{read} is read under the step");
+            assert!(step < at && at < let_go, "{read} is under the step");
         }
     }
 
