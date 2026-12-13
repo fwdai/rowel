@@ -34,9 +34,10 @@ safari-native.js ─────────────┴──▶ SafariWebEx
   `~/Library/Group Containers/UFBL3F444A.app.rowel.desktop/` (a debug build's
   is in its `dev/` subdirectory, as everywhere else; `browser::group_socket_dir`
   decides the path). Both feed the same accept handling, lock signals
-  included (`browser::server::start`). The data-directory listener is bound
-  first and decides whether the host is on at all, as before; the Safari one
-  is bound best-effort after it, and a failure there — the path too long for a
+  included (`browser::server::reconcile`). The data-directory listener is
+  bound first, for the extensions and the command line alike; the Safari one
+  is bound best-effort after it, only once **Fill logins in your browser** is
+  on, and answers only while it is. A failure there — the path too long for a
   socket address, the container not creatable — is logged as "Safari
   extension unavailable: …" and affects nothing else. A debug build run with
   `ROWEL_DB_DIR` does not bind it. The app creates the container directory

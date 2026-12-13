@@ -22,6 +22,7 @@ use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
 use crate::keys::{ClientKey, Keys, Role};
+use crate::transport;
 use crate::workload;
 use crate::CLIENT_ID;
 
@@ -425,7 +426,13 @@ impl AgentError {
 impl fmt::Display for AgentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            AgentError::Unreachable(e) => write!(f, "Rowel is not running or not reachable: {e}"),
+            AgentError::Unreachable(e) => {
+                write!(f, "Rowel is not running or not reachable: {e}")?;
+                match transport::app_hint() {
+                    Some(hint) => write!(f, ". {hint}"),
+                    None => Ok(()),
+                }
+            }
             AgentError::Keys(e) => write!(f, "the client key could not be used: {e}"),
             AgentError::Identity(e) => write!(f, "the workload identity could not be proved: {e}"),
             AgentError::Channel(e) => write!(f, "the app answered out of protocol: {e}"),
