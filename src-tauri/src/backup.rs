@@ -13,8 +13,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,13 @@ pub const KEPT: usize = 10;
 /// a calendar day; an hour is what it takes to see the day turn, which a
 /// day-long sleep would see late by however long the machine slept.
 const EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// How long a check waits for the setup step, and how often it asks. An
+/// unlock holds the step while it opens the session and asks for the check
+/// that follows from inside it, and a password change holds it for the
+/// Argon2id behind the new key: both are over within seconds.
+const STEP_WAIT: Duration = Duration::from_secs(30);
+const STEP_POLL: Duration = Duration::from_millis(250);
 
 /// What tells an automatic backup's name from a manual one's.
 const MARK: &str = "automatic";
@@ -78,6 +85,9 @@ pub enum Failure {
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoBackupStatus {
+    /// Which state of things this is ([`CHANGES`]), so that of two answers
+    /// the webview holds the later one, whichever arrived last.
+    pub seq: u64,
     pub enabled: bool,
     /// Where they go, for the row to show.
     pub folder: String,
@@ -109,12 +119,27 @@ fn folder_of(app: &AppHandle, config: &AutoBackupSettings) -> Result<(PathBuf, b
     }
 }
 
-/// The settings and the open lockbox's outcome, as the row shows them.
+/// Moved by every change to what [`status`] says: the settings written, a
+/// try noted beside the vault. A command's answer and the event a check
+/// emits are two routes for the same facts, and an answer read before a
+/// backup landed can arrive after the event that announced it.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// What [`status`] says has changed.
+pub fn changed() {
+    CHANGES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The settings and the open lockbox's outcome, as the row shows them. The
+/// number is read before the facts, so a change landing between the two
+/// leaves this answer numbered below the one that announces the change.
 pub fn status(app: &AppHandle) -> Result<AutoBackupStatus> {
+    let seq = CHANGES.load(Ordering::SeqCst);
     let config = settings::current(app).auto_backup;
     let (folder, _) = folder_of(app, &config)?;
     let outcome = read_outcome(&storage::workspace_dir(app)?);
     Ok(AutoBackupStatus {
+        seq,
         enabled: config.enabled,
         folder: folder.to_string_lossy().into_owned(),
         last_at: outcome.at,
@@ -149,10 +174,19 @@ pub fn check(app: &AppHandle) {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
+    // Let go however the check ends, a panic included: one that never let go
+    // would turn every later check away, and backups would stop without a
+    // word.
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _running = Running;
     if let Err(e) = run(app) {
         log::info!("no automatic backup this time: {e}");
     }
-    RUNNING.store(false, Ordering::SeqCst);
 }
 
 fn run(app: &AppHandle) -> Result<()> {
@@ -168,9 +202,17 @@ fn run(app: &AppHandle) -> Result<()> {
     // everywhere: what is packed is the session's, under the descriptor and
     // name of the lockbox that is open. One a backup cannot be made of (an org
     // lockbox, one predating descriptors) is not due.
+    //
+    // Under the setup step, which a password change holds from its first
+    // write to its last: a change finishing between the descriptor being read
+    // and the session's key being taken would pair the old descriptor with
+    // the new key, in a backup neither password opens. The step is waited
+    // for ([`step_when_free`]): the unlock that asked for this check is
+    // still holding it.
     let (folder, make) = folder_of(app, &config)?;
     let into = folder.to_string_lossy().into_owned();
     let (target, digest, tag, pack, key) = {
+        let _step = step_when_free(&state)?;
         let _paths = state.workspace_lock.lock().unwrap();
         let active = workspace::active_id(app);
         let target = backup_target(&root, &Registry::load(&root), &active, None, |_| true)?;
@@ -232,6 +274,7 @@ fn run(app: &AppHandle) -> Result<()> {
                 },
             };
             write_outcome(&dir, &outcome)?;
+            changed();
             // An automatic backup is a backup: "last saved" counts it.
             if outcome.failed.is_none() {
                 workspace::record_backup_in(&root, &id, &at)?;
@@ -240,6 +283,19 @@ fn run(app: &AppHandle) -> Result<()> {
     }
     events::auto_backup(app, &status(app)?);
     Ok(())
+}
+
+// The setup step, once whoever holds it lets go, for up to [`STEP_WAIT`]. A
+// check runs on a thread of its own, so the wait holds nothing up; one that
+// outlasts it makes no backup this time, and the next check looks again.
+fn step_when_free(state: &AppState) -> Result<crate::commands::setup::SetupStep<'_>> {
+    let until = Instant::now() + STEP_WAIT;
+    loop {
+        match crate::commands::setup::begin_step(state) {
+            Err(Error::SetupBusy) if Instant::now() < until => std::thread::sleep(STEP_POLL),
+            step => return step,
+        }
+    }
 }
 
 /// Whether a lockbox that digests to `digest` ([`held`]) is due an automatic
@@ -401,6 +457,46 @@ mod tests {
             tag: Some(TAG.into()),
             failed: None,
         }
+    }
+
+    // The descriptor a backup is headed with and the key its database is
+    // sealed under are read in one go, under the step a password change
+    // holds: taken before either is read, it keeps a change from finishing
+    // between the two and leaving a backup neither password opens.
+    #[test]
+    fn the_descriptor_and_the_key_are_read_under_the_setup_step() {
+        use crate::session::lock_scope::body_of;
+        let body = body_of(include_str!("backup.rs"), "fn run(");
+        let step = body.find("step_when_free(").expect("run takes the step");
+        for read in ["backup_target(", "session.key()", "pack_open("] {
+            let at = body
+                .find(read)
+                .unwrap_or_else(|| panic!("run calls {read}"));
+            assert!(step < at, "{read} is read under the step");
+        }
+    }
+
+    // An unlock asks for a check while it still holds the step: the check
+    // waits for it to be let go rather than giving the backup up until the
+    // next hour.
+    #[test]
+    fn a_check_waits_for_the_setup_step_to_be_let_go() {
+        let state = AppState::default();
+        let held = crate::commands::setup::begin_step(&state).unwrap();
+        let waited = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                let started = Instant::now();
+                step_when_free(&state).map(|_| started.elapsed())
+            });
+            std::thread::sleep(STEP_POLL * 2);
+            drop(held);
+            waiting.join().unwrap()
+        });
+        assert!(waited.unwrap() >= STEP_POLL, "it waited for the step");
+        assert!(
+            crate::commands::setup::begin_step(&state).is_ok(),
+            "and let it go"
+        );
     }
 
     // Once a day, and only for a lockbox that changed since the last one.

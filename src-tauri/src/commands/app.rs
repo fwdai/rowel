@@ -30,10 +30,10 @@ pub struct AppStatus {
     /// two that drift apart.
     sync: SyncStatus,
     /// The providers this build can connect, in the order the pickers offer
-    /// them. Google Drive and Dropbox always; iCloud only on an Apple device
-    /// whose binary is signed for CloudKit, and a folder only on desktop
-    /// (`sync::Provider::supported`), so the frontend never offers a connect
-    /// that cannot start.
+    /// them. Google Drive, Dropbox and WebDAV always; iCloud only on an Apple
+    /// device whose binary is signed for CloudKit, and a folder only on
+    /// desktop (`sync::Provider::supported`), so the frontend never offers a
+    /// connect that cannot start.
     providers: Vec<crate::sync::Provider>,
     /// Whether this build can sign in to a company's Rowel Server: on
     /// desktop, where the sign-in comes back to a loopback listener; not yet
@@ -147,6 +147,15 @@ pub fn snapshot(app: &AppHandle) -> Result<AppStatus> {
         active_workspace,
         recovery_kit,
     })
+}
+
+/// Whether the lock screen offers biometric unlock and would not refuse it
+/// for the master password falling due: what the extension's Unlock button
+/// may have it run without bringing the window forward (`browser::unlock`).
+#[cfg(desktop)]
+pub fn biometric_unlock_offered(app: &AppHandle) -> bool {
+    snapshot(app)
+        .is_ok_and(|status| status.biometric.available && status.biometric.password_due.is_none())
 }
 
 /// What the webview is handed before its own scripts run, as

@@ -129,9 +129,12 @@ pub struct Entry {
     /// the API's root, and `scopes` whatever the issuer granted, kept as the
     /// text it was typed as (space- or comma-separated); none of the three is
     /// secret. An expiry reuses `expiry_date`, the way an identity reuses
-    /// `number`. camelCase on the wire like `privateKey`. All `None` on every
-    /// other kind, so existing vault JSON, `.swftx` backups and fixtures
-    /// serialize byte-identically to before.
+    /// `number`. A key that mints short-lived tokens holds a refresh token in
+    /// `api_key` and says where to exchange it: `token_url`, the OAuth token
+    /// endpoint, `client_id`, and `client_secret` when the client has one —
+    /// the second secret. camelCase on the wire like `privateKey`. All `None`
+    /// on every other kind, so existing vault JSON, `.swftx` backups and
+    /// fixtures serialize byte-identically to before.
     #[serde(rename = "apiKey", default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +143,16 @@ pub struct Entry {
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<String>,
+    #[serde(rename = "tokenUrl", default, skip_serializing_if = "Option::is_none")]
+    pub token_url: Option<String>,
+    #[serde(rename = "clientId", default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(
+        rename = "clientSecret",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
     /// WebAuthn passkeys stored on a login entry. `None` when the entry has
@@ -223,6 +236,20 @@ pub const MATCH_NEVER: &str = "never";
 
 fn site_rule() -> String {
     MATCH_SITE.to_string()
+}
+
+/// Every website of a login, first one first: `list` when it holds any, else
+/// `primary` under the `site` rule, else none. The one reading of the two
+/// members a login's websites are kept in, here and in an import's rows.
+pub fn websites_or(list: &[Website], primary: Option<&str>) -> Vec<Website> {
+    if !list.is_empty() {
+        return list.to_vec();
+    }
+    primary
+        .filter(|url| !url.trim().is_empty())
+        .map(|url| Website::new(url, MATCH_SITE))
+        .into_iter()
+        .collect()
 }
 
 impl Website {
@@ -334,47 +361,51 @@ impl Entry {
             .unwrap_or_default();
     }
 
-    /// Hold `website` and `websites` to each other, as a save that comes from
-    /// an editor of `website` alone needs: the list's first URL becomes
-    /// `website`, and a cleared `website` takes the first website off the
-    /// list, leaving the next one first. An empty list is no list. A writer
-    /// that edits the list writes its first URL to `website` too: where the
-    /// two disagree, `website` is what is kept.
-    pub fn settle_websites(&mut self) {
-        let Some(list) = self.websites.as_mut() else {
+    /// Hold `website` and `websites` to each other on a save, whichever of the
+    /// two the caller edited. `stored` is the row the save replaces, if any.
+    ///
+    /// A save changes what its caller edited and nothing else, and a website
+    /// is its whole row: the URL, the rule and the keys a newer build wrote.
+    /// So a `website` left as the stored one means the list is the caller's
+    /// word: it is kept row for row as it came, and its first URL becomes
+    /// `website`. A `website` that is not the stored one was edited on its
+    /// own, by an editor that knows nothing of the list, and only the first
+    /// row follows it: it takes the new URL, or is taken off when the website
+    /// was cleared, leaving the next one first. Should that edit make the
+    /// first row one the list already holds, whole row alike, the repeat it
+    /// made is dropped; rows that share a URL and differ in the rest each say
+    /// something, and stay. An empty list is no list.
+    pub fn settle_websites(&mut self, stored: Option<&Entry>) {
+        let Some(mut list) = self.websites.take() else {
             return;
         };
-        match self.website.as_deref().filter(|w| !w.trim().is_empty()) {
-            Some(primary) => {
-                if let Some(first) = list.first_mut() {
-                    first.url = primary.to_string();
-                }
+        let primary = self.website.clone().unwrap_or_default();
+        let edited = primary
+            != stored
+                .and_then(|s| s.website.as_deref())
+                .unwrap_or_default();
+        if edited && !list.is_empty() {
+            let mut first = list.remove(0);
+            if !primary.trim().is_empty() {
+                first.url = primary;
+                list.retain(|site| *site != first);
+                list.insert(0, first);
             }
-            None if !list.is_empty() => {
-                list.remove(0);
-                if let Some(next) = list.first() {
-                    self.website = Some(next.url.clone());
-                }
-            }
+        }
+        match list.first() {
+            Some(first) => self.website = Some(first.url.clone()),
+            None if !edited => self.website = None,
             None => {}
         }
-        if list.is_empty() {
-            self.websites = None;
-        }
+        self.websites = (!list.is_empty()).then_some(list);
     }
 
-    /// Every website of a login, first one first: the list when there is one,
-    /// else `website` under the `site` rule, else none.
+    /// Every website of a login, first one first (see [`websites_or`]).
     pub fn all_websites(&self) -> Vec<Website> {
-        match &self.websites {
-            Some(list) if !list.is_empty() => list.clone(),
-            _ => self
-                .website
-                .iter()
-                .filter(|w| !w.trim().is_empty())
-                .map(|w| Website::new(w.as_str(), MATCH_SITE))
-                .collect(),
-        }
+        websites_or(
+            self.websites.as_deref().unwrap_or_default(),
+            self.website.as_deref(),
+        )
     }
 
     /// Fill an `ssh` entry's fingerprint, and its public line when it has
@@ -713,16 +744,18 @@ pub struct EntryMetaDto {
     pub title: String,
     pub tags: Vec<String>,
     pub url_host: String,
+    // The hosts of every website of a login with more than one, first first
+    // (the `url_hosts` column), so the list's search finds it by any of them;
+    // absent for a login with one, which `url_host` says alone, and on every
+    // other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url_hosts: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card_brand: Option<String>,
     pub favorite: bool,
     // Whether the entry holds a passkey. Derived metadata, so the list can mark
     // the row without revealing anything; the passkeys themselves stay sealed.
     pub has_passkey: bool,
-    // Whether this device holds a past version of the entry, so the item's
-    // menu offers its history without asking for the list first.
-    #[serde(default)]
-    pub has_history: bool,
     // An env file's name and variable count, derived at save time like
     // `card_brand`; absent on every other kind and on rows not yet stamped.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -761,11 +794,15 @@ impl From<&crate::store::EntryMeta> for EntryMetaDto {
             title: m.title.clone(),
             tags: serde_json::from_str(&m.tags).unwrap_or_default(),
             url_host: m.url_host.clone(),
+            url_hosts: m
+                .url_hosts
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<Vec<String>>(json).ok())
+                .filter(|hosts| hosts.len() > 1),
             // "none" marks a completed derivation with no match — internal only.
             card_brand: m.card_brand.clone().filter(|b| b != "none"),
             favorite: m.favorite,
             has_passkey: m.has_passkey,
-            has_history: m.has_history,
             file_name: m.file_name.clone(),
             var_count: m.var_count,
             username: m.username.clone().filter(|u| !u.is_empty()),
@@ -852,8 +889,9 @@ pub struct AuditItem {
     /// zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breach_count: Option<u64>,
-    /// The entry's website is plain `http://` on a public host, so the
-    /// password crosses the network unencrypted. Never set for an address on
+    /// One of the entry's websites, whichever its place or rule, is plain
+    /// `http://` on a public host, so the password crosses the network
+    /// unencrypted where it is typed there. Never set for an address on
     /// the local network or this machine, where there is often no https to
     /// switch to.
     #[serde(default)]
@@ -1164,18 +1202,22 @@ mod tests {
             "id": "1", "type": "apikey", "title": "Coupler.io",
             "apiKey": "cpl_live_abc", "environment": "production",
             "baseUrl": "https://api.coupler.io/v1", "scopes": "read write",
-            "expiry_date": "2027-01-01"
+            "expiry_date": "2027-01-01", "tokenUrl": "https://auth.coupler.io/token",
+            "clientId": "rowel", "clientSecret": "cs_abc"
         }))
         .unwrap();
         assert_eq!(entry.api_key.as_deref(), Some("cpl_live_abc"));
         assert_eq!(entry.base_url.as_deref(), Some("https://api.coupler.io/v1"));
         assert_eq!(entry.expiry_date.as_deref(), Some("2027-01-01"));
+        assert_eq!(entry.client_secret.as_deref(), Some("cs_abc"));
 
         let out = serde_json::to_value(&entry).unwrap();
         assert_eq!(out["apiKey"], "cpl_live_abc");
         assert_eq!(out["baseUrl"], "https://api.coupler.io/v1");
         assert_eq!(out["environment"], "production");
         assert_eq!(out["scopes"], "read write");
+        assert_eq!(out["tokenUrl"], "https://auth.coupler.io/token");
+        assert_eq!(out["clientId"], "rowel");
         assert!(out.get("api_key").is_none());
         assert!(out.get("base_url").is_none());
 
@@ -1185,6 +1227,10 @@ mod tests {
         assert!(legacy.api_key.is_none());
         let out = serde_json::to_string(&legacy).unwrap();
         assert!(!out.contains("apiKey") && !out.contains("scopes"), "{out}");
+        assert!(
+            !out.contains("tokenUrl") && !out.contains("client"),
+            "{out}"
+        );
     }
 
     // Extras are ordered and kind-agnostic, and an entry without them carries
@@ -1367,11 +1413,12 @@ mod tests {
     // moves the first one and keeps the rest, rule and unknown keys alike.
     #[test]
     fn settling_keeps_the_other_websites_and_follows_the_first() {
+        let stored = two_sites();
         let mut renamed = Entry {
             title: "Renamed".into(),
             ..two_sites()
         };
-        renamed.settle_websites();
+        renamed.settle_websites(Some(&stored));
         assert_eq!(renamed.websites, two_sites().websites);
         assert_eq!(renamed.website.as_deref(), Some("https://a.test/login"));
 
@@ -1379,7 +1426,7 @@ mod tests {
             website: Some("https://a2.test".into()),
             ..two_sites()
         };
-        moved.settle_websites();
+        moved.settle_websites(Some(&stored));
         let list = moved.websites.unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].url, "https://a2.test");
@@ -1395,14 +1442,15 @@ mod tests {
             website: Some(String::new()),
             ..two_sites()
         };
-        cleared.settle_websites();
+        cleared.settle_websites(Some(&two_sites()));
         assert_eq!(cleared.website.as_deref(), Some("https://b.test"));
         let list = cleared.websites.clone().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].rule, MATCH_EXACT);
 
+        let stored = cleared.clone();
         cleared.website = Some(String::new());
-        cleared.settle_websites();
+        cleared.settle_websites(Some(&stored));
         assert_eq!(cleared.websites, None);
         assert_eq!(cleared.website.as_deref(), Some(""));
 
@@ -1411,9 +1459,110 @@ mod tests {
             websites: Some(vec![]),
             ..Entry::default()
         };
-        empty.settle_websites();
+        empty.settle_websites(None);
         assert_eq!(empty.websites, None);
         assert_eq!(empty.website.as_deref(), Some("https://a.test"));
+    }
+
+    // What an editor of the list sends: `website` as revealed, the list
+    // changed. The list's first URL becomes the website — reordered, emptied,
+    // or on a new login that names only the list.
+    #[test]
+    fn an_edited_list_decides_the_website() {
+        let stored = two_sites();
+        let mut swapped = two_sites();
+        swapped.websites.as_mut().unwrap().reverse();
+        swapped.settle_websites(Some(&stored));
+        assert_eq!(swapped.website.as_deref(), Some("https://b.test"));
+        let list = swapped.websites.unwrap();
+        assert_eq!(list[0].rule, MATCH_EXACT);
+        assert_eq!(list[1].url, "https://a.test/login");
+
+        let mut emptied = Entry {
+            websites: Some(vec![]),
+            ..two_sites()
+        };
+        emptied.settle_websites(Some(&stored));
+        assert_eq!(emptied.website, None);
+        assert_eq!(emptied.websites, None);
+
+        let mut fresh = Entry {
+            website: None,
+            ..two_sites()
+        };
+        fresh.settle_websites(None);
+        assert_eq!(fresh.website.as_deref(), Some("https://a.test/login"));
+        assert_eq!(fresh.websites, two_sites().websites);
+    }
+
+    // A save that edits neither the website nor the list hands the list back
+    // row for row, whatever it holds: a URL under two rules, the same row
+    // twice, a rule and keys a newer build wrote. Nothing here tidies what
+    // the caller did not touch.
+    #[test]
+    fn a_save_that_edits_no_website_keeps_the_list_row_for_row() {
+        let stored: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test", "match": "never"},
+                {"url": "https://a.test", "match": "site"},
+                {"url": "https://b.test", "match": "pattern", "since": 3},
+                {"url": "https://b.test", "match": "pattern", "since": 3},
+                {"url": "https://c.test"}
+            ]
+        }))
+        .unwrap();
+        let mut renamed = Entry {
+            title: "Renamed".into(),
+            ..stored.clone()
+        };
+        renamed.settle_websites(Some(&stored));
+        assert_eq!(renamed.websites, stored.websites);
+        assert_eq!(renamed.website, stored.website);
+    }
+
+    // An edit of the website alone changes the first row and no other. Typed
+    // over with a URL the list already holds, the first row is dropped where
+    // the edit made it a repeat of another, whole row alike; a row under
+    // another rule, or with keys a newer build wrote, is not the same website
+    // and stays.
+    #[test]
+    fn a_website_typed_over_the_first_repeats_no_row_and_drops_none_that_differs() {
+        let plain: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test"},
+                {"url": "https://b.test"},
+                {"url": "https://c.test"},
+                {"url": "https://c.test"}
+            ]
+        }))
+        .unwrap();
+        let mut same = Entry {
+            website: Some("https://b.test".into()),
+            ..plain.clone()
+        };
+        same.settle_websites(Some(&plain));
+        let urls: Vec<&str> = same
+            .websites
+            .iter()
+            .flatten()
+            .map(|w| w.url.as_str())
+            .collect();
+        assert_eq!(urls, ["https://b.test", "https://c.test", "https://c.test"]);
+        assert_eq!(same.website.as_deref(), Some("https://b.test"));
+
+        let mut differing = Entry {
+            website: Some("https://b.test".into()),
+            ..two_sites()
+        };
+        differing.settle_websites(Some(&two_sites()));
+        let list = differing.websites.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0], Website::new("https://b.test", MATCH_SITE));
+        assert_eq!(list[1], two_sites().websites.unwrap()[1]);
     }
 
     // A custom item is its title, fields and note, and names its template.
@@ -1696,7 +1845,6 @@ mod tests {
             doc_country: None,
             url_hosts: None,
             template: None,
-            has_history: false,
         }
     }
 
@@ -1779,8 +1927,8 @@ mod tests {
     }
 
     // The list draws a custom item by its template, so the id reaches it;
-    // a custom item made from none, and every other kind, carry no key. The
-    // website hosts are for the autofill pass and stay in Rust.
+    // a custom item made from none, and every other kind, carry no key. One
+    // host is `urlHost` alone.
     #[test]
     fn meta_dto_carries_the_template_only_when_there_is_one() {
         let wifi = crate::store::EntryMeta {
@@ -1800,5 +1948,30 @@ mod tests {
         };
         let out = serde_json::to_value(EntryMetaDto::from(&blank)).unwrap();
         assert!(out.get("template").is_none());
+    }
+
+    // The list finds a login by any of its websites' hosts, so a login with
+    // more than one sends them all; with one, or not yet stamped, it sends
+    // none beside `urlHost`.
+    #[test]
+    fn meta_dto_carries_the_hosts_of_a_login_with_several_websites() {
+        let several = crate::store::EntryMeta {
+            url_hosts: Some(r#"["acme.test","acme-sso.test"]"#.into()),
+            ..meta(false)
+        };
+        let out = serde_json::to_value(EntryMetaDto::from(&several)).unwrap();
+        assert_eq!(
+            out["urlHosts"],
+            serde_json::json!(["acme.test", "acme-sso.test"])
+        );
+
+        for hosts in [Some(r#"["acme.test"]"#), Some("[]"), None] {
+            let one = crate::store::EntryMeta {
+                url_hosts: hosts.map(Into::into),
+                ..meta(false)
+            };
+            let out = serde_json::to_value(EntryMetaDto::from(&one)).unwrap();
+            assert!(out.get("urlHosts").is_none(), "{hosts:?}");
+        }
     }
 }

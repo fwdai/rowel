@@ -195,7 +195,9 @@ broker.
   `body` one in a request's JSON or form body, which the API takes as data it
   may keep or pass on: a rule covers only the modes it lists, so a rule
   written for `header` never serves a body, and one that should has to say
-  `body`. A `*.` host matches the subdomains of one registrable domain and
+  `body`. There is no `token` mode here: this broker does not mint tokens,
+  so an agent asking for one is refused (`TokenUnsupported`) and
+  `rowel admin rules add --mode token` says so. A `*.` host matches the subdomains of one registrable domain and
   nothing past a public suffix (`*.github.io` matches nothing, `*.amazonaws.com`
   no bucket under `s3.amazonaws.com`), whatever the file says. The floors of
   spec `03` hold whatever the rule says:

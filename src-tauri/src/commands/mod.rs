@@ -27,14 +27,13 @@ pub mod clipboard;
 // The agents on this machine the tool's MCP server is registered with. Desktop only.
 #[cfg(desktop)]
 pub mod local_agents;
-// E2E-only reset seam. Compiled out of release builds entirely (see e2e.rs for
-// the full gating rationale); the registration in lib.rs carries the same cfg.
-#[cfg(debug_assertions)]
+// E2E-only reset seam. Compiled out of release builds entirely, and out of a
+// phone's, which the suite does not drive (see e2e.rs for the full gating
+// rationale); the registration in lib.rs carries the same cfg.
+#[cfg(all(debug_assertions, desktop))]
 pub mod e2e;
 pub mod env;
 pub mod generator;
-// An item's past versions on this device: listing, opening and restoring one.
-pub mod history;
 pub mod import;
 // A company's Rowel Server: the sign-in, this device's standing there, and
 // the org lockboxes it hands the member.
@@ -42,6 +41,10 @@ pub mod org;
 // A master password changed on another device: adopting it, or replacing the
 // account's copy.
 pub mod password_sync;
+// Health's "On this computer": secrets kept in plain text in files, found and
+// moved into the vault. Desktop only, like the files it reads.
+#[cfg(desktop)]
+pub mod plaintext;
 // The recovery kit: making, replacing and removing one, and recovering with it.
 pub mod recovery;
 // First-run onboarding (connect Drive before a vault exists).

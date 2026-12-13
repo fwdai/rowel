@@ -150,7 +150,7 @@ pub fn serve_stream<H: Host + Send + 'static>(stream: Stream, host: H) {
 }
 
 /// Answer requests on one connection until the other side goes away — or the
-/// host is switched off, which ends the connection at its next request.
+/// connection is ended at its next request ([`Connection::ended`]).
 pub fn serve<H: Host>(mut stream: impl Read + Write, host: H) {
     let mut connection = Connection::new(host);
     loop {
@@ -162,7 +162,7 @@ pub fn serve<H: Host>(mut stream: impl Read + Write, host: H) {
                 break;
             }
         };
-        if !connection.host().enabled() {
+        if connection.ended() {
             break;
         }
         let reply = connection.handle(&request);

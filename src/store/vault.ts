@@ -9,7 +9,6 @@ import {
   setFavorite,
   clearPasswordHistory as clearPasswordHistoryCmd
 } from '@/api/vault'
-import { restoreEntryVersion } from '@/api/history'
 import { addAttachment, addAttachmentBytes, deleteAttachment } from '@/api/attachments'
 import { getAudit, type Audit } from '@/api/tools'
 import type { EntryDraft } from '@/kinds/draft'
@@ -538,25 +537,19 @@ export const toggleFavorite = async (id: string) => {
   scheduleSync()
 }
 
+// A row Rust wrote on its own — a `.env` moved in from Health's "On this
+// computer" — listed and synced as a save is. It holds no password, so what
+// the audit said stands.
+export const addWritten = (meta: EntryMeta) => {
+  setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
+  scheduleSync()
+}
+
 // The row's `updatedAt` moves, which is what makes the open entry reveal
 // itself again (see `useRevealed`) — and come back without its history.
 export const clearPasswordHistory = async (id: string) => {
   const meta = await clearPasswordHistoryCmd(id)
   setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
-  scheduleSync()
-}
-
-// A past version saved as the item. The row's `updatedAt` moves, so the open
-// item reveals itself again with what was restored, and it has a history now
-// if it had none: what it held before is the newest past version.
-//
-// The answer is for the list the item is still in, as `saveTags`'s is: one
-// that comes back after a lock or a lockbox switch finds a list without the
-// row, and is let go rather than put into a session that is not its own.
-export const restoreVersion = async (id: string, version: number) => {
-  const meta = await restoreEntryVersion(id, version)
-  if (!useVault.getState().items.some(row => row.id === id)) return
-  setEntries(upsert(useVault.getState().items, meta))
   scheduleSync()
 }
 

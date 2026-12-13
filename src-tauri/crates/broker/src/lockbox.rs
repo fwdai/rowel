@@ -11,12 +11,13 @@ use zeroize::Zeroizing;
 
 use rowel_core::crypto::PayloadCipher;
 use rowel_core::error::{store_err, Error, Result};
+use rowel_core::host;
 use rowel_core::models::Entry;
 use rowel_core::store::{
     migrate, EntryMeta, Result as StoreResult, SqliteStore, StoreError, StoreTx, VaultStore,
 };
 
-use crate::actions::{self, Client, Login};
+use crate::actions::{Client, Login};
 use crate::policy::Rule;
 use crate::protocol::Code;
 use crate::reference::{self, Field};
@@ -28,7 +29,8 @@ pub fn save_failed(e: Error) -> Code {
 
 /// One row sealed and upserted, as `commands::vault::save_entry` writes one:
 /// over the login `id` — its username and password, the rest of the entry
-/// kept — or as a new login for `url` titled `host`. The stamps are the
+/// kept, every one of its websites included — or as a new login for `url`
+/// titled `host`. The stamps are the
 /// editor's: `updatedAt` on every save, and the rotation stamp and password
 /// history only when the password actually changed (the same
 /// `Entry::record_password_change` the editor's save goes through). `now` is
@@ -106,22 +108,35 @@ pub fn save_login_in(
     entry.record_password_change(previous.as_mut(), now);
     let payload = cipher.seal(&entry).map_err(save_failed)?;
     let record = migrate::build_record(&entry, payload).map_err(save_failed)?;
-    store
-        .save(&record, &migrate::same_item(cipher))
-        .map_err(|e| save_failed(store_err(e)))
+    store.upsert(&record).map_err(|e| save_failed(store_err(e)))
+}
+
+/// The row an API-key item becomes when its token endpoint rotated its
+/// refresh token: the same entry with `refresh_token` as its key and `now`
+/// as its `updatedAt`, sealed, for the caller to write in one transaction
+/// with the row that says so.
+pub fn rotated_record(
+    cipher: &PayloadCipher,
+    mut entry: Entry,
+    refresh_token: &str,
+    now: &str,
+) -> Result<rowel_core::store::Record> {
+    entry.api_key = Some(refresh_token.to_string());
+    entry.updated_at = Some(now.to_string());
+    let payload = cipher.seal(&entry)?;
+    migrate::build_record(&entry, payload)
 }
 
 /// Every login in `store` for the page at `page_url` (whose host is `host`),
 /// secrets unsealed.
 ///
-/// Two passes. The plaintext `url_host` column picks the candidates cheaply,
-/// without unsealing a payload per row; but it is not authenticated — anyone
-/// holding the SQLCipher key could re-point a row at another site — so it
-/// only narrows. What decides is the website inside the sealed payload, which
-/// each candidate is checked against once it is open, by the full rule
-/// ([`actions::site_matches`]: host, then scheme and port). A login with no
-/// website is held to the passkey rpId its column was derived from, exactly
-/// as `migrate::build_record` derives it.
+/// Two passes. The plaintext host columns pick the candidates cheaply,
+/// without unsealing a payload per row ([`host::row_may_match`]: the host of
+/// any of a login's websites); but they are not authenticated — anyone
+/// holding the SQLCipher key could re-point a row at another site — and carry
+/// no rules, so they only narrow. What decides is the websites inside the
+/// sealed payload, which each candidate is checked against once it is open,
+/// each by its own rule ([`host::login_matches`]: host, then scheme and port).
 pub fn logins_in(
     store: &SqliteStore,
     cipher: &PayloadCipher,
@@ -136,10 +151,9 @@ pub fn logins_in(
         }
     };
     let mut logins = Vec::new();
-    for meta in metas
-        .iter()
-        .filter(|m| m.kind == "login" && actions::host_matches(host, &m.url_host))
-    {
+    for meta in metas.iter().filter(|m| {
+        m.kind == "login" && host::row_may_match(host, m.url_hosts.as_deref(), &m.url_host)
+    }) {
         let Ok(Some(record)) = store.get(&meta.id) else {
             continue;
         };
@@ -147,19 +161,7 @@ pub fn logins_in(
             log::warn!("browser host: entry {} does not open", meta.id);
             continue;
         };
-        let saved = entry
-            .website
-            .as_deref()
-            .filter(|website| !website.trim().is_empty())
-            .or_else(|| {
-                entry
-                    .passkeys
-                    .as_deref()
-                    .and_then(|keys| keys.first())
-                    .map(|key| key.rp_id.as_str())
-            })
-            .unwrap_or_default();
-        if !actions::site_matches(page_url, saved) {
+        if !host::login_matches(page_url, &entry) {
             continue;
         }
         let username = entry.login_name().unwrap_or_default().to_string();
@@ -169,6 +171,7 @@ pub fn logins_in(
             username,
             password: entry.password.clone().unwrap_or_default(),
             totp: otp_code(&entry),
+            lockbox: None,
         });
     }
     logins
@@ -333,29 +336,45 @@ pub fn field_value(entry: &Entry, field: &Field) -> Option<Zeroizing<String>> {
 /// skipped, an `export ` prefix is allowed, a value in single or double
 /// quotes is what is between them, an unquoted value ends at a ` #` comment,
 /// and the last assignment of the name wins, as it does for a shell, dotenv
-/// and `docker --env-file`. A tolerant parser rather than a shell: nothing is
-/// expanded, so a value is what was written and never what another variable
-/// held.
+/// and `docker --env-file`. In double quotes `\n`, `\"` and `\\` are a
+/// newline, a quote and a backslash, as dotenv reads them and as the env
+/// editor shows the value (`src/kinds/env/parse.ts`); any other backslash
+/// stays as written. A tolerant parser rather than a shell: nothing is
+/// expanded, so a value is never what another variable held.
 pub fn env_var(body: &str, key: &str) -> Option<String> {
     body.lines().rev().find_map(|line| {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            return None;
-        }
-        let line = line.strip_prefix("export ").map_or(line, str::trim_start);
-        let (name, value) = line.split_once('=')?;
-        (name.trim() == key).then(|| env_value(value.trim()))
+        let (name, value) = env_assignment(line)?;
+        (name == key).then(|| env_value(value))
     })
 }
 
-/// One env file value, unquoted: what is between a quote and the last of its
-/// kind (a comment may follow), or up to a whitespace-led `#`.
-fn env_value(value: &str) -> String {
-    for quote in ['"', '\''] {
-        if let Some(rest) = value.strip_prefix(quote) {
-            if let Some(end) = rest.rfind(quote) {
-                return rest[..end].to_string();
-            }
+/// One line of an env file as an assignment: its name, and its value as
+/// written, with its quotes and any comment after it. `None` for a blank
+/// line, a `#` comment and a line with no `=`.
+pub fn env_assignment(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+    let (name, value) = line.split_once('=')?;
+    Some((name.trim(), value.trim()))
+}
+
+/// One env file value, unquoted: what is between a double quote and the one
+/// that closes it, with its escapes read; what is between a single quote and
+/// the next, nothing being escaped between them; or up to a whitespace-led
+/// `#`. A comment may follow a closing quote, and a quote in it closes
+/// nothing.
+pub fn env_value(value: &str) -> String {
+    if let Some(rest) = value.strip_prefix('"') {
+        if let Some(end) = closing_double(rest) {
+            return unescape_double(&rest[..end]);
+        }
+    }
+    if let Some(rest) = value.strip_prefix('\'') {
+        if let Some(end) = rest.find('\'') {
+            return rest[..end].to_string();
         }
     }
     let end = [" #", "\t#"]
@@ -364,4 +383,51 @@ fn env_value(value: &str) -> String {
         .min()
         .unwrap_or(value.len());
     value[..end].trim_end().to_string()
+}
+
+/// Whether `value` opens a quote its line does not close: a value that runs
+/// over the lines after it, which [`env_value`] reads the first line of and
+/// no more.
+pub fn env_value_runs_on(value: &str) -> bool {
+    match value.strip_prefix('"') {
+        Some(rest) => closing_double(rest).is_none(),
+        None => value
+            .strip_prefix('\'')
+            .is_some_and(|rest| !rest.contains('\'')),
+    }
+}
+
+/// Where a double-quoted value closes in `rest`, the text after its opening
+/// quote: at the first `"` with no backslash standing before it.
+fn closing_double(rest: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (at, c) in rest.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => return Some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The text between double quotes with its escapes read: `\n`, `\"` and
+/// `\\`. Any other backslash sequence is kept as written.
+fn unescape_double(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some(c @ ('"' | '\\')) => out.push(c),
+            Some(c) => out.extend(['\\', c]),
+            None => out.push('\\'),
+        }
+    }
+    out
 }

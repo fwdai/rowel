@@ -44,7 +44,7 @@ pub fn reveal_entry(id: String, state: State<'_, AppState>) -> Result<Entry> {
 // (metadata + payload), stamping updated_at. No whole-vault rewrite.
 #[tauri::command]
 pub fn save_entry(
-    entry: Entry,
+    mut entry: Entry,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<EntryMetaDto> {
@@ -52,33 +52,18 @@ pub fn save_entry(
     let cipher = session.payload_cipher()?;
     let store = session.store()?;
 
-    let id = save_in(store, &cipher, entry, &now())?;
+    merge_stored(&mut entry, store, &cipher, &now())?;
+    let payload = cipher.seal(&entry)?;
+    let record = migrate::build_record(&entry, payload)?;
+    store.upsert(&record).map_err(store_err)?;
     // Off this thread, so it reads the vault once this lock is let go.
     credential_identities::publish(&app);
 
-    meta_dto_of(store, &id)
-}
-
-/// The write `save_entry` makes: `entry` completed from the row it replaces,
-/// sealed and saved at `now`. What it replaces is kept as a past version
-/// unless it holds the same item. Hands back the id it was saved under.
-pub(crate) fn save_in(
-    store: &SqliteStore,
-    cipher: &PayloadCipher,
-    mut entry: Entry,
-    now: &str,
-) -> Result<String> {
-    merge_stored(&mut entry, store, cipher, now)?;
-    let payload = cipher.seal(&entry)?;
-    let record = migrate::build_record(&entry, payload)?;
-    store
-        .save(&record, &migrate::same_item(cipher))
-        .map_err(store_err)?;
-    Ok(record.id)
+    meta_dto_of(store, &record.id)
 }
 
 // This moment, as the stamps on an entry are written.
-pub(crate) fn now() -> String {
+pub(super) fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
@@ -102,9 +87,9 @@ pub(crate) fn now() -> String {
 // core holds for that credential with something it can sign with itself.
 //
 // The payload keys this build does not know come off the stored row too (see
-// `Entry::keep_unknown`): the reveal never sent them. And the editor writes a
-// login's first website alone, so the list is brought in line with it (see
-// `Entry::settle_websites`).
+// `Entry::keep_unknown`): the reveal never sent them. And a login's `website`
+// and its list of websites are brought in line with whichever of the two the
+// caller edited, told by the stored row (see `Entry::settle_websites`).
 fn merge_stored(
     entry: &mut Entry,
     store: &SqliteStore,
@@ -129,7 +114,7 @@ fn merge_stored(
         .map(|record| cipher.unseal(&record.id, &record.payload))
         .transpose()?;
     entry.keep_unknown(stored.as_mut());
-    entry.settle_websites();
+    entry.settle_websites(stored.as_ref());
     entry.record_password_change(stored.as_mut(), now);
     entry.reconcile_ssh_public(stored.as_ref());
     entry.restore_passkey_keys(stored)
@@ -137,9 +122,7 @@ fn merge_stored(
 
 // Forget a login's previous passwords. The stored row is unsealed, cleared and
 // resealed here rather than sent round the webview, so nothing else on it can
-// move. `updatedAt` moves, so the change wins the sync race like any edit. The
-// item's past versions go with them, on this device: each still holds the
-// passwords it had.
+// move. `updatedAt` moves, so the change wins the sync race like any edit.
 #[tauri::command]
 pub fn clear_password_history(id: String, state: State<'_, AppState>) -> Result<EntryMetaDto> {
     let session = state.session.lock().unwrap();
@@ -160,7 +143,7 @@ fn clear_history_in(
     entry.updated_at = Some(now.to_string());
     let payload = cipher.seal(&entry)?;
     store
-        .save_forgetting_versions(&migrate::build_record(&entry, payload)?)
+        .upsert(&migrate::build_record(&entry, payload)?)
         .map_err(store_err)
 }
 
@@ -279,28 +262,17 @@ pub async fn import_swftx(
         return Err(grants::not_chosen());
     }
 
+    // Merge into the open store (upsert by id).
     let session = state.session.lock().unwrap();
     let store = session.store_at(epoch)?;
-    merge_into(store, &session.payload_cipher()?, &records)?;
+    for record in &records {
+        store.upsert(record).map_err(store_err)?;
+    }
     credential_identities::publish(&app);
     Ok(SwftxReport {
         count: records.len(),
         entries: list_metas(store)?,
     })
-}
-
-/// Merge re-sealed `.swftx` rows into the open store, by id. An item the file
-/// changes keeps what it held as a past version; one it holds as it is here
-/// keeps none.
-pub(crate) fn merge_into(
-    store: &SqliteStore,
-    cipher: &PayloadCipher,
-    records: &[Record],
-) -> Result<()> {
-    let same = migrate::same_item(cipher);
-    records
-        .iter()
-        .try_for_each(|record| store.save(record, &same).map_err(store_err))
 }
 
 /// Open the `.swftx` at `path` under `password`: the legacy cryptor it was
@@ -891,7 +863,7 @@ mod tests {
     // Today's editor edits a login's website and knows nothing of the list:
     // renaming the login keeps every website, and editing the website moves
     // the first one, the rest kept with their rules — the hosts column
-    // following both.
+    // following both, without the website that is never offered.
     #[test]
     fn editing_a_login_keeps_its_other_websites() {
         let dir = tempfile::tempdir().unwrap();
@@ -927,10 +899,37 @@ mod tests {
 
         let meta = store.row_meta("l1").unwrap().unwrap();
         assert_eq!(meta.url_host, "a2.test");
-        assert_eq!(
-            meta.url_hosts.as_deref(),
-            Some(r#"["a2.test","b.test","c.test"]"#)
-        );
+        assert_eq!(meta.url_hosts.as_deref(), Some(r#"["a2.test","b.test"]"#));
+    }
+
+    // An editor of the list sends `website` as it was revealed and the list
+    // changed: the list's first URL becomes the login's website, and the
+    // columns follow it.
+    #[test]
+    fn editing_the_list_of_websites_moves_the_website_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        let written: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test", "match": "site"},
+                {"url": "https://b.test", "match": "exact"}
+            ]
+        }))
+        .unwrap();
+        save(&store, &cipher, &written);
+
+        save_from_the_webview(&store, &cipher, |json| {
+            json["websites"].as_array_mut().unwrap().reverse();
+        });
+        let stored = stored_json(&store, &cipher);
+        assert_eq!(stored["website"], "https://b.test");
+        assert_eq!(stored["websites"][0]["match"], "exact");
+        assert_eq!(stored["websites"][1]["url"], "https://a.test");
+        let meta = store.row_meta("l1").unwrap().unwrap();
+        assert_eq!(meta.url_host, "b.test");
+        assert_eq!(meta.url_hosts.as_deref(), Some(r#"["b.test","a.test"]"#));
     }
 
     // A keyless passkey the stored row cannot account for — here a brand new

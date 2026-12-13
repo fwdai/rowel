@@ -451,6 +451,107 @@ describe('Settings › sync', () => {
     expect(screen.queryByTestId('settings-shares-row')).not.toBeInTheDocument()
   })
 
+  // WebDAV has no consent to wait on: its press puts up a form for the
+  // folder's address and the sign-in, and only a whole one connects.
+  it('asks for a WebDAV server in a form, and connects with what was typed', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'webDav'] })
+    await openCloud()
+    expect(screen.getByTestId('settings-providers')).toHaveTextContent(
+      'A folder on your own server, such as Nextcloud, ownCloud or a Synology'
+    )
+
+    await userEvent.click(screen.getByTestId('settings-webdav-connect'))
+    expect(calls('sync_connect')).toEqual([])
+    expect(screen.queryByTestId('settings-providers')).not.toBeInTheDocument()
+    const url = screen.getByTestId('settings-webdav-form-url')
+    expect(url).toHaveFocus()
+    expect(screen.getByLabelText('Folder address')).toBe(url)
+
+    // Nothing typed: each field says what it needs, and nothing is sent.
+    await userEvent.click(screen.getByTestId('settings-webdav-form-connect'))
+    expect(screen.getByTestId('settings-webdav-form-url-problem')).toHaveTextContent(
+      'Enter the address of the folder'
+    )
+    expect(screen.getByTestId('settings-webdav-form-user-problem')).toHaveTextContent(
+      'Enter your user name'
+    )
+    expect(screen.getByTestId('settings-webdav-form-password-problem')).toHaveTextContent(
+      'Enter the password'
+    )
+    expect(url).toHaveAttribute('aria-invalid', 'true')
+
+    // Plain HTTP to another machine is refused here as it is in Rust.
+    await userEvent.type(url, 'http://cloud.example.com/dav/')
+    expect(screen.queryByTestId('settings-webdav-form-url-problem')).not.toBeInTheDocument()
+    await userEvent.type(screen.getByTestId('settings-webdav-form-user'), 'alex')
+    await userEvent.type(screen.getByTestId('settings-webdav-form-password'), 'app-pass')
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByTestId('settings-webdav-form-url-problem')).toHaveTextContent(
+      'Use https://. Plain http:// only reaches a server on this device.'
+    )
+    expect(calls('sync_connect')).toEqual([])
+
+    await userEvent.clear(url)
+    await userEvent.type(url, ' https://cloud.example.com/remote.php/dav/files/alex/ ')
+    await userEvent.click(screen.getByTestId('settings-webdav-form-connect'))
+    expect(calls('sync_connect')).toEqual([
+      {
+        provider: 'webDav',
+        login: {
+          url: 'https://cloud.example.com/remote.php/dav/files/alex/',
+          user: 'alex',
+          password: 'app-pass'
+        }
+      }
+    ])
+    // Waiting: the form stays, its fields still, Connect spinning.
+    expect(screen.getByTestId('settings-webdav-form-connect')).toBeDisabled()
+    expect(screen.getByTestId('settings-webdav-form-password')).toBeDisabled()
+  })
+
+  // The server's refusal is said in the form, under what was typed, so the
+  // one wrong field can be put right; Cancel goes back to the list.
+  it('says why a WebDAV connect failed in the form, and keeps what was typed', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'webDav'] })
+    await openCloud()
+    await userEvent.click(screen.getByTestId('settings-webdav-connect'))
+    await userEvent.type(
+      screen.getByTestId('settings-webdav-form-url'),
+      'https://cloud.example.com/dav/'
+    )
+    await userEvent.type(screen.getByTestId('settings-webdav-form-user'), 'alex')
+    await userEvent.type(screen.getByTestId('settings-webdav-form-password'), 'wrong')
+    await userEvent.click(screen.getByTestId('settings-webdav-form-connect'))
+
+    act(() => setupAccountFailed('the WebDAV server did not accept this user name and password'))
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'the WebDAV server did not accept this user name and password'
+    )
+    // Said once, in the form: not again under the section.
+    expect(screen.queryByTestId('settings-sync-error')).not.toBeInTheDocument()
+    expect(screen.getByTestId('settings-webdav-form-url')).toHaveValue(
+      'https://cloud.example.com/dav/'
+    )
+    expect(screen.getByTestId('settings-webdav-form-user')).toHaveValue('alex')
+    expect(screen.getByTestId('settings-webdav-form-connect')).toBeEnabled()
+
+    await userEvent.click(screen.getByTestId('settings-webdav-form-cancel'))
+    expect(calls('setup_disconnect')).toHaveLength(1)
+    expect(screen.getByTestId('settings-providers')).toBeInTheDocument()
+  })
+
+  // Connected, the card says which server and as whom (never the password,
+  // which never comes back from Rust), and Sharing stays Drive's.
+  it('shows a connected WebDAV server by its address and user, and leaves Sharing out', async () => {
+    await openCloud()
+    const account = 'alex · https://cloud.example.com/remote.php/dav/files/alex/'
+    act(() => report({ configured: true, provider: 'webDav', account }))
+
+    expect(screen.getByTestId('settings-account-name')).toHaveTextContent('WebDAV')
+    expect(screen.getByTestId('settings-account-description')).toHaveTextContent(account)
+    expect(screen.queryByTestId('settings-shares-row')).not.toBeInTheDocument()
+  })
+
   // Connected, the card names the account's provider — and Sharing, which only
   // Drive can hold yet, is left out for any other.
   it('names a Dropbox connection and leaves Sharing out', async () => {
@@ -680,6 +781,7 @@ describe('Settings › sync', () => {
 
   describe('automatic backups', () => {
     const status = (over: Partial<AutoBackupStatus> = {}): AutoBackupStatus => ({
+      seq: 0,
       enabled: true,
       folder: '/Users/me/Documents/Rowel Backups',
       lastAt: null,
@@ -744,6 +846,27 @@ describe('Settings › sync', () => {
         'The last automatic backup failed: the folder cannot be written to.'
       )
       expect(calls('app_status')).toHaveLength(2)
+    })
+
+    // Turning backups on starts a check, and the check's event can land
+    // before the command's own answer, which was read before the backup was
+    // made: the later status is the one kept, whichever arrived last.
+    it('keep the later status when an older answer arrives after a newer event', async () => {
+      const answer = deferred<AutoBackupStatus>()
+      mockCommand('auto_backup_set_enabled', () => answer.promise)
+      await openBackup()
+      await userEvent.click(await screen.findByTestId('settings-auto-backup-toggle'))
+
+      act(() => emitEvent(EVENTS.backupAuto, status({ seq: 2, lastAt: daysAgo(1) })))
+      expect(screen.getByTestId('settings-auto-backup-last')).toHaveTextContent(
+        'Last automatic backup 1 day ago'
+      )
+
+      await act(async () => answer.resolve(status({ seq: 1 })))
+      expect(screen.getByTestId('settings-auto-backup-last')).toHaveTextContent(
+        'Last automatic backup 1 day ago'
+      )
+      expect(toggle()).toHaveAttribute('aria-checked', 'true')
     })
 
     it('say so when a change does not take', async () => {
@@ -3490,6 +3613,39 @@ describe('Settings › workspaces › restore from an account', () => {
     await act(async () => setupAccountProbed(files))
   }
 
+  // A WebDAV server's sign-in is typed there too, and what it holds is
+  // offered to restore as any account's is; switching account is the form
+  // again.
+  it('restores from a WebDAV server through its form', async () => {
+    seedApp({ providers: ['googleDrive', 'dropbox', 'webDav'] })
+    await openRestore()
+    await userEvent.click(screen.getByTestId('workspace-restore-webdav-connect'))
+    expect(calls('workspace_connect')).toEqual([])
+
+    await userEvent.type(
+      screen.getByTestId('workspace-restore-webdav-form-url'),
+      'https://dav.example.com/files/'
+    )
+    await userEvent.type(screen.getByTestId('workspace-restore-webdav-form-user'), 'alex')
+    await userEvent.type(screen.getByTestId('workspace-restore-webdav-form-password'), 'pw')
+    await userEvent.click(screen.getByTestId('workspace-restore-webdav-form-connect'))
+    expect(calls('workspace_connect')).toEqual([
+      {
+        provider: 'webDav',
+        login: { url: 'https://dav.example.com/files/', user: 'alex', password: 'pw' }
+      }
+    ])
+
+    await act(async () => setupAccountProbed([{ ...VAULT, provider: 'webDav' }]))
+    expect(screen.queryByTestId('workspace-restore-webdav-form')).not.toBeInTheDocument()
+    expect(screen.getByTestId('workspace-restore-row')).toHaveTextContent('Restore from WebDAV')
+
+    await userEvent.click(screen.getByTestId('workspace-restore-switch-account'))
+    expect(screen.getByTestId('workspace-restore-webdav-form-url')).toHaveValue('')
+    expect(calls('setup_disconnect')).toHaveLength(1)
+    expect(calls('workspace_connect')).toHaveLength(1)
+  })
+
   // On the Lockboxes page the account's Connect buttons would read as
   // connecting this vault, which is what the same buttons do under Sync &
   // backup; there the page's title says what they are for.
@@ -4132,6 +4288,31 @@ describe('Settings › General › command line tool', () => {
     expect(await screen.findByTestId('settings-cli-installed')).toHaveTextContent(
       `add ${own} to your PATH`
     )
+  })
+
+  // The tool reaches the app only while the Agents switch is on, wherever
+  // autofill stands: a tool that is here with it off says where to turn it on.
+  it('says Agents has to be on for the command to work, until it is', async () => {
+    mockCommand('cli_status', () => linked)
+    await open()
+    expect(await screen.findByTestId('settings-cli-agents-off')).toHaveTextContent(
+      'works only while Agents is on in Settings › Browser & agents'
+    )
+  })
+
+  it('says nothing about Agents once the switch is on, or with no tool here', async () => {
+    mockCommand('cli_status', () => linked)
+    mockCommand('browser_status', () => ({
+      enabled: false,
+      keepassxcCompat: true,
+      agents: { enabled: true, defaultStandingDays: 7 },
+      browsers: [],
+      clients: []
+    }))
+    await open()
+    expect(await screen.findByTestId('settings-cli-installed')).toBeInTheDocument()
+    expect(calls('browser_status')).toHaveLength(1)
+    expect(screen.queryByTestId('settings-cli-agents-off')).not.toBeInTheDocument()
   })
 
   it('removes the command again', async () => {

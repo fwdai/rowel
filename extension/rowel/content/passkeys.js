@@ -264,6 +264,38 @@
         throw new DOMException(errorMessage, 'UnknownError');
     };
 
+    // Rowel: a conditional request waits for its passkey row in the field's
+    // dropdown (content/passkeys-conditional.js). True once the row is
+    // picked, false when Rowel holds no passkey for the site; the page's
+    // AbortSignal ends the wait.
+    const rowelConditional = function(options) {
+        return new Promise((resolve, reject) => {
+            const id = Math.random().toString(36).slice(2);
+            const signal = options.signal instanceof AbortSignal ? options.signal : undefined;
+            const send = (detail) => document.dispatchEvent(new CustomEvent('rowel-passkeys-conditional', { detail }));
+            const answered = (ev) => {
+                if (ev.detail?.id !== id) {
+                    return;
+                }
+                document.removeEventListener('rowel-passkeys-conditional-response', answered);
+                signal?.removeEventListener('abort', aborted);
+                resolve(ev.detail.picked === true);
+            };
+            const aborted = () => {
+                document.removeEventListener('rowel-passkeys-conditional-response', answered);
+                send({ id, abort: true });
+                reject(new DOMException(signal.reason?.message || 'AbortError', 'AbortError'));
+            };
+
+            if (signal?.aborted) {
+                return aborted();
+            }
+            signal?.addEventListener('abort', aborted, { once: true });
+            document.addEventListener('rowel-passkeys-conditional-response', answered);
+            send({ id, rpId: options.publicKey.rpId });
+        });
+    };
+
     const originalCredentials = navigator.credentials;
 
     const passkeysCredentials = {
@@ -292,7 +324,7 @@
                 return null;
             }
 
-            if (options?.mediation === 'conditional') {
+            if (options?.mediation === 'conditional' && !await rowelConditional(options)) { // Rowel: picked from the field's dropdown, it goes on as a sign-in
                 return originalCredentials.get(options);
             }
 
@@ -316,7 +348,7 @@
         }
     };
 
-    const isConditionalMediationAvailable = async() => false;
+    const isConditionalMediationAvailable = async() => true; // Rowel: Rowel's passkey in the field's dropdown, the browser's otherwise (rowelConditional)
     const isUserVerifyingPlatformAuthenticatorAvailable = async() => true;
 
     // Overwrite navigator.credentials and PublicKeyCredential.isConditionalMediationAvailable.

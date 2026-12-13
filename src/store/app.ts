@@ -15,6 +15,7 @@ import { dropOtherLockboxes } from './across'
 import { isMobile } from '@/lib/platform'
 import { focusSearch, openPasswordConfirm, openSettings, resetUi } from './ui'
 import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs } from './prefs'
+import { resetPlaintext } from './plaintext'
 
 /**
  * State that lives as long as the app does, across locks: which flow is on
@@ -27,6 +28,7 @@ export type FlowName = 'setup' | 'auth' | 'main'
 export type UpdateCheckStatus = 'checking' | 'uptodate' | 'error' | null
 
 /**
+ * `signIn`  — the WebDAV form is up, where a consent would have opened
  * `pending` — consent is out with the browser
  * `found`   — the probe came back with at least one pack to restore
  * `empty`   — the probe came back with nothing; the account is usable, just bare
@@ -34,7 +36,14 @@ export type UpdateCheckStatus = 'checking' | 'uptodate' | 'error' | null
  * `restoring` — a pack from `found` is being unsealed into a workspace; the
  *               account is spoken for until that lands one way or the other
  */
-export type SetupAccountStatus = 'idle' | 'pending' | 'found' | 'empty' | 'error' | 'restoring'
+export type SetupAccountStatus =
+  | 'idle'
+  | 'signIn'
+  | 'pending'
+  | 'found'
+  | 'empty'
+  | 'error'
+  | 'restoring'
 
 /**
  * The first run's account probe, which has no vault behind it yet — so it
@@ -235,9 +244,10 @@ const lockboxIds = (workspaces: AppStatus['workspaces']) => workspaces.map(w => 
  * before a transition can resolve after the event that transition emitted;
  * without this it would put the older state back on screen. Equal sequence
  * numbers mean the same transition, and the incoming copy is taken so a
- * `configured` that changed without a transition still lands.
+ * `configured` that changed without a transition still lands. The same holds
+ * for any status that reaches the webview both as an answer and as an event.
  */
-const newer = <T extends { seq: number }>(held: T, incoming: T): T =>
+export const newer = <T extends { seq: number }>(held: T, incoming: T): T =>
   incoming.seq >= held.seq ? incoming : held
 
 /**
@@ -349,6 +359,7 @@ export const setSwitching = (switching: boolean) => useApp.setState({ switching 
 export const clearSession = () => {
   resetVault()
   resetUi()
+  resetPlaintext()
   dropOtherLockboxes()
   resetFavicons()
   resetEmblems()
@@ -564,6 +575,22 @@ export const setupAccountFailed = (error: string) =>
     }
   }))
 export const setupAccountReset = () => useApp.setState({ setupAccount: ACCOUNT_IDLE })
+
+/**
+ * A WebDAV server was picked: its sign-in is typed, so the form takes the
+ * place of the consent every other provider's press opens.
+ */
+export const setupAccountSignIn = () =>
+  useApp.setState({ setupAccount: { ...ACCOUNT_IDLE, status: 'signIn', provider: 'webDav' } })
+
+/**
+ * Whether the WebDAV form is what the account's screens show: from the pick
+ * until the probe answers, and back on it with the reason when the connect
+ * failed, so what was typed can be put right where it was typed.
+ */
+export const typingWebDavSignIn = (account: SetupAccountState): boolean =>
+  account.provider === 'webDav' &&
+  (account.status === 'signIn' || account.status === 'pending' || account.status === 'error')
 
 /**
  * The restore is in flight. The list and the pick stay, because a wrong

@@ -39,11 +39,10 @@ export function installE2EBridge(): void {
       ? invoke<Settings>('set_settings', { patch })
       : invoke<AppStatus>('app_status').then(status => status.settings)
 
-  // The three switches an agent's ask needs, as their Settings rows flip
-  // them: the extension host listening, the Agents switch, and the open
-  // primary lockbox's agent access.
+  // The two switches an agent's ask needs, as their Settings rows flip them:
+  // the Agents switch, and the open primary lockbox's agent access. Browser
+  // autofill stays as it is, which is off unless a spec turned it on.
   window.__e2eAgents = async () => {
-    await invoke('browser_set_enabled', { enabled: true })
     await invoke('browser_set_agents_enabled', { enabled: true })
     await invoke('workspace_set_agents', { id: 'default', enabled: true })
   }

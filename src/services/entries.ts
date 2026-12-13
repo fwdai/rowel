@@ -62,8 +62,8 @@ interface FilterOptions {
 
 // Fields a query is matched against. Only list metadata is available here
 // (secret fields like passwords/notes live in the encrypted payload); the site
-// host stands in for the website.
-const SEARCH_KEYS = ['title', 'urlHost', 'username', 'tags']
+// hosts stand in for the websites, every one of a login's.
+const SEARCH_KEYS = ['title', 'urlHost', 'urlHosts', 'username', 'tags']
 
 // The rows the kind and tag filters leave. Unordered: the list's own sort
 // (recency or A–Z) is applied downstream, so ordering here would only be thrown

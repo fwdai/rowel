@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::storage;
 
 pub const DEFAULT_AUTOLOCK_SECS: u64 = 60;
@@ -74,10 +74,8 @@ impl Default for GeneratorDefaults {
 pub const DEFAULT_STANDING_DAYS: u32 = 7;
 pub const MAX_STANDING_DAYS: u32 = 90;
 
-/// Agents through the browser extension: whether a fill in agent mode may be
-/// a grant at all. Off by default, and so is agent access on every lockbox
-/// (`workspace::agents_enabled`): a user who never turns either on sees
-/// nothing change on the wire.
+/// Agent and sidecar connections, and grants for browser fills in agent
+/// mode. Off by default, as is agent access on each lockbox.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentsSettings {
@@ -95,9 +93,9 @@ impl Default for AgentsSettings {
     }
 }
 
-/// The browser extension host: whether it listens at all. Off until the user
-/// turns it on in Settings, which is also what writes the native messaging
-/// manifests a browser finds the app by. Which extensions may talk to it is
+/// The browser and agent switches share a settings group, not a permission.
+/// `enabled` allows extensions and writes the native messaging manifests
+/// a browser finds the app by. Which extensions may talk to it is
 /// not a preference: that list lives inside each vault (`browser::clients`).
 ///
 /// `keepassxc_compat` also registers under KeePassXC's host name, for the
@@ -109,6 +107,16 @@ pub struct BrowserSettings {
     pub enabled: bool,
     pub keepassxc_compat: bool,
     pub agents: AgentsSettings,
+}
+
+#[cfg(desktop)]
+impl BrowserSettings {
+    pub fn client_access(&self) -> rowel_broker::actions::ClientAccess {
+        rowel_broker::actions::ClientAccess {
+            extensions: self.enabled,
+            agents: self.agents.enabled,
+        }
+    }
 }
 
 impl Default for BrowserSettings {
@@ -123,8 +131,8 @@ impl Default for BrowserSettings {
 
 /// Desktop: back the open lockbox up into a folder by itself (`crate::backup`).
 /// Off by default. Written by Rust alone (`set_auto_backup`): a `set_settings`
-/// patch that names it is not taken, so the folder is only ever one the OS
-/// dialog answered with, never a path the webview made up.
+/// patch that names it is refused ([`RUST_ONLY`]), so the folder is only ever
+/// one the OS dialog answered with, never a path the webview made up.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AutoBackupSettings {
@@ -183,6 +191,11 @@ pub struct Settings {
     /// last typed is not a preference and is not kept here
     /// (`storage::PASSWORD_PROVED_FILE`).
     pub password_reentry_days: u32,
+    /// Desktop: the folders Health checks for `.env` files (`plaintext`), as
+    /// absolute paths. Only ever written by Rust (`set_scan_folders`), after
+    /// the user picked a folder in the system's own dialog: `set` refuses a
+    /// patch that names them, so the webview cannot point a check anywhere.
+    pub scan_folders: Vec<String>,
     pub auto_backup: AutoBackupSettings,
 }
 
@@ -205,6 +218,7 @@ impl Default for Settings {
             browser: BrowserSettings::default(),
             shortcuts: BTreeMap::new(),
             password_reentry_days: DEFAULT_REENTRY_DAYS,
+            scan_folders: Vec::new(),
             auto_backup: AutoBackupSettings::default(),
         }
     }
@@ -314,7 +328,10 @@ pub fn boot(app: &AppHandle) {
 /// where the switch the session holds follows the file in the same breath
 /// and the change is acted on; every other patch is written as it always
 /// was.
+///
+/// A patch naming a setting only Rust writes is refused ([`RUST_ONLY`]).
 pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
+    refuse_rust_only(patch)?;
     #[cfg(desktop)]
     let written = if patch.get("browser").is_some() {
         crate::agents::change_access(app, "switch", |access| {
@@ -330,6 +347,13 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
     };
     #[cfg(not(desktop))]
     let written = write(app, patch)?;
+    // A group patch may change either switch, even when it did not come
+    // through the dedicated commands. Never bind or register under the
+    // session, agents or settings locks.
+    #[cfg(desktop)]
+    if patch.get("browser").is_some() {
+        crate::browser::server::reconcile(app);
+    }
     if written.autolock_changed {
         crate::autolock::touch(app);
     }
@@ -352,6 +376,30 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
         crate::window::apply_screenshot_setting(app);
     }
     Ok(written.settings)
+}
+
+/// The settings only Rust writes, each through a writer of its own and only
+/// with a folder the user picked in the system's dialog: the folders Health
+/// checks (`set_scan_folders`) and the automatic backups
+/// (`set_auto_backup`). A patch from the webview may name neither, so it can
+/// point a check or a backup nowhere.
+const RUST_ONLY: [&str; 2] = ["scanFolders", "autoBackup"];
+
+fn refuse_rust_only(patch: &Value) -> Result<()> {
+    match RUST_ONLY.iter().find(|key| patch.get(**key).is_some()) {
+        Some(key) => Err(Error::Unsupported(format!(
+            "{key} is not set by a patch: its folders are picked in the system's dialog"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Replace the folders Health checks for `.env` files with `folders`, and
+/// hand back the settings as they now stand. The one writer of the list: its
+/// callers add only a folder the user picked in the system's dialog.
+#[cfg(desktop)]
+pub fn set_scan_folders(app: &AppHandle, folders: Vec<String>) -> Result<Settings> {
+    Ok(write(app, &serde_json::json!({ "scanFolders": folders }))?.settings)
 }
 
 /// What one write of the settings came to: the settings as they now stand,
@@ -390,13 +438,10 @@ fn write(app: &AppHandle, patch: &Value) -> Result<Written> {
     })
 }
 
-/// The settings key a patch may not write (see [`AutoBackupSettings`]).
-const RUST_ONLY: &str = "autoBackup";
-
 fn merge(base: &Settings, patch: &Value) -> Result<Settings> {
     let mut json = serde_json::to_value(base)?;
     if let (Some(target), Some(fields)) = (json.as_object_mut(), patch.as_object()) {
-        for (key, value) in fields.iter().filter(|(key, _)| *key != RUST_ONLY) {
+        for (key, value) in fields {
             target.insert(key.clone(), value.clone());
         }
     }
@@ -434,6 +479,21 @@ mod tests {
         assert_eq!(MAX_STANDING_DAYS, defaults::MAX_STANDING_DAYS);
     }
 
+    #[cfg(desktop)]
+    #[test]
+    fn persisted_switches_are_independent_on_launch() {
+        for (extensions, agents) in [(false, false), (true, false), (false, true), (true, true)] {
+            let stored: Settings = serde_json::from_value(serde_json::json!({
+                "browser": { "enabled": extensions, "agents": { "enabled": agents } }
+            }))
+            .unwrap();
+            let access = stored.browser.client_access();
+            assert_eq!(access.extensions, extensions);
+            assert_eq!(access.agents, agents);
+            assert_eq!(access.listening(), extensions || agents);
+        }
+    }
+
     #[test]
     fn defaults_match_what_a_fresh_install_shows() {
         let settings = Settings::default();
@@ -453,24 +513,36 @@ mod tests {
         assert!(!settings.browser.enabled);
         assert!(settings.browser.keepassxc_compat);
         assert_eq!(settings.password_reentry_days, 14);
+        assert!(settings.scan_folders.is_empty());
         assert_eq!(settings.auto_backup, AutoBackupSettings::default());
         assert!(!settings.auto_backup.enabled);
     }
 
-    // The folder backups go to is one the OS dialog answered with: a patch
-    // from the webview naming one, or switching them on, is not taken.
+    // The folders a check walks and the one backups go to are the user's
+    // picks: a patch from the webview may name neither, and any other patch
+    // leaves them as they are.
     #[test]
-    fn a_patch_cannot_write_the_automatic_backups() {
-        let merged = merge(
-            &Settings::default(),
-            &serde_json::json!({
-                "autoBackup": { "enabled": true, "folder": "/tmp/elsewhere" },
-                "theme": "dark"
-            }),
+    fn what_only_rust_writes_is_not_patched() {
+        for patch in [
+            serde_json::json!({ "scanFolders": ["/"] }),
+            serde_json::json!({ "autoBackup": { "enabled": true, "folder": "/tmp/elsewhere" } }),
+            serde_json::json!({ "theme": "dark", "autoBackup": { "enabled": true } }),
+        ] {
+            assert!(matches!(
+                refuse_rust_only(&patch),
+                Err(Error::Unsupported(_))
+            ));
+        }
+        assert!(refuse_rust_only(&serde_json::json!({ "theme": "dark" })).is_ok());
+
+        let stored: Settings = serde_json::from_str(
+            r#"{"scanFolders":["/code"],"autoBackup":{"enabled":true,"folder":"/backups"}}"#,
         )
         .unwrap();
-        assert_eq!(merged.auto_backup, AutoBackupSettings::default());
-        assert_eq!(merged.theme, "dark");
+        let later = merge(&stored, &serde_json::json!({ "theme": "dark" })).unwrap();
+        assert_eq!(later.scan_folders, ["/code"]);
+        assert_eq!(later.auto_backup, stored.auto_backup);
+        assert!(later.auto_backup.enabled);
     }
 
     // A file from before the compatibility setting existed keeps the stock

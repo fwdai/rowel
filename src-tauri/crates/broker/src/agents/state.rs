@@ -7,13 +7,15 @@ use crate::actions::{Client, ClientKind};
 use crate::grant::{Grant, State};
 use crate::policy::RateState;
 use crate::signal::Signal;
+use crate::token::Held;
 
 /// How long an ended grant stays in the Settings list after its window.
 pub const RETAIN_ENDED_MS: i64 = 60 * 60 * 1000;
 
 /// What the host holds about agents between a lock and the next: the grants
 /// it issued, how often each client has been asking, what it has to tell
-/// each extension, and the switches as they stand for this session.
+/// each extension, the access tokens it minted, and the switches as they
+/// stand for this session.
 #[derive(Default)]
 pub struct AgentState {
     pub grants: Vec<Grant>,
@@ -24,6 +26,10 @@ pub struct AgentState {
     /// under the agents lock, in the same section as the change it reports,
     /// and handed over whole by `take_signals`.
     pub signals: HashMap<String, Vec<Signal>>,
+    /// The access tokens minted for `token` grants, by item id, handed out
+    /// again until each is near its end ([`Held::fresh`]). Memory only: a
+    /// seal drops them with the grants.
+    pub tokens: HashMap<String, Held>,
     /// The switches, once the session's first request has read them from
     /// the files; authoritative from then on, changed only by the host's
     /// one path for a change of either ([`super::change_under_locks`]),
@@ -89,7 +95,7 @@ impl AgentState {
     }
 
     /// The session ended: nothing it held survives it — the grants, the
-    /// rates, the switches as it read them — and what decided under it
+    /// rates, the tokens, the switches as it read them — and what decided under it
     /// settles no more, so the epoch moves too.
     pub fn reset(&mut self) {
         self.bump_access();
@@ -145,6 +151,7 @@ impl AgentState {
         self.grants.clear();
         self.rates.clear();
         self.signals.clear();
+        self.tokens.clear();
     }
 
     /// Queue `signal` for every extension among `clients`: an extension is

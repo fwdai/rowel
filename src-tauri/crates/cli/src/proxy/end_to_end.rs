@@ -21,6 +21,10 @@ const GRANT: &str = "g1";
 const BODY_GRANT: &str = "g-body";
 const REF: &str = "rowel://lb/stripe/apiKey";
 const VALUE: &str = "sk_test_mock";
+/// A grant for the same key in token mode, and the access token the
+/// scripted host serves under it in the key's place.
+const TOKEN_GRANT: &str = "g-token";
+const ACCESS_TOKEN: &str = "at_minted_mock";
 
 /// What the echo upstream saw, request by request, read from its own
 /// side: the proxy redacts its reply, so only this shows what arrived.
@@ -259,6 +263,23 @@ fn granting_stripe_and_body(host: &str) -> Mock {
     )
 }
 
+/// [`TOKEN_GRANT`] for the Stripe key at every path of `host`, the key
+/// standing for a refresh token the host mints [`ACCESS_TOKEN`] from.
+fn granting_a_token(host: &str) -> Mock {
+    let mut mock = Mock::unlocked().granting_at(
+        TOKEN_GRANT,
+        "stripe",
+        Mode::Token,
+        Target::Http {
+            host: host.into(),
+            path: "/*".into(),
+            methods: vec![],
+        },
+    );
+    mock.tokens.insert("stripe".into(), ACCESS_TOKEN.into());
+    mock
+}
+
 impl Proxy {
     fn url(&self, path_and_query: &str) -> String {
         format!("{}/http/{}{path_and_query}", self.base, self.upstream)
@@ -465,6 +486,51 @@ async fn a_header_grant_puts_nothing_in_the_body_and_a_body_grant_nothing_in_a_h
     );
     assert_eq!(proxy.uses_of(BODY_GRANT), 0);
     assert!(proxy.seen.lock().unwrap().is_empty(), "nothing went out");
+}
+
+// A token grant puts the access token minted from the key where the
+// placeholder stood in a header: the upstream sees the token, the agent's
+// side sees only the placeholder — the answer redacted of the token like
+// any released value — and the key itself reaches neither. Nothing goes in
+// a body under it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_token_grant_sends_a_minted_token_in_a_header_and_never_the_key() {
+    let proxy = proxy(granting_a_token).await;
+    let response = proxy
+        .client
+        .get(proxy.url("/v1/me"))
+        .header("authorization", format!("Bearer {REF}"))
+        .header(GRANT_HEADER, TOKEN_GRANT)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get("x-echo").unwrap().to_str().unwrap(),
+        format!("auth=Bearer {REF}")
+    );
+    let text = response.text().await.unwrap();
+    assert!(
+        !text.contains(ACCESS_TOKEN) && !text.contains(VALUE),
+        "{text}"
+    );
+    let arrived = proxy.last_seen();
+    assert_eq!(arrived["authorization"], format!("Bearer {ACCESS_TOKEN}"));
+    assert!(!arrived.to_string().contains(VALUE), "{arrived}");
+    assert_eq!(proxy.uses_of(TOKEN_GRANT), 1);
+
+    let response = proxy
+        .client
+        .post(proxy.url("/v1/me"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(GRANT_HEADER, TOKEN_GRANT)
+        .body(format!("{{\"token\":\"{REF}\"}}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(proxy.uses_of(TOKEN_GRANT), 1, "nothing for the body");
+    assert_eq!(proxy.seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

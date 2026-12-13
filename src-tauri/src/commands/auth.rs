@@ -1035,11 +1035,11 @@ mod tests {
             ("e2e", include_str!("e2e.rs")),
             ("env", include_str!("env.rs")),
             ("generator", include_str!("generator.rs")),
-            ("history", include_str!("history.rs")),
             ("import", include_str!("import.rs")),
             ("local_agents", include_str!("local_agents.rs")),
             ("org", include_str!("org.rs")),
             ("password_sync", include_str!("password_sync.rs")),
+            ("plaintext", include_str!("plaintext.rs")),
             ("recovery", include_str!("recovery.rs")),
             ("setup", include_str!("setup.rs")),
             ("share", include_str!("share.rs")),
@@ -1228,6 +1228,7 @@ mod tests {
             refresh_token: Some("refresh".into()),
             expires_at: None,
             account: None,
+            ..Default::default()
         };
         crate::sync::persist_tokens_in(dir.path(), &old.cryptor(), &tokens).unwrap();
 
