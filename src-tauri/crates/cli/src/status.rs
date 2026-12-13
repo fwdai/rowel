@@ -36,6 +36,9 @@ pub fn run() -> i32 {
         }
         Err(error) => {
             println!("{what:<13} not reachable{at} ({error})");
+            if let Some(hint) = transport::app_hint() {
+                println!("{:<13} {hint}", "");
+            }
             None
         }
     };

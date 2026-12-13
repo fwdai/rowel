@@ -63,11 +63,13 @@ interface FilterOptions {
 
 // Fields a query is matched against. Only list metadata is available here
 // (secret fields like passwords/notes live in the encrypted payload); the site
-// host stands in for the website, and a custom item's template is matched by
-// the name the list shows for it ("wifi" finds the Wi-Fi networks).
+// hosts stand in for the websites, every one of a login's, and a custom
+// item's template is matched by the name the list shows for it ("wifi" finds
+// the Wi-Fi networks).
 const SEARCH_KEYS = [
   'title',
   'urlHost',
+  'urlHosts',
   'username',
   'tags',
   { name: 'template', getFn: (entry: EntryMeta) => templateName(entry.template) }

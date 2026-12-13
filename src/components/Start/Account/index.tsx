@@ -14,7 +14,8 @@ import {
   selectedRemotePack,
   setupAccountSelect,
   connectAccount,
-  switchSetupAccount
+  switchSetupAccount,
+  typingWebDavSignIn
 } from '@/store'
 import StepHeader from '../shared/StepHeader'
 import SpinnerCard from '../shared/SpinnerCard'
@@ -22,6 +23,7 @@ import TextLink from '../shared/TextLink'
 import { COLUMN, ACTIONS, FOOTNOTE } from '../shared/layout'
 import { unsealError } from '../shared/errors'
 import { recovered } from '../shared/recovered'
+import WebDav from '../WebDav'
 
 interface Props {
   /** Nothing in this account: go and make some, with sync already wired up. */
@@ -92,6 +94,10 @@ export default function Account({ onStartFresh, onUseFile, onRestored, onRecover
       )}
     </div>
   )
+
+  // A WebDAV server's sign-in is typed here, and its failures are said in
+  // the form, beside what was typed.
+  if (typingWebDavSignIn(account)) return <WebDav eyebrow={eyebrow} />
 
   if (account.status === 'error')
     return (

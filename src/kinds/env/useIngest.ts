@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { pickFileToRead } from '@/services/pickers'
 import { describeError } from '@/api/errors'
-import { ingestDroppedEnvFile, ingestEnvFile, type IngestedEnv } from './ingest'
+import { readEnvFile, type EnvFile } from '@/api/imports'
+import { ingestDroppedEnvFile } from './ingest'
 
 /**
  * The lifecycle shared by every interactive env-file entry point.
@@ -11,7 +12,7 @@ import { ingestDroppedEnvFile, ingestEnvFile, type IngestedEnv } from './ingest'
  * visible state. Unmount invalidates the request so a departed surface cannot
  * update itself later.
  */
-export function useEnvIngest(onFile: (file: IngestedEnv) => void) {
+export function useEnvIngest(onFile: (file: EnvFile) => void) {
   const consumer = useRef(onFile)
   const request = useRef(0)
   const [error, setError] = useState<string | null>(null)
@@ -30,7 +31,7 @@ export function useEnvIngest(onFile: (file: IngestedEnv) => void) {
     []
   )
 
-  const run = async (load: () => Promise<IngestedEnv | null>) => {
+  const run = async (load: () => Promise<EnvFile | null>) => {
     const mine = ++request.current
     setError(null)
     try {
@@ -47,7 +48,7 @@ export function useEnvIngest(onFile: (file: IngestedEnv) => void) {
       // Any file may be a .env, so the dialog filters nothing; it runs in Rust
       // so that the read that follows has a path the backend saw chosen.
       const path = await pickFileToRead('env')
-      return path ? ingestEnvFile(path) : null
+      return path ? readEnvFile(path) : null
     })
 
   return { drop, pick, error }

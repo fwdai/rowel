@@ -27,8 +27,8 @@ mod tests;
 use serde::{Deserialize, Deserializer};
 
 use crate::models::{
-    ExtraField, Website, FIELD_DATE, FIELD_EMAIL, FIELD_PHONE, FIELD_SECRET, FIELD_TEXT, FIELD_URL,
-    MATCH_SITE,
+    websites_or, ExtraField, Website, FIELD_DATE, FIELD_EMAIL, FIELD_PHONE, FIELD_SECRET,
+    FIELD_TEXT, FIELD_URL, MATCH_SITE,
 };
 
 /// Read a number a foreign exporter may have written as anything: an integer, a
@@ -275,13 +275,7 @@ impl ImportedEntry {
     /// any, else `url` under the `site` rule, else none. What an exporter
     /// writes from, an API key's base URL included.
     pub fn all_websites(&self) -> Vec<Website> {
-        if !self.websites.is_empty() {
-            return self.websites.clone();
-        }
-        self.url
-            .iter()
-            .map(|u| Website::new(u.as_str(), MATCH_SITE))
-            .collect()
+        websites_or(&self.websites, self.url.as_deref())
     }
 
     /// Where an imported environment goes: onto the switch when it is one of

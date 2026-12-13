@@ -8,8 +8,9 @@
 //! the lockbox-side
 //! functions every host shares (`lockbox`), and what agents get: grants
 //! (`grant`), the policy that issues them (`policy`), the placeholder they name
-//! a secret by (`reference`), the signals that wake an extension for an
-//! agent's grant (`signal`) and the chained log of what was done with them
+//! a secret by (`reference`), the refresh-token exchange a `token` grant is
+//! served with (`token`), the signals that wake an extension for an agent's
+//! grant (`signal`) and the chained log of what was done with them
 //! (`audit`). The grant engine itself — the state a host holds, what a request
 //! decides and settles, what covers a fill and what a placeholder resolves to
 //! (`agents`) — and the loop that serves one connection with the lock signals
@@ -32,6 +33,7 @@ pub mod policy;
 pub mod protocol;
 pub mod reference;
 pub mod signal;
+pub mod token;
 pub use signal::{Signal, ROWEL_SIGNAL};
 // Desktop only, as the app's `browser` module is: it is where `interprocess`
 // and `dirs` are linked, and neither has a place on a phone.

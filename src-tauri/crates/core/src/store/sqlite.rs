@@ -316,9 +316,9 @@ fn migration_list() -> Vec<&'static str> {
         // own cap (`audit_recent`), so a rare event is found by its own
         // entries rather than by walking every row of the window.
         "CREATE INDEX audit_event_ts ON audit(event, ts_ms);",
-        // The hosts of every website of a login (a JSON array, `url_host`
-        // being the first's) and a custom item's template id, derived from
-        // the payload at save time: the first for a candidate pass over the
+        // The hosts a login may be offered on (a JSON array, one per website
+        // but for those never offered) and a custom item's template id,
+        // derived from the payload at save time: the first for a candidate pass over the
         // rows that unseals none, the second so the list can draw a custom
         // item's icon. NULL = not yet derived (backfilled on unlock), as for
         // `username`.

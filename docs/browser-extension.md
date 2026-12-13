@@ -23,6 +23,77 @@ This covers Chrome, Chromium, Edge and Firefox. Safari on macOS runs the same
 extension from a Safari build that ships inside Rowel.app, with no native
 messaging host: see [safari-extension.md](safari-extension.md).
 
+## Which logins a page gets
+
+The extension asks the host for the page's logins (`get-logins`, with the
+page's URL) and fills from what comes back; it does no matching of its own.
+The host decides, in Rust, on each login's sealed websites
+(`rowel_core::host::login_matches`). A login can hold several websites, and
+each is matched by its own rule, set in the login's editor:
+
+| Rule | Filled on | Saved as `https://bank.com` |
+| --- | --- | --- |
+| Whole site (`site`, the default) | the host and its subdomains | `bank.com`, `www.bank.com`, `online.bank.com` |
+| Exact host (`exact`) | the host alone, one leading `www.` aside | `bank.com`, `www.bank.com`, not `www.www.bank.com` |
+| Never (`never`) | nothing | — |
+
+Under either of the first two, a login saved for `https://` is not filled on
+an `http://` page (`localhost` and loopback addresses aside), and one saved
+with a port only on that port. A never website is refused by the host, so
+an extension, upstream's or a modified one, cannot fill it. Saving a login
+from a page (`set-login`) over one it was handed changes its username and
+password and keeps every website as it was. The full account is in the
+threat model's [browser extension](threat-model.md#what-an-extension-can-reach)
+section.
+
+## Which lockboxes answer
+
+A page is filled from every lockbox the master password opens, not only
+the open one: the open lockbox's logins first, then those of each other
+lockbox whose **Fill from this lockbox when another is open** switch is on
+(in the lockbox's settings, on by default). An org lockbox fills only while
+it is open.
+
+It follows where the browser was paired. A browser paired in a lockbox
+without agent access is yours in every lockbox, and fills from all of them.
+A browser paired in a lockbox with **Agents can use items in this lockbox**
+on fills from that lockbox only, because that is where an agent's browser is
+paired. If your own browser was only ever paired there, open another lockbox
+and connect the extension to it once; from then on it fills from every
+lockbox, whichever is open.
+
+No extension change is needed for any of this:
+
+- **The lockbox's name is the login's group.** A login from another lockbox
+  comes with `group` set to that lockbox's name, which the extension draws
+  beside the login in its dropdown and popup and sorts by (its default sort
+  is by group, then title). The open lockbox's logins carry no group, so
+  they come first.
+- **Its id names its lockbox.** Such a login's `uuid` is
+  `<lockbox id>:<item id>`, so its TOTP code is read from that lockbox, and
+  the banner's "update password" writes there and then syncs that lockbox.
+  A new login is saved to the open lockbox.
+- **Pairing once is enough.** An extension paired in a lockbox without
+  agent access that fills beside the open one is let in, so a switch to
+  another lockbox does not ask for pairing again: `get-databasehash` tells
+  the extension the hash of a lockbox it holds a key for (from its
+  `connectedKeys`) when it holds none for the open one. That pairing reaches fills (logins, their codes, an
+  update of a login) and locking the vault, and nothing else: a passkey
+  sign-in or registration acts on the open lockbox, and needs a pairing
+  there. An extension paired nowhere pairs as before, and the pairing is
+  kept in the open lockbox. Settings › Browser & agents lists the
+  open lockbox's paired extensions, so one paired in another lockbox is
+  listed, and forgotten, while that lockbox is open.
+- **A fill does not wait for sync.** The open lockbox's own sync run goes
+  on beside a fill. Only while a move between lockboxes, a nearby sync step
+  or a password change has the other lockboxes for more than 300 ms does a
+  page get the open lockbox's logins only. A lockbox that does not open is
+  left out.
+- **Agents and passkeys keep to the open lockbox.** An extension in agent
+  mode, one marked **Used by an AI agent**, and every fill under a grant are
+  answered from the open lockbox alone, and must be paired in it. Passkey
+  sign-in and registration use the open lockbox only.
+
 ## Fixed identifiers
 
 The desktop host allows exactly these (`src-tauri/src/browser/manifest.rs`).
@@ -210,7 +281,10 @@ back but serves nothing without a grant. While it is on:
   right after it. Agent mode the person turned on is never touched.
 - **No in-page UI.** `content/agent-mode.js` (`kpxcAgentMode.isOn()`) gates
   the login-form icons, the username/TOTP autocomplete, the save/update
-  banner, the custom-fields banner and the login popup. The admitted entry is
+  banner, the custom-fields banner and the login popup. No passkey is
+  offered in a field's dropdown (the background does not ask `has-passkey`,
+  and the host refuses it), and the popup's Unlock brings Rowel forward
+  rather than asking for Touch ID. The admitted entry is
   filled as `autoFillSingleEntry` would (`kpxcAgentMode.fill()` in place of
   `kpxc.prepareCredentials`), TOTP included, and submitted only if upstream's
   `autoSubmit` setting is on. Agent mode retrieves on its own, with or without
@@ -245,6 +319,52 @@ the fill, the scan and clear, the echo fixture and clear-on-failure;
 `tests/grants.spec.ts` covers the grant map and the handoff as pure functions.
 The grant request itself needs the running app.
 
+## Passkeys in a field's dropdown
+
+A site with passkey autofill makes a conditional request
+(`navigator.credentials.get({ mediation: 'conditional' })`) and marks its
+sign-in field `autocomplete="username webauthn"`. Upstream hands those to the
+browser and reports `isConditionalMediationAvailable()` as false; Rowel offers
+its own passkey there:
+
+- The page script (`content/passkeys.js`, two Rowel lines and the
+  `rowelConditional` function) hands the request to
+  `content/passkeys-conditional.js` (`rowel-passkeys-conditional`, answered
+  by `rowel-passkeys-conditional-response`) and waits.
+- That content script asks the background (`passkeys_has`,
+  `background/rowel-actions.js`) whether Rowel holds a passkey for the rpId
+  the page claims, and the background asks the host (`has-passkey`, a yes or a
+  no, for the asking frame's origin). Not in agent mode, not with passkeys
+  off, not from a frame whose origin is not the top page's.
+- With a yes, focusing a webauthn field (a trusted focus or click) shows the
+  username dropdown (`kpxcUserAutocomplete`) with a **Sign in with a passkey**
+  row, the rpId under it, above the page's logins. Picking it (a trusted click,
+  or Enter on it) answers the page, whose request then goes on as upstream's
+  passkey sign-in: Rowel's dialog asks and picks the account. Picking a login
+  fills it as ever, and the request keeps waiting.
+- The row is drawn in one place (`sync`), from the request, the field that
+  has focus and the other content scripts' state, whenever one of them
+  changes. So the order does not matter: a yes that comes after the person is
+  in the field opens the dropdown there, one that comes after the dropdown is
+  open puts the row above its logins, and the request's end takes the row out
+  and leaves the logins. A yes that comes before the other content scripts
+  are in, for a field the page focused itself, is drawn when upstream's
+  `initContentScript` has the database state and the page's logins, which it
+  says with the `rowel-content-ready` event (a Rowel line).
+- With a no — Rowel not running or locked, no passkey for the site, a host
+  that does not know the action — the request goes to the browser, as
+  upstream sends it. A lock while one waits hands it over too
+  (`check_database_hash` with no hash). The page's `AbortSignal` ends the wait
+  and removes the row.
+- `isConditionalMediationAvailable()` says true: Rowel or the browser takes
+  every conditional request.
+
+The dropdown's `autocomplete="off"` (upstream's `Autocomplete.create`) hides
+the token from the field, so the content script remembers the fields that had
+it. Tests: `tests/passkeys-conditional.html` with
+`tests/passkeys-conditional.spec.ts`, which drives the fixture with real
+clicks, and `tests/rowel-actions.spec.ts` for the background's side.
+
 ## Locked and not running
 
 A locked Rowel and one that isn't running are states, not errors, and the
@@ -254,10 +374,18 @@ encountered an error:" block (`rowel/popups/app-status.js`, styled in
 
 - **Rowel is locked** (the host refuses with code 1, `DatabaseNotOpened`):
   "Unlock Rowel to fill and save passwords. Nothing can be read from it while
-  it's locked." **Unlock Rowel** is upstream's reopen button: `get_status`
-  with `triggerUnlock`, on which the host brings Rowel's window forward
-  (`unlock_requested`). Unlocking happens in the app; the extension never sees
-  the password.
+  it's locked." **Unlock Rowel** sends `rowel_unlock`; the background
+  (`background/rowel-actions.js`) sends `get-databasehash` with
+  `triggerUnlock` and `biometricUnlock`. On macOS, with Touch ID on in Rowel
+  for the lockbox in front and the master password not due, Rowel runs its
+  Touch ID unlock and stays behind the browser; the unlock is pushed to the
+  extension, which fills the page as after any unlock. Otherwise — Windows,
+  Linux, no Touch ID, the password due, the prompt cancelled or failed — the
+  host brings Rowel's window forward (`unlock_requested`). The flag goes only
+  for a message from one of the extension's own popup pages, never in agent
+  mode; the in-page icons and the keyboard shortcut still send upstream's
+  plain request. Unlocking happens in the app; the extension never sees the
+  password.
 - **Rowel isn't running** (the extension can't reach the host): "Open the
   Rowel app and **Try again**", one sentence the button finishes, with a hint
   under it for an open Rowel whose browser extension switch is off. Opening
@@ -275,17 +403,17 @@ decides the state and shows its own block. The script wraps
 `statusResponse` in `popup.html`, and listens to the lock button in
 `popup_login.html` and `popup_httpauth.html`. It adds its two screens at the
 end of `.container`, and a body class (`rowel-locked`, `rowel-not-running`)
-puts one in place of upstream's block. Its buttons click upstream's hidden
-ones. A closed database with an error other than code 1's keeps upstream's
-block. The copy is in `ROWEL_MESSAGES` in `scripts/extension-strings.mjs`.
+puts one in place of upstream's block. **Try again** clicks upstream's hidden
+reload; **Unlock Rowel** is Rowel's own. A closed database with an error
+other than code 1's keeps upstream's block. The copy is in `ROWEL_MESSAGES` in `scripts/extension-strings.mjs`.
 Upstream's strings for the same states ("Reopen vault", "Vault not opened.",
 the field icon's hover text) are reworded in its `OVERRIDES`.
 `tests/popup-status.spec.ts` runs the three popups behind a stub API.
 
 ## Developing against a debug Rowel
 
-1. Run the app: `bun run tauri:dev`. In **Settings › Browser extension**, turn
-   it on. Rowel then registers the `app.rowel.browser` native messaging host
+1. Run the app: `bun run tauri:dev`. In **Settings › Browser & agents**, turn
+   on **Fill logins in your browser**. Rowel then registers the `app.rowel.browser` native messaging host
    for each browser it finds, pointing at the running debug binary (see
    `src-tauri/src/browser/manifest.rs`). Rowel is the native host itself: the
    browser launches the same executable.
@@ -363,20 +491,21 @@ surface, and each file has a set way to resolve it:
 
 | Files (under `extension/`) | Resolve by |
 | --- | --- |
-| `rowel/_locales/*/messages.json` | Take upstream's (`git checkout --theirs -- <files>`), then `bun run extension:strings`. If upstream reworded an English string listed in `OVERRIDES` in `scripts/extension-strings.mjs`, review the override. The Rowel-only keys (`agentMode*`, `errorMessageGrant*` and the other codes 40–46, the popup's `rowel*` state screens) come from `ROWEL_MESSAGES` in the same script and are re-appended to `en` |
+| `rowel/_locales/*/messages.json` | Take upstream's (`git checkout --theirs -- <files>`), then `bun run extension:strings`. If upstream reworded an English string listed in `OVERRIDES` in `scripts/extension-strings.mjs`, review the override. The Rowel-only keys (`agentMode*`, `errorMessageGrant*` and the other codes 40–46, the popup's `rowel*` state screens, `rowelPasskeyRow`) come from `ROWEL_MESSAGES` in the same script and are re-appended to `en` |
 | `rowel/icons/**` (PNG + SVG) | Take upstream's, then `bun run extension:icons`. The toolbar state badges come from upstream's SVGs, so new ones are picked up |
-| `rowel/manifest.json`, `dist/manifest_chromium.json`, `dist/manifest_firefox.json` | Take upstream's changes and keep ours for `name`, `version`/`version_name` (in `rowel/manifest.json` only; the `dist/` templates carry no version, so drop upstream's there), `author`, `homepage_url`, `key`, `default_title`, `css/rowel.css` and `css/rowel-tokens.css` in `web_accessible_resources`, `content/agent-mode.js` after `content/fill.js` in `content_scripts`, and on Firefox `browser_specific_settings` (add-on ID, `data_collection_permissions`), `background/grants.js` after `background/event.js` in `background.scripts`, plus the dropped `https://api.github.com/` permission |
-| `rowel/background/background_service.js` | Keep `'grants.js'` after `'event.js'` in `importScripts` |
+| `rowel/manifest.json`, `dist/manifest_chromium.json`, `dist/manifest_firefox.json` | Take upstream's changes and keep ours for `name`, `version`/`version_name` (in `rowel/manifest.json` only; the `dist/` templates carry no version, so drop upstream's there), `author`, `homepage_url`, `key`, `default_title`, `css/rowel.css` and `css/rowel-tokens.css` in `web_accessible_resources`, `content/agent-mode.js` after `content/fill.js` in `content_scripts`, `content/passkeys-conditional.js` after `content/passkeys-utils.js` in the `document_start` entry, and on Firefox `browser_specific_settings` (add-on ID, `data_collection_permissions`), `background/grants.js` then `background/rowel-actions.js` after `background/event.js` in `background.scripts`, plus the dropped `https://api.github.com/` permission |
+| `rowel/background/background_service.js` | Keep `'grants.js'` then `'rowel-actions.js'` after `'event.js'` in `importScripts` |
+| `rowel/content/passkeys.js` | Keep the Rowel lines: the `rowelConditional` function before `originalCredentials`, `&& !await rowelConditional(options)` in the `mediation === 'conditional'` check of `get` (the request goes on as a sign-in when it resolves true, to the browser otherwise), and `isConditionalMediationAvailable = async() => true`. If upstream starts handling conditional requests itself, review this whole override |
 | `rowel/background/client.js` | Keep `nativeHostName = 'app.rowel.browser'`, the Rowel codes 40–46 (`GRANT_DENIED` … `AGENTS_DISABLED`) in `kpErrors` with their `errorMessages` entries, and in `onNativeMessage` the `if (response.action === kpActions.DATABASE_LOCKED) { grants.onLocked(); }` block before the lock/unlock one and the `if (response.action === kpActions.ROWEL_SIGNAL) { grants.onSignal(); return; }` block after it |
 | `rowel/background/keepass.js` | Keep the Rowel lines: `ROWEL_SIGNAL: 'rowel-signal'` in `kpActions`, `grants.sendGetLogins(tab, messageData, nonce)` in place of `keepassClient.sendMessage(...)` in `retrieveCredentials`, `Object.assign(messageData, await grants.totpFields(tab, sender))` in `getTotp`, and `await grants.onSignal()` after `testAssociation` in `reconnect` |
 | `rowel/background/event.js` | Keep `sender` as the third argument of the handler call in `onMessage`: `page.retrieveCredentials`, `page.getLoginId`, `page.setLoginId` and `grants.totpFields` key by the asking frame |
 | `rowel/background/page.js` | Keep `passkeys: true` and `agentMode: false` in `defaultSettings`. Upstream ships passkeys off; Rowel's host always serves them (it reports 2.7.7, the version upstream gates the feature on), so a new install has them on. A setting already stored keeps its value. Keep the origin pin on the tab's cached logins, so a document only ever gets logins fetched for its own origin: in `retrieveCredentials` the `sender` parameter, the `origin` check (from `sender.url`; `[]` when it is missing, opaque or not the origin of the `url` argument) before the cache, `credentialsOrigin === origin` in the cache hit and `credentialsOrigin: origin` stored with `credentials`; in `setLoginId` the `sender` parameter and `loginIdOrigin` stored with `loginId`; in `getLoginId` the `sender` parameter, `loginId` returned only when `loginIdOrigin` is the sender's origin, and `credentialsOrigin === origin` in the single-login shortcut. In `isIframeAllowed`, keep `onBaseDomain` (the base domain itself or a name ending in `.` + it) for both hostnames, in place of upstream's bare `endsWith(baseDomain)` |
 | `rowel/common/global.js` | Keep `EXTENSION_NAME` and the notification title as `Rowel` |
-| `rowel/content/rowel.js` | Keep the four Rowel lines: `await kpxcAgentMode.onPageLoad()` after `kpxc.isFirefox = …` in `initContentScript`; the `if (kpxcAgentMode.isOn()) { return kpxcAgentMode.fill(); }` block after the empty-credentials check in `prepareCredentials`; `\|\| kpxcAgentMode.isOn()` in `initLoginPopup`'s first `if`; `(kpxc.settings.autoRetrieveCredentials \|\| kpxcAgentMode.isOn())` in `retrieveCredentials`'s condition, so agent mode retrieves on its own with the setting off |
+| `rowel/content/rowel.js` | Keep the five Rowel lines: `await kpxcAgentMode.onPageLoad()` after `kpxc.isFirefox = …` in `initContentScript`; `document.dispatchEvent(new Event('rowel-content-ready'))` after `await kpxc.initCredentialFields()` in `initContentScript`, which `content/passkeys-conditional.js` draws a waiting passkey row on; the `if (kpxcAgentMode.isOn()) { return kpxcAgentMode.fill(); }` block after the empty-credentials check in `prepareCredentials`; `\|\| kpxcAgentMode.isOn()` in `initLoginPopup`'s first `if`; `(kpxc.settings.autoRetrieveCredentials \|\| kpxcAgentMode.isOn())` in `retrieveCredentials`'s condition, so agent mode retrieves on its own with the setting off |
 | `rowel/content/fill.js` | Keep `await kpxcAgentMode.afterFill(combination, selectedCredentials)` right before `performAutoSubmit` in `fillInCredentials`, `await kpxcAgentMode.noteTotp(val)` after the empty-credentials check in `setTOTPValue`, and in `fillAttributeToActiveElementWith` the check that one of the frame's own `kpxc.credentials` carries the attribute (the context menu's attribute items are the last frame's to ask, whatever its origin) |
 | `rowel/content/banner.js` (the update list) | In the entry's click handler keep `credentials.url` itself as the `retrieve_credentials` argument, in place of upstream's `url` cut to 50 characters (a display form: cut inside the host it names another origin, which is served nothing). Keep `sameOrigin` (`credentials.url` is the document's origin, as "save domain only" stores it, or starts with it and a `/`): the count check against `retrieve_credentials` applies only while the banner is on the origin that submitted, since another origin is served none of those logins |
 | `rowel/content/icon-handler.js`, `content/totp-field.js` | Keep the `kpxcAgentMode.isOn()` gate: `\|\| kpxcAgentMode.isOn()` in `kpxcIcons.initIcons`'s first `if`, and the `if (kpxcAgentMode.isOn()) { return; }` at the top of `kpxcTOTPIcons.newIcon` |
-| `rowel/popups/popup.html`, `popups/popup_login.html`, `popups/popup_httpauth.html` | Take upstream's markup and re-apply: the Rowel links; the `<link rel="stylesheet" href="../css/rowel.css">` after the last stylesheet, with `popup.css` moved to just before it (after Bootstrap, so popup.css needs no `!important`); the `.rowel-brand` header row (mark + "Rowel") as the first child of `#settings`; `rowel-ghost` in place of `btn-success`/`btn-warning`/`btn-danger` on the toolbar buttons and on the secondary actions (`#username-only-button`, `#allow-iframe-button`, `#btn-dismiss`); in `popup.html` the `<script defer src="agent-mode.js">` after `popup.js` and the `#rowel-agent-mode` and `#rowel-agent-mode-on` blocks as the last children of `.container`; in all three the `<script defer src="app-status.js">` after the page's own script (after `agent-mode.js` in `popup.html`). Every ID and `data-i18n` key stays upstream's. If upstream renamed `statusResponse`, the state blocks' IDs (`#database-not-opened`, `#error-encountered`, `#initial-state`) or the buttons `app-status.js` clicks (`#reopen-database-button`, `#reload-status-button`, `#lock-database-button`), follow it there |
+| `rowel/popups/popup.html`, `popups/popup_login.html`, `popups/popup_httpauth.html` | Take upstream's markup and re-apply: the Rowel links; the `<link rel="stylesheet" href="../css/rowel.css">` after the last stylesheet, with `popup.css` moved to just before it (after Bootstrap, so popup.css needs no `!important`); the `.rowel-brand` header row (mark + "Rowel") as the first child of `#settings`; `rowel-ghost` in place of `btn-success`/`btn-warning`/`btn-danger` on the toolbar buttons and on the secondary actions (`#username-only-button`, `#allow-iframe-button`, `#btn-dismiss`); in `popup.html` the `<script defer src="agent-mode.js">` after `popup.js` and the `#rowel-agent-mode` and `#rowel-agent-mode-on` blocks as the last children of `.container`; in all three the `<script defer src="app-status.js">` after the page's own script (after `agent-mode.js` in `popup.html`). Every ID and `data-i18n` key stays upstream's. If upstream renamed `statusResponse`, the state blocks' IDs (`#database-not-opened`, `#error-encountered`, `#initial-state`) or the buttons `app-status.js` clicks or listens to (`#reload-status-button`, `#lock-database-button`), follow it there |
 | `rowel/popups/popup.css` | Keep ours: it is a rewrite (Rowel tokens, no `!important` except over Bootstrap's `.bg-*`). Diff upstream's for new selectors (states, IDs) and add them |
 | `rowel/options/options.html` | Take upstream's markup and re-apply the Rowel links, the hidden Updates card, the removed store links, the debug-info labels, the `rowel.css` link, and the rail sidebar block: the `.rowel-brand` `h1`, `nav-link` without `text-light`/`text-white`, the toggler without `navbar-dark`, the footer credit without `small text-muted` |
 | `rowel/options/options.css` | Take upstream's and re-apply the Rowel rules: page-title `h2`, `span.menu-item`, `footer`, `.card`/`.card-header`, the `.sidebar` block through `.navbar-toggler-icon`, and the three media queries at the end (mobile sheet, 240px rail from lg) |
@@ -387,6 +516,7 @@ surface, and each file has a set way to resolve it:
 | `rowel/css/define.css` | Keep ours (the field-picker chips are restyled in place, since `rowel.css` only overrides the other in-page sheets). If upstream added a class, add it with the same `color-mix` wash and 2px edge |
 | `package.json`, `package-lock.json` | Keep our `name` (and no `version`: the manifest has it), `description`, `main`, `build` script and URLs, and take upstream's dependencies. Then run `npm install` in `extension/` to regenerate the lock, and bump `keepassxcBrowserVersion` |
 | `README.md` | Keep the fork note at the top |
+| `CHANGELOG` | Keep Rowel's sections (headed `Rowel …`) at the top, and take upstream's entries below them |
 
 Rowel-only files never conflict: `rowel-build.js`, `upstream-map.json`,
 `rowel/css/rowel.css`, the generated `rowel/css/rowel-tokens.css`, the agent
@@ -395,6 +525,10 @@ mode files `rowel/background/grants.js`, `rowel/content/agent-mode.js`,
 `tests/agent-mode-tests.js`, `tests/browser-stub.js`,
 `tests/agent-mode.spec.ts`, `tests/grants.spec.ts`, the popup's state
 screens `rowel/popups/app-status.js` and `tests/popup-status.spec.ts`, the
+host actions `rowel/background/rowel-actions.js` and
+`tests/rowel-actions.spec.ts`, the dropdown's passkey
+`rowel/content/passkeys-conditional.js` with `tests/passkeys-conditional.html`
+and `tests/passkeys-conditional.spec.ts`, the
 origin tests `tests/credential-origin.spec.ts`, and
 everything outside `extension/`
 (`scripts/extension-sync.mjs`, the other `scripts/extension-*.mjs`,
@@ -422,9 +556,10 @@ Left as upstream has it, on purpose or because it isn't worth a fork change:
   extension and the app.
 - The **Request Global Auto-Type** context menu entry and shortcut (a KeePassXC
   feature).
-- The contributor and supporter credits on the About page, and upstream's
-  `CHANGELOG`, `keepassxc-protocol.md`, `.github/` (inert below the repo root)
-  and `dev-resources/` artwork.
+- The contributor and supporter credits on the About page, upstream's entries
+  in `CHANGELOG` (Rowel's own changes are in sections of their own above
+  them), `keepassxc-protocol.md`, `.github/` (inert below the repo root) and
+  `dev-resources/` artwork.
 - Internal identifiers: the `kpxc*` functions and classes, the `keepass`
   object, `kpxcEvent`, setting names and protocol strings are upstream's,
   while the paths (`rowel/`, `content/rowel.js`, `icons/rowel*`) are Rowel's.

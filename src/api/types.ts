@@ -89,9 +89,11 @@ export interface LoginEntry extends BaseEntry {
   note: string
   otp: string // base32 TOTP secret, or an otpauth:// URI when the parameters are not the defaults
   // Every website, first one first; absent for one website under `site`,
-  // which `website` says alone. Nothing here edits it: the core keeps its
-  // first URL equal to `website` on save, so a draft carries it through as
-  // revealed and an edit of `website` alone keeps the others.
+  // which `website` says alone. On save the core brings the two in line with
+  // whichever was edited: a changed `website` becomes the list's first URL,
+  // and with `website` as revealed the list is kept row for row and its first
+  // URL becomes `website`. The editor writes the first row's URL to both, so
+  // either way the list it sends is the one kept (see `fields/Websites`).
   websites?: Website[]
   // Both written by the core on save, never by the webview: whatever a save
   // sends for them is replaced with the stored row's (see
@@ -181,7 +183,9 @@ export interface EnvEntry extends BaseEntry {
 // An API key. The token is the one secret; the rest says where it is sent and
 // what it may do there. `environment` is `test` or `production` (or empty),
 // `scopes` the granted scopes as typed — space- or comma-separated, split for
-// display — and the expiry rides in the identity's ISO date slot.
+// display — and the expiry rides in the identity's ISO date slot. A key that
+// mints short-lived tokens is a refresh token, exchanged at `tokenUrl` as
+// `clientId`, with `clientSecret` — the second secret — when the client has one.
 export interface ApiKeyEntry extends BaseEntry {
   type: 'apikey'
   apiKey: string
@@ -189,6 +193,9 @@ export interface ApiKeyEntry extends BaseEntry {
   baseUrl: string
   scopes: string
   expiry_date: string
+  tokenUrl: string
+  clientId: string
+  clientSecret: string
   note: string
 }
 
@@ -221,6 +228,10 @@ export interface EntryMeta {
   title: string
   tags: string[]
   urlHost: string
+  // The hosts of every website of a login with more than one, first first,
+  // derived at save time like urlHost, so search finds the login by any of
+  // them. Absent for a login with one website, which urlHost says alone.
+  urlHosts?: string[]
   // Card network slug ("visa", …) derived from the number at save time;
   // absent for non-cards and unrecognized numbers.
   cardBrand?: string
@@ -333,6 +344,14 @@ export interface Workspace {
    * which reads as off.
    */
   agents?: boolean
+  /**
+   * Whether the browser extension and iOS AutoFill offer this lockbox's
+   * logins while another lockbox is open. On by default and kept on this
+   * device only; absent from a backend built before the switch, which reads
+   * as on. An org lockbox never fills from beside the open one, whatever this
+   * says.
+   */
+  fillWhenNotOpen?: boolean
   /**
    * The Rowel Server an org lockbox came from, as the URL the member signed in
    * against. Kept on this device only; absent for a lockbox the user holds

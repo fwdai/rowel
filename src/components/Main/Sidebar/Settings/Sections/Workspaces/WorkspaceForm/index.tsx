@@ -7,6 +7,7 @@ import Preview from './Preview'
 import NameField from './NameField'
 import ColorSwatches from './ColorSwatches'
 import AgentsToggle from './AgentsToggle'
+import FillToggle from './FillToggle'
 import { nameTaken } from './nameTaken'
 
 interface Props {
@@ -22,6 +23,11 @@ interface Props {
    * and is switched from its edit page, so the create form leaves this out.
    */
   agents?: { value: boolean; onChange: (next: boolean) => void }
+  /**
+   * The fill switch, for a lockbox that exists and is the user's own: a new
+   * one starts on, and an org lockbox never fills from beside the open one.
+   */
+  fill?: { value: boolean; onChange: (next: boolean) => void }
   disabled?: boolean
   testidPrefix: string
 }
@@ -37,6 +43,7 @@ export default function WorkspaceForm({
   taken,
   preview,
   agents,
+  fill,
   disabled,
   testidPrefix
 }: Props) {
@@ -72,6 +79,14 @@ export default function WorkspaceForm({
           <AgentsToggle
             value={agents.value}
             onChange={agents.onChange}
+            disabled={disabled}
+            testidPrefix={testidPrefix}
+          />
+        )}
+        {fill && (
+          <FillToggle
+            value={fill.value}
+            onChange={fill.onChange}
             disabled={disabled}
             testidPrefix={testidPrefix}
           />

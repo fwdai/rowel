@@ -347,6 +347,7 @@ pub async fn workspace_create(
             color,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         });
         registry.active = id.clone();
         Ok(())
@@ -430,10 +431,15 @@ fn disconnected_mid_restore_error(provider: sync::Provider) -> String {
 ///
 /// The frontend always sends `provider`; it is an `Option` only because a Tauri
 /// argument can be omitted only when it is one, and `None` means Google Drive.
+/// `login` is the WebDAV form's answer, and only a WebDAV connect sends one.
 #[cfg(desktop)]
 #[tauri::command]
-pub fn workspace_connect(app: AppHandle, provider: Option<sync::Provider>) -> Result<()> {
-    setup::connect_pending(&app, provider.unwrap_or_default())
+pub fn workspace_connect(
+    app: AppHandle,
+    provider: Option<sync::Provider>,
+    login: Option<sync::providers::webdav::Login>,
+) -> Result<()> {
+    setup::connect_pending(&app, provider.unwrap_or_default(), login)
 }
 
 /// The mobile twin of [`workspace_connect`].
@@ -443,8 +449,9 @@ pub fn workspace_connect(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: Option<sync::Provider>,
+    login: Option<sync::providers::webdav::Login>,
 ) -> Result<()> {
-    setup::connect_pending(&app, &state, provider.unwrap_or_default())
+    setup::connect_pending(&app, &state, provider.unwrap_or_default(), login)
 }
 
 /// Add a workspace by restoring one of the connected account's vaults into it.
@@ -845,6 +852,7 @@ async fn restore_workspace(
                 color: None,
                 agents: false,
                 server: None,
+                fill_when_not_open: true,
             };
             return install_closed(state, &root, workspace, previous_active, previous, &source);
         }
@@ -871,6 +879,7 @@ async fn restore_workspace(
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         });
         registry.active = id.clone();
         Ok(())
@@ -1014,6 +1023,32 @@ pub fn workspace_set_color(
 #[tauri::command]
 pub fn workspace_set_agents(id: String, enabled: bool, app: AppHandle) -> Result<()> {
     workspace::set_agents(&app, &id, enabled)
+}
+
+/// Offer workspace `id`'s logins to the browser extension and iOS AutoFill
+/// while another lockbox is open, or stop. A registry field written under its
+/// lock like the colour (`Workspace::fill_when_not_open`): the browser host
+/// reads the registry on every fill, so the next one follows it, and iOS is
+/// handed its suggestions afresh.
+#[tauri::command]
+pub fn workspace_set_fill(
+    id: String,
+    enabled: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let root = storage::root_dir(&app)?;
+    update_registry(&state, &root, |registry| {
+        let workspace = registry
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == id)
+            .ok_or(Error::NotFound)?;
+        workspace.fill_when_not_open = enabled;
+        Ok(())
+    })?;
+    crate::credential_identities::publish(&app);
+    Ok(())
 }
 
 /// A palette key as the frontend sent it: trimmed, and `None` when blank.
@@ -1756,6 +1791,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "b2c3".into(),
@@ -1765,6 +1801,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         }
@@ -1919,6 +1956,7 @@ mod tests {
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         };
 
         let refused = install_closed(
@@ -1994,6 +2032,7 @@ mod tests {
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         }
     }
 
@@ -2189,6 +2228,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "b2c3".into(),
@@ -2198,6 +2238,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         }
@@ -2369,6 +2410,7 @@ mod tests {
                 refresh_token: Some("refresh".into()),
                 expires_at: Some(4_102_444_800),
                 account: None,
+                ..Default::default()
             },
             account: Account::Pending,
         };
@@ -2601,6 +2643,7 @@ mod tests {
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         };
         let source = Source::File {
             path: backup.clone(),

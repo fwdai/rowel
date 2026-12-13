@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Conditional passkey tests</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <!-- Rowel: the fixture page for passkeys offered in a field's dropdown
+         (content/passkeys-conditional.js). The content scripts and the page
+         script (content/passkeys.js) run in this one page behind the stub
+         WebExtension API; tests/passkeys-conditional.spec.ts drives it with
+         real clicks. The browser's own navigator.credentials.get is replaced
+         to record what it is handed, and the sign-in a pick goes on to is
+         answered here as passkeys-inject.js would answer it. -->
+    <script src="browser-stub.js"></script>
+    <script>
+      globalThis.chrome = globalThis.browser;
+      window.browserGets = [];
+      CredentialsContainer.prototype.get = function(options) {
+        window.browserGets.push(options?.mediation ?? 'optional');
+        return new Promise(() => {});
+      };
+      window.signIns = [];
+      document.addEventListener('kpxc-passkeys-request', (ev) => {
+        if (ev.detail?.action !== 'passkeys_get') {
+          return;
+        }
+        window.signIns.push(ev.detail.publicKey?.rpId);
+        document.dispatchEvent(new CustomEvent('kpxc-passkeys-response', { detail: { publicKey: {
+          id: 'cm93ZWwtY3JlZA',
+          type: 'public-key',
+          authenticatorAttachment: 'platform',
+          response: { authenticatorData: 'AAAA', clientDataJSON: 'e30', signature: 'AAAA', userHandle: 'YWxpY2U' }
+        } } }));
+      });
+    </script>
+    <script src="../common/browser-polyfill.min.js"></script>
+    <script defer src="../common/global.js"></script>
+    <script defer src="../common/sites.js"></script>
+    <script defer src="../content/ui.js"></script>
+    <script defer src="../content/icon.js"></script>
+    <script defer src="../content/pwgen.js"></script>
+    <script defer src="../content/autocomplete.js"></script>
+    <script defer src="../content/banner.js"></script>
+    <script defer src="../content/credential-autocomplete.js"></script>
+    <script defer src="../content/custom-fields-banner.js"></script>
+    <script defer src="../content/fields.js"></script>
+    <script defer src="../content/form.js"></script>
+    <script defer src="../content/fill.js"></script>
+    <script defer src="../content/agent-mode.js"></script>
+    <script defer src="../content/icon-handler.js"></script>
+    <script defer src="../content/rowel.js"></script>
+    <script defer src="../content/observer-helper.js"></script>
+    <script defer src="../content/totp-autocomplete.js"></script>
+    <script defer src="../content/totp-field.js"></script>
+    <script defer src="../content/username-field.js"></script>
+    <script defer src="../content/passkeys-conditional.js"></script>
+    <script defer src="../content/passkeys.js"></script>
+  </head>
+  <body>
+    <form action="#" id="login-form">
+      <input placeholder="username" type="text" name="username" id="username" autocomplete="username webauthn">
+      <input placeholder="password" type="password" name="password" id="password" autocomplete="current-password">
+      <input type="submit" value="Sign in">
+    </form>
+    <form action="#" id="search-form">
+      <input placeholder="anything" type="text" name="other" id="other">
+    </form>
+  </body>
+</html>

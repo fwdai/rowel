@@ -8,12 +8,10 @@ use base64::Engine;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::bitwarden::{
-    FIELD_HIDDEN, FIELD_TEXT, KEY_ALGORITHM, KEY_CURVE, KEY_TYPE, URI_HOST, URI_NEVER,
-};
+use super::bitwarden::{match_code, FIELD_HIDDEN, FIELD_TEXT, KEY_ALGORITHM, KEY_CURVE, KEY_TYPE};
 use super::{EntryKind, ImportedEntry, ImportedPasskey};
 use crate::app::APP_NAME;
-use crate::models::{ExtraField, FIELD_DATE, FIELD_EMAIL, MATCH_EXACT, MATCH_NEVER};
+use crate::models::{ExtraField, FIELD_DATE, FIELD_EMAIL};
 use crate::otp::{self, OtpParams};
 
 /// The exporter's relying-party id in a CXF document: the project's domain.
@@ -189,17 +187,12 @@ fn cxf_type(f: &ExtraField) -> &'static str {
     }
 }
 
-/// A login's websites as Bitwarden's `uris`: the `site` rule is Bitwarden's
-/// default and is written as no `match` at all; a rule Bitwarden has no code
-/// for is written the same way.
+/// A login's websites as Bitwarden's `uris`, each with the `match` its rule
+/// has there (see [`match_code`]).
 fn bw_uris(e: &ImportedEntry) -> Vec<Value> {
     e.all_websites()
         .iter()
-        .map(|w| match w.rule.as_str() {
-            MATCH_EXACT => json!({ "uri": w.url, "match": URI_HOST }),
-            MATCH_NEVER => json!({ "uri": w.url, "match": URI_NEVER }),
-            _ => json!({ "uri": w.url }),
-        })
+        .map(|w| json!({ "uri": w.url, "match": match_code(&w.rule) }))
         .collect()
 }
 

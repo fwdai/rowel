@@ -5,7 +5,8 @@
 use super::Record;
 use crate::crypto::{Cryptor, PayloadCipher};
 use crate::error::Result;
-use crate::models::Entry;
+use crate::host::{self, host_of};
+use crate::models::{Entry, MATCH_NEVER};
 
 /// A random 16-byte hex id for an entry the app itself creates (an import row, a
 /// login opened for a new passkey). One generator so every such id has the same
@@ -154,20 +155,15 @@ pub fn derived_doc_country(entry: &Entry) -> Option<String> {
         .then_some(code)
 }
 
-/// The stored hosts of a login's websites: a JSON array, the first being
-/// `url_host` (passkey fallback included) and then each other website's host
-/// cut the same way, without blanks or repeats. `Some` for every login (so a
-/// stamped row is distinguishable from a pre-column NULL), `None` for every
-/// other kind.
+/// The stored hosts a login may be offered on: a JSON array of the host of
+/// each website, cut as `url_host` is, without blanks or repeats — and without
+/// a website under the `never` rule, which no page is a candidate for. A login
+/// with no website has its passkey's rpId, as `url_host` does. `Some` for
+/// every login (so a stamped row is distinguishable from a pre-column NULL),
+/// `None` for every other kind.
 pub fn derived_url_hosts(entry: &Entry) -> Option<String> {
     (entry.kind == "login").then(|| {
-        let others = entry.all_websites().into_iter().map(|w| host_of(&w.url));
-        let mut hosts: Vec<String> = Vec::new();
-        for host in std::iter::once(derived_url_host(entry)).chain(others) {
-            if !host.is_empty() && !hosts.contains(&host) {
-                hosts.push(host);
-            }
-        }
+        let hosts = host::login_hosts(entry, |site| site.rule != MATCH_NEVER);
         serde_json::Value::from(hosts).to_string()
     })
 }
@@ -231,15 +227,6 @@ pub fn reseal_one(obscured: &Entry, src: &Cryptor, cipher: &PayloadCipher) -> Re
     let plain = src.expose(obscured)?;
     let payload = cipher.seal(&plain)?;
     build_record(&plain, payload)
-}
-
-fn host_of(website: &str) -> String {
-    let s = website.trim();
-    let s = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .unwrap_or(s);
-    s.split('/').next().unwrap_or("").to_string()
 }
 
 fn to_ms(iso: &Option<String>) -> i64 {

@@ -18,8 +18,9 @@ const TITLE_ID = 'agent-grant-title'
 /**
  * A client wants to use an item somewhere: the extension in agent mode or an
  * agent that wants the extension to log it in (a fill), or an agent that
- * wants a secret sent in requests to an API — in a header, or as data in the
- * body — or given to one command (env). The dialog names who asks and where
+ * wants a secret sent in requests to an API — in a header, as a token minted
+ * from it in a header, or as data in the body — or given to one command
+ * (env). The dialog names who asks and where
  * — and, for an agent, its own reason as text and, for a fill, the sign-out
  * that follows when it is done — offers the items when the policy admits
  * more than one (the first picked), and takes one of its answers: once, for
@@ -76,7 +77,7 @@ export default function GrantDialog({ ask }: { ask: AgentGrantAsk }) {
   const deny = () => answer(null)
   const picked = ask.candidates.find(candidate => candidate.id === itemId)
   const canAllow = !!picked && retryAfter <= 0 && (!needsPassword || password.length > 0)
-  const secret = ask.mode === 'header' || ask.mode === 'body' || ask.mode === 'env'
+  const secret = ask.mode !== 'fill' && ask.mode !== 'passkey'
   const target = targetText(ask.targets[0])
   const title = grantTitle(t, ask, target)
 

@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
 use crate::actions::{
-    Client, ClientKind, Connection, Hello, Host, Login, Proof, Refusal, VisibleRef,
+    Client, ClientKind, Connection, Hello, Host, Login, Proof, Reach, Refusal, VisibleRef,
 };
 use crate::client::{Peer, PeerError};
 use crate::frame;
@@ -14,7 +14,7 @@ use crate::grant::{
     GrantReply, GrantRequest, ItemSelector, Mode, ResolveContext, State, Target, VisibleItem,
 };
 use crate::hub::Hub;
-use crate::lockbox::save_login_in;
+use crate::lockbox::{logins_in, save_login_in};
 use crate::passkeys::{Assertion, Registration};
 use crate::protocol::{increment, Code, NONCE_LEN, VERSION};
 use crate::reference::Reference;
@@ -25,11 +25,13 @@ use crate::testing::{
     error_code, login, nonce, raw, ready, seed, stored, vault, Extension, GrantAnswer, Mock,
     GRANT_EXPIRES_AT_MS, GRANT_ID, LOCKBOX,
 };
+use rowel_core::crypto::PayloadCipher;
 use rowel_core::models::{Entry, PasswordHistoryItem};
-use rowel_core::store::VaultStore;
+use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
 // Passkeys through the extension, end to end.
 mod ceremonies;
+mod switches;
 
 // --- what the host claims to be --------------------------------------------------
 
@@ -167,6 +169,121 @@ fn trigger_unlock_on_a_locked_vault_brings_the_app_forward() {
     assert_eq!(connection_mock(&connection).raises.get(), 1);
 }
 
+/// `get-databasehash` with `outer` on the envelope, over `connection`'s
+/// locked vault: how many raises and biometric unlocks it came to.
+fn unlock_asked(
+    extension: &Extension,
+    connection: &mut Connection<Mock>,
+    outer: &[(&str, &str)],
+) -> (u32, u32) {
+    let mock = connection_mock(connection);
+    let before = (mock.raises.get(), mock.biometric_unlocks.get());
+    mock.locked.set(true);
+    let outer = outer
+        .iter()
+        .map(|(key, value)| (key.to_string(), Value::from(*value)))
+        .collect();
+    let response = extension.send_with(connection, "get-databasehash", json!({}), outer);
+    assert_eq!(error_code(&response), Code::DatabaseNotOpened as u8);
+    let mock = connection_mock(connection);
+    (
+        mock.raises.get() - before.0,
+        mock.biometric_unlocks.get() - before.1,
+    )
+}
+
+const TRIGGER: (&str, &str) = ("triggerUnlock", "true");
+const BIOMETRIC: (&str, &str) = ("biometricUnlock", "true");
+
+// The extension's popup says a person clicked Unlock: the host may put its
+// biometric prompt up rather than come forward. One request is one ask; the
+// host does the rest, rate limit included.
+#[test]
+fn a_persons_unlock_asks_for_the_biometric_unlock_and_nothing_else_does() {
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(Mock::unlocked());
+    extension.exchange(&mut connection);
+
+    // Before any association, as after the app started locked.
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER, BIOMETRIC]),
+        (0, 1)
+    );
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER]),
+        (1, 0)
+    );
+    // The flag alone unlocks nothing: it rides on an unlock request.
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[BIOMETRIC]),
+        (0, 0)
+    );
+    assert_eq!(
+        unlock_asked(
+            &extension,
+            &mut connection,
+            &[TRIGGER, ("biometricUnlock", "false")]
+        ),
+        (1, 0)
+    );
+
+    // An open vault has nothing to unlock.
+    connection_mock(&connection).locked.set(false);
+    let mut outer = Map::new();
+    outer.insert("triggerUnlock".into(), "true".into());
+    outer.insert("biometricUnlock".into(), "true".into());
+    let open = extension.send_with(&mut connection, "get-databasehash", json!({}), outer);
+    assert_eq!(open["hash"], "abc123");
+    let mock = connection_mock(&connection);
+    assert_eq!((mock.raises.get(), mock.biometric_unlocks.get()), (2, 1));
+}
+
+// While locked the host cannot tell who asks, but a connection that proved
+// itself as an agent, a sidecar or an extension an agent drives is still
+// that: it brings the app forward, whatever it says.
+#[test]
+fn a_connection_proved_as_an_agents_never_asks_for_the_biometric_unlock() {
+    let (extension, mut connection) = agent_associated(GrantAnswer::Disabled);
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER, BIOMETRIC]),
+        (1, 0)
+    );
+    let (extension, mut connection) = sidecar_associated(Mock::unlocked(), GrantAnswer::Disabled);
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER, BIOMETRIC]),
+        (1, 0)
+    );
+    let (extension, mut connection) = driven_connection(GrantAnswer::Disabled);
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER, BIOMETRIC]),
+        (1, 0)
+    );
+    let (extension, mut connection) = associated();
+    assert_eq!(
+        unlock_asked(&extension, &mut connection, &[TRIGGER, BIOMETRIC]),
+        (0, 1)
+    );
+}
+
+// A host with no biometric unlock of its own (`rowel serve`) is asked the way
+// it always was: it brings itself forward, or does whatever it does instead.
+#[test]
+fn a_host_without_biometric_unlock_takes_the_request_as_a_plain_one() {
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(Recording {
+        inner: Mock::unlocked(),
+        hellos: RefCell::new(Vec::new()),
+    });
+    extension.exchange(&mut connection);
+    connection.host().inner.locked.set(true);
+    let mut outer = Map::new();
+    outer.insert("triggerUnlock".into(), "true".into());
+    outer.insert("biometricUnlock".into(), "true".into());
+    extension.send_with(&mut connection, "get-databasehash", json!({}), outer);
+    let inner = &connection.host().inner;
+    assert_eq!((inner.raises.get(), inner.biometric_unlocks.get()), (1, 0));
+}
+
 fn connection_mock(connection: &Connection<Mock>) -> &Mock {
     connection.host()
 }
@@ -220,7 +337,7 @@ fn associate_asks_the_user_and_remembers_the_answer() {
     // can do beyond it — and no `clientId`, which is the agent protocol's.
     assert_eq!(
         response["brokerCapabilities"],
-        json!(["grants", "signals", "resolve"])
+        json!(["grants", "signals", "resolve", "has-passkey"])
     );
     assert_eq!(
         sorted_keys(&response),
@@ -408,7 +525,7 @@ fn associate_with_a_hello_stores_the_kind_and_platform_and_names_the_client() {
     assert_eq!(response["hash"], "abc123");
     assert_eq!(
         response["brokerCapabilities"],
-        json!(["grants", "signals", "resolve"])
+        json!(["grants", "signals", "resolve", "has-passkey"])
     );
     assert_eq!(response["clientId"], "agent-key");
     assert_eq!(
@@ -459,11 +576,11 @@ impl Host for Recording {
     fn client_seen(&self, key: &str) {
         self.inner.client_seen(key)
     }
-    fn logins_for(&self, page_url: &str, host: &str) -> Vec<Login> {
-        self.inner.logins_for(page_url, host)
+    fn logins_for(&self, page_url: &str, host: &str, reach: Reach) -> Vec<Login> {
+        self.inner.logins_for(page_url, host, reach)
     }
-    fn totp(&self, id: &str) -> Option<String> {
-        self.inner.totp(id)
+    fn totp(&self, id: &str, reach: Reach) -> Option<String> {
+        self.inner.totp(id, reach)
     }
     fn generate_password(&self) -> Option<String> {
         self.inner.generate_password()
@@ -475,8 +592,10 @@ impl Host for Recording {
         host: &str,
         username: &str,
         password: &str,
+        reach: Reach,
     ) -> Result<(), Code> {
-        self.inner.save_login(id, url, host, username, password)
+        self.inner
+            .save_login(id, url, host, username, password, reach)
     }
     fn passkey_register(&self, client: &Client, registration: Registration) -> Result<Value, Code> {
         self.inner.passkey_register(client, registration)
@@ -717,7 +836,7 @@ fn test_associate_tells_the_host_the_client_was_seen() {
     assert_eq!(right["clientId"], "agent-key");
     assert_eq!(
         right["brokerCapabilities"],
-        json!(["grants", "signals", "resolve"])
+        json!(["grants", "signals", "resolve", "has-passkey"])
     );
     assert_eq!(connection.host().seen.borrow().as_slice(), ["agent-key"]);
 
@@ -789,6 +908,487 @@ fn get_totp_answers_with_the_current_code() {
     assert_eq!(error_code(&unknown), Code::NoValidUuidProvided as u8);
     let blank = extension.send(&mut connection, "get-totp", json!({}));
     assert_eq!(error_code(&blank), Code::NoValidUuidProvided as u8);
+}
+
+// --- the lockboxes that fill beside the open one --------------------------------
+
+/// Proved by `key`, against a host with a second lockbox filling beside the
+/// open one and `host`'s clients.
+fn across(host: Mock, key: &str, name: &str) -> (Extension, Connection<Mock>) {
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(host);
+    extension.exchange(&mut connection);
+    extension.send(
+        &mut connection,
+        "test-associate",
+        json!({ "id": name, "key": key }),
+    );
+    (extension, connection)
+}
+
+fn reaches(connection: &Connection<Mock>) -> Vec<Reach> {
+    connection.host().reaches.borrow().clone()
+}
+
+// A person's fill reaches every lockbox that fills: the open one's logins
+// first, as they always were, then the other's, labelled with its name in
+// the `group` the extension shows beside each.
+#[test]
+fn a_person_s_fill_is_answered_from_every_lockbox_that_fills_open_one_first() {
+    let (extension, mut connection) = across(
+        Mock::unlocked().with_work().known("Chrome", "id-key"),
+        "id-key",
+        "Chrome",
+    );
+    let response = extension.send(&mut connection, "get-logins", json!({ "url": GH_LOGIN }));
+    assert_eq!(response["count"], 2);
+    assert_eq!(
+        response["entries"],
+        json!([
+            { "login": "octocat", "password": "hunter2", "name": "GitHub", "uuid": "gh", "totp": "123456" },
+            { "login": "octocorp", "password": "s3cret", "name": "GitHub", "uuid": "w1:gh", "totp": "777777", "group": "Work" },
+        ])
+    );
+    assert_eq!(reaches(&connection), [Reach::All]);
+}
+
+// The code and an update addressed to another lockbox's login go with the
+// person's reach, so the host can find that lockbox; a new login is saved
+// with no id, which the host puts in the open lockbox.
+#[test]
+fn a_code_and_an_update_for_another_lockbox_s_login_are_asked_with_its_reach() {
+    let (extension, mut connection) = across(
+        Mock::unlocked().with_work().known("Chrome", "id-key"),
+        "id-key",
+        "Chrome",
+    );
+    let code = extension.send(&mut connection, "get-totp", json!({ "uuid": "w1:gh" }));
+    assert_eq!(code["totp"], "777777");
+
+    let updated = extension.send(
+        &mut connection,
+        "set-login",
+        json!({ "url": GH_LOGIN, "uuid": "w1:gh", "login": "octocorp", "password": "n3w" }),
+    );
+    assert_eq!(updated["error"], "success");
+    let added = extension.send(
+        &mut connection,
+        "set-login",
+        json!({ "url": GH_LOGIN, "login": "new", "password": "pw" }),
+    );
+    assert_eq!(added["error"], "success");
+
+    let saves = connection.host().saves.borrow();
+    assert_eq!(saves[0].0.as_deref(), Some("w1:gh"));
+    assert_eq!(saves[1].0, None);
+    assert_eq!(reaches(&connection), [Reach::All, Reach::All, Reach::All]);
+}
+
+// Agent mode, the user's mark and a grant are the open lockbox's alone, as
+// they always were: the grant is asked for its logins only, and another
+// lockbox's login is neither offered, coded nor saved over.
+#[test]
+fn agent_mode_a_marked_extension_and_a_grant_reach_the_open_lockbox_alone() {
+    let (extension, mut connection) = across(
+        Mock {
+            grant_answer: GrantAnswer::Active("gh".into()),
+            ..Mock::unlocked().with_work().known("Chrome", "id-key")
+        },
+        "id-key",
+        "Chrome",
+    );
+    let agent = extension.send(
+        &mut connection,
+        "get-logins",
+        json!({ "url": GH_LOGIN, "agentMode": "true" }),
+    );
+    assert_eq!(agent["count"], 1);
+    assert_eq!(agent["entries"][0]["uuid"], "gh");
+    assert_eq!(
+        connection.host().grant_requests.borrow()[0].1.items,
+        ItemSelector::Ids(vec!["gh".into()])
+    );
+    let granted = extension.send(
+        &mut connection,
+        "get-logins",
+        json!({ "url": GH_LOGIN, "grantId": GRANT_ID }),
+    );
+    assert_eq!(granted["count"], 1);
+    let code = extension.send(
+        &mut connection,
+        "get-totp",
+        json!({ "uuid": "w1:gh", "grantId": GRANT_ID }),
+    );
+    assert_eq!(error_code(&code), Code::GrantDenied as u8);
+    assert_eq!(reaches(&connection), [Reach::Open, Reach::Open]);
+
+    let (extension, mut connection) = across(
+        Mock {
+            grant_answer: GrantAnswer::Active("gh".into()),
+            ..Mock::unlocked().with_work().known_driven("Comet", "id-key")
+        },
+        "id-key",
+        "Comet",
+    );
+    let marked = extension.send(&mut connection, "get-logins", json!({ "url": GH_LOGIN }));
+    assert_eq!(marked["count"], 1);
+    let saved = extension.send(
+        &mut connection,
+        "set-login",
+        json!({ "url": GH_LOGIN, "uuid": "w1:gh", "login": "x", "password": "y" }),
+    );
+    assert_eq!(error_code(&saved), Code::NoValidUuidProvided as u8);
+    assert!(connection.host().saves.borrow().is_empty());
+    assert_eq!(reaches(&connection), [Reach::Open, Reach::Open]);
+}
+
+// An agent is refused every action that would hand it a login before any
+// lockbox is read, the open one or another.
+#[test]
+fn an_agent_never_reaches_another_lockbox_s_login() {
+    let (extension, mut connection) = across(
+        Mock::unlocked()
+            .with_work()
+            .known_agent("Claude", "agent-key", "claude-code"),
+        "agent-key",
+        "Claude",
+    );
+    for (action, message) in [
+        ("get-logins", json!({ "url": GH_LOGIN })),
+        ("get-totp", json!({ "uuid": "w1:gh" })),
+        (
+            "set-login",
+            json!({ "url": GH_LOGIN, "uuid": "w1:gh", "login": "x", "password": "y" }),
+        ),
+    ] {
+        let response = extension.send(&mut connection, action, message);
+        assert_eq!(
+            error_code(&response),
+            Code::NotPermittedForKind as u8,
+            "{action}"
+        );
+    }
+    assert!(reaches(&connection).is_empty());
+}
+
+// A person's extension whose pairing roams from a lockbox beside the open
+// one is let in here and served from every one; a key let in nowhere still
+// has to pair.
+#[test]
+fn an_extension_a_roaming_pairing_lets_in_is_served_from_every_lockbox() {
+    let (extension, mut connection) = across(
+        Mock::unlocked()
+            .with_work()
+            .known_beside(extension_client("Chrome", "work-key")),
+        "work-key",
+        "Chrome",
+    );
+    let response = extension.send(&mut connection, "get-logins", json!({ "url": GH_LOGIN }));
+    assert_eq!(response["count"], 2);
+    assert_eq!(reaches(&connection), [Reach::All]);
+
+    let mut stranger = Extension::new();
+    let mut connection = Connection::new(
+        Mock::unlocked()
+            .with_work()
+            .known_beside(extension_client("Chrome", "work-key")),
+    );
+    stranger.exchange(&mut connection);
+    let proved = stranger.send(
+        &mut connection,
+        "test-associate",
+        json!({ "id": "Chrome", "key": "other-key" }),
+    );
+    assert_eq!(error_code(&proved), Code::AssociationFailed as u8);
+    let carried = stranger.send(
+        &mut connection,
+        "get-logins",
+        json!({ "url": GH_LOGIN, "keys": [{ "id": "Chrome", "key": "other-key" }] }),
+    );
+    assert_eq!(error_code(&carried), Code::AssociationFailed as u8);
+    let offered = stranger.send(
+        &mut connection,
+        "get-logins",
+        json!({ "url": GH_LOGIN, "keys": [{ "id": "Chrome", "key": "work-key" }] }),
+    );
+    assert_eq!(offered["count"], 2);
+}
+
+// What a pairing roaming from another lockbox reaches is a person's fill,
+// and ending the session. Everything else an extension may say acts on the open lockbox,
+// which never let this client in: a passkey ceremony there, the signals, a
+// report of an exposure.
+#[test]
+fn a_pairing_from_another_lockbox_reaches_fills_and_nothing_else() {
+    let (extension, mut connection) = across(
+        Mock::unlocked()
+            .with_work()
+            .known_beside(extension_client("Chrome", "work-key")),
+        "work-key",
+        "Chrome",
+    );
+    for action in [
+        "passkeys-get",
+        "passkeys-register",
+        "get-signals",
+        "report-exposure",
+    ] {
+        let response = extension.send(&mut connection, action, json!({}));
+        assert_eq!(
+            error_code(&response),
+            Code::AssociationFailed as u8,
+            "{action}"
+        );
+    }
+    assert_eq!(connection.host().locks.get(), 0);
+
+    // In agent mode it does not end the session either.
+    let refused = extension.send(
+        &mut connection,
+        "lock-database",
+        json!({ "agentMode": true }),
+    );
+    assert_eq!(error_code(&refused), Code::AssociationFailed as u8);
+    assert_eq!(connection.host().locks.get(), 0);
+
+    extension.send(&mut connection, "lock-database", json!({}));
+    assert_eq!(connection.host().locks.get(), 1);
+}
+
+// A roaming pairing lets in a person's extension and nothing else: not an
+// agent, not an extension marked as an agent's, and not one in agent mode
+// or filling under a grant — those are the open lockbox's to let in.
+#[test]
+fn another_lockbox_lets_in_a_person_s_extension_alone() {
+    let agent = Client {
+        kind: ClientKind::Agent,
+        ..extension_client("Claude", "agent-key")
+    };
+    let marked = Client {
+        driven_by_agent: true,
+        ..extension_client("Comet", "comet-key")
+    };
+    let host = || {
+        Mock::unlocked()
+            .with_work()
+            .known_beside(agent.clone())
+            .known_beside(marked.clone())
+            .known_beside(extension_client("Chrome", "work-key"))
+    };
+    for (key, name) in [("agent-key", "Claude"), ("comet-key", "Comet")] {
+        let (extension, mut connection) = across(host(), key, name);
+        let response = extension.send(
+            &mut connection,
+            "get-logins",
+            json!({ "url": GH_LOGIN, "keys": [{ "id": name, "key": key }] }),
+        );
+        assert_eq!(
+            error_code(&response),
+            Code::AssociationFailed as u8,
+            "{name}"
+        );
+    }
+
+    let (extension, mut connection) = across(host(), "work-key", "Chrome");
+    for message in [
+        json!({ "url": GH_LOGIN, "agentMode": "true" }),
+        json!({ "url": GH_LOGIN, "grantId": GRANT_ID }),
+    ] {
+        let response = extension.send(&mut connection, "get-logins", message.clone());
+        assert_eq!(
+            error_code(&response),
+            Code::AssociationFailed as u8,
+            "{message}"
+        );
+    }
+    assert!(connection.host().grant_requests.borrow().is_empty());
+    assert!(reaches(&connection).is_empty());
+}
+
+// A pairing made in a lockbox that serves agents stays in it. Nothing but a
+// mark the user may not have set tells an agent's browser from their own
+// there, so a fill under that pairing is the open lockbox's alone — and the
+// code and an update of another lockbox's login are no login of its. The
+// same browser holding a pairing that roams, from a lockbox that serves no
+// agents, is the person's, and reaches every lockbox.
+#[test]
+fn a_pairing_made_where_agents_are_served_stays_in_that_lockbox() {
+    let host = || {
+        Mock::unlocked()
+            .with_work()
+            .serving_agents()
+            .known("Chrome", "id-key")
+    };
+    let (extension, mut connection) = across(host(), "id-key", "Chrome");
+    let response = extension.send(&mut connection, "get-logins", json!({ "url": GH_LOGIN }));
+    assert_eq!(response["count"], 1);
+    assert_eq!(response["entries"][0]["uuid"], "gh");
+    let code = extension.send(&mut connection, "get-totp", json!({ "uuid": "w1:gh" }));
+    assert_eq!(error_code(&code), Code::NoValidUuidProvided as u8);
+    let saved = extension.send(
+        &mut connection,
+        "set-login",
+        json!({ "url": GH_LOGIN, "uuid": "w1:gh", "login": "x", "password": "y" }),
+    );
+    assert_eq!(error_code(&saved), Code::NoValidUuidProvided as u8);
+    assert!(connection.host().saves.borrow().is_empty());
+    assert_eq!(
+        reaches(&connection),
+        [Reach::Open, Reach::Open, Reach::Open]
+    );
+
+    let (extension, mut connection) = across(
+        host().known_beside(extension_client("Chrome", "work-key")),
+        "id-key",
+        "Chrome",
+    );
+    let response = extension.send(
+        &mut connection,
+        "get-logins",
+        json!({ "url": GH_LOGIN, "keys": [{ "id": "Chrome", "key": "work-key" }] }),
+    );
+    assert_eq!(response["count"], 2);
+
+    // The code and the update that follow carry no keys, and the extension
+    // proves the open lockbox's pairing before each: the roaming one it
+    // showed with the fill still holds on this connection.
+    extension.send(
+        &mut connection,
+        "test-associate",
+        json!({ "id": "Chrome", "key": "id-key" }),
+    );
+    let code = extension.send(&mut connection, "get-totp", json!({ "uuid": "w1:gh" }));
+    assert_eq!(code["totp"], "777777");
+    extension.send(
+        &mut connection,
+        "set-login",
+        json!({ "url": GH_LOGIN, "uuid": "w1:gh", "login": "x", "password": "y" }),
+    );
+    assert_eq!(
+        connection.host().saves.borrow()[0].0.as_deref(),
+        Some("w1:gh")
+    );
+    assert_eq!(reaches(&connection), [Reach::All, Reach::All, Reach::All]);
+}
+
+// A request is let in and answered in one session. A switch to another
+// lockbox while the roaming pairings are read leaves the client let in by a
+// lockbox that is no longer the open one, and one that lands while the logins
+// are read leaves them another session's: either way nothing is sent, and
+// nothing is written.
+#[test]
+fn a_session_that_ends_during_a_request_answers_nothing() {
+    let paired = || {
+        across(
+            Mock::unlocked()
+                .with_work()
+                .serving_agents()
+                .known("Chrome", "id-key"),
+            "id-key",
+            "Chrome",
+        )
+    };
+    for call in ["roaming_clients", "logins_for"] {
+        let (extension, mut connection) = paired();
+        connection.host().ends_session_in.set(Some(call));
+        let response = extension.send(&mut connection, "get-logins", json!({ "url": GH_LOGIN }));
+        assert_eq!(
+            error_code(&response),
+            Code::DatabaseNotOpened as u8,
+            "{call}"
+        );
+    }
+
+    let (extension, mut connection) = paired();
+    connection
+        .host()
+        .ends_session_in
+        .set(Some("roaming_clients"));
+    let saved = extension.send(
+        &mut connection,
+        "set-login",
+        json!({ "url": GH_LOGIN, "login": "x", "password": "y" }),
+    );
+    assert_eq!(error_code(&saved), Code::DatabaseNotOpened as u8);
+    assert!(connection.host().saves.borrow().is_empty());
+
+    // A lock the client asked for ends the session itself, and is answered.
+    let (extension, mut connection) = paired();
+    let locked = extension.send(&mut connection, "lock-database", json!({}));
+    assert!(locked.get("error").is_none());
+    assert_eq!(connection.host().locks.get(), 1);
+}
+
+// A key both the open lockbox and another let in is the open one's: marked
+// there as an agent's, its fill is a grant over the open lockbox alone.
+#[test]
+fn the_open_lockbox_s_record_of_a_client_comes_first() {
+    let (extension, mut connection) = across(
+        Mock {
+            grant_answer: GrantAnswer::Active("gh".into()),
+            ..Mock::unlocked()
+                .with_work()
+                .known_driven("Comet", "id-key")
+                .known_beside(extension_client("Comet", "id-key"))
+        },
+        "id-key",
+        "Comet",
+    );
+    let response = extension.send(&mut connection, "get-logins", json!({ "url": GH_LOGIN }));
+    assert_eq!(response["grantId"], GRANT_ID);
+    assert_eq!(reaches(&connection), [Reach::Open]);
+}
+
+// An extension keys its associations by the hash it is told. One holding a
+// key for the open lockbox is told its hash, as ever; one holding a key only
+// for a lockbox beside it whose pairings roam is told that one's, and later
+// replies say the same, so a pairing it then makes is kept under the hash it
+// holds.
+#[test]
+fn an_extension_is_told_the_hash_of_a_lockbox_whose_pairing_it_holds() {
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(Mock::unlocked().with_work());
+    extension.exchange(&mut connection);
+
+    let told = |extension: &mut Extension, connection: &mut Connection<Mock>, held: Value| {
+        extension.send(
+            connection,
+            "get-databasehash",
+            json!({ "connectedKeys": held }),
+        )["hash"]
+            .clone()
+    };
+    assert_eq!(told(&mut extension, &mut connection, json!([])), "abc123");
+    assert_eq!(
+        told(&mut extension, &mut connection, json!(["elsewhere"])),
+        "abc123"
+    );
+    assert_eq!(
+        told(
+            &mut extension,
+            &mut connection,
+            json!(["abc123", "work-hash"])
+        ),
+        "abc123"
+    );
+    assert_eq!(
+        told(&mut extension, &mut connection, json!(["work-hash"])),
+        "work-hash"
+    );
+
+    let paired = extension.send(
+        &mut connection,
+        "associate",
+        json!({ "key": extension.public_key(), "idKey": "id-key" }),
+    );
+    assert_eq!(paired["hash"], "work-hash");
+    let logins = extension.send(&mut connection, "get-logins", json!({ "url": GH_LOGIN }));
+    assert_eq!(logins["hash"], "work-hash");
+    assert_eq!(
+        connection.host().clients.borrow().as_slice(),
+        &[extension_client("Chrome", "id-key")],
+        "a pairing is still the open lockbox's"
+    );
 }
 
 // --- fills in agent mode: every fill is a grant ----------------------------------
@@ -1996,6 +2596,35 @@ fn a_sidecar_resolves_under_an_active_header_grant_and_the_use_is_counted() {
     );
 }
 
+// A variable of an env item is served as a dotenv loader would have read it
+// from the file, and as the env editor shows it: in double quotes `\n`, `\"`
+// and `\\` are read, the value ends at its own closing quote, and any other
+// backslash stays. Single quotes and bare values are taken as written, and a
+// single-quoted value ends at the next single quote, not at one in a comment
+// after it.
+#[test]
+fn an_env_variable_in_double_quotes_is_served_with_its_escapes_read() {
+    let env_var = crate::lockbox::env_var;
+    let body = [
+        r#"KEY="-----BEGIN-----\nMIIB\n-----END-----\n""#,
+        r#"SAID="she said \"hi\"" # as "quoted""#,
+        r#"WIN="C:\\dir\tmp""#,
+        r#"SINGLE='a\nb'"#,
+        r#"NOTED='secret' # don't change"#,
+        r#"BARE=a\nb"#,
+        r#"OPEN="never closed\""#,
+    ]
+    .join("\n");
+    let value = |name: &str| env_var(&body, name).unwrap();
+    assert_eq!(value("KEY"), "-----BEGIN-----\nMIIB\n-----END-----\n");
+    assert_eq!(value("SAID"), "she said \"hi\"");
+    assert_eq!(value("WIN"), "C:\\dir\\tmp");
+    assert_eq!(value("SINGLE"), "a\\nb");
+    assert_eq!(value("NOTED"), "secret");
+    assert_eq!(value("BARE"), "a\\nb");
+    assert_eq!(value("OPEN"), r#""never closed\""#);
+}
+
 #[test]
 fn a_sidecar_resolves_an_env_grant_at_the_command_line_it_names() {
     let (extension, mut connection) = sidecar_associated(
@@ -2347,6 +2976,207 @@ fn a_passkey_ceremony_tells_the_host_which_client_asks() {
     let asked = connection.host().passkey_requests.borrow();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0], extension_client("Chrome", "id-key"));
+}
+
+// --- whether to offer a passkey ------------------------------------------------
+
+/// `mock` with a passkey for `rp_id` on the login `gh`.
+fn holding_passkey(mock: Mock, rp_id: &str) -> Mock {
+    mock.passkeys.seed(
+        "gh",
+        rowel_core::models::Passkey {
+            credential_id: "Y3JlZC0x".into(),
+            rp_id: rp_id.into(),
+            rp_name: None,
+            user_handle: "b2N0b2NhdA".into(),
+            user_name: "octocat".into(),
+            user_display_name: "The Octocat".into(),
+            private_key: String::new(),
+            counter: 0,
+            created_at: None,
+        },
+    );
+    mock
+}
+
+/// Associated as Chrome over a vault with a passkey for github.com.
+fn associated_holding_passkey() -> (Extension, Connection<Mock>) {
+    let mut extension = Extension::new();
+    let mut connection = Connection::new(holding_passkey(
+        Mock::unlocked().known("Chrome", "id-key"),
+        "github.com",
+    ));
+    extension.exchange(&mut connection);
+    (extension, connection)
+}
+
+/// `has-passkey` for the page at `origin` claiming `rp_id`, as the
+/// extension sends it.
+fn has_passkey(
+    extension: &Extension,
+    connection: &mut Connection<Mock>,
+    origin: &str,
+    rp_id: Option<&str>,
+) -> Value {
+    let mut message = json!({ "origin": origin, "keys": [{ "id": "Chrome", "key": "id-key" }] });
+    if let Some(rp_id) = rp_id {
+        message["rpId"] = rp_id.into();
+    }
+    extension.send(connection, "has-passkey", message)
+}
+
+// The extension offers a site's passkey in the field's dropdown only where
+// the vault holds one, and is told that and nothing else: no account, no
+// count, no credential, and nobody is asked.
+#[test]
+fn has_passkey_says_whether_the_vault_holds_one_for_the_site_and_nothing_more() {
+    let (extension, mut connection) = associated_holding_passkey();
+    let ask = |connection: &mut Connection<Mock>, origin: &str, rp_id: Option<&str>| {
+        has_passkey(&extension, connection, origin, rp_id)["hasPasskey"].clone()
+    };
+
+    let yes = has_passkey(
+        &extension,
+        &mut connection,
+        "https://github.com",
+        Some("github.com"),
+    );
+    assert_eq!(yes["hasPasskey"], true);
+    assert_eq!(
+        sorted_keys(&yes),
+        ["action", "hasPasskey", "nonce", "success", "version"]
+    );
+    let wire = serde_json::to_string(&yes).unwrap();
+    for detail in ["octocat", "Octocat", "Y3JlZC0x", "b2N0b2NhdA"] {
+        assert!(!wire.contains(detail), "{detail} in {wire}");
+    }
+
+    // No rpId is the page's host, as a sign-in reads it; a subdomain may
+    // claim its parent's, and has none of its own.
+    assert_eq!(ask(&mut connection, "https://github.com", None), true);
+    assert_eq!(
+        ask(
+            &mut connection,
+            "https://gist.github.com",
+            Some("github.com")
+        ),
+        true
+    );
+    assert_eq!(ask(&mut connection, "https://gist.github.com", None), false);
+    assert_eq!(ask(&mut connection, "https://example.com", None), false);
+
+    let host = connection.host();
+    assert_eq!(
+        host.passkey_lookups.borrow().as_slice(),
+        [
+            "github.com",
+            "github.com",
+            "github.com",
+            "gist.github.com",
+            "example.com"
+        ]
+    );
+    assert!(host.passkey_asks.lock().unwrap().is_empty(), "nobody asked");
+    assert!(host.passkey_requests.borrow().is_empty(), "no ceremony");
+}
+
+// The rpId is checked against the page's origin as a sign-in checks it,
+// before the host is asked anything: the same refusal as `passkeys-get` for
+// every pair, a related origin included, which neither honours.
+#[test]
+fn has_passkey_checks_the_origin_and_the_rp_id_as_a_sign_in_does() {
+    let (extension, mut connection) = associated_holding_passkey();
+    let cases = [
+        ("http://github.com", Some("github.com")),
+        ("", Some("github.com")),
+        ("https://192.168.1.1", None),
+        ("https://notgithub.com", Some("github.com")),
+        ("https://github.com", Some("gist.github.com")),
+        ("https://example.co.uk", Some("co.uk")),
+        // Listed by the rpId's `/.well-known/webauthn`, which the extension
+        // sends as `relatedOrigins`.
+        ("https://github.example", Some("github.com")),
+    ];
+    for (origin, rp_id) in cases {
+        let presence = has_passkey(&extension, &mut connection, origin, rp_id);
+
+        let challenge = passkey_types::encoding::base64url(&rand::random::<[u8; 32]>());
+        let mut options = json!({ "challenge": challenge });
+        if let Some(rp_id) = rp_id {
+            options["rpId"] = rp_id.into();
+        }
+        let sign_in = extension.send(
+            &mut connection,
+            "passkeys-get",
+            json!({
+                "publicKey": options,
+                "origin": origin,
+                "relatedOrigins": [origin],
+                "keys": [{ "id": "Chrome", "key": "id-key" }],
+            }),
+        );
+        let refused = sign_in["response"]["errorCode"].as_u64().unwrap();
+        assert!(
+            [25, 27, 28].contains(&refused),
+            "{origin} {rp_id:?}: {sign_in}"
+        );
+        assert_eq!(
+            u64::from(error_code(&presence)),
+            refused,
+            "{origin} {rp_id:?}"
+        );
+    }
+    let host = connection.host();
+    assert!(host.passkey_lookups.borrow().is_empty(), "never asked");
+    assert!(host.passkey_requests.borrow().is_empty());
+}
+
+// Refused where it could only be someone else's business: to an agent and a
+// sidecar by their kind, to an extension in agent mode — said in the request
+// or marked in Rowel — where the extension draws nothing in the page, to a
+// client that was never let in, and while locked.
+#[test]
+fn has_passkey_is_refused_outside_a_persons_extension() {
+    let message = |key: &str| json!({ "origin": "https://github.com", "keys": [{ "key": key }] });
+    let refused = |extension: &Extension, connection: &mut Connection<Mock>, message: Value| {
+        let response = extension.send(connection, "has-passkey", message);
+        assert_eq!(sorted_keys(&response), ["action", "error", "errorCode"]);
+        assert!(connection.host().passkey_lookups.borrow().is_empty());
+        error_code(&response)
+    };
+
+    let (extension, mut connection) = agent_associated(GrantAnswer::Disabled);
+    assert_eq!(
+        refused(&extension, &mut connection, message(AGENT_KEY)),
+        Code::NotPermittedForKind as u8
+    );
+    let (extension, mut connection) = sidecar_associated(Mock::unlocked(), GrantAnswer::Disabled);
+    assert_eq!(
+        refused(&extension, &mut connection, message(SIDECAR_KEY)),
+        Code::NotPermittedForKind as u8
+    );
+    let (extension, mut connection) = driven_connection(GrantAnswer::Disabled);
+    assert_eq!(
+        refused(&extension, &mut connection, message("id-key")),
+        Code::NotPermittedForKind as u8
+    );
+    let (extension, mut connection) = associated_holding_passkey();
+    let mut said = message("id-key");
+    said["agentMode"] = "true".into();
+    assert_eq!(
+        refused(&extension, &mut connection, said),
+        Code::NotPermittedForKind as u8
+    );
+    let (extension, mut connection) = associated_holding_passkey();
+    assert_eq!(
+        refused(&extension, &mut connection, message("someone-else")),
+        Code::AssociationFailed as u8
+    );
+    connection.host().locked.set(true);
+    assert_eq!(
+        refused(&extension, &mut connection, message("id-key")),
+        Code::DatabaseNotOpened as u8
+    );
 }
 
 #[test]
@@ -2725,6 +3555,176 @@ fn a_save_over_something_that_is_not_a_login_is_refused() {
         stored(&store, &cipher, "note").note.as_deref(),
         Some("keep")
     );
+}
+
+// A login with several websites, each under its own rule: the one the fill
+// tests below are served from.
+fn several_websites(id: &str) -> Entry {
+    serde_json::from_value(json!({
+        "id": id, "type": "login", "title": "Acme",
+        "username": "alice", "password": "old",
+        "website": "https://acme.test/login",
+        "websites": [
+            {"url": "https://acme.test/login", "match": "site"},
+            {"url": "https://acme-sso.test", "match": "site"},
+            {"url": "https://portal.acme.test", "match": "exact"},
+            {"url": "https://partner.test", "match": "never", "since": 3}
+        ]
+    }))
+    .unwrap()
+}
+
+// A page saves over the login it was served, from whichever website it was
+// served on: the password changes, and every website stays as it was, its
+// rule and the keys a newer build wrote in it included.
+#[test]
+fn a_save_over_a_login_keeps_every_one_of_its_websites() {
+    let (_dir, store, cipher) = vault();
+    seed(&store, &cipher, &several_websites("acme"));
+    let hosts = store.list().unwrap()[0].url_hosts.clone();
+
+    save_login_in(
+        &store,
+        &cipher,
+        Some("acme"),
+        "https://acme-sso.test/password",
+        "acme-sso.test",
+        "alice",
+        "new",
+        NOW,
+    )
+    .unwrap();
+
+    let entry = stored(&store, &cipher, "acme");
+    assert_eq!(entry.password.as_deref(), Some("new"));
+    assert_eq!(entry.website, several_websites("acme").website);
+    assert_eq!(entry.websites, several_websites("acme").websites);
+    assert_eq!(store.list().unwrap()[0].url_hosts, hosts);
+}
+
+// --- which logins a page gets, against a store -----------------------------------
+
+fn served(store: &SqliteStore, cipher: &PayloadCipher, page_url: &str) -> Vec<String> {
+    let host = crate::actions::site_host(page_url).unwrap();
+    let mut ids: Vec<String> = logins_in(store, cipher, page_url, &host)
+        .into_iter()
+        .map(|login| login.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+// Any of a login's websites serves it, each by its own rule: the site rule
+// on the host and its subdomains, exact on the host alone (`www.` aside),
+// never on no page at all.
+#[test]
+fn a_login_is_served_on_any_of_its_websites_by_its_rule() {
+    let (_dir, store, cipher) = vault();
+    seed(&store, &cipher, &several_websites("acme"));
+    seed(
+        &store,
+        &cipher,
+        &Entry {
+            id: "other".into(),
+            kind: "login".into(),
+            title: "Example".into(),
+            website: Some("https://example.test".into()),
+            password: Some("pw".into()),
+            ..Entry::default()
+        },
+    );
+
+    for page in [
+        "https://acme.test/",
+        "https://shop.acme.test/",
+        "https://acme-sso.test/login",
+        "https://id.acme-sso.test/",
+        "https://portal.acme.test/",
+        "https://www.portal.acme.test/",
+    ] {
+        assert_eq!(served(&store, &cipher, page), ["acme"], "{page}");
+    }
+    for page in [
+        "https://partner.test/",
+        "https://login.partner.test/",
+        "http://acme-sso.test/",
+        "https://acme.example/",
+    ] {
+        assert!(served(&store, &cipher, page).is_empty(), "{page}");
+    }
+    assert_eq!(served(&store, &cipher, "https://example.test/"), ["other"]);
+    // The exact website is not served beneath itself — but the first one's
+    // site rule still covers that page, as a subdomain of `acme.test`.
+    assert_eq!(
+        served(&store, &cipher, "https://beta.portal.acme.test/"),
+        ["acme"]
+    );
+}
+
+// An exact website alone is not served to its subdomains, and a login whose
+// only website is a never one is served nowhere.
+#[test]
+fn an_exact_website_skips_its_subdomains_and_a_never_one_everything() {
+    let (_dir, store, cipher) = vault();
+    let only = |id: &str, url: &str, rule: &str| -> Entry {
+        serde_json::from_value(json!({
+            "id": id, "type": "login", "title": id, "password": "pw",
+            "website": url, "websites": [{"url": url, "match": rule}]
+        }))
+        .unwrap()
+    };
+    seed(
+        &store,
+        &cipher,
+        &only("exact", "https://jira.corp.test", "exact"),
+    );
+    seed(
+        &store,
+        &cipher,
+        &only("never", "https://corp.test", "never"),
+    );
+
+    assert_eq!(
+        served(&store, &cipher, "https://jira.corp.test/"),
+        ["exact"]
+    );
+    assert!(served(&store, &cipher, "https://eu.jira.corp.test/").is_empty());
+    assert!(served(&store, &cipher, "https://wiki.corp.test/").is_empty());
+    assert!(served(&store, &cipher, "https://corp.test/").is_empty());
+}
+
+// A row written before the hosts of every website were kept is found by its
+// first website's host alone, until the unlock stamps the rest.
+#[test]
+fn a_row_with_no_hosts_column_yet_is_found_by_its_first_website() {
+    let (_dir, store, cipher) = vault();
+    let entry = several_websites("acme");
+    let mut record = migrate::build_record(&entry, cipher.seal(&entry).unwrap()).unwrap();
+    record.url_hosts = None;
+    store.upsert(&record).unwrap();
+    assert_eq!(store.list().unwrap()[0].url_hosts, None);
+
+    assert_eq!(served(&store, &cipher, "https://shop.acme.test/"), ["acme"]);
+    assert!(served(&store, &cipher, "https://acme-sso.test/").is_empty());
+}
+
+// The host columns are plaintext anyone holding the SQLCipher key can
+// rewrite, and carry no rule. A row re-pointed at another site passes the
+// first pass there and is refused: the sealed websites decide.
+#[test]
+fn a_host_column_the_sealed_websites_do_not_hold_serves_nothing() {
+    let (_dir, store, cipher) = vault();
+    let entry = several_websites("acme");
+    let mut record = migrate::build_record(&entry, cipher.seal(&entry).unwrap()).unwrap();
+    record.url_host = "evil.test".into();
+    record.url_hosts = Some(r#"["evil.test","partner.test"]"#.into());
+    store.upsert(&record).unwrap();
+
+    assert!(served(&store, &cipher, "https://evil.test/").is_empty());
+    assert!(served(&store, &cipher, "https://partner.test/").is_empty());
+    // Nor is the login's own site served while the columns point away: they
+    // only ever narrow.
+    assert!(served(&store, &cipher, "https://acme.test/").is_empty());
 }
 
 #[test]
@@ -3262,6 +4262,19 @@ fn nobody_answering_has_a_code_of_its_own() {
         Code::GrantUnanswered.message(),
         "Nobody answered the request in time"
     );
+}
+
+// A token that could not be served says why, in a code a client can name:
+// the item is not set up to mint, its endpoint issued nothing, or the host
+// mints for nobody.
+#[test]
+fn a_token_not_served_has_a_code_for_each_reason() {
+    assert_eq!(Code::from_number(49), Some(Code::TokenNotSetUp));
+    assert_eq!(Code::from_number(50), Some(Code::TokenUnavailable));
+    assert_eq!(Code::from_number(51), Some(Code::TokenUnsupported));
+    assert!(Code::TokenNotSetUp
+        .message()
+        .contains("token URL and a client ID"));
 }
 
 // An `associate` the dialog could not take is the refusal an older client

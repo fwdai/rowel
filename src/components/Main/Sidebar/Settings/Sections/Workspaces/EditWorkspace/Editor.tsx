@@ -9,7 +9,12 @@ import {
   selectActiveWorkspace,
   selectWorkspaces
 } from '@/store'
-import { workspaceRename, workspaceSetAgents, workspaceSetColor } from '@/api/workspace'
+import {
+  workspaceRename,
+  workspaceSetAgents,
+  workspaceSetColor,
+  workspaceSetFill
+} from '@/api/workspace'
 import { describeError } from '@/api/errors'
 import { workspaceLabel, workspaceProvider } from '@/lib/workspace'
 import { isWorkspaceColor, type WorkspaceColor } from '@/lib/workspaceColor'
@@ -36,6 +41,8 @@ export default function Editor({ workspace }: { workspace: Workspace }) {
   const [name, setName] = useState(label)
   const [color, setColor] = useState<WorkspaceColor | null>(saved)
   const [agents, setAgents] = useState(!!workspace.agents)
+  const fills = workspace.fillWhenNotOpen !== false
+  const [fill, setFill] = useState(fills)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -44,11 +51,12 @@ export default function Editor({ workspace }: { workspace: Workspace }) {
   const renamed = next !== label
   const recoloured = color !== saved
   const agentsChanged = agents !== !!workspace.agents
-  const changed = renamed || recoloured || agentsChanged
+  const fillChanged = fill !== fills
+  const changed = renamed || recoloured || agentsChanged || fillChanged
   const valid = !!next && !nameTaken(next, taken)
   const ready = changed && valid
 
-  // The probe is what carries names, colours and the agents switch, so an
+  // The probe is what carries names, colours and the switches, so an
   // edit is complete once it has been re-read — the list and the header both
   // redraw from it.
   const submit = async () => {
@@ -62,6 +70,7 @@ export default function Editor({ workspace }: { workspace: Workspace }) {
         if (renamed) await workspaceRename(workspace.id, next)
         if (recoloured) await workspaceSetColor(workspace.id, color)
         if (agentsChanged) await workspaceSetAgents(workspace.id, agents)
+        if (fillChanged) await workspaceSetFill(workspace.id, fill)
       } catch (err: unknown) {
         failure = err
       }
@@ -105,6 +114,7 @@ export default function Editor({ workspace }: { workspace: Workspace }) {
         taken={taken}
         preview={{ seed: workspace.id, meta }}
         agents={{ value: agents, onChange: setAgents }}
+        fill={workspace.server ? undefined : { value: fill, onChange: setFill }}
         disabled={busy}
         testidPrefix="workspace-edit"
       />

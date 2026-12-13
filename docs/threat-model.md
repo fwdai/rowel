@@ -32,9 +32,11 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   lock also clears a secret Rowel put on the clipboard. On iOS it does not:
   see "What is not protected".
 - **Sync.** Optional. A lockbox is uploaded to the user's own Google Drive,
-  Dropbox or iCloud as one encrypted file, or written as that file to a
-  folder on the computer the user picks. The provider never receives the
-  password or a key, and a file written without the key fails authentication.
+  Dropbox, iCloud or WebDAV server as one encrypted file, or written as that
+  file to a folder on the computer the user picks. The provider never
+  receives the master password or a key, and a file written without the key
+  fails authentication. A WebDAV server does receive the user name and
+  password it is signed in to with, on every request.
 - **Updates.** Desktop updates are minisign-signed and verified against a
   public key compiled into the app. A verified update is applied at the next
   launch. The app does not relaunch itself. With "Install updates
@@ -113,6 +115,8 @@ Each of these is described in the section named.
   same instant can cross as two Drive uploads can, and a file-sync tool
   carrying the folder keeps one write as the pack and the other as a conflict
   copy. Either way the next sync merges them.
+  A WebDAV write is conditional on the file's strong ETag; on a server that
+  gives none, or only weak ones, it is not, as on Drive.
   ([Cloud sync](#cloud-sync))
 - **Provider revision history.** Whoever controls the cloud account can put
   back an old copy of a lockbox. A copy older than 90 days brings back items
@@ -124,8 +128,13 @@ Each of these is described in the section named.
   ([Sharing a secret](#sharing-a-secret))
 - **The browser extension has no per-site prompt** while a person drives the
   browser. A compromised browser profile or a malicious extension holding the
-  association key can request logins URL by URL.
+  association key can request logins URL by URL, from the open lockbox and
+  from every lockbox that fills beside it.
   ([The browser extension](#the-browser-extension))
+- **Anything that reaches the extension host can put up the biometric
+  prompt** while the vault is locked, on macOS: one at a time, with a pause
+  after each dismissal. Passing it unlocks the vault as an unlock in the app
+  does. ([Unlocking from the browser](#unlocking-from-the-browser))
 - **Agent modes that hand the value on.** In `env` mode the approved command
   receives the real value. In `body` mode the approved endpoint receives it as
   data. Output redaction is best effort. ([Agents](#agents))
@@ -158,8 +167,10 @@ makes the request, over HTTPS.
 | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` | Only when a lockbox is connected to Google Drive, a share is made, or a share link is opened | OAuth sign-in and token refresh, encrypted packs, encrypted shares. Opening a share sends the file id and a public API key. |
 | `www.dropbox.com`, `api.dropboxapi.com`, `content.dropboxapi.com` | Only when a lockbox is connected to Dropbox | OAuth sign-in and token refresh, encrypted packs |
 | iCloud, through CloudKit (the OS makes the connection) | Only when a lockbox is connected to iCloud | Encrypted packs, as records in the app's private CloudKit database |
+| A WebDAV server address the user enters | Only when a lockbox is connected to it, from the connect on | The user name and password (HTTP Basic) with every request, encrypted packs and deletion markers, and the names of the files under its `Rowel/` folder. Plain HTTP only to this device itself; no redirect is followed. |
 | A Rowel Server address the user enters | Only after connecting to a company's server | Sign-in, device enrollment, org-lockbox packs, approval answers. The command line in GitHub Actions also asks the runner's token endpoint for the workload token it presents. |
 | The hosts an approved agent grant names | From `rowel proxy` (the command line), only while it serves that grant | The request the agent sent, with the granted value put in |
+| The token URL the user enters on an API key item | From the app, only when a `token` grant resolves and no access token for that item is held | A `POST` with the refresh token (the item's key), the item's scopes as `scope`, and the client ID and client secret as HTTP Basic, or the client ID in the form when there is no secret. Only to a public HTTPS address, never an IP literal or a local-only name; redirects are not followed. |
 | The relying party's `/.well-known/webauthn` | From the browser extension, during a passkey ceremony | A request with no credential |
 | The local network | Only with nearby sync on and the vault unlocked | An mDNS advertisement, and TLS 1.3 connections (not HTTPS) to private addresses ([Nearby sync](#nearby-sync)) |
 
@@ -317,6 +328,67 @@ extension against a fixed image list (`scan/mod.rs`), the `.env`
 name-or-parse check and a 1 MiB cap (`commands/env.rs`). This is a sanity
 check on a file the user chose. The grant is the authorization.
 
+### Secrets in plain text on this computer
+
+Desktop only. Health's "On this computer" (`plaintext/`,
+`commands/plaintext.rs`) reads files the user never picks one by one, so it
+works without grants. Its limits:
+
+- **When.** A check (`plaintext_scan`) runs when the user asks for one, and
+  the first time Health opens in a session with at least one folder listed.
+  Nothing is scheduled. It runs only while a lockbox is open.
+- **What a check reads.** `.env` and `.env.*` files, except `.example`,
+  `.sample` and `.template` ones, under the folders the user listed. Each
+  folder is walked six levels deep. The walk skips `node_modules`, `target`,
+  `dist`, `build`, `vendor` and every dot-folder, and follows no symlink
+  (`plaintext/walk.rs`), the listed folder itself included: one that has
+  become a link, or has come to hold the home folder, is passed by. A check
+  also reads the regular files at the top of `~/.ssh`, and reports the
+  private keys among them that open without a passphrase, the older PEM
+  forms (`BEGIN RSA PRIVATE KEY` and its EC and DSA kin) included. Each file
+  is read whole, up to 1 MiB. Nothing of the open lockbox is read.
+- **The folder list.** It is kept in `settings.json` (`scanFolders`), and only
+  Rust adds to it. `plaintext_add_folder` runs the OS folder dialog itself and
+  refuses a link, the home folder and any folder above it, with the links on
+  the way to each resolved. `set_settings` refuses a
+  patch that names `scanFolders`, so the webview cannot point a check
+  anywhere. `plaintext_remove_folder` can only take a folder off.
+- **What the webview is told.** For each file: its path and kind. For a
+  `.env`, also the names of the variables that hold a value, and whether the
+  file can be moved. It is never told a value, a comment or any key material.
+  A name is read from no line after a value that runs over several lines,
+  where a line of key material can have the shape of an assignment.
+- **Acting on a finding.** `plaintext_move_env` and `plaintext_reveal` take a
+  path from the webview. Each acts only on a file the last check found in
+  this session, and a move only on one found as a `.env` (`Findings`, keyed
+  by the session epoch, so a lock or a switch voids it). When two checks
+  overlap, the one that began last is the one kept: it is the one the webview
+  shows. Before a move, the file is read again. The move is refused if the
+  file is no longer a regular file, or if its bytes differ from what the
+  check read.
+- **Writes.** `plaintext_move_env` is the only command that writes a file
+  outside the app's data directory. It holds the session lock throughout.
+  First it writes an `env` item holding the file's text whole, without the
+  byte order mark if it had one. Then it replaces the file atomically with a
+  generated one: one `NAME=rowel://…` placeholder line for each variable the
+  file set, and nothing else (`atomic_write_private`: a temporary file in the
+  same folder, renamed over the original). No comment and no value of the
+  original stays on disk. The new file is readable by its owner alone, `0600`
+  or an owner-and-SYSTEM DACL, whatever the original allowed: a rename cannot
+  carry over the original's group, ACL or extended attributes, so nothing is
+  granted in their place. The placeholders name the item by its id and the
+  lockbox by its vault id, which a resolve accepts for the lockbox whose data
+  carries it and for no other (`agents::engine`, `Lockbox::is_named`). An
+  edit saved between the read and the rename is written over; it is in
+  neither the item nor the file. No backup is left: the item is the copy. If
+  the item cannot be written, the file is not touched. If the file cannot be
+  replaced, the item is moved to the trash and purged, and the same move can
+  be asked for again.
+- **Keys.** An SSH key is reported and never copied or changed: nothing
+  serves a key from Rowel, so the file has to stay where SSH reads it.
+  `plaintext_reveal` asks the OS file manager to show it, and the row gives
+  the `ssh-keygen -p` line that puts a passphrase on it.
+
 ### Bytes without a path
 
 `scan_image_bytes`, `scan_otp_qr_bytes` and `attachment_add_bytes` read no
@@ -383,7 +455,11 @@ Inside the decrypted database:
   (`url_hosts`, not only the first one's), and a custom item's template id
   (`template`, such as `bank_account` or `wifi`). SQLCipher protects them at
   rest. They are not sealed a second time: whoever holds the database key
-  reads them.
+  reads them. The webview is sent them with the rest of the list's
+  metadata, `url_hosts` for a login with more than one website, so the
+  list's search finds a login by any of its websites. The hosts carry no
+  match rule: which pages a website is filled on stays in the sealed
+  payload.
 - **The payload.** Each row carries a `payload` BLOB that the storage layer
   never inspects (`store/sqlite.rs`). The application seals it: the whole
   item is serialized to JSON and sealed with AES-256-GCM, and each sensitive
@@ -560,6 +636,10 @@ counts. An I/O error or a schema-too-new refusal does not.
   one.
 - **Each lockbox has its own counter**, and one master password opens them
   all. A device with several lockboxes allows that many times the tries.
+- **A biometric unlock is not counted.** It guesses at nothing; the OS gate
+  limits it. The one the browser extension can ask for is limited instead to
+  one prompt at a time and a pause after a cancel
+  ([Unlocking from the browser](#unlocking-from-the-browser)).
 
 The throttle limits guessing through this app and nothing else. See
 [Offline guessing](#offline-guessing).
@@ -721,13 +801,33 @@ What keeps other processes out of that memory is in
 [Process hardening](#process-hardening).
 
 Another lockbox's database is opened beside the session, with its key from
-the ring, only for a search across lockboxes and for moving or copying items
-into it (`commands/across.rs`). It is opened under the run claim and closed
-before the claim is let go. A search reads the plaintext metadata columns and
+the ring (`aside.rs`), for a search across lockboxes and for moving or copying
+items into it (`commands/across.rs`), and for a person's autofill: a browser
+extension's fill, its code and an update of one of its logins
+(`browser/beside.rs`), and on iOS the suggestions published to QuickType
+(`credential_identities.rs`). A search, a move, an update and iOS's
+suggestions open it under the run claim and close it before the claim is let
+go. A fill only reads, so it does not take the claim: it counts itself as a
+reader instead (`commands::sync::read_beside`). The open lockbox's own sync
+run opens no other lockbox and goes on beside a reader; every other holder
+of the claim, which may open that database or take its files (a move, a
+nearby step, a password change, a delete), is turned away while a fill is
+reading and keeps a fill out while it holds the claim. A search reads the plaintext metadata columns and
 unseals nothing. A move or a copy unseals one item at a time with the open
-lockbox's key and seals it with the other's. The unsealed file bytes are
+lockbox's key and seals it with the other's. A fill unseals the logins whose
+plaintext hosts may be the page's, as it does in the open lockbox, and hands
+the extension only those its rules admit. The unsealed file bytes are
 `Zeroizing`. Of the unsealed `Entry`, as on a reveal, only the passkeys'
 private keys are scrubbed; the rest is freed without being overwritten.
+
+The person's extensions let in by the lockboxes beside the open one whose
+pairings roam (see [Association](#association)), their identification keys
+included, are read once per session and held in memory
+(`AppState::roaming_beside`), so that an association can be checked on every
+request without opening each lockbox each time. They are kept only for the
+session and the set of lockboxes they were read from, not at all when one of
+those lockboxes could not be read, and dropped as every session ends, a lock,
+a password change or a lockbox switch included.
 
 What can reach the disk while the vault is unlocked:
 
@@ -903,6 +1003,11 @@ a new proof.
   reaches the vault through the iOS AutoFill extension, which has no password
   field and is exempt (see [The extension](#the-extension)).
 
+**From the browser.** On macOS the browser extension's Unlock button can have
+the lock screen run this same unlock with the window left behind the browser,
+refused the same way when the password is due. Who can ask for it, and how
+often, is in [Unlocking from the browser](#unlocking-from-the-browser).
+
 ### One master password for every lockbox
 
 The primary lockbox's key is the *app key* (`appkey.rs`). Every other lockbox
@@ -951,6 +1056,21 @@ open lockbox reaches the others while the app is unlocked:
   it was written with, still under the run claim.
 - **Org lockboxes** are refused as the source or the target of a move or a
   copy: their items and key are their server's.
+- **Autofill.** A person's fill, in the browser and on iOS, is answered from
+  the open lockbox and from every other lockbox that fills beside it: one
+  the ring holds a key for (on desktop) or whose key is sealed under the app
+  key (on iOS), that is not an org lockbox, and whose switch **Fill from this
+  lockbox when another is open** is on (`Workspace::fill_when_not_open` in
+  `workspaces.json`, on by default, local to the device;
+  `Workspace::fills_beside_open` is the rule). Turning the switch off takes
+  the lockbox out of the browser extension's fills, codes, updates and
+  associations and out of the iOS sheet and QuickType while another lockbox
+  is open; it does nothing to the lockbox while it is the open one, and
+  nothing to search, moves or agents. In the browser, a pairing made in a
+  lockbox with agent access on fills from that lockbox alone
+  (`Workspace::pairings_roam`). What each party reaches is in
+  [What an extension can reach](#what-an-extension-can-reach),
+  [Association](#association) and [The extension](#the-extension) (iOS).
 - **Agent rules and grants stay with their lockbox.** Rules are kept in a
   lockbox and match its items by id, tag, kind or the whole lockbox. A moved
   item leaves the reach of the open lockbox's rules (one that named its id
@@ -1372,8 +1492,8 @@ the authenticator apps' exports, which hold one-time-code seeds:
 ## Cloud sync
 
 Sync is optional and set per lockbox. A lockbox syncs through one account:
-Google Drive, Dropbox, iCloud, or a folder on the computer. An org lockbox
-syncs through its company's Rowel Server instead (see
+Google Drive, Dropbox, iCloud, a WebDAV server, or a folder on the computer.
+An org lockbox syncs through its company's Rowel Server instead (see
 [Org lockboxes](#org-lockboxes)). Every sync request, and every read and
 write in a sync folder, is made by the Rust core, not the webview.
 
@@ -1397,19 +1517,19 @@ the header gives nothing to guess against: its code is 128 random bits.
 
 ### Providers
 
-| | Google Drive | Dropbox | iCloud | Folder |
-| --- | --- | --- | --- | --- |
-| What the app can reach | Files it created (`drive.file` scope) | Its app folder, `Apps/Rowel/` | Its own CloudKit container, `iCloud.app.rowel`, private database | The folder the user picked; it reads and writes only under its `Rowel/` |
-| Where packs are | `Rowel/Vaults/` | `Apps/Rowel/Vaults/` | Records of type `VaultEntry`; no folder the user can open | `<folder>/Rowel/Vaults/` |
-| Sign-in | OAuth 2 with PKCE | OAuth 2 with PKCE; public client, no secret | None: the device's iCloud account | None: the folder picked in the OS dialog |
-| Stored credential | Access and refresh tokens | Access and refresh tokens | No token; the account's CloudKit user record name | No token; the folder's path |
-| Overwriting a pack | By file id; the revision is not checked | Compare-and-swap on `rev` | Conditional on `recordChangeTag` (`ifServerRecordUnchanged`) | Written beside, then renamed over it if the file's SHA-256 is still the one the run pulled; a check and then a rename, not one step |
-| Two files of one name | Possible; the oldest is used | Not possible | Not possible | Not possible |
-| Available on | Every platform | Every platform | Apple devices, in builds signed with the iCloud entitlement | Desktop |
+| | Google Drive | Dropbox | iCloud | Folder | WebDAV |
+| --- | --- | --- | --- | --- | --- |
+| What the app can reach | Files it created (`drive.file` scope) | Its app folder, `Apps/Rowel/` | Its own CloudKit container, `iCloud.app.rowel`, private database | The folder the user picked; it reads and writes only under its `Rowel/` | Everything the user's sign-in can reach on the server; it reads and writes only under `Rowel/` in the folder the user named |
+| Where packs are | `Rowel/Vaults/` | `Apps/Rowel/Vaults/` | Records of type `VaultEntry`; no folder the user can open | `<folder>/Rowel/Vaults/` | `<folder URL>/Rowel/Vaults/` |
+| Sign-in | OAuth 2 with PKCE | OAuth 2 with PKCE; public client, no secret | None: the device's iCloud account | None: the folder picked in the OS dialog | HTTP Basic with the user name and password typed, on every request, over TLS |
+| Stored credential | Access and refresh tokens | Access and refresh tokens | No token; the account's CloudKit user record name | No token; the folder's path | The folder's URL, the user name and the password |
+| Overwriting a pack | By file id; the revision is not checked | Compare-and-swap on `rev` | Conditional on `recordChangeTag` (`ifServerRecordUnchanged`) | Written beside, then renamed over it if the file's SHA-256 is still the one the run pulled; a check and then a rename, not one step | `PUT` with `If-Match` on the strong ETag the run pulled; `If-Match: *` when the server gives a weak ETag or none |
+| Two files of one name | Possible; the oldest is used | Not possible | Not possible | Not possible | Not possible |
+| Available on | Every platform | Every platform | Apple devices, in builds signed with the iCloud entitlement | Desktop | Every platform |
 
 Code: `sync/providers/gdrive/`, `sync/providers/dropbox/`,
-`sync/providers/icloud/`, `sync/providers/folder.rs`, behind one trait
-(`sync/store.rs`).
+`sync/providers/icloud/`, `sync/providers/folder.rs`,
+`sync/providers/webdav/`, behind one trait (`sync/store.rs`).
 
 **Google Drive's unconditional write.** The engine reads the pack's head
 revision before uploading, but Drive's update does not check it. Two devices
@@ -1460,6 +1580,45 @@ owner only; on Windows they take the folder's permissions.
   deletes it. The device whose write became the copy still holds what it
   wrote, and its next run merges it back in.
 
+**A WebDAV server holds the password.** Unlike an OAuth grant, the
+credential a WebDAV server takes is the user's password itself (an app
+password, where the server makes them, which the form suggests), and the
+server receives it with every request. Whoever runs the server, or reads its
+logs, has it, and whatever else that password opens. The packs it receives are
+the same encrypted bytes any provider holds.
+
+- **TLS only.** The address has to be `https://`; `http://` is accepted only
+  for `localhost` and loopback addresses, where nothing leaves the machine.
+  Certificates are checked against the OS trust store (Mozilla's roots on
+  Android); a self-signed certificate is refused unless the OS trusts it.
+- **No redirect is followed.** Every request carries the sign-in, so a
+  server that answers with a redirect gets an error back, and the host it
+  pointed to is never sent anything.
+- **Writes and ETags.** `create` is a `PUT` with `If-None-Match: *`, so it
+  never replaces a pack another device created. `update` carries the strong
+  ETag the run pulled in `If-Match`, and a `412` fails the run as Dropbox's
+  compare-and-swap does. A weak ETag (`W/"…"`) cannot match under `If-Match`,
+  so it is used to see a change (the pre-flight, the checks between runs) and
+  the write sends `If-Match: *`. A server that gives no ETag gets the same
+  `If-Match: *`, with no revision at all: the write is then as unconditional
+  as Drive's, except that it never creates a pack that is gone, and every
+  check between runs becomes a whole run.
+- **What it says is not trusted.** `PROPFIND` answers are parsed with a
+  pull parser that refuses a document type (no entity is ever expanded),
+  any entity but XML's five, more than 10,000 resources, 32 levels or 4 MiB.
+  A listing has to name the folder it was asked about, or it is an error
+  rather than an empty account, and so is one that answers anything but a
+  `404` (a `403`, say) in place of the folder, of a pack or of the packs
+  folder: a lockbox the server will not show is never read as one that is
+  not there; an `href` on another host, outside the folder
+  or more than one level down is left out; no request URL is ever built from
+  an `href`, only from the folder the user named and a plain file name.
+- **A missing `Rowel/` is an empty account**, as in Dropbox: the next push
+  makes the folders and uploads again. The folder the user named being gone
+  fails that push instead.
+- **Not done:** Digest authentication, client certificates, trusting a
+  certificate the OS does not, and following a redirect on the same host.
+
 **Google's client secret.** The desktop build carries a Google "Desktop app"
 OAuth client id and secret. A secret shipped in an installed app is not
 confidential. PKCE is what protects the code exchange.
@@ -1481,10 +1640,22 @@ confidential. PKCE is what protects the code exchange.
 - **Folder.** Connecting opens the OS folder dialog from the Rust core, as
   `pick_file` does; the webview never names the path. The path is the
   account, and Settings shows it while the lockbox is unlocked.
-- **Storage.** The tokens (or, for iCloud, the account id, and for a folder,
-  its path) are in one file per lockbox, `auth/<provider>.swftx`, sealed
-  under that lockbox's key and resealed on a master-password change. They are
-  unreadable while the vault is locked.
+- **WebDAV.** The webview's form sends the folder's URL, the user name and
+  the password to the core once, with the connect command; the password is
+  held zeroized from there (`Zeroizing<String>`). The core checks the address,
+  signs in, checks that it is a folder, makes `Rowel/` and writes and deletes
+  a small file there before anything is kept, and only then probes the account
+  as any connect does. The password is never sent back to the webview,
+  never put in a URL and never in an error or a log line: the errors name the
+  host at most, and `Tokens`' `Debug` prints only that a password is there.
+  Settings shows the user name and the URL while the lockbox is unlocked. The
+  `Authorization` header is built in zeroized buffers and marked sensitive;
+  the copy the HTTP stack keeps while a request is in flight is not zeroized.
+- **Storage.** The tokens (or, for iCloud, the account id, for a folder, its
+  path, and for WebDAV, the URL, user name and password) are in one file per
+  lockbox, `auth/<provider>.swftx`, sealed under that lockbox's key and
+  resealed on a master-password change. They are unreadable while the vault
+  is locked.
 
 ### A run
 
@@ -1879,29 +2050,82 @@ association below does.
 
 What the user could copy out of the app for the site in front of them:
 
-- **Logins for the page.** Those whose website is the page's host or a
-  parent of it: `accounts.example.com` gets `example.com`'s, not the
-  reverse, and `notexample.com` gets neither. Scheme and port count
-  (`host::site_matches`): a login saved for `https://` is not served to an
-  `http://` page (except `localhost`, `127.0.0.1` and `::1`), one saved with
-  an explicit port is served only to that port, and one saved with no scheme
-  matches by host alone.
-- **The match is made on sealed data.** It uses the website inside the
-  item's sealed payload, after it is opened. The plaintext `url_host` column
-  only picks candidates, so a row re-pointed at another site by someone
-  holding the SQLCipher key is not served there.
+- **Logins for the page.** A login can hold several websites, each under
+  one of three match rules, and a page gets the login when one of its
+  websites admits the page by its own rule (`host::login_matches`):
+  - **site** (the default): the website's host or a subdomain of it.
+    `accounts.example.com` gets `example.com`'s login, not the reverse, and
+    `notexample.com` gets neither. A website under a public suffix (`com`,
+    `co.uk`, `github.io`) is served to no page beneath it.
+  - **exact**: the website's host and no other, a leading `www.` on either
+    side not counting. `example.com` and `www.example.com` are one host;
+    `accounts.example.com` is another. The `www.` that does not count,
+    here and under site, is one label in front of a name that has an
+    owner: `www.www.example.com` is a subdomain like any other, and
+    `www.github.io` is not `github.io`.
+  - **never**: no page. The website stays on the login, for the user and
+    for search, and is never filled.
+
+  Under site and exact, scheme and port count (`host::site_matches`): a
+  login saved for `https://` is not served to an `http://` page (except
+  `localhost`, `127.0.0.1` and `::1`), one saved with an explicit port is
+  served only to that port, and one saved with no scheme matches by host
+  alone. A rule this build does not know, written by a newer one, fills
+  nothing. A login with no website is held to its passkey's rpId under the
+  site rule.
+- **The rules are enforced in Rust.** The extension is handed only the
+  logins the host has already matched; nothing it sends can widen the
+  match, and `never` is a refusal in the broker (`lockbox::logins_in`), not
+  a preference the extension honours. The same rule decides for the app,
+  for a headless broker (`rowel serve`), and for a fill an agent's grant
+  covers.
+- **The match is made on sealed data.** It uses the websites inside the
+  item's sealed payload, with their rules, after it is opened. The
+  plaintext host columns (`url_host`, and `url_hosts` with every website's
+  host) only pick candidates, and carry no rules, so a row re-pointed at
+  another site by someone holding the SQLCipher key is not served there,
+  and a host listed there for a `never` website is not served either.
 - **Also:** the current TOTP code of one of those logins, a password
   generated to the Settings defaults, the lock action, and saving a login (a
   new one for the page, or a new username and password over a login it was
-  handed).
+  handed, which keeps every one of its websites and their rules as they
+  were).
+- **From every lockbox that fills beside the open one.** A person's
+  extension — one not marked as an agent's, not in agent mode and not
+  filling under a grant — gets the logins for the page from the open
+  lockbox first and then from each other lockbox the ring holds a key for
+  that is not an org lockbox and whose **Fill from this lockbox when
+  another is open** switch is on (`aside::filling`), each decided by the
+  same rule on that lockbox's own store with its own key
+  (`browser/beside.rs`), and only under a pairing that roams (see
+  [Association](#association)). A login from another lockbox carries that
+  lockbox's name as its `group` and an id that names the lockbox
+  (`<lockbox id>:<item id>`). Its code is read from that lockbox, and a
+  save over it is written there, with a fresh modification time, and that
+  lockbox then syncs. A new login is saved to the open lockbox. Which
+  lockboxes a request reaches is decided in the broker
+  (`Connection::admit_fill`), for every host. A fill does not wait on a
+  sync run: the open lockbox's own run goes on beside it. Only while
+  something that may open another lockbox holds the run claim for more
+  than 300 ms (a move, a nearby step, a password change) does the page get
+  the open lockbox's logins alone. A lockbox that will not open is left
+  out. A lock while the others are read hands nothing over and writes
+  nothing.
+- **Whether the vault holds a passkey for the page's site** (`has-passkey`):
+  a yes or a no for the rpId the page may claim, checked as a sign-in checks
+  it ([Passkeys in the browser](#passkeys-in-the-browser)), never which
+  accounts or how many. Refused to agents and sidecars, and in agent mode.
+  Nothing is used, so nothing is logged.
 - **Association required.** Every one of these except a generated password
   needs an association, the lock included, so a stranger on the socket
   cannot end the user's session.
 - **Not reachable:** a list of the vault, or any other kind of item.
 - **Nothing while locked.** Every request except the key exchange is refused
   before it is opened. A locked vault does one thing for the extension: it
-  brings the app forward to be unlocked. Lock and unlock are pushed to every
-  connected extension.
+  brings the app forward to be unlocked, or, for a person's click in the
+  extension's popup, puts up the biometric prompt with the app left where it
+  is ([Unlocking from the browser](#unlocking-from-the-browser)). Lock and
+  unlock are pushed to every connected extension.
 
 ### Passkeys in the browser
 
@@ -1912,7 +2136,8 @@ the WebAuthn client (`browser::passkeys`):
 - The origin must be `https://` (or `http://localhost`).
 - The rpId the page claims must be the origin's host or a registrable suffix
   of it: `login.example.com` may claim `example.com`, not `co.uk` and not
-  `other.example.com`.
+  `other.example.com`. The `relatedOrigins` the extension sends are not read,
+  so a related origin is refused as any other.
 - `clientDataJSON` is written by the host, so the page does not choose what
   is signed.
 - The authenticator is the vault's own (see [Passkeys](#passkeys)). The
@@ -1937,27 +2162,154 @@ parent's passkey is visible. An unanswered dialog is refused after a minute.
   login when there is none or several.
 - **Session pinning.** The write is pinned to the session the ceremony began
   in. A lock or a lockbox switch while the user decides fails it.
+- **The open lockbox only.** A sign-in uses the open lockbox's passkeys and a
+  registration saves to it. The lockboxes that fill beside it are not asked.
+
+A page's conditional request (`mediation: 'conditional'`, passkey autofill)
+is offered in the page's login dropdown when the vault holds a passkey for it:
+
+- **Asked first, by a yes or a no.** The extension asks `has-passkey` for the
+  rpId the page claims and the asking frame's own origin, checked as above,
+  and only from a frame of the top page's origin, outside agent mode. The
+  answer names no account.
+- **Picked by the person.** The row is in the extension's closed shadow root
+  and is taken only from a trusted click or key. Picking it lets the page's
+  request go on as the sign-in above, so the dialog still asks and picks the
+  account. A page could make the same request without a conditional one, so
+  this lets it ask for nothing new.
+- **What the page learns.** A request Rowel cannot serve goes to the browser
+  at once, and a page script that watches the browser's
+  `CredentialsContainer.get` sees that. So a page can tell whether Rowel,
+  connected and unlocked, holds a passkey for its own rpId or a parent domain
+  it may claim, though not for whom, and nothing about any other site.
+
+### Unlocking from the browser
+
+The popup's **Unlock Rowel** sends the extension's unlock request
+(`get-databasehash` with `triggerUnlock`, outside the sealed message) with
+`biometricUnlock` beside it. On macOS, with biometric unlock enrolled,
+offered for the lockbox in front and not refused for the master password
+falling due, the app has its lock screen run the biometric unlock it already
+has, and does not bring the window forward (`browser::unlock`). Anything else
+brings the window forward as a plain unlock request does: no enrollment,
+Windows (Hello's prompt for an app behind the browser has not been verified
+to come up in front of it), Linux, the password due, a cancelled or failed
+prompt, a lock screen busy with an attempt of its own. `rowel serve` has no
+biometrics and treats the request as before.
+
+- **One unlock.** The lock screen runs the attempt its own Touch ID button
+  runs (`unlock_biometric`): the keychain's gate, the re-entry rule, sync on
+  unlock and the way into the vault are that path's. Rust has no second way
+  in, and the lock screen tells Rust only how the attempt ended
+  (`browser_unlock_finished`, under the id Rust gave the ask).
+- **Who can put the prompt up.** While the vault is locked the host cannot
+  tell who asks: the association keys are inside the vault. Any process that
+  reaches the socket, any extension the browser launches the host for, and a
+  compromised browser profile can ask. The Rowel extension asks only for a
+  click on one of its own popup pages, which no page and no content script
+  can send as, and never in agent mode; its in-page icons, its keyboard
+  shortcut and a field a page focuses send the plain request. A connection
+  that has proved itself as an agent, a sidecar or an extension marked
+  **Used by an AI agent** brings the window forward whatever it sends, for
+  as long as it is up. A connection that has proved nothing yet, as after
+  the app started locked, is taken at its word.
+- **How often.** One prompt per request, and none while one stands: every
+  request until the lock screen answers, or for a minute with no answer, is
+  ignored. After a cancelled prompt, requests bring the window forward for
+  ten seconds instead. Something asking in a loop gets a prompt each time the
+  person dismisses one and ten seconds pass, and nothing more.
+- **What passing it gives.** The vault unlocked, exactly as an unlock in the
+  app leaves it: an associated extension then gets what it gets from any
+  unlocked vault ([What an extension can reach](#what-an-extension-can-reach)),
+  and anything without an association gets nothing it did not get before. The
+  prompt is the lock screen's own and says it is Rowel unlocking; it does not
+  say who asked.
 
 ### Association
 
-An extension asks once per lockbox. The app comes forward with a dialog, one
-ask at a time and refused after a minute unanswered. The extension is let in
-only if the user gives it a name.
+An extension asks when no lockbox that answers it holds its key. The app
+comes forward with a dialog, one ask at a time and refused after a minute
+unanswered. The extension is let in only if the user gives it a name.
 
 - **What is stored.** The name and the extension's identification key, as a
-  row inside the lockbox it was let into (`browser::clients`), sealed with
-  the rest of it. The protocol never has the extension sign with a private
-  half, so the key is the whole credential.
-- **Scope.** An association is to one lockbox. Another lockbox on the device
-  does not answer to it.
-- **Checked on every request.** Each request presents the key inside the
-  sealed channel, and it is checked against the open lockbox's list.
-  Forgetting an extension in Settings › Browser & agents, or switching
-  lockbox, ends its access at its next request. Switching the host off ends
-  open connections.
+  row inside the lockbox that was open when it was let in
+  (`browser::clients`), sealed with the rest of it. The protocol never has
+  the extension sign with a private half, so the key is the whole
+  credential.
+- **Scope.** An association is stored in one lockbox. In the open lockbox
+  it admits the client as it always did, whatever its kind, to that
+  lockbox. Whether it is good beyond its own lockbox depends on where it
+  was made (`Workspace::pairings_roam`). One made in a lockbox without
+  agent access **roams**: the browser is the user's own in every lockbox
+  that fills, so it is served from the open lockbox and from each that
+  fills beside it, whichever of them is open. One made in a lockbox with
+  agent access on stays in that lockbox: it fills from it while it is open
+  and from nowhere else, because that is the lockbox an agent's browser is
+  paired in, and nothing but a mark the user may not have set tells that
+  browser from their own. A roaming pairing admits a person's extension
+  and nothing else: not an agent, not a sidecar, not an extension marked
+  as an agent's (`Client::fills_for_a_person`), and not an extension in
+  agent mode or filling under a grant, which are refused as not
+  associated. A browser that holds several pairings is the open lockbox's
+  record of it, kind and mark included, and reaches every lockbox when any
+  pairing it presents roams. The keys a connection showed that a lockbox let
+  in are kept for that connection, since a code and an update carry none,
+  and each is checked against the lists again on every request. A lockbox with its fill switch off, an org
+  lockbox, and one whose key is not in the ring lend no pairing and admit
+  nobody but while open.
+- **Only what a lockbox holds widens the reach.** Which lockboxes a fill
+  reaches follows from the mark on the client and from which lockbox let
+  it in. What a request says of itself (agent mode, a grant id) can only
+  narrow it to the open lockbox.
+- **Checked on every request.** Each request presents the keys inside the
+  sealed channel, and they are checked against the open lockbox's list and
+  against the roaming pairings of the lockboxes beside it. Those lists are
+  read once per session and kept in memory for the session and the set of
+  lockboxes they were read from (see [In memory](#in-memory)); a client is
+  let in, marked or forgotten only in the lockbox that is open, and leaving
+  that lockbox ends the session, so what is kept cannot outlive a change.
+  Forgetting an extension in Settings › Browser & agents (which lists the
+  open lockbox's clients), switching to a lockbox it is paired with
+  nowhere, or turning off the fill switch, or turning on agent access, of
+  the lockbox it was let into, ends that pairing's reach at its next
+  request. Turning **Fill logins in your browser** off ends an extension's
+  open connections at their next request, whatever the Agents switch says.
+- **The hash it is told.** An extension keys its associations by the hash
+  of the lockbox it paired with, and proves one only under the hash it is
+  told. `get-databasehash` tells it the open lockbox's hash, unless the
+  extension holds no association under that one and holds one under the
+  hash of a lockbox that fills beside it and whose pairings roam (its
+  `connectedKeys`), whose hash it is told instead (`Host::roaming_hash`).
+  The hash is a digest of the
+  lockbox's id, which the extension learned when it paired, and telling it
+  admits nothing: the key is still checked as above.
+- **What that pairing reaches.** A key only a lockbox beside the open one
+  holds is good for a person's fill (logins, their codes, an update of one) and
+  for locking the vault. Every other action is refused it as an unpaired
+  client's is: a passkey ceremony acts on the open lockbox, which never let
+  the extension in.
+- **A lock during a fill.** The open lockbox's logins are read first and the
+  others' after them. A lock in between drops the whole answer, the open
+  lockbox's logins included.
+- **One session per request.** A request is let in and answered within one
+  session of the vault (`Host::session`, the app's session epoch). A lock or
+  a switch to another lockbox while the pairings are read lets nobody in,
+  and one that lands before the answer is ready drops the answer, so a
+  client the open lockbox let in is never answered from the lockbox that
+  took its place.
 
 ### Transport
 
+- **When the app listens.** While **Fill logins in your browser** or the
+  **Agents** switch is on (`BrowserSettings::client_access`); with both off,
+  the default, it opens no socket. Sharing the socket shares no permission:
+  a client's stored kind is checked against its own switch when it is let
+  in and on every request (`ClientAccess::check`), so with only Agents on
+  an extension is refused, and with only autofill on an agent and the
+  command line are. Only autofill writes the native messaging manifests,
+  serves Safari's socket and lets a locked app be asked to unlock. Once
+  bound a socket stays for the life of the process, and with both switches
+  off nothing that arrives on it is answered.
 - **macOS and Linux.** A local socket beside the vault, created owner-only
   (`browser.sock`, mode `0600`).
 - **macOS, for Safari.** A second socket, served identically, in the App
@@ -1984,12 +2336,31 @@ only if the user gives it a name.
 - **A compromised browser profile, or a malicious extension holding an
   association key.** While a person is driving, it can pull every login it
   asks for by URL, ask for URL after URL, and overwrite the password of any
-  login it was handed. A fill asks nothing, and URL matching is the only
-  guard. This is the same position as KeePassXC's. In agent mode each fill
-  is a grant and needs a dialog or a standing rule (see [Agents](#agents)).
+  login it was handed — in the open lockbox and, when it was paired in a
+  lockbox without agent access, in every lockbox that fills beside it. A
+  fill asks nothing, and URL matching is the only guard. This is the same
+  position as KeePassXC's. Turning a lockbox's fill switch off keeps it out
+  while another lockbox is open. In agent mode each fill is a grant and
+  needs a dialog or a standing rule (see [Agents](#agents)), from the open
+  lockbox alone.
+- **An agent's browser that is not marked as one** is a person's extension
+  to the host, and an agent driving it can turn the extension's own agent
+  mode off. Paired in the lockbox kept for agents (agent access on), it
+  then fills from that lockbox's logins without a grant, as before, and
+  from no other lockbox: that pairing does not roam. Paired in a lockbox
+  without agent access, it could already read that lockbox without asking,
+  and it now reaches every lockbox that fills. Pair an agent's browser in
+  the agents' lockbox, and mark it **Used by an AI agent** when pairing it,
+  or in Settings (see
+  [Which fills are an agent's](#which-fills-are-an-agents)).
 - **With passkeys it gets less.** It can ask for a registration or an
   assertion for any site, but each needs a click in the app's dialog, which
-  names the site, and nothing it can ask for returns a private key.
+  names the site, and nothing it can ask for returns a private key. It can
+  also learn, site by site, whether the vault holds a passkey there
+  (`has-passkey`).
+- **It can put up the biometric prompt** while the vault is locked, on macOS,
+  one at a time and with a pause after each dismissal; only a person passing
+  it unlocks anything ([Unlocking from the browser](#unlocking-from-the-browser)).
 - **The association key is stored in the clear** in the browser profile. A
   process running as the same user can read it and present it.
 - **A local process running as the same user** can connect to the socket
@@ -2035,6 +2406,22 @@ agents only while the app is unlocked and a person approves or has written a
 standing rule. The recommended setup is a dedicated lockbox for the items
 agents need.
 
+**Agents are served from the open lockbox alone.** A lockbox's third switch,
+*Fill from this lockbox when another is open*, is a person's: it decides
+whether the user's own autofill reaches the lockbox while another is open
+(see [One master password for every lockbox](#one-master-password-for-every-lockbox)).
+An agent client, a sidecar, an extension marked as an agent's, an extension
+in agent mode and every fill under a grant are answered from the open
+lockbox and no other, whatever that switch says, because the grants, the
+rules and the audit chain live there; the broker decides it for every host
+(`Connection::admit_fill`), and another lockbox's association never admits
+them. A browser paired in a lockbox with agent access on is held to that
+lockbox too, marked or not, since that is where an agent's browser is
+paired. So a lockbox kept open for agents leaves the person's autofill
+working from their other lockboxes, for a browser paired in one of those,
+and its own logins fill for the person's extension while it is open and,
+with its switch on, while another one is.
+
 ### Which fills are an agent's
 
 Rowel decides, not the browser. An extension marked **Used by an AI agent**
@@ -2051,7 +2438,7 @@ For a device-held lockbox with agent access on:
 | Client | Reads |
 | --- | --- |
 | The app | Plaintext, while unlocked |
-| The browser extension (kind `extension`) | The logins for the page in front of it, after URL match; under a grant, the one item the grant admits |
+| The browser extension (kind `extension`) | The logins for the page in front of it, after URL match, from the open lockbox and, under a pairing made in a lockbox without agent access, every lockbox that fills beside it; in agent mode or under a grant, the one item the grant admits, from the open lockbox |
 | A local agent (`rowel mcp`, kind `agent`) | No value. Grant ids and states, and the title and username of the items a grant admits |
 | A local sidecar (`rowel run`, `rowel proxy`, `rowel redact`, `rowel hook post`, kind `sidecar`) | The value of one field per `resolve`, for a grant that is active and covers that item at that place in that mode |
 
@@ -2122,6 +2509,11 @@ no dialog.
 
 **Scope of a grant.** One login at one origin.
 
+- An agent that names a site is offered the logins whose plaintext host
+  columns name it, without a payload being opened. What the grant then
+  fills is decided at the fill by the login's sealed websites and their
+  rules ([What an extension can reach](#what-an-extension-can-reach)), so a
+  login offered for a website it is never filled on is never filled there.
 - A second request for the same page is served without asking, and so is
   the TOTP step.
 - A page that shows the secret as text ends the grant (`exposed`). The
@@ -2173,7 +2565,8 @@ A coding agent reaches the same socket through the `rowel` command line
 (`rowel mcp`, a stdio MCP server for Claude Code, Codex and Cursor). It
 associates as an extension does, declaring what it is
 (`hello { kind: "agent", platform }`). The dialog names the kind and
-platform. An agent is refused while the Agents switch is off.
+platform. An agent is refused while the Agents switch is off, and needs no
+other switch: browser autofill can stay off.
 
 - **Re-association.** An `associate` for a key the open lockbox already lets
   in is answered with its record and no dialog, because the key alone
@@ -2203,12 +2596,13 @@ platform. An agent is refused while the Agents switch is off.
 An API key or a `.env` value reaches a command or an HTTP request without
 the agent holding it. The agent names it by a placeholder,
 `rowel://<lockbox>/<item>/<field>`, which is a name and not a capability,
-and asks for a grant in one of three modes, naming one place.
+and asks for a grant in one of four modes, naming one place.
 
 | Mode | The value goes | The place named |
 | --- | --- | --- |
 | `env` | Into one child process's environment | The full command line |
 | `header` | Into an HTTP request header | Host, path and methods |
+| `token` | Nowhere: a short-lived access token the app mints from it goes into an HTTP request header | Host, path and methods |
 | `body` | Into an HTTP request's JSON or form body | One endpoint: host and path with no `*` |
 
 The dialog shows that place. The person allows once, allows for N days (a
@@ -2254,6 +2648,40 @@ request named, where the proxy's response redaction never sees it.
   some.
 - A standing or operator rule for `header` does not cover `body`.
 
+**`token` keeps the key in the app** (`rowel_broker::token`). The item's key
+is an OAuth 2.0 refresh token, and the item names a token URL, a client ID
+and, optionally, a client secret, which is kept and obscured like the key.
+
+- A `token` grant is resolved at a header (`ResolveTarget::Http`) and covers
+  no body. Its request names a place as a `header` request does, and an item
+  with no HTTPS token URL or client ID is refused before anyone is asked
+  (`TokenNotSetUp`, 49).
+- The exchange (RFC 6749 §6) runs in the app's process, never in a sidecar,
+  with the favicon fetcher's guards: a public HTTPS name whose addresses are
+  all public, connected to those addresses, no redirects, a 15-second limit
+  on the whole of it, the name lookup included, and a 64 KiB answer. It runs with no lock held, one at a time, and its
+  outcome counts only if the vault did not lock meanwhile and the item still
+  says the exchange that was made. A failure releases nothing
+  (`TokenUnavailable`, 50) and is logged by the token URL's host and the
+  reason, never with token material.
+- The access token is held in memory per item until 30 seconds before the
+  lifetime the provider gave (5 minutes when it gave none), dropped on lock,
+  and not handed out once the item's key, token URL, client or scopes differ
+  from what it was minted from. One that would end within those 30 seconds
+  is never handed out (`TokenUnavailable`). Only it is released to the sidecar, as a counted use with a `used`
+  row; the refresh token and the client secret never leave the app.
+- A provider that rotates the refresh token gets the new one written into
+  the item before the access token is released. The `minted` row and the
+  write are one step, and if either fails nothing is released. The write
+  does not wait on the grant: one that ended during the exchange is served
+  nothing, and the item still takes the new refresh token. Only the
+  device that minted holds the new refresh token at first: another device
+  of the same lockbox holds the old, spent one, and its exchanges fail,
+  until it syncs. A provider that takes a spent refresh token presented
+  again for a stolen one revokes the new one with it.
+- `rowel serve` refuses token mode (`TokenUnsupported`, 51), and
+  `rowel admin rules add` will not write a token rule.
+
 **Host patterns** (`grant::host_pattern_matches`). A host in an HTTP grant
 or rule is exact, or `*.` and a parent. A `*.` match never reaches past one
 registrable domain. The public suffix list, its private section included
@@ -2277,8 +2705,9 @@ row naming the sidecar, the field and the place, never the value.
   encodings (base64 in both alphabets, percent-encoding, JSON escaping) with
   the placeholder.
 - **`rowel proxy`** listens on the loopback address only. It puts the value
-  into the outgoing request's headers under a `header` grant, or its JSON or
-  form body under a `body` grant, and never into the URL. It sends the
+  into the outgoing request's headers under a `header` grant (the minted
+  access token under a `token` grant), or its JSON or form body under a
+  `body` grant, and never into the URL. It sends the
   request straight to the host the grant covers, over TLS unless that host
   is this machine, and never through a proxy the environment or the system
   names, since whoever starts the proxy chooses its environment. It redacts
@@ -2318,12 +2747,14 @@ Every decision and every use is a row in the lockbox's `audit` table
 (`rowel_broker::audit`), inside the same SQLCipher file as the items.
 
 **Events.** `requested`, `granted`, `denied`, `used`, `exposed`, `ended` and
-`revoked` for grants; `associated` and `revoked_client` for clients;
+`revoked` for grants; `minted` for an access token a `token` grant got from
+the item's token URL, naming the host and whether the refresh token was
+rotated, never either token; `associated` and `revoked_client` for clients;
 `rule_added` and `rule_removed` for standing rules; `rate_limited`; and
 `pruned_through`.
 
 **The log fails closed.** A release (a grant going active; a login, code,
-value or passkey assertion served under one; a standing rule written; a key
+value, minted token or passkey assertion served under one; a standing rule written; a key
 a Rowel Server unwraps) happens only once its row is written, in the same
 locked section as the decision. A row that will not write refuses the
 release with `AuditUnavailable` (47). For an event that only restricts (a
@@ -2464,6 +2895,15 @@ live socket, and no two brokers write one lockbox under one install id.
   `X-Api-Key`, `api-key`). An API that forwards request headers to a third
   party can pass a header's value on. That is a property of the host the
   person approved.
+- **A minted access token.** It is a bearer credential at the API until it
+  expires, whatever becomes of the grant, and Rowel does not revoke it. The
+  token URL is the user's to enter and receives the refresh token, so a
+  wrong one hands the key to whoever answers there; it must be public HTTPS.
+  A provider that rotates refresh tokens has spent the old one by the time
+  Rowel writes the new one, so a write that fails, or an item edited or a
+  vault locked during the exchange, leaves the item holding a dead key. So
+  does an edit of the item opened before a rotation and saved after it: the
+  editor saves the whole item, the key it was opened with included.
 - **An older `rowel proxy`.** A proxy built before `body` mode names every
   resolve as a header's and is not held to the place. The command line ships
   with the app (on macOS and Linux, as a link to its binary), so the two are
@@ -2489,6 +2929,11 @@ server hands its member, and answer the approvals the server routes to them
 the master password. The server minted it, holds a copy wrapped under its
 own root key, and hands each enrolled device a copy sealed to that device's
 enrollment key. The UI says so when one is added.
+
+**An org lockbox fills only while it is open.** It never answers a person's
+autofill beside another lockbox, in the browser or on iOS, whatever its
+switch says, and the extensions it let in admit nobody beside it
+(`Workspace::fills_beside_open`). Its settings offer no fill switch.
 
 **A recorded copy stays sealed when X25519 falls.** A device's enrollment key
 is two keys, X25519 and ML-KEM-768, and a box sealed to it is a `crypto_box`
@@ -2596,15 +3041,35 @@ lockbox id as associated data). It never sees a member's personal lockboxes.
 ### What iOS is given
 
 The app hands iOS the names of its accounts so QuickType can suggest them
-(`credential_identities.rs`):
+(`credential_identities.rs`), from the open lockbox and from every lockbox
+that fills beside it ([One master password for every lockbox](#one-master-password-for-every-lockbox)):
 
-- for each login with a site, a password and a username (or, lacking one,
-  an email): the domain and that name;
+- for each login with a password and a username (or, lacking one, an
+  email): that name under the domain of each of its websites under the
+  site rule, and none for a website under exact or never;
 - for each passkey: its rpId, user name, credential id and user handle.
 
-No password, no private key and nothing sealed is handed over. The names
-stay with iOS while the vault is locked. Tapping a suggestion is what makes
-the AutoFill extension ask for the unlock.
+Each carries a record id, `<lockbox id>/<item id>`, which names the lockbox
+the item is in. No password, no private key and nothing sealed is handed
+over. The names stay with iOS while the vault is locked. Tapping a
+suggestion is what makes the AutoFill extension ask for the unlock. To read
+the rules, which are sealed, the app unseals every login when it publishes,
+after letting go of the session lock, and keeps nothing but the names. The
+other lockboxes are opened for it under the run claim, as a move between
+lockboxes opens one; when a sync run keeps the claim for longer than a move
+would wait, nothing is published and iOS keeps the names it had. The whole
+list is replaced on every publish, at every unlock among other times, so an
+install updated to this publishes the other lockboxes' names at its first
+unlock; turning a lockbox's switch off, or moving an item to another
+lockbox, publishes again.
+
+Which pages a suggestion appears on is iOS's decision, made against the
+domain it was published under; a tap then names that domain, not the page.
+That is the site rule's reach and no narrower, so only a website under
+the site rule is published. An `exact` website has no suggestion: one
+would be shown on a page iOS matches to its domain, such as a subdomain,
+and filled there. It is filled from the sheet's own list, where iOS names
+the page and the extension holds `exact` to the host.
 
 ### The shared container
 
@@ -2649,31 +3114,49 @@ with its connection open, as before.
 
 The extension (`app.rowel.mobile.autofill`: Swift for the sheet, and the
 `rowel-autofill` crate over `rowel_core` for the vault) reaches two things:
-the active lockbox's database in the shared container, and the keychain
-item.
+the lockboxes' databases in the shared container — the active lockbox's,
+and every other's that fills beside it — and the keychain item.
 
 - **Nothing opens before Face ID or Touch ID.** The item's access control
-  requires it. The extension then opens the vault with the app key the app's
-  own biometric unlock uses.
+  requires it. The extension then opens the active lockbox with the app key
+  the app's own biometric unlock uses, and after it every other lockbox the
+  registry has fill beside it (`Workspace::fills_beside_open`: its switch on,
+  not an org lockbox): the primary with the app key itself, any other
+  through its key sealed under the app key. One that does not open is left
+  out; the sheet's list, a fill and a passkey sign-in cover the rest, the
+  active lockbox's first, and a row from another lockbox is shown with its
+  name.
 - **What stays closed.** A lockbox not yet sealed under the app key (one
   never opened on this device, or still waiting to be moved onto the master
-  password). On a device with biometric unlock off, the extension gets
-  nothing.
+  password), one whose fill switch is off while it is not the active one,
+  and an org lockbox while it is not the active one. On a device with
+  biometric unlock off, the extension gets nothing.
 - **No master-password re-entry.** The extension has no password field, so
   the interval after which the app's biometric unlock asks for the master
   password does not apply to it (see [Biometric unlock](#biometric-unlock)).
   It opens with the biometric item whatever the record says.
 - **Writes.** It never creates a vault, and writes to one only to keep a
-  passkey it registered. While an interrupted password change awaits its
-  rollback, which the recovery snapshot beside the database indicates, it
-  opens nothing.
+  passkey it registered, which goes to the active lockbox, and to keep the
+  counter of an imported passkey that signs and keeps one, in the lockbox
+  that passkey is in. While an interrupted password change awaits its
+  rollback, which the recovery snapshot beside a lockbox's database
+  indicates, it opens nothing of that lockbox: nothing at all when it is
+  the active one.
 - **What it shows.** Names only: title, user name, site. As passwords, only
-  logins that have one to fill. A password is unsealed for the one row the
-  user picks, handed to iOS to fill, and not kept.
+  logins that have one to fill. For a site iOS names, the rows whose
+  plaintext hosts may be that site's are unsealed to read their websites and
+  rules; only a row's name leaves it. A password is handed to iOS for the
+  one row the user picks, and not kept.
+- **Which logins a site gets.** The browser extension's rule
+  ([What an extension can reach](#what-an-extension-can-reach)), on the
+  sealed websites, by host alone (`host::login_matches_host`): iOS names a
+  site by domain, so scheme and port are not checked. Under site, the host
+  or a subdomain; under exact, the host itself; under never, nothing.
 - **A suggestion is not a grant.** Every fill names the sites iOS is filling
-  for, and the vault decides by the same rule the list uses. A suggestion
-  iOS still shows for a login since deleted, or moved off that site, is
-  refused.
+  for, and the vault decides by the same rule the list uses, in the lockbox
+  the record names. A suggestion iOS still shows for a login since deleted,
+  moved off that site, set never to be filled there, or in a lockbox that
+  no longer fills beside the active one, is refused.
 
 ### Passkeys on iOS
 
@@ -2688,9 +3171,13 @@ browser host uses (`rowel_core::passkey`).
 - **Consent** is the sheet: for a sign-in, the account tapped in the list or
   the QuickType suggestion (which names one passkey); for a registration, an
   explicit "Save Passkey" naming the site and the account.
-- A passkey registered in the extension is stored in the vault at once. It
-  reaches QuickType the next time the app runs and publishes its identities.
-  Until then the sheet's list offers it.
+- **Which lockbox.** A sign-in is offered the passkeys of the active lockbox
+  and of every lockbox open beside it, each named by its lockbox when not
+  the active one, and signs in the lockbox the account is in. With no
+  account named, the site must leave exactly one across them all.
+- A passkey registered in the extension is stored in the active lockbox at
+  once. It reaches QuickType the next time the app runs and publishes its
+  identities. Until then the sheet's list offers it.
 
 ## Android
 

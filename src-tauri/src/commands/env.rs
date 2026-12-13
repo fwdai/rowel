@@ -2,6 +2,10 @@
 //! comes in; its text goes back out to become the draft's body. The file is
 //! never parsed here — the frontend owns the format — and never logged: the
 //! contents are the secret.
+//!
+//! Where the app makes an env item of a file itself, rather than through the
+//! editor, the item is built here too ([`new_entry`]), under the title a drop
+//! of the same file is given for its draft ([`propose_title`]).
 
 use std::path::Path;
 
@@ -10,18 +14,22 @@ use tauri::State;
 
 use crate::error::{Error, Result};
 use crate::grants::{PathGrants, Purpose};
+use crate::models::Entry;
 use crate::state::AppState;
 use crate::storage::read_regular_file_capped;
+use crate::store::migrate;
 
 // A real .env is a few kilobytes. Anything past this is not one, and reading
 // it whole into the webview would only ever be a mistake.
-const MAX_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 1024 * 1024;
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvFile {
     pub file_name: String,
     pub body: String,
+    /// The title proposed for the item the file becomes ([`propose_title`]).
+    pub title: String,
 }
 
 /// `.env`, `.env.local`, `production.env` — what the env kind is named like.
@@ -47,10 +55,13 @@ fn is_var_line(line: &str) -> bool {
     let Some((key, _)) = rest.split_once('=') else {
         return false;
     };
-    let key = key.trim_end();
-    !key.is_empty()
-        && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    is_name(key.trim_end())
+}
+
+/// `[A-Za-z_][A-Za-z0-9_]*`, what the env kind takes a variable's name to be.
+pub(crate) fn is_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether text reads as a block of variables rather than as some other file —
@@ -78,6 +89,54 @@ fn looks_like_env(text: &str) -> bool {
     vars > 0 && text.trim().contains('\n')
 }
 
+/// The title proposed for the env file at `path`: its folder, then which of
+/// the project's environments it is, so `~/code/api/.env.production` is
+/// `api · production`, a bare `.env` is `api` and `local.env` is `api ·
+/// local`. The one place a title is proposed: a dropped or picked file's
+/// draft takes it from [`EnvFile`].
+pub fn propose_title(path: &Path) -> String {
+    let name_of = |path: Option<&Path>| {
+        path.and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let name = name_of(Some(path));
+    let parent = name_of(path.parent());
+    let env = match name.strip_prefix(".env") {
+        Some(rest) => rest.strip_prefix('.').unwrap_or(rest),
+        None => {
+            let cut = name.len().saturating_sub(".env".len());
+            match name.get(cut..) {
+                Some(tail) if tail.eq_ignore_ascii_case(".env") => &name[..cut],
+                _ => &name,
+            }
+        }
+    };
+    [parent.as_str(), env]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A new env item holding `body`, the text of the file at `path` verbatim,
+/// under a fresh id, titled as [`propose_title`] proposes and carrying the
+/// file's name, stamped now as a save stamps an entry.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub fn new_entry(path: &Path, body: String) -> Entry {
+    let now = super::vault::now();
+    Entry {
+        id: migrate::new_entry_id(),
+        kind: "env".into(),
+        title: propose_title(path),
+        file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()),
+        body: Some(body),
+        created_at: Some(now.clone()),
+        updated_at: Some(now),
+        ..Default::default()
+    }
+}
+
 // The command's body, split out so the refusals can be tested without a Tauri
 // runtime around them.
 pub fn read_env_text(path: &Path) -> Result<EnvFile> {
@@ -96,7 +155,11 @@ pub fn read_env_text(path: &Path) -> Result<EnvFile> {
             "{file_name} is not a .env file"
         )));
     }
-    Ok(EnvFile { file_name, body })
+    Ok(EnvFile {
+        file_name,
+        body,
+        title: propose_title(path),
+    })
 }
 
 // Small as `.env` files are, this is still a `stat` and a read of a path the
@@ -223,6 +286,29 @@ mod tests {
         let err = read_env_text(&path).unwrap_err();
         assert!(matches!(err, Error::FileTooLarge), "{err}");
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn proposes_the_title_a_drop_of_the_file_would() {
+        for (path, title) in [
+            ("/home/me/code/api/.env.production", "api · production"),
+            ("/home/me/code/api/.env", "api"),
+            ("/home/me/code/api/local.env", "api · local"),
+            ("/home/me/code/api/LOCAL.ENV", "api · LOCAL"),
+            (".env.staging", "staging"),
+        ] {
+            assert_eq!(propose_title(Path::new(path)), title, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_new_entry_holds_the_file_verbatim_under_its_name() {
+        let entry = new_entry(Path::new("/srv/api/.env.local"), "A=1\r\n# x\n".into());
+        assert_eq!(entry.kind, "env");
+        assert_eq!(entry.title, "api · local");
+        assert_eq!(entry.file_name.as_deref(), Some(".env.local"));
+        assert_eq!(entry.body.as_deref(), Some("A=1\r\n# x\n"));
+        assert!(!entry.id.is_empty() && entry.created_at.is_some());
     }
 
     #[test]

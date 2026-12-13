@@ -11,7 +11,8 @@ use tauri_plugin_opener::OpenerExt;
 // light/dark appearance; other platforms show the PNG as-is.
 const TRAY_ICON: &[u8] = include_bytes!("../icons/tray/72x72.png");
 
-/// The four labels, in one language.
+/// What the app says without i18next, in one language: the tray's four labels
+/// and the main lockbox's name.
 ///
 /// `show` carries a `{}` where the app's name goes, because word order differs:
 /// "Open Rowel", but "Rowel öffnen".
@@ -20,15 +21,20 @@ struct Labels {
     lock: &'static str,
     about: &'static str,
     quit: &'static str,
+    /// What the main lockbox is called while the user has not named it: not
+    /// a tray label, but said from Rust all the same, to a browser that is
+    /// shown which lockbox a login is in ([`unnamed_lockbox`]).
+    personal: &'static str,
 }
 
 /// The tray in every language the app ships a catalogue for.
 ///
-/// A copy of the "Open App", "Lock vault", "About" and "Quit" entries of
-/// `src/i18n/locales/*.json`, kept here because the menu is built before any
-/// webview exists and lives on after the window is closed — i18next is in the
-/// other process and cannot be asked. Reword one and reword the other; the
-/// tags are `locale::SUPPORTED`, en-US first so it can double as the fallback.
+/// A copy of the "Open App", "Lock vault", "About", "Quit" and "Personal"
+/// entries of `src/i18n/locales/*.json`, kept here because the menu is built
+/// before any webview exists and lives on after the window is closed —
+/// i18next is in the other process and cannot be asked. Reword one and reword
+/// the other; the tags are `locale::SUPPORTED`, en-US first so it can double
+/// as the fallback.
 const LABELS: [(&str, Labels); 10] = [
     (
         "en-US",
@@ -37,6 +43,7 @@ const LABELS: [(&str, Labels); 10] = [
             lock: "Lock vault",
             about: "About",
             quit: "Quit",
+            personal: "Personal",
         },
     ),
     (
@@ -46,6 +53,7 @@ const LABELS: [(&str, Labels); 10] = [
             lock: "Tresor sperren",
             about: "Über",
             quit: "Beenden",
+            personal: "Persönlich",
         },
     ),
     (
@@ -55,6 +63,7 @@ const LABELS: [(&str, Labels); 10] = [
             lock: "Verrouiller le coffre",
             about: "À propos",
             quit: "Quitter",
+            personal: "Personnel",
         },
     ),
     (
@@ -64,6 +73,7 @@ const LABELS: [(&str, Labels); 10] = [
             lock: "Zablokuj sejf",
             about: "O aplikacji",
             quit: "Zakończ",
+            personal: "Osobista",
         },
     ),
     (
@@ -73,6 +83,7 @@ const LABELS: [(&str, Labels); 10] = [
             lock: "Bloquear cofre",
             about: "Sobre",
             quit: "Sair",
+            personal: "Pessoal",
         },
     ),
     (
@@ -82,6 +93,7 @@ const LABELS: [(&str, Labels); 10] = [
             lock: "Заблокировать хранилище",
             about: "О программе",
             quit: "Выход",
+            personal: "Личное",
         },
     ),
     (
@@ -91,6 +103,7 @@ const LABELS: [(&str, Labels); 10] = [
             lock: "Lås valvet",
             about: "Om",
             quit: "Avsluta",
+            personal: "Personlig",
         },
     ),
     (
@@ -100,6 +113,7 @@ const LABELS: [(&str, Labels); 10] = [
             lock: "Kasayı kilitle",
             about: "Hakkında",
             quit: "Çıkış",
+            personal: "Kişisel",
         },
     ),
     (
@@ -109,6 +123,7 @@ const LABELS: [(&str, Labels); 10] = [
             lock: "Замкнути сховище",
             about: "Про програму",
             quit: "Вийти",
+            personal: "Особисте",
         },
     ),
     (
@@ -118,6 +133,7 @@ const LABELS: [(&str, Labels); 10] = [
             lock: "锁定保险库",
             about: "关于",
             quit: "退出",
+            personal: "个人",
         },
     ),
 ];
@@ -130,6 +146,12 @@ fn labels(preferred: Option<&str>) -> &'static Labels {
         .iter()
         .find(|(shipped, _)| *shipped == tag)
         .map_or(&LABELS[0].1, |(_, labels)| labels)
+}
+
+/// What the main lockbox is called while the user has not named it, in the
+/// language the UI is in: the "Personal" the webview shows for it.
+pub(crate) fn unnamed_lockbox(app: &AppHandle) -> &'static str {
+    labels(settings::current(app).locale.as_deref()).personal
 }
 
 /// The items, kept so a language change can relabel them rather than rebuild
@@ -230,6 +252,21 @@ mod tests {
         shipped.sort_unstable();
         assert_eq!(tags, shipped);
         assert_eq!(LABELS[0].0, "en-US", "en-US is the fallback");
+    }
+
+    // The main lockbox's name is the webview's own word for it, in every
+    // language the app ships.
+    #[test]
+    fn the_unnamed_main_lockbox_is_named_as_the_webview_names_it() {
+        for (tag, labels) in LABELS {
+            let path = format!(
+                "{}/../src/i18n/locales/{tag}.json",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let catalogue: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(catalogue["Personal"], labels.personal, "{tag}");
+        }
     }
 
     // `{}` is what `create` substitutes the app's name into; a label that lost

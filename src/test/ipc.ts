@@ -68,7 +68,8 @@ const DEFAULT_SETTINGS: Settings = {
     excludeSimilarCharacters: false
   },
   shortcuts: {},
-  passwordReentryDays: 14
+  passwordReentryDays: 14,
+  scanFolders: []
 }
 
 let settings: Settings = DEFAULT_SETTINGS
@@ -204,6 +205,7 @@ const DEFAULTS: Record<string, Handler> = {
   // sees is the `app_status` it mocks, so a recolour there is the spec's to set.
   workspace_set_color: () => undefined,
   workspace_set_agents: () => undefined,
+  workspace_set_fill: () => undefined,
 
   // First run. The probe's result never comes back through these promises —
   // it arrives as `setup:account:*`, which a spec drives through the store.
@@ -384,6 +386,7 @@ const DEFAULTS: Record<string, Handler> = {
   }),
   browser_respond: () => undefined,
   browser_passkey_respond: () => undefined,
+  browser_unlock_finished: () => undefined,
   browser_forget_client: () => BROWSER_OFF,
   browser_set_driven_by_agent: () => BROWSER_OFF,
   // Agents: the switch answers with the status as Rust would then have it;
@@ -424,7 +427,16 @@ const DEFAULTS: Record<string, Handler> = {
 
   // Agents on this machine: none Rust knows of, so the group is not drawn. A spec
   // about connecting one seeds the list.
-  local_agents_status: () => []
+  local_agents_status: () => [],
+
+  // Health's "On this computer": a check that finds nothing, and a folder
+  // dialog that is dismissed. A spec about a finding seeds the scan and the
+  // action it is about.
+  plaintext_scan: () => ({ home: '/home/me', findings: [] }),
+  plaintext_move_env: reject({ kind: 'unsupported', message: 'this file was not found by the last check' }),
+  plaintext_reveal: () => undefined,
+  plaintext_add_folder: () => null,
+  plaintext_remove_folder: ({ path }) => settings.scanFolders.filter(folder => folder !== path)
 }
 
 const overrides = new Map<string, Handler>()

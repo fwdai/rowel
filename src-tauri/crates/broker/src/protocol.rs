@@ -80,12 +80,20 @@ pub enum Code {
     /// sidecars only; the extension, whose vocabulary ends above, is told
     /// `GrantDenied` (`actions`).
     GrantUnanswered = 48,
+    /// A `token` request or resolve named an item that does not say how to
+    /// mint: no HTTPS token URL, or no client ID (`token::Exchange::of`).
+    TokenNotSetUp = 49,
+    /// The item's token endpoint was not reached, or did not issue an access
+    /// token, or the refresh token it rotated could not be kept.
+    TokenUnavailable = 50,
+    /// This host makes no token exchange: `token` is the app's.
+    TokenUnsupported = 51,
 }
 
 impl Code {
     /// Every code, so a client reading `errorCode` off the wire can name the
     /// refusal it was sent (`from_number`).
-    const ALL: [Code; 31] = [
+    const ALL: [Code; 34] = [
         Code::DatabaseNotOpened,
         Code::ClientPublicKeyNotReceived,
         Code::CannotDecryptMessage,
@@ -117,6 +125,9 @@ impl Code {
         Code::AgentsDisabled,
         Code::AuditUnavailable,
         Code::GrantUnanswered,
+        Code::TokenNotSetUp,
+        Code::TokenUnavailable,
+        Code::TokenUnsupported,
     ];
 
     /// The code numbered `n`, or `None` for a number this host never raises —
@@ -160,6 +171,13 @@ impl Code {
                 "Rowel could not write its activity log, so nothing was released"
             }
             Code::GrantUnanswered => "Nobody answered the request in time",
+            Code::TokenNotSetUp => {
+                "This item has no token endpoint: token mode needs an HTTPS token URL and a client ID on the item in Rowel"
+            }
+            Code::TokenUnavailable => "The item's token endpoint did not issue an access token",
+            Code::TokenUnsupported => {
+                "This broker does not mint tokens: token mode is served by the Rowel app"
+            }
         }
     }
 }

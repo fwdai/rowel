@@ -591,7 +591,7 @@ const fn explicit_path_allowed(debug: bool, e2e: bool) -> bool {
 }
 
 // The same two gates `commands::e2e` applies, which cannot be borrowed from it:
-// that whole module is `#[cfg(debug_assertions)]` and this one is not, so the
+// that whole module is in desktop debug builds only and this one is not, so the
 // debug check has to be a `cfg!` value here rather than a missing symbol.
 // `ROWEL_E2E=1` is the second gate because `tauri dev` is a debug build too, and
 // a developer's own run must not expose this to a stray `invoke`.
