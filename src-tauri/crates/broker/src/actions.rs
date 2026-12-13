@@ -82,7 +82,7 @@ impl ClientKind {
         match action {
             "get-databasehash" | "generate-password" | "lock-database" => true,
             "get-logins" | "get-totp" | "set-login" | "passkeys-register" | "passkeys-get"
-            | "get-signals" | "report-exposure" => self == ClientKind::Extension,
+            | "has-passkey" | "get-signals" | "report-exposure" => self == ClientKind::Extension,
             "request-grant" | "wait-grant" | "end-grant" | "grant-status" | "list-visible"
             | "withdraw-request" => self != ClientKind::Extension,
             "resolve" => self == ClientKind::Sidecar,
@@ -185,7 +185,7 @@ impl std::fmt::Debug for Proof {
 /// so this is the one place a client learns the agent actions exist; an
 /// action added later adds a word here, so a client can tell a host that
 /// serves it from one that will refuse it.
-pub const BROKER_CAPABILITIES: [&str; 3] = ["grants", "signals", "resolve"];
+pub const BROKER_CAPABILITIES: [&str; 4] = ["grants", "signals", "resolve", "has-passkey"];
 
 /// An item as an agent may see it: a name to ask for it by, enough to tell the
 /// user which account it is, and which fields a grant could cover. Never a
@@ -345,9 +345,24 @@ pub trait Host {
     fn passkey_register(&self, client: &Client, registration: Registration) -> Result<Value, Code>;
     /// Sign in with a passkey from the open vault, asking the user first.
     fn passkey_get(&self, client: &Client, assertion: Assertion) -> Result<Value, Code>;
+    /// Whether the open vault holds at least one passkey for `rp_id`, an rpId
+    /// already checked against the page's origin: yes or no, and nothing
+    /// about which accounts. Not a use — nothing is signed and nobody is
+    /// asked — so it leaves no row. The default says no, so a host that has
+    /// not implemented it offers nothing by omission.
+    fn has_passkey(&self, _rp_id: &str) -> Result<bool, Code> {
+        Ok(false)
+    }
     fn lock(&self);
     /// The extension wants the vault open: bring the app forward.
     fn unlock_requested(&self);
+    /// A person clicked Unlock in the extension's own popup: unlock with
+    /// biometrics, the app left where it is, where the host can; otherwise
+    /// as [`Host::unlock_requested`], which is all the default does and all
+    /// a host without biometric unlock needs.
+    fn biometric_unlock_requested(&self) {
+        self.unlock_requested();
+    }
     /// A client asks to use items at targets in modes. Blocks for the user's
     /// answer in Tier 1, like `associate`; `pending` with `retry_after_ms`
     /// when another ask holds the dialog.
@@ -463,6 +478,12 @@ pub struct Connection<H> {
     /// decides only that the connection ends once autofill is off
     /// ([`Connection::ended`]).
     extension: bool,
+    /// Whether a key this connection proved was not a person's extension's:
+    /// an agent's, a sidecar's, or an extension an agent drives. It admits
+    /// nothing either, and decides only that an unlock request here never
+    /// puts up the biometric prompt ([`Connection::unlock_requested`]), which
+    /// is asked while the vault is locked and the lists cannot be read.
+    agent: bool,
     /// The hash the last `get-databasehash` told the client, when it was not
     /// the open vault's: the open vault's at the time, and the one told. The
     /// replies that follow carry it while the open vault is still that one.
@@ -485,6 +506,7 @@ impl<H: Host> Connection<H> {
             session: Session::new(),
             proved: Vec::new(),
             extension: false,
+            agent: false,
             told: None,
         }
     }
@@ -526,7 +548,7 @@ impl<H: Host> Connection<H> {
                 && str_of(&request, "triggerUnlock") == "true"
                 && self.host.client_access().extensions
             {
-                self.host.unlock_requested();
+                self.unlock_requested(&request);
             }
             return protocol::error_reply(&action, Code::DatabaseNotOpened);
         };
@@ -785,6 +807,19 @@ impl<H: Host> Connection<H> {
                     passkeys::assertion(message).and_then(|a| self.host.passkey_get(&client, a));
                 Ok(passkeys::reply(outcome))
             }
+            // Whether to offer the site's passkey in the field's dropdown: a
+            // yes or a no for an rpId checked as a sign-in checks it, never
+            // which accounts. Refused in agent mode, where the extension
+            // draws nothing in the page.
+            "has-passkey" => {
+                let client = self.admit(action, message)?;
+                if agent_mode(&client, message) {
+                    return Err(Code::NotPermittedForKind.into());
+                }
+                let rp_id = passkeys::relying_party(message)?;
+                let held = self.host.has_passkey(&rp_id)?;
+                Ok(params(json!({ "hasPasskey": held })))
+            }
             // Locking takes no secret, but it is the user's session to end:
             // a client that was never let in does not get to end it.
             //
@@ -909,6 +944,20 @@ impl<H: Host> Connection<H> {
         }
     }
 
+    /// A locked vault asked to open. `biometricUnlock` beside `triggerUnlock`
+    /// is the extension saying a person clicked Unlock in its own popup,
+    /// which may put up the host's biometric prompt. Who asks cannot be
+    /// proved while the vault is locked — the clients are inside it — so a
+    /// connection that proved a key of anything but an extension no agent
+    /// drives brings the app forward instead, whatever it says.
+    fn unlock_requested(&self, request: &Map<String, Value>) {
+        if !self.agent && flag_of(request, "biometricUnlock") {
+            self.host.biometric_unlock_requested();
+        } else {
+            self.host.unlock_requested();
+        }
+    }
+
     /// The client behind an action that needs one: associated in the open
     /// lockbox, and of a kind that may say `action`. The kind is checked
     /// second, so a stranger hears the refusal it always heard and a known
@@ -1028,6 +1077,7 @@ impl<H: Host> Connection<H> {
         self.proved.retain(|proved| proved != &client.key);
         self.proved.insert(0, client.key.clone());
         self.extension |= client.kind == ClientKind::Extension;
+        self.agent |= !client.fills_for_a_person();
     }
 
     /// The roaming clients that fill for a person, whatever the host lists:

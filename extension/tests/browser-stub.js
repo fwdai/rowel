@@ -4,13 +4,22 @@
 // scripts run on a file:// page with no background script; the polyfill
 // throws on such a page and leaves this `browser` in place. Replies are canned
 // per action (browserStub.replies) and every message is kept
-// (browserStub.sent), so a test can see what the page asked the background.
+// (browserStub.sent), so a test can see what the page asked the background;
+// a message from the background is handed to the page's listeners with
+// browserStub.deliver.
 const browserStub = {
     sent: [],
     replies: {},
+    listeners: [],
 
     sentFor(action) {
         return browserStub.sent.filter(m => m.action === action);
+    },
+
+    deliver(message) {
+        for (const listener of browserStub.listeners) {
+            listener(message, {});
+        }
     },
 
     reset(replies = {}) {
@@ -28,7 +37,9 @@ globalThis.browser = {
             return typeof reply === 'function' ? reply(message) : reply;
         },
         onMessage: {
-            addListener() {}
+            addListener(listener) {
+                browserStub.listeners.push(listener);
+            }
         }
     },
     i18n: {

@@ -159,7 +159,7 @@ Safari:
    password; Safari turns it off again when it quits). Needed for an ad-hoc
    signed extension, not for a release build.
 3. Settings › Extensions › enable **Rowel**, and grant it access to websites.
-4. Turn on the browser integration in Rowel's Settings › Browser extension.
+4. Turn on **Fill logins in your browser** in Rowel's Settings › Browser & agents.
 
 If the extension does not appear, make sure only one Rowel.app is registered
 (`pluginkit -mAvvv -p com.apple.Safari.web-extension` lists what Safari sees)
