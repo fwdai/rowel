@@ -119,6 +119,7 @@ fn unsealable(error: impl std::fmt::Display) -> Error {
 mod desktop {
     use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
+    use memsafe::error::MemoryError;
     use memsafe::Secret;
     use subtle::ConstantTimeEq;
     use zeroize::{Zeroize, Zeroizing};
@@ -153,11 +154,9 @@ mod desktop {
     }
 
     impl Region {
-        // memsafe does not name its error type for a caller to spell, so it
-        // is carried as the message it would log.
-        pub(super) fn new() -> std::result::Result<Self, String> {
+        pub(super) fn new() -> std::result::Result<Self, MemoryError> {
             Ok(Self {
-                page: Secret::new_with(|_| {}).map_err(|error| error.to_string())?,
+                page: Secret::new_with(|_| {})?,
                 holders: std::array::from_fn(|_| None),
             })
         }
