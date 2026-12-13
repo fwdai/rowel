@@ -204,15 +204,10 @@ const omittableStrings = () => {
   )
 }
 
-// Optional on the webview side as well, so nothing has to fill them in.
-const OPTIONAL_IN_TS = ['createdAt', 'updatedAt', 'password_updated_at']
-
-// The fields of kinds this build's webview does not draw: it never reveals an
-// item of one (see `isKnownKind`), so no kind here needs a default for them.
-const NOT_DRAWN = [
-  // `custom`'s template id.
-  'template'
-]
+// Optional on the webview side as well, so nothing has to fill them in. A
+// custom item made from no template has no `template`, and nothing reads one
+// as text it is not.
+const OPTIONAL_IN_TS = ['createdAt', 'updatedAt', 'password_updated_at', 'template']
 
 // The wire name of every field of one Rust struct: its `rename` when it has
 // one, its own name otherwise. A `#[serde(flatten)]` member is no field of its
@@ -242,12 +237,8 @@ describe('the Rust/webview contract', () => {
   it('has a default for every text field Rust may leave off an entry', () => {
     const fields = omittableStrings()
     expect(fields.length).toBeGreaterThan(20)
-    // Each still one Rust may leave off, so the list cannot outlive its field.
-    expect(fields).toEqual(expect.arrayContaining(NOT_DRAWN))
     const defaulted = new Set(KINDS.flatMap(kind => Object.keys(kind.defaults)))
-    const orphans = fields.filter(
-      f => !OPTIONAL_IN_TS.includes(f) && !NOT_DRAWN.includes(f) && !defaulted.has(f)
-    )
+    const orphans = fields.filter(f => !OPTIONAL_IN_TS.includes(f) && !defaulted.has(f))
     expect(orphans).toEqual([])
   })
 
@@ -292,8 +283,15 @@ describe('the Rust/webview contract', () => {
   })
 
   it('completes an entry of a kind this build does not know as it came', () => {
-    const custom = { id: 'c1', type: 'custom', title: 'Wi-Fi', template: 'wifi' }
-    expect(completeEntry(custom as unknown as Entry)).toEqual(custom)
+    const vehicle = { id: 'v1', type: 'vehicle', title: 'Car', plate: 'AB12' }
+    expect(completeEntry(vehicle as unknown as Entry)).toEqual(vehicle)
+  })
+
+  it('completes a custom item with its note, and its template as it came', () => {
+    const bare = { id: 'c1', type: 'custom', title: 'Wi-Fi', template: 'wifi' } as Entry
+    expect(completeEntry(bare)).toEqual({ ...bare, note: '' })
+    expect(tsFields('CustomEntry')).toEqual(['note', 'template', 'type'])
+    expect(rustFields('Entry')).toContain('template')
   })
 
   it('invokes exactly the commands Rust registers', () => {

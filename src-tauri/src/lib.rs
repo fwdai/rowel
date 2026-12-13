@@ -352,6 +352,7 @@ pub fn run() {
             commands::vault::purge_entry,
             commands::vault::set_favorite,
             commands::vault::clear_password_history,
+            commands::vault::duplicate_entry,
             #[cfg(desktop)]
             commands::backup::auto_backup_status,
             #[cfg(desktop)]

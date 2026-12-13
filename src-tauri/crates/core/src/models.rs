@@ -351,6 +351,29 @@ impl Entry {
         self
     }
 
+    /// The entry as a new one: `id` and `title`, made and changed `now`, and
+    /// holding everything it held — fields, extra fields, tags, note, template
+    /// and the payload keys this build does not know. What belongs to the
+    /// original alone stays behind: its passkeys, since a credential lives on
+    /// one item and two holding it would sign as the same authenticator; its
+    /// password history and rotation stamp, which are the original's past and
+    /// not the copy's; and its star.
+    ///
+    /// It consumes the entry, as [`Entry::redacted`] does, so the passkey keys
+    /// left behind are scrubbed where they lie.
+    pub fn duplicate(mut self, id: String, title: String, now: &str) -> Entry {
+        self.zeroize_passkey_keys();
+        self.passkeys = None;
+        self.password_history = None;
+        self.password_updated_at = None;
+        self.favorite = false;
+        self.id = id;
+        self.title = title;
+        self.created_at = Some(now.to_string());
+        self.updated_at = Some(now.to_string());
+        self
+    }
+
     /// Take the payload keys this build does not know from `stored`, the row
     /// this save replaces, in place of whatever came in: they are a newer
     /// build's, and only the stored row can say what they were. A new entry
@@ -668,10 +691,12 @@ impl fmt::Debug for Passkey {
 
 /// One free-form field on an entry: a label the user wrote and its value.
 ///
-/// Its type is the `secret` flag and the optional `type` together: no `type`
-/// is [`FIELD_TEXT`], or [`FIELD_SECRET`] when `secret` is set, which is how
-/// every field written before types existed reads; `type` names the others.
-/// See [`ExtraField::field_type`].
+/// Its type is the `secret` flag and the optional `type` together. A
+/// concealed field is [`FIELD_SECRET`] whatever `type` says beside the flag —
+/// a field can carry both, concealed after it was typed — and
+/// [`ExtraField::is_secret`] is the one reader of that. Otherwise `type` names
+/// the type, and no `type` is [`FIELD_TEXT`], which is how every field
+/// written before types existed reads. See [`ExtraField::field_type`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExtraField {
     pub label: String,
@@ -717,12 +742,23 @@ impl ExtraField {
         }
     }
 
-    /// The field's type: `type` when it is set, else [`FIELD_SECRET`] or
-    /// [`FIELD_TEXT`] by the flag.
+    /// Whether the field is concealed: the flag, or `type` naming a secret,
+    /// as a writer that knows only `type` would put it. Everything that
+    /// masks, counts, exports or types a field asks here, so a concealed
+    /// field is never drawn or written out as the type it also carries.
+    pub fn is_secret(&self) -> bool {
+        self.secret || self.field_type.as_deref() == Some(FIELD_SECRET)
+    }
+
+    /// The field's type: [`FIELD_SECRET`] when it is concealed
+    /// ([`ExtraField::is_secret`]), else `type` when it is set, else
+    /// [`FIELD_TEXT`].
     pub fn field_type(&self) -> &str {
+        if self.is_secret() {
+            return FIELD_SECRET;
+        }
         match self.field_type.as_deref() {
             Some(t) if !t.is_empty() => t,
-            _ if self.secret => FIELD_SECRET,
             _ => FIELD_TEXT,
         }
     }
@@ -966,6 +1002,62 @@ mod tests {
         // Blank means omitted on the wire: the field never reaches the webview.
         let json = serde_json::to_value(&out).unwrap();
         assert!(json["passkeys"][0].get("privateKey").is_none());
+    }
+
+    // A copy holds what the original holds, a newer build's keys included,
+    // under its own id, title and stamps — and none of what is the original's
+    // alone: no passkey, no password history or rotation stamp, no star.
+    #[test]
+    fn a_duplicate_holds_the_data_and_not_what_is_the_originals_alone() {
+        let source: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site", "username": "alice",
+            "password": "pw", "website": "https://a.test", "note": "n",
+            "tags": ["work"], "extra": [{"label": "PIN", "value": "1", "secret": true}],
+            "favorite": true, "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-02-01T00:00:00.000Z",
+            "password_updated_at": "2026-02-01T00:00:00.000Z",
+            "passwordHistory": [{"password": "old", "replacedAt": "2026-02-01T00:00:00.000Z"}],
+            "risk": {"score": 3}
+        }))
+        .unwrap();
+        let source = Entry {
+            passkeys: Some(vec![passkey("c1", "k1")]),
+            ..source
+        };
+        const NOW: &str = "2026-09-26T12:00:00.000Z";
+
+        let copy = source
+            .clone()
+            .duplicate("d1".into(), "Site copy".into(), NOW);
+
+        assert_eq!((copy.id.as_str(), copy.title.as_str()), ("d1", "Site copy"));
+        assert_eq!(copy.created_at.as_deref(), Some(NOW));
+        assert_eq!(copy.updated_at.as_deref(), Some(NOW));
+        assert!(copy.passkeys.is_none());
+        assert!(copy.password_history.is_none());
+        assert!(copy.password_updated_at.is_none());
+        assert!(!copy.favorite);
+
+        // Everything else is the original's, as it serializes.
+        let without = |entry: &Entry, keys: &[&str]| {
+            let mut json = serde_json::to_value(entry).unwrap();
+            for key in keys {
+                json.as_object_mut().unwrap().remove(*key);
+            }
+            json
+        };
+        let own = ["id", "title", "createdAt", "updatedAt"];
+        let left_behind = [
+            "passkeys",
+            "passwordHistory",
+            "password_updated_at",
+            "favorite",
+        ];
+        assert_eq!(
+            without(&copy, &own),
+            without(&source, &[&own[..], &left_behind[..]].concat())
+        );
+        assert_eq!(copy.unknown["risk"], serde_json::json!({"score": 3}));
     }
 
     // An entry with no passkeys needs nothing from the stored row; one with a
@@ -1294,6 +1386,24 @@ mod tests {
         let future = r#"{"label":"a","value":"b","type":"colour"}"#;
         assert_eq!(read(future).field_type(), "colour");
         assert_eq!(serde_json::to_string(&read(future)).unwrap(), future);
+    }
+
+    // A field can carry the flag and a type at once: an older build's conceal
+    // button set the flag and left the type an import gave the field. It is
+    // a secret, whatever the type beside the flag says, and is stored back
+    // as it came.
+    #[test]
+    fn a_concealed_field_is_a_secret_whatever_type_it_also_carries() {
+        let read = |json: &str| serde_json::from_str::<ExtraField>(json).unwrap();
+        let concealed = r#"{"label":"a","value":"https://x.example","secret":true,"type":"url"}"#;
+        assert!(read(concealed).is_secret());
+        assert_eq!(read(concealed).field_type(), FIELD_SECRET);
+        assert_eq!(serde_json::to_string(&read(concealed)).unwrap(), concealed);
+
+        let named = read(r#"{"label":"a","value":"b","type":"secret"}"#);
+        assert!(named.is_secret());
+        assert_eq!(named.field_type(), FIELD_SECRET);
+        assert!(!read(r#"{"label":"a","value":"b","type":"url"}"#).is_secret());
     }
 
     // Written in the one form each type is stored in: text as nothing, a

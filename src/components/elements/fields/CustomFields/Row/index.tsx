@@ -1,13 +1,12 @@
-import { useState, type KeyboardEvent } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ExtraField } from '@/api/types'
+import { isOpenableUrl, openLink } from '@/api/openLink'
 import { cx } from '@/utils/cx'
-import { EyeGlyph, EyeOffGlyph, TrashGlyph } from '../../../Main/icons'
-import IconButton from '../../IconButton'
-import { verbatimInput } from '../../inputProps'
-import Mask from '../../Mask'
-import { MASK_INPUT, ROW_HAIRLINE, ROW_LABEL, VALUE_LINE } from '../../tokens'
-import CopyValue from '../CopyValue'
+import { ExternalGlyph, EyeGlyph, EyeOffGlyph, TrashGlyph } from '../../../../Main/icons'
+import IconButton from '../../../IconButton'
+import { verbatimInput } from '../../../inputProps'
+import { ROW_HAIRLINE, ROW_LABEL } from '../../../tokens'
 import {
   PHONE,
   PHONE_LABEL,
@@ -20,7 +19,13 @@ import {
   STACK_LABEL,
   STACK_RAIL,
   STACK_SIGIL
-} from '../Row'
+} from '../../Row'
+import { shownType } from '../types'
+import Editor from './Editor'
+import { BOX } from './ink'
+import Reader from './Reader'
+import Sigil from './Sigil'
+import TypeMenu from './TypeMenu'
 
 interface Props {
   field: ExtraField
@@ -33,15 +38,9 @@ interface Props {
   onAppend?: () => void
   /** A row just added takes the caret, so "Add field" is followed by typing. */
   autoFocus?: boolean
+  /** A secret its template edits and shows on several lines (a recovery phrase). */
+  wrapped?: boolean
 }
-
-// The value column at the fixed rows' tiers in both modes (see Field): 13px
-// on the desktop, 16px on the phone, and a mask spaced like a secret's there.
-const ink = (masked: boolean) =>
-  cx(VALUE_LINE, 'w-full text-base max-md:text-lg', masked && 'max-md:tracking-secret')
-
-const BOX =
-  'border-b bg-transparent outline-none transition-colors focus:border-accent-line'
 
 /*
  * The editor's rail: the fixed rows' 60px two-slot rail on the desktop, and
@@ -58,44 +57,37 @@ const EDIT_CONTROL =
   "relative max-md:h-8 max-md:w-8 max-md:before:absolute max-md:before:-inset-1.5 max-md:before:content-['']"
 
 // One label/value pair, in the detail row's geometry: the label takes the w-32
-// label column the fixed rows use, the value the rest, the rail the controls.
-// Reading, the value is the copy control like any other's; editing, the label is typed
-// too — it is the user's word for this field, not a translated one — in the
-// fixed labels' face and ink, so the row still reads as a row. On the phone,
-// where the label is the caption over the value, it has no underline at all,
-// and "Field name" in its place is what says it is still to be filled.
+// label column the fixed rows use, the sigil slot what the type wears there
+// (a URL's favicon, an address's @), the value the rest, the rail the
+// controls. Reading, the value is the copy control like any other's; editing,
+// the label is typed too — it is the user's word for this field, not a
+// translated one — in the fixed labels' face and ink, so the row still reads
+// as a row. On the phone, where the label is the caption over the value, it
+// has no underline at all, and "Field name" in its place is what says it is
+// still to be filled.
 //
-// The editor's two controls are glyphs alone in the rail — conceal, remove —
-// as every control in every rail is: no words, so nothing shifts when the
-// toggle turns, and nothing under the value to make the row taller. They take
-// the control ink the fixed rows' generate and eye take, no paler; the
-// conceal eye lights in the accent once the value is concealed, and a
-// concealed value is typed into dots like a password.
+// The editor's two controls are glyphs alone in the rail — the type menu and
+// remove — as every control in every rail is: no words, so nothing shifts
+// when the type changes, and nothing under the value to make the row taller.
+// Reading, the rail holds what the type adds: a secret's eye, a link's open.
 //
-// A concealed pair reads like a secure Field: dots until the eye is pressed,
-// a press on them copying the real value. In a narrow container the row folds
-// label-over-value as the fixed rows do, and on the phone it takes their grid
-// (see FieldRow for both).
+// In a narrow container the row folds label-over-value as the fixed rows do,
+// and on the phone it takes their grid (see FieldRow for both).
 export default function CustomFieldRow({
   field,
   index,
   onChange,
   onRemove,
   onAppend,
-  autoFocus
+  autoFocus,
+  wrapped
 }: Props) {
   const { t } = useTranslation()
   const editing = !!onChange
   const [revealed, setRevealed] = useState(false)
-  const masked = !!field.secret && (editing || !revealed)
-
-  // Enter is inert in the editor (only ⌘⏎ saves), so the last row can spend it
-  // on the next one — filling a list never needs the mouse.
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter' || !onAppend) return
-    event.preventDefault()
-    onAppend()
-  }
+  const type = shownType(field)
+  const masked = type === 'secret' && (editing || !revealed)
+  const block = type === 'multiline' || (type === 'secret' && !!wrapped)
 
   return (
     <div
@@ -118,7 +110,7 @@ export default function CustomFieldRow({
           {...verbatimInput}
           onChange={event => onChange({ ...field, label: event.target.value })}
           className={cx(
-            'w-32 flex-none border-line2 placeholder:text-text2 max-md:border-b-0',
+            'w-32 flex-none placeholder:text-text2 max-md:border-b-0',
             ROW_LABEL,
             BOX,
             STACK_LABEL,
@@ -135,44 +127,35 @@ export default function CustomFieldRow({
       )}
       {/* The fixed rows' sigil slot (see FieldRow), held open so these values
           start where the rows above them do. */}
-      <span className={cx('w-4 flex-none', STACK_SIGIL, PHONE_SIGIL)} />
+      <span
+        className={cx(
+          'grid w-4 flex-none place-items-center text-text3',
+          STACK_SIGIL,
+          PHONE_SIGIL
+        )}
+      >
+        <Sigil type={type} value={field.value} />
+      </span>
 
       <div className={cx('min-w-0 flex-1', PHONE_VALUE)}>
         {onChange ? (
-          <input
-            name={`extra-value-${index}`}
-            value={field.value}
-            aria-label={t('Value')}
-            placeholder={t('Value')}
-            {...verbatimInput}
-            style={masked ? MASK_INPUT : undefined}
-            onChange={event => onChange({ ...field, value: event.target.value })}
-            onKeyDown={onKeyDown}
-            className={cx(ink(masked), 'text-text placeholder:text-text2', BOX, 'border-line2')}
+          <Editor
+            field={field}
+            type={type}
+            index={index}
+            masked={masked}
+            block={block}
+            onChange={onChange}
+            onAppend={onAppend}
           />
         ) : (
-          <CopyValue
-            value={field.value}
-            label={`${field.label} · ${t('Copy')}`}
-            testid={`entry-extra-value-${index}`}
-            className={cx(ink(masked), masked ? 'text-text2 max-md:text-text' : 'text-text')}
-          >
-            {masked ? <Mask /> : field.value}
-          </CopyValue>
+          <Reader field={field} type={type} index={index} masked={masked} block={block} />
         )}
       </div>
 
-      {editing ? (
+      {onChange ? (
         <div className={EDIT_RAIL}>
-          <IconButton
-            title={field.secret ? t('Stop concealing') : t('Conceal value')}
-            active={field.secret}
-            testid={`conceal-extra-${index}`}
-            onClick={() => onChange({ ...field, secret: !field.secret })}
-            className={EDIT_CONTROL}
-          >
-            <EyeOffGlyph />
-          </IconButton>
+          <TypeMenu field={field} index={index} onChange={onChange} className={EDIT_CONTROL} />
           <IconButton
             title={t('Remove field')}
             testid={`remove-extra-${index}`}
@@ -184,7 +167,7 @@ export default function CustomFieldRow({
         </div>
       ) : (
         <div className={cx(RAIL, STACK_RAIL, PHONE_RAIL)}>
-          {field.secret && (
+          {type === 'secret' && (
             <IconButton
               title={revealed ? t('Hide') : t('Reveal')}
               active={revealed}
@@ -192,6 +175,15 @@ export default function CustomFieldRow({
               onClick={() => setRevealed(!revealed)}
             >
               {revealed ? <EyeOffGlyph /> : <EyeGlyph />}
+            </IconButton>
+          )}
+          {type === 'url' && isOpenableUrl(field.value) && (
+            <IconButton
+              title={t('Open')}
+              testid={`open-extra-${index}`}
+              onClick={() => openLink(field.value)}
+            >
+              <ExternalGlyph />
             </IconButton>
           )}
         </div>

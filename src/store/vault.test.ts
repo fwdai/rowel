@@ -22,6 +22,8 @@ import {
   takeGenerator,
   newEntry,
   saveEntry,
+  duplicateEntry,
+  clearSession,
   deleteEntry,
   attachFile,
   removeAttachment,
@@ -31,6 +33,7 @@ import {
   setupAccountPending,
   initialApp,
   setFilterType,
+  setView,
   lockVault,
   togglePicked,
   pickAll,
@@ -123,6 +126,84 @@ describe('saveEntry', () => {
     const saved = calls('save_entry')[0].entry as Entry
     expect(saved.type === 'login' && saved.passkeys).toEqual(passkeys)
     expect(useVault.getState().items[0]).not.toHaveProperty('passkeys')
+  })
+})
+
+// A new item has no star, so Favorites would not list what was just saved in
+// it: the save lands in All Items, as it does past a kind filter. A starred
+// item edited in Favorites stays there.
+describe('a save in Favorites', () => {
+  it('lands a row Favorites would not list in All Items, and leaves a starred one', async () => {
+    setEntries([{ ...meta('a'), favorite: true }])
+    setView('favorites')
+    mockCommand('save_entry', ({ entry }) => ({ ...toEntryMeta(entry as Entry), favorite: true }))
+    await saveEntry({ id: 'a', type: 'login', title: 'Starred', username: 'u', password: 'p' })
+    expect(useUi.getState().view).toBe('favorites')
+    expect(current()?.id).toBe('a')
+
+    mockCommand('save_entry', ({ entry }) => toEntryMeta(entry as Entry))
+    await saveEntry({ type: 'login', title: 'New', username: 'u', password: 'p' })
+    expect(useUi.getState().view).toBe('items')
+    expect(current()?.title).toBe('New')
+  })
+})
+
+describe('duplicateEntry', () => {
+  it('lists the copy and opens it for editing', async () => {
+    mockCommand('duplicate_entry', () => meta('a-copy'))
+    setEntries([meta('a'), meta('b')])
+    setCurrentEntry('a')
+
+    await duplicateEntry('a', 'a copy')
+
+    expect(useVault.getState().items.map(item => item.id)).toContain('a-copy')
+    expect(useVault.getState().currentId).toBe('a-copy')
+    expect(useVault.getState().editing).toBe(true)
+  })
+})
+
+// A write's answer is the row to list and select. One that lands after the
+// session that asked is gone — the vault locked, another lockbox opened — is
+// that lockbox's row, and the one open now never asked for it.
+describe('an answer that outlives its session', () => {
+  it.each([
+    [
+      'a save',
+      'save_entry',
+      () => saveEntry({ type: 'login', title: 'Old lockbox', username: 'u', password: 'p' }),
+      meta('late', 'Old lockbox')
+    ],
+    [
+      'a duplicate',
+      'duplicate_entry',
+      () => duplicateEntry('a', 'Old lockbox copy'),
+      meta('late', 'Old lockbox copy')
+    ]
+  ])('%s is left out of the lockbox open now', async (_, command, write, answered) => {
+    const answer = deferred<unknown>()
+    mockCommand(command, () => answer.promise)
+    setEntries([meta('a')])
+    const written = write()
+
+    clearSession()
+    setEntries([meta('b')])
+    answer.resolve(answered)
+
+    await written
+    expect(useVault.getState().items.map(item => item.id)).toEqual(['b'])
+    expect(useVault.getState().currentId).toBeNull()
+    expect(useVault.getState().editing).toBe(false)
+  })
+
+  it('tells nobody of a write that failed after its session went', async () => {
+    const answer = deferred<unknown>()
+    mockCommand('duplicate_entry', () => answer.promise)
+    const written = duplicateEntry('a', 'Old lockbox copy')
+
+    clearSession()
+    answer.reject({ kind: 'locked' })
+
+    await expect(written).resolves.toBeUndefined()
   })
 })
 

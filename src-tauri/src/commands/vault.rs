@@ -26,13 +26,7 @@ use zeroize::Zeroizing;
 #[tauri::command]
 pub fn reveal_entry(id: String, state: State<'_, AppState>) -> Result<Entry> {
     let session = state.session.lock().unwrap();
-    let cipher = session.payload_cipher()?;
-    let record = session
-        .store()?
-        .get(&id)
-        .map_err(store_err)?
-        .ok_or(Error::NotFound)?;
-    let mut entry = cipher.unseal(&record.id, &record.payload)?;
+    let mut entry = stored(session.store()?, &session.payload_cipher()?, &id)?;
     // A key saved before this was done on save shows its plate, and a public
     // line that is not its own is not shown as if it were; the next save
     // writes what this settles.
@@ -53,13 +47,23 @@ pub fn save_entry(
     let store = session.store()?;
 
     merge_stored(&mut entry, store, &cipher, &now())?;
-    let payload = cipher.seal(&entry)?;
-    let record = migrate::build_record(&entry, payload)?;
-    store.upsert(&record).map_err(store_err)?;
+    write(store, &cipher, &entry)?;
     // Off this thread, so it reads the vault once this lock is let go.
     credential_identities::publish(&app);
 
-    meta_dto_of(store, &record.id)
+    meta_dto_of(store, &entry.id)
+}
+
+// The live entry `id`, unsealed.
+fn stored(store: &SqliteStore, cipher: &PayloadCipher, id: &str) -> Result<Entry> {
+    let record = store.get(id).map_err(store_err)?.ok_or(Error::NotFound)?;
+    cipher.unseal(&record.id, &record.payload)
+}
+
+// `entry` sealed into a fresh payload and written as its one row.
+fn write(store: &SqliteStore, cipher: &PayloadCipher, entry: &Entry) -> Result<()> {
+    let record = migrate::build_record(entry, cipher.seal(entry)?)?;
+    store.upsert(&record).map_err(store_err)
 }
 
 // This moment, as the stamps on an entry are written.
@@ -137,14 +141,45 @@ fn clear_history_in(
     id: &str,
     now: &str,
 ) -> Result<()> {
-    let record = store.get(id).map_err(store_err)?.ok_or(Error::NotFound)?;
-    let mut entry = cipher.unseal(&record.id, &record.payload)?;
+    let mut entry = stored(store, cipher, id)?;
     entry.password_history = None;
     entry.updated_at = Some(now.to_string());
-    let payload = cipher.seal(&entry)?;
-    store
-        .upsert(&migrate::build_record(&entry, payload)?)
-        .map_err(store_err)
+    write(store, cipher, &entry)
+}
+
+// Copy a live entry into a new one titled `title` (the webview's translated
+// "X copy"). Made here rather than as a save of what a reveal hands out, which
+// carries no payload keys this build does not know. The copy leaves behind
+// what can belong to one item only (`Entry::duplicate`), and the original's
+// files: it is the item that is copied, not what is attached to it.
+#[tauri::command]
+pub fn duplicate_entry(
+    id: String,
+    title: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<EntryMetaDto> {
+    let session = state.session.lock().unwrap();
+    let store = session.store()?;
+    let copy = duplicate_in(store, &session.payload_cipher()?, &id, title, &now())?;
+    credential_identities::publish(&app);
+    meta_dto_of(store, &copy)
+}
+
+// The id of the copy written.
+fn duplicate_in(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    id: &str,
+    title: String,
+    now: &str,
+) -> Result<String> {
+    if title.trim().is_empty() {
+        return Err(Error::Unsupported("a copy needs a title".into()));
+    }
+    let copy = stored(store, cipher, id)?.duplicate(migrate::new_entry_id(), title, now);
+    write(store, cipher, &copy)?;
+    Ok(copy.id)
 }
 
 // Tombstone one entry (retained for sync); it drops out of the list.
@@ -1130,6 +1165,119 @@ mod tests {
         let stored = unsealed(&store, &cipher);
         assert_eq!(stored.public_key, None);
         assert_eq!(stored.fingerprint, None);
+    }
+
+    // --- the duplicate ------------------------------------------------------
+
+    // A copy is a new row holding everything the original holds, a newer
+    // build's keys among it, under its own id, title and stamps; the original
+    // is left as it was.
+    #[test]
+    fn a_duplicate_is_a_new_item_holding_what_the_original_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        let original: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "custom", "title": "Bank", "template": "bank_account",
+            "note": "branch 12", "tags": ["money"],
+            "extra": [{"label": "IBAN", "value": "DE00", "secret": true, "key": "iban"}],
+            "createdAt": THEN, "updatedAt": THEN, "recoveryCodes": ["a"]
+        }))
+        .unwrap();
+        save(&store, &cipher, &original);
+        let before = stored_json(&store, &cipher);
+
+        let id = duplicate_in(&store, &cipher, "l1", "Bank copy".into(), NOW).unwrap();
+        assert_ne!(id, "l1");
+
+        let mut copy = serde_json::to_value(stored(&store, &cipher, &id).unwrap()).unwrap();
+        assert_eq!(copy["id"], id.as_str());
+        assert_eq!(copy["title"], "Bank copy");
+        assert_eq!(copy["createdAt"], NOW);
+        assert_eq!(copy["updatedAt"], NOW);
+        let mut expected = before.clone();
+        for key in ["id", "title", "createdAt", "updatedAt"] {
+            copy.as_object_mut().unwrap().remove(key);
+            expected.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(copy, expected);
+        assert_eq!(copy["recoveryCodes"], serde_json::json!(["a"]));
+        assert_eq!(stored_json(&store, &cipher), before);
+
+        let meta = meta_dto_of(&store, &id).unwrap();
+        assert_eq!(
+            (meta.kind.as_str(), meta.title.as_str()),
+            ("custom", "Bank copy")
+        );
+        assert_eq!(meta.template.as_deref(), Some("bank_account"));
+        assert_eq!(meta.tags, ["money"]);
+        assert_eq!(list_metas(&store).unwrap().len(), 2);
+    }
+
+    // A passkey stays on the one item that holds it, and the password's past
+    // and the star are the original's: the copy has none of them, in its
+    // payload or in its row, and the original keeps all of them.
+    #[test]
+    fn a_duplicate_leaves_the_passkeys_history_and_star_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        save(
+            &store,
+            &cipher,
+            &Entry {
+                password: Some("new".into()),
+                password_updated_at: Some(THEN.into()),
+                password_history: Some(vec![PasswordHistoryItem {
+                    password: "old".into(),
+                    replaced_at: THEN.into(),
+                }]),
+                // As a `.swftx` import brings it in: the star in the payload,
+                // and so in the row it inserts.
+                favorite: true,
+                ..login(vec![passkey("c1", "k1")])
+            },
+        );
+
+        let id = duplicate_in(&store, &cipher, "l1", "Site copy".into(), NOW).unwrap();
+        let copy = stored(&store, &cipher, &id).unwrap();
+        assert_eq!(copy.password.as_deref(), Some("new"));
+        assert!(copy.passkeys.is_none());
+        assert!(copy.password_history.is_none());
+        assert!(copy.password_updated_at.is_none());
+        assert!(!copy.favorite);
+        let meta = meta_dto_of(&store, &id).unwrap();
+        assert!(!meta.favorite);
+        assert!(!meta.has_passkey);
+
+        let original = unsealed(&store, &cipher);
+        assert_eq!(original.passkeys.unwrap()[0].private_key, "k1");
+        assert_eq!(original.password_history.unwrap()[0].password, "old");
+        assert_eq!(original.password_updated_at.as_deref(), Some(THEN));
+        assert!(meta_dto_of(&store, "l1").unwrap().favorite);
+    }
+
+    // Only a live item is copied: one in the Trash or one never there is
+    // refused, as is a copy with no title, and nothing is written for any.
+    #[test]
+    fn a_duplicate_of_a_tombstone_or_a_missing_item_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        save(&store, &cipher, &login(vec![]));
+
+        assert!(matches!(
+            duplicate_in(&store, &cipher, "l1", "  ".into(), NOW),
+            Err(Error::Unsupported(_))
+        ));
+        assert!(matches!(
+            duplicate_in(&store, &cipher, "missing", "Copy".into(), NOW),
+            Err(Error::NotFound)
+        ));
+        store.delete("l1").unwrap();
+        assert!(matches!(
+            duplicate_in(&store, &cipher, "l1", "Copy".into(), NOW),
+            Err(Error::NotFound)
+        ));
+        assert!(list_metas(&store).unwrap().is_empty());
+        assert_eq!(list_deleted_metas(&store).unwrap().len(), 1);
     }
 
     // --- the backup ---------------------------------------------------------

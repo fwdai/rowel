@@ -29,6 +29,12 @@ export const setFavorite = (id: string, favorite: boolean): Promise<EntryMeta> =
 export const clearPasswordHistory = (id: string): Promise<EntryMeta> =>
   call('clear_password_history', { id })
 
+// Copy one item, under `title`, into a new one beside it. The core copies the
+// item whole but its passkeys, its password history and its star; its files
+// stay with the original.
+export const duplicateEntry = (id: string, title: string): Promise<EntryMeta> =>
+  call('duplicate_entry', { id, title })
+
 export interface SwftxImport {
   count: number
   /** The refreshed live list, so the caller never has to re-read the vault. */

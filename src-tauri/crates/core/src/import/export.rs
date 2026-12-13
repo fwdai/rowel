@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use super::bitwarden::{match_code, FIELD_HIDDEN, FIELD_TEXT, KEY_ALGORITHM, KEY_CURVE, KEY_TYPE};
 use super::{EntryKind, ImportedEntry, ImportedPasskey};
 use crate::app::APP_NAME;
-use crate::models::{ExtraField, FIELD_DATE, FIELD_EMAIL};
+use crate::models::{ExtraField, FIELD_DATE, FIELD_EMAIL, FIELD_SECRET};
 use crate::otp::{self, OtpParams};
 
 /// The exporter's relying-party id in a CXF document: the project's domain.
@@ -180,7 +180,7 @@ fn cxf_field(label: &str, value: &str, field_type: &str) -> Value {
 /// or a string.
 fn cxf_type(f: &ExtraField) -> &'static str {
     match f.field_type() {
-        _ if f.secret => "concealed-string",
+        FIELD_SECRET => "concealed-string",
         FIELD_EMAIL => "email",
         FIELD_DATE => "date",
         _ => "string",
@@ -249,7 +249,11 @@ pub fn to_bitwarden_json(entries: &[ImportedEntry]) -> serde_json::Result<Vec<u8
             // there is something to write, so an export of a vault without
             // any is byte-identical to before.
             for f in &e.extra {
-                let kind = if f.secret { FIELD_HIDDEN } else { FIELD_TEXT };
+                let kind = if f.is_secret() {
+                    FIELD_HIDDEN
+                } else {
+                    FIELD_TEXT
+                };
                 push_field(&mut item, &f.label, &f.value, kind);
             }
             match e.kind {

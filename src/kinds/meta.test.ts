@@ -82,7 +82,8 @@ describe('KINDS', () => {
       'identity',
       'ssh',
       'apikey',
-      'env'
+      'env',
+      'custom'
     ])
     for (const kind of KINDS) expect(kindOf(kind.type)).toBe(kind)
   })
@@ -91,7 +92,7 @@ describe('KINDS', () => {
   // own keys are the only ones that count: `toString` is no kind either.
   it('knows exactly the kinds it registers, and names any other neutrally', () => {
     for (const kind of KINDS) expect(isKnownKind(kind.type)).toBe(true)
-    for (const type of ['custom', 'future_kind', 'toString', '']) {
+    for (const type of ['vehicle', 'future_kind', 'toString', '']) {
       expect(isKnownKind(type)).toBe(false)
       expect(kindOf(type).label).toBe('Item')
       expect(kindOf(type).tint).toBeUndefined()
@@ -108,6 +109,20 @@ describe('isValid', () => {
     expect(kindOf('ssh').isValid(ssh())).toBe(true)
     expect(kindOf('apikey').isValid(apikey())).toBe(true)
     expect(kindOf('env').isValid(env())).toBe(true)
+    expect(kindOf('custom').isValid({ type: 'custom', title: 'Home Wi-Fi' })).toBe(true)
+  })
+
+  // Every field of a custom item is the user's to leave empty; only the title
+  // lists it.
+  it('holds a custom item to its title alone', () => {
+    expect(kindOf('custom').isValid({ type: 'custom', title: ' ', template: 'wifi' })).toBe(false)
+    expect(
+      kindOf('custom').isValid({
+        type: 'custom',
+        title: 'Home',
+        extra: [{ label: 'Password', value: '', secret: true, key: 'password' }]
+      })
+    ).toBe(true)
   })
 
   // The token is the entry; where it is sent, for what and until when are

@@ -51,12 +51,19 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
   // initial draft — the editor opens already filled in, and nothing about it
   // reads as unsaved typing.
   const [seed] = useState(() => useVault.getState().prefill)
-  const initial = (): EntryDraft => mergeFields({ ...(revealed ?? kind.defaults) }, seed ?? {})
+  // A new draft is cut to the picker's answer by its kind (a template's rows
+  // laid out); an entry already saved keeps the rows it has.
+  const fill = (draft: EntryDraft, fields: Record<string, string>): EntryDraft => {
+    const merged = mergeFields(draft, fields)
+    return !merged.id && kind.seeded ? kind.seeded(merged) : merged
+  }
+  const initial = (): EntryDraft => fill({ ...(revealed ?? kind.defaults) }, seed ?? {})
 
   const [attempted, setAttempted] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [saveAsked, setSaveAsked] = useState(false)
   const [model, setModel] = useState<EntryDraft>(initial)
   // What the model looked like when it was loaded — the dirty baseline.
   const [pristine] = useState<EntryDraft>(initial)
@@ -68,12 +75,12 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
 
   // Said to the store while this session lasts, for a jump from outside the
   // editor to ask before it takes the editor away (`openItem`): unsaved
-  // changes, and a save that has not landed yet — it selects its row when it
-  // does, changed or not.
+  // changes, and a save that has not landed yet — asked for or out with the
+  // backend — since it selects its row when it does, changed or not.
   useEffect(() => {
-    setDraftPending(dirty || saving)
+    setDraftPending(dirty || saveAsked || saving)
     return () => setDraftPending(false)
-  }, [dirty, saving])
+  }, [dirty, saveAsked, saving])
 
   const set = (name: string, value: DraftValue) => {
     setConfirmDiscard(false)
@@ -86,8 +93,10 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
   const prefill = useVault(state => state.prefill)
   useEffect(() => {
     if (!prefill) return
-    if (prefill !== seed) setModel(current => mergeFields(current, prefill))
+    if (prefill !== seed) setModel(current => fill(current, prefill))
     clearPrefill()
+    // `fill` reads only the kind, which this session never changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefill, seed])
 
   const close = () => {
@@ -105,11 +114,24 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
     setConfirmDiscard(true)
   }
 
+  // A box brings what was typed to its stored form as the caret leaves it: a
+  // date to ISO, a URL its scheme, whatever a field's own leaving does. ⌘⏎
+  // saves with the caret still in the box, so a save first takes the caret
+  // out, and the write waits for the render that carries what leaving wrote
+  // (`write`, below). However the save was asked for, what is stored is what
+  // leaving the box would have stored.
+  //
   // One write at a time. A new entry has no id until the backend answers, so a
   // second press while the first is in flight minted a second id — and a second
   // row — for the same draft.
   const save = () => {
     if (saving) return
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement) focused.blur()
+    setSaveAsked(true)
+  }
+
+  const write = () => {
     if (!kind.isValid(model)) {
       setAttempted(true)
       return
@@ -124,6 +146,14 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
       .catch(() => setSaveError(t('Could not save. Please try again.')))
       .finally(() => setSaving(false))
   }
+
+  useEffect(() => {
+    if (!saveAsked) return
+    setSaveAsked(false)
+    write()
+    // Run by the ask alone, with the draft of the render the ask landed in.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saveAsked])
 
   // Bound fresh every render: both handlers close over the current draft.
   //

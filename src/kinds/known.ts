@@ -10,7 +10,8 @@ const KNOWN: Record<EntryType, true> = {
   identity: true,
   ssh: true,
   apikey: true,
-  env: true
+  env: true,
+  custom: true
 }
 
 /**

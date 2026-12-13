@@ -7,7 +7,8 @@ import {
   restoreEntry as restoreEntryCmd,
   purgeEntry as purgeEntryCmd,
   setFavorite,
-  clearPasswordHistory as clearPasswordHistoryCmd
+  clearPasswordHistory as clearPasswordHistoryCmd,
+  duplicateEntry as duplicateEntryCmd
 } from '@/api/vault'
 import { addAttachment, addAttachmentBytes, deleteAttachment } from '@/api/attachments'
 import { getAudit, type Audit } from '@/api/tools'
@@ -15,7 +16,7 @@ import type { EntryDraft } from '@/kinds/draft'
 import { isKnownKind } from '@/kinds/known'
 import { usePrefs, setPref } from './prefs'
 import { useUi, setFilterType, setView } from './ui'
-import { scheduleSync } from './app'
+import { inSession, scheduleSync } from './app'
 
 /**
  * What the unlocked vault put on screen: the rows, which one is selected and
@@ -433,15 +434,22 @@ const each = async <T>(ids: readonly string[], op: (id: string) => Promise<T>) =
 }
 
 export const saveEntry = async (draft: EntryDraft) => {
-  const meta = await saveEntryCmd(buildEntry(draft))
+  const meta = await inSession(() => saveEntryCmd(buildEntry(draft)))
+  if (meta) landed(meta)
+}
+
+// A row just written — saved, or made as a copy — is listed, queued for sync
+// and opened somewhere the user can see it: a filter or a view that would hide
+// it is left rather than silently swallowing it. A kind filter that is not its
+// kind is dropped. The Tags view without its tag — an edit dropped it — is
+// nothing, and Favorites does not list a row with no star, which a copy never
+// has: both give way to All Items.
+const landed = (meta: EntryMeta) => {
   setEntries(upsert(useVault.getState().items, meta))
-  // A save always lands somewhere the user can see it: a filter that would
-  // hide the row just written is dropped rather than silently swallowing it.
-  // An edit that drops the tag the Tags view is showing leaves the view too —
-  // it is nothing without its tag.
-  const { filterType, filterTag } = useUi.getState()
+  const { view, filterType, filterTag } = useUi.getState()
   if (filterType && filterType !== meta.type) setFilterType(null)
   if (filterTag && !meta.tags.includes(filterTag)) setView('items')
+  if (view === 'favorites' && !meta.favorite) setView('items')
   setCurrentEntry(meta.id)
   scheduleSync()
 }
@@ -562,6 +570,15 @@ export const clearPasswordHistory = async (id: string) => {
   const meta = await clearPasswordHistoryCmd(id)
   setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
   scheduleSync()
+}
+
+// Copies an item into a new one and opens the copy in the editor, where its
+// title is the first thing to change.
+export const duplicateEntry = async (id: string, title: string) => {
+  const meta = await inSession(() => duplicateEntryCmd(id, title))
+  if (!meta) return
+  landed(meta)
+  edit(false)
 }
 
 // --- attachments ----------------------------------------------------------------
