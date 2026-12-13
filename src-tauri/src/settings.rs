@@ -129,6 +129,19 @@ impl Default for BrowserSettings {
     }
 }
 
+/// Desktop: back the open lockbox up into a folder by itself (`crate::backup`).
+/// Off by default. Written by Rust alone (`set_auto_backup`): a `set_settings`
+/// patch that names it is refused ([`RUST_ONLY`]), so the folder is only ever
+/// one the OS dialog answered with, never a path the webview made up.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoBackupSettings {
+    pub enabled: bool,
+    /// The folder chosen for them; `None` is the default one
+    /// (`backup::default_folder`).
+    pub folder: Option<std::path::PathBuf>,
+}
+
 /// Every preference the app has, with the defaults a fresh install starts from.
 ///
 /// The enum-ish fields are plain strings: the frontend's union types narrow
@@ -183,6 +196,7 @@ pub struct Settings {
     /// the user picked a folder in the system's own dialog: `set` refuses a
     /// patch that names them, so the webview cannot point a check anywhere.
     pub scan_folders: Vec<String>,
+    pub auto_backup: AutoBackupSettings,
 }
 
 impl Default for Settings {
@@ -205,6 +219,7 @@ impl Default for Settings {
             shortcuts: BTreeMap::new(),
             password_reentry_days: DEFAULT_REENTRY_DAYS,
             scan_folders: Vec::new(),
+            auto_backup: AutoBackupSettings::default(),
         }
     }
 }
@@ -314,10 +329,9 @@ pub fn boot(app: &AppHandle) {
 /// and the change is acted on; every other patch is written as it always
 /// was.
 ///
-/// A patch naming `scanFolders` is refused: those are written only by
-/// `set_scan_folders`.
+/// A patch naming a setting only Rust writes is refused ([`RUST_ONLY`]).
 pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
-    refuse_scan_folders(patch)?;
+    refuse_rust_only(patch)?;
     #[cfg(desktop)]
     let written = if patch.get("browser").is_some() {
         crate::agents::change_access(app, "switch", |access| {
@@ -364,11 +378,18 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
     Ok(written.settings)
 }
 
-fn refuse_scan_folders(patch: &Value) -> Result<()> {
-    match patch.get("scanFolders") {
-        Some(_) => Err(Error::Unsupported(
-            "the folders to check are added with the folder picker".into(),
-        )),
+/// The settings only Rust writes, each through a writer of its own and only
+/// with a folder the user picked in the system's dialog: the folders Health
+/// checks (`set_scan_folders`) and the automatic backups
+/// (`set_auto_backup`). A patch from the webview may name neither, so it can
+/// point a check or a backup nowhere.
+const RUST_ONLY: [&str; 2] = ["scanFolders", "autoBackup"];
+
+fn refuse_rust_only(patch: &Value) -> Result<()> {
+    match RUST_ONLY.iter().find(|key| patch.get(**key).is_some()) {
+        Some(key) => Err(Error::Unsupported(format!(
+            "{key} is not set by a patch: its folders are picked in the system's dialog"
+        ))),
         None => Ok(()),
     }
 }
@@ -427,6 +448,23 @@ fn merge(base: &Settings, patch: &Value) -> Result<Settings> {
     Ok(serde_json::from_value::<Settings>(json)?.normalize())
 }
 
+/// Change the automatic backup settings, the one way they are written: under
+/// the settings lock, as `set`'s writes are, and persisted before the swap.
+/// Desktop only, as the backups and their commands are.
+#[cfg(desktop)]
+pub fn set_auto_backup(
+    app: &AppHandle,
+    change: impl FnOnce(&mut AutoBackupSettings),
+) -> Result<AutoBackupSettings> {
+    let state = app.state::<SettingsState>();
+    let mut guard = state.0.lock().unwrap();
+    let mut next = guard.clone();
+    change(&mut next.auto_backup);
+    storage::write_settings(app, &serde_json::to_string_pretty(&next)?)?;
+    *guard = next;
+    Ok(guard.auto_backup.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,21 +514,35 @@ mod tests {
         assert!(settings.browser.keepassxc_compat);
         assert_eq!(settings.password_reentry_days, 14);
         assert!(settings.scan_folders.is_empty());
+        assert_eq!(settings.auto_backup, AutoBackupSettings::default());
+        assert!(!settings.auto_backup.enabled);
     }
 
-    // The folders a check walks are the user's picks: a patch from the
-    // webview may not name them, and any other patch leaves them as they are.
+    // The folders a check walks and the one backups go to are the user's
+    // picks: a patch from the webview may name neither, and any other patch
+    // leaves them as they are.
     #[test]
-    fn the_folders_to_check_are_not_patched() {
-        assert!(matches!(
-            refuse_scan_folders(&serde_json::json!({ "scanFolders": ["/"] })),
-            Err(Error::Unsupported(_))
-        ));
-        assert!(refuse_scan_folders(&serde_json::json!({ "theme": "dark" })).is_ok());
+    fn what_only_rust_writes_is_not_patched() {
+        for patch in [
+            serde_json::json!({ "scanFolders": ["/"] }),
+            serde_json::json!({ "autoBackup": { "enabled": true, "folder": "/tmp/elsewhere" } }),
+            serde_json::json!({ "theme": "dark", "autoBackup": { "enabled": true } }),
+        ] {
+            assert!(matches!(
+                refuse_rust_only(&patch),
+                Err(Error::Unsupported(_))
+            ));
+        }
+        assert!(refuse_rust_only(&serde_json::json!({ "theme": "dark" })).is_ok());
 
-        let stored: Settings = serde_json::from_str(r#"{"scanFolders":["/code"]}"#).unwrap();
+        let stored: Settings = serde_json::from_str(
+            r#"{"scanFolders":["/code"],"autoBackup":{"enabled":true,"folder":"/backups"}}"#,
+        )
+        .unwrap();
         let later = merge(&stored, &serde_json::json!({ "theme": "dark" })).unwrap();
         assert_eq!(later.scan_folders, ["/code"]);
+        assert_eq!(later.auto_backup, stored.auto_backup);
+        assert!(later.auto_backup.enabled);
     }
 
     // A file from before the compatibility setting existed keeps the stock

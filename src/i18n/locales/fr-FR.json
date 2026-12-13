@@ -1320,5 +1320,13 @@
   "{{count}} codes added to existing logins_many": "{{count}} codes ajoutés à des connexions existantes",
   "{{count}} codes added to existing logins_other": "{{count}} codes ajoutés à des connexions existantes",
   "Items": "Éléments",
-  "Save or discard your changes before opening another item.": "Enregistrez ou abandonnez vos modifications avant d’ouvrir un autre élément."
+  "Save or discard your changes before opening another item.": "Enregistrez ou abandonnez vos modifications avant d’ouvrir un autre élément.",
+  "Back up automatically": "Sauvegarder automatiquement",
+  "Once a day while the lockbox changes, into a folder on this computer. The ten newest of each lockbox are kept.": "Une fois par jour tant que le coffret change, dans un dossier de cet ordinateur. Les dix plus récentes de chaque coffret sont conservées.",
+  "Backup folder": "Dossier de sauvegarde",
+  "The last automatic backup failed: the folder is missing.": "La dernière sauvegarde automatique a échoué : le dossier est introuvable.",
+  "The last automatic backup failed: the folder cannot be written to.": "La dernière sauvegarde automatique a échoué : impossible d’écrire dans le dossier.",
+  "The last automatic backup failed.": "La dernière sauvegarde automatique a échoué.",
+  "Last automatic backup {{when}}": "Dernière sauvegarde automatique {{when}}",
+  "No automatic backup yet": "Aucune sauvegarde automatique pour l’instant"
 }
