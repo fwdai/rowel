@@ -10,10 +10,14 @@ import {
 // `openPalette`), it lists the commands a query matches and, below them, the
 // items it matches, and choosing either has to actually reach the app, so
 // each one asserted here is checked by its effect, not by the row
-// disappearing.
+// disappearing. Every match of a query is the list column's search field's
+// (`search-and-scopes.spec.ts`).
 
 const MASTER_PASSWORD = "Fy2$dLw9kXn6bVc!";
 const ENTRY_TITLE = "Palette Target Login";
+// Saved after the target, so it is the one open when a test starts: the
+// target being opened from the palette is then a change that can be seen.
+const OTHER_TITLE = "Another Login";
 
 async function openPalette(): Promise<void> {
   await chord("k");
@@ -40,6 +44,21 @@ async function query(text: string, label: string): Promise<void> {
   });
 }
 
+/** The item result whose text contains `label`, or null while none does. */
+async function findEntry(label: string) {
+  const rows = await $$('[data-testid="palette-entry"]').getElements();
+  for (const row of rows) {
+    if ((await row.getText()).includes(label)) return row;
+  }
+  return null;
+}
+
+/** The title of the row the list has open, or "" when none is. */
+async function openTitle(): Promise<string> {
+  const selected = await $('[data-testid="entry-item"][aria-selected="true"]');
+  return (await selected.isExisting()) ? selected.getText() : "";
+}
+
 /** Run the result matching `label`. */
 async function runItem(label: string): Promise<void> {
   const row = await findItem(label);
@@ -59,23 +78,33 @@ describe("command palette", () => {
       username: "palette@example.com",
       password: "P4lette-Search-Key-3!",
     });
+    await createLogin({
+      title: OTHER_TITLE,
+      username: "other@example.com",
+      password: "0ther-Login-Key-7!",
+    });
   });
 
   it("lists an item its query matches, and opens it", async () => {
+    // The other login is the one open, so the check below cannot pass on
+    // what the setup left selected.
+    await browser.waitUntil(
+      async () => (await openTitle()).includes(OTHER_TITLE),
+      { timeout: 10_000, timeoutMsg: `"${OTHER_TITLE}" is not the open item` },
+    );
+
     await openPalette();
-    await query("Palette Target", ENTRY_TITLE);
-    await runItem(ENTRY_TITLE);
+    await $('[data-testid="command-palette-input"]').setValue("Palette Target");
+    await browser.waitUntil(async () => (await findEntry(ENTRY_TITLE)) !== null, {
+      timeout: 10_000,
+      timeoutMsg: `"${ENTRY_TITLE}" never surfaced as an item`,
+    });
+    expect(await findEntry(OTHER_TITLE)).toBeNull();
+    await (await findEntry(ENTRY_TITLE))!.click();
 
     await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
-    // The item is the one open: its row is the list's selected one.
     await browser.waitUntil(
-      async () => {
-        const selected = await $('[data-testid="entry-item"][aria-selected="true"]');
-        return (
-          (await selected.isExisting()) &&
-          (await selected.getText()).includes(ENTRY_TITLE)
-        );
-      },
+      async () => (await openTitle()).includes(ENTRY_TITLE),
       {
         timeout: 10_000,
         timeoutMsg: `"${ENTRY_TITLE}" was not opened from the palette`,

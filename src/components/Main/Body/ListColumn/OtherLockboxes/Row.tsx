@@ -1,11 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import type { LockboxEntry } from '@/api/across'
-import { kindOf } from '@/kinds'
-import { useDates } from '@/hooks/useDates'
 import { cx } from '@/utils/cx'
-import { META } from '@/components/elements/tokens'
-import { StarGlyph } from '../../../icons'
-import { stampOf } from '../../List/order'
+import ItemContent from '@/components/elements/ItemContent'
 import { ROW_BOX } from '../../List/Item/layout'
 
 interface Props {
@@ -21,8 +17,6 @@ interface Props {
 // arrows are the open lockbox's.
 export default function Row({ entry, lockbox, onOpen }: Props) {
   const { t } = useTranslation()
-  const { relativeTime } = useDates()
-  const Content = kindOf(entry.type).ListRow
 
   return (
     <button
@@ -35,13 +29,7 @@ export default function Row({ entry, lockbox, onOpen }: Props) {
         'w-full border-transparent text-left hover:bg-hover focus-visible:bg-hover focus-visible:outline-none'
       )}
     >
-      <Content entry={entry} />
-      {entry.favorite && (
-        <span className="flex-none text-accent">
-          <StarGlyph size={12} filled />
-        </span>
-      )}
-      <span className={`flex-none ${META}`}>{relativeTime(stampOf(entry))}</span>
+      <ItemContent entry={entry} />
     </button>
   )
 }

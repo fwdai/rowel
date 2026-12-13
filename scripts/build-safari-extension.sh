@@ -6,8 +6,8 @@
 #
 # which tauri.macos.conf.json copies into Rowel.app/Contents/PlugIns. Tauri
 # runs this as build.beforeBundleCommand, macOS only. It has to sign the appex
-# itself: Tauri signs only the outer .app, and nested code it did not put
-# there itself it leaves as it found it — unsigned code inside a notarized app
+# itself: Tauri leaves nested code in bundle.macOS.files as it
+# found it — unsigned code inside a notarized app
 # is refused.
 #
 #   1. the Safari flavour of the web extension (extension/, `build:safari`);
@@ -47,7 +47,6 @@ PROJECT_DIR="$ROOT/src-tauri/gen/safari"
 BUILD_DIR="$PROJECT_DIR/build"
 PRODUCT="Rowel Safari Extension.appex"
 OUT="$BUILD_DIR/$PRODUCT"
-ENTITLEMENTS="$PROJECT_DIR/rowel_safari/rowel_safari.entitlements"
 
 if [[ "${TAURI_ENV_DEBUG:-false}" == true ]]; then
   CONFIGURATION=debug
@@ -104,53 +103,5 @@ xcodebuild \
 ditto "$BUILD_DIR/DerivedData/Build/Products/$CONFIGURATION/$PRODUCT" "$OUT"
 
 # --- 4. sign ------------------------------------------------------------------
-IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
-KEYCHAIN_ARGS=()
-if [[ -n "$IDENTITY" ]]; then
-  if ! security find-identity -v -p codesigning | grep -qF "$IDENTITY"; then
-    if [[ -z "${APPLE_CERTIFICATE:-}" ]]; then
-      echo "error: signing identity \"$IDENTITY\" is not in any keychain, and APPLE_CERTIFICATE is not set" >&2
-      exit 1
-    fi
-    KEYCHAIN="$BUILD_DIR/signing.keychain-db"
-    KEYCHAIN_PASSWORD=$(uuidgen)
-    ORIGINAL_KEYCHAINS=()
-    while IFS= read -r line; do
-      line="${line#"${line%%[![:space:]]*}"}"
-      ORIGINAL_KEYCHAINS+=("${line//\"/}")
-    done < <(security list-keychains -d user)
-    cleanup() {
-      security list-keychains -d user -s "${ORIGINAL_KEYCHAINS[@]}" || true
-      security delete-keychain "$KEYCHAIN" 2>/dev/null || true
-      rm -f "$BUILD_DIR/signing.p12"
-    }
-    trap cleanup EXIT
-    rm -f "$KEYCHAIN"
-    security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-    security set-keychain-settings -lut 3600 "$KEYCHAIN"
-    security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-    (umask 077 && printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$BUILD_DIR/signing.p12")
-    security import "$BUILD_DIR/signing.p12" -k "$KEYCHAIN" \
-      -P "${APPLE_CERTIFICATE_PASSWORD:-}" -T /usr/bin/codesign >/dev/null
-    rm -f "$BUILD_DIR/signing.p12"
-    security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
-      -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
-    # On the search list too, so the chain up to Apple's root resolves.
-    security list-keychains -d user -s "$KEYCHAIN" "${ORIGINAL_KEYCHAINS[@]}"
-    KEYCHAIN_ARGS=(--keychain "$KEYCHAIN")
-  fi
-  echo "build-safari-extension: signing with $IDENTITY"
-  codesign --force --sign "$IDENTITY" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} \
-    --options runtime --timestamp \
-    --entitlements "$ENTITLEMENTS" \
-    "$OUT"
-else
-  echo "build-safari-extension: APPLE_SIGNING_IDENTITY not set; signing ad hoc (development only)"
-  codesign --force --sign - \
-    --options runtime \
-    --entitlements "$ENTITLEMENTS" \
-    "$OUT"
-fi
-
-codesign --verify --strict --verbose=1 "$OUT"
+bash scripts/sign-macos-component.sh safari
 echo "build-safari-extension: $OUT"

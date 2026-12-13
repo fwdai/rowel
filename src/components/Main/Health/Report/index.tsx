@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { useVault } from '@/store'
 import { ISSUES } from '@/health/issues'
 import { issueCounts } from '@/health/score'
+import { isMobile } from '@/lib/platform'
 import { cx } from '@/utils/cx'
 import { CARD } from '@/components/elements/tokens'
 import Header from './Header'
@@ -9,6 +10,7 @@ import ScoreCard from './ScoreCard'
 import IssueCard from './IssueCard'
 import BreachCard from './BreachCard'
 import RecoveryKitCard from './RecoveryKitCard'
+import PlaintextCard from './PlaintextCard'
 
 interface Props {
   /**
@@ -40,6 +42,7 @@ export default function Report({ header = <Header />, children }: Props) {
       {header}
       <ScoreCard />
       <RecoveryKitCard />
+      {!isMobile && <PlaintextCard />}
       <div data-testid="health-issues" className={cx(CARD, 'mt-6 max-md:mt-5')}>
         {children}
         {ISSUES.map(issue => {

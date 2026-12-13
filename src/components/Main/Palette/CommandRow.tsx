@@ -1,4 +1,4 @@
-import ResultRow from '@/components/elements/ResultRow'
+import Row from './Row'
 import type { Command } from './commands'
 import { META } from '@/components/elements/tokens'
 
@@ -14,12 +14,11 @@ export default function CommandRow({ id, command, focused, onRun, onHover }: Pro
   const Glyph = command.glyph
 
   return (
-    <ResultRow
+    <Row
       id={id}
       focused={focused}
       onClick={onRun}
       onHover={onHover}
-      testid="palette-item"
       className="rounded-sm px-2.5 py-[9px]"
     >
       <span className="grid w-5 flex-none place-items-center text-text3">
@@ -29,6 +28,6 @@ export default function CommandRow({ id, command, focused, onRun, onHover }: Pro
       {command.shortcut && (
         <span className={`flex-none ${META}`}>{command.shortcut}</span>
       )}
-    </ResultRow>
+    </Row>
   )
 }

@@ -76,6 +76,8 @@ fn rec(id: &str, payload: &[u8]) -> Record {
         username: None,
         doc_type: None,
         doc_country: None,
+        url_hosts: None,
+        template: None,
     }
 }
 
@@ -518,6 +520,107 @@ fn build_record_stamps_an_identitys_document_type_and_country() {
     );
     assert_eq!(stamp(&identity_entry(None, "GB")), (some(""), None));
     assert_eq!(stamp(&sample_entry()), (None, None));
+}
+
+// The host of every website a page may be offered the login on, each cut the
+// way `url_host` is and none twice — not one under the `never` rule; a
+// passkey-only login has its rpId, as there. Stamped on every login, so a
+// NULL is the backfill's marker.
+#[test]
+fn build_record_stamps_every_website_host_of_a_login() {
+    let hosts = |entry: &Entry| migrate::build_record(entry, b"s".to_vec()).unwrap();
+    let login: Entry = serde_json::from_value(serde_json::json!({
+        "id": "l1", "type": "login", "title": "Site",
+        "website": "https://a.test/login",
+        "websites": [
+            {"url": "https://a.test/login", "match": "site"},
+            {"url": "http://b.test:8080/x", "match": "exact"},
+            {"url": "a.test/other", "match": "never"},
+            {"url": "https://c.test", "match": "never"},
+            {"url": " ", "match": "site"}
+        ]
+    }))
+    .unwrap();
+    let record = hosts(&login);
+    assert_eq!(record.url_host, "a.test");
+    assert_eq!(
+        record.url_hosts.as_deref(),
+        Some(r#"["a.test","b.test:8080"]"#)
+    );
+
+    assert_eq!(
+        hosts(&sample_entry()).url_hosts.as_deref(),
+        Some(r#"["ex.com"]"#)
+    );
+    assert_eq!(
+        hosts(&passkey_entry()).url_hosts.as_deref(),
+        Some(r#"["acme.test"]"#)
+    );
+    // A rule is a row's own: a URL held under `never` and under `site` is
+    // offered by the second, so its host is a candidate.
+    let both: Entry = serde_json::from_value(serde_json::json!({
+        "id": "l3", "type": "login", "title": "Site",
+        "website": "https://d.test",
+        "websites": [
+            {"url": "https://d.test", "match": "never"},
+            {"url": "https://d.test", "match": "site"}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(hosts(&both).url_hosts.as_deref(), Some(r#"["d.test"]"#));
+    let bare = Entry {
+        id: "l2".into(),
+        kind: "login".into(),
+        ..Entry::default()
+    };
+    assert_eq!(hosts(&bare).url_hosts.as_deref(), Some("[]"));
+    assert_eq!(hosts(&env_entry(None, "A=1\n")).url_hosts, None);
+}
+
+// A custom item's template, trimmed, `""` for one made from none; every other
+// kind leaves the column NULL.
+#[test]
+fn build_record_stamps_a_custom_items_template() {
+    let custom = |template: Option<&str>| Entry {
+        id: "c1".into(),
+        kind: "custom".into(),
+        title: "Wi-Fi".into(),
+        template: template.map(Into::into),
+        ..Entry::default()
+    };
+    let stamp = |e: &Entry| migrate::build_record(e, b"s".to_vec()).unwrap().template;
+    assert_eq!(stamp(&custom(Some(" wifi "))).as_deref(), Some("wifi"));
+    assert_eq!(stamp(&custom(None)).as_deref(), Some(""));
+    assert_eq!(stamp(&sample_entry()), None);
+}
+
+// The two columns are written, read back, listed and carried by sync like
+// the other derived ones.
+#[test]
+fn the_website_hosts_and_the_template_round_trip_through_the_store() {
+    let stamped_row = Record {
+        url_hosts: Some(r#"["a.test","b.test"]"#.into()),
+        template: Some("wifi".into()),
+        ..stamped("1", b"x", 1000)
+    };
+    let store = seeded(std::slice::from_ref(&stamped_row));
+    assert_eq!(store.export_for_sync().unwrap(), vec![stamped_row.clone()]);
+    let meta = &store.list().unwrap()[0];
+    assert_eq!(meta.url_hosts, stamped_row.url_hosts);
+    assert_eq!(meta.template, stamped_row.template);
+
+    store.set_url_hosts("1", r#"["c.test"]"#).unwrap();
+    let row = store.get("1").unwrap().unwrap();
+    assert_eq!(row.url_hosts.as_deref(), Some(r#"["c.test"]"#));
+    assert_eq!(row.updated_at, 1000, "a backfill is not an edit");
+
+    assert_ne!(record_hash(&stamped_row), record_hash(&row));
+    let unstamped = Record {
+        url_hosts: None,
+        template: None,
+        ..stamped_row.clone()
+    };
+    assert!(super::hash::derived_rank(&stamped_row) > super::hash::derived_rank(&unstamped));
 }
 
 // What counts as a variable line, and what does not: comments, blank lines,

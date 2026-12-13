@@ -1,10 +1,14 @@
-import type { EntryMeta, EntryType } from '@/api/types'
+import type { EntryMeta } from '@/api/types'
 import { isModalOpen, selectCurrent, useVault } from '@/store'
 import { isImagePath } from '@/lib/fileTypes'
+import { isKnownKind } from '@/kinds'
 import { fileNameOf, isEnvFileName } from '@/kinds/env/ingest'
 
-/** Every kind takes files but `env`, whose file is the entry itself. */
-export const takesAttachments = (type: EntryType): boolean => type !== 'env'
+/**
+ * Every kind takes files but `env`, whose file is the entry itself. An item
+ * of a kind this build does not know takes none: it is never opened here.
+ */
+export const takesAttachments = (type: string): boolean => isKnownKind(type) && type !== 'env'
 
 /**
  * The entry a file dropped on the window now would be attached to: the one

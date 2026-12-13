@@ -1,4 +1,5 @@
 import { useVault, useCurrentEntry } from '@/store'
+import { isKnownKind } from '@/kinds'
 import { useShown } from '../../Body/Aside/Show/useShown'
 import RevealError from '../../Body/Aside/Show/RevealError'
 import Read from '../Detail/Read'
@@ -30,6 +31,10 @@ export default function Entry() {
   const { kindType, current, held, failed, retry } = useShown(entry, type ?? undefined)
 
   if (!kindType) return null
+  // An item of a kind this build does not know is only ever read: it has no
+  // secrets to wait for and no form to write them in.
+  if (!isKnownKind(kindType))
+    return entry ? <Read key={entry.id} entry={entry} revealed={null} /> : null
 
   // A refused reveal has nothing to read and nothing to seed a draft from, in
   // either face. The held frame lends its Cancel as the way off the screen.

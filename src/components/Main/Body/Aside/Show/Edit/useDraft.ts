@@ -4,12 +4,13 @@ import {
   setCurrentEntry,
   setNoEntry,
   saveEntry,
+  setDraftPending,
   clearPrefill,
   isModalOpen
 } from '@/store'
 import { useBack } from '@/hooks/useBack'
 import { kindOf } from '@/kinds'
-import { pruneExtra } from '@/components/elements/fields'
+import { pruneExtra, pruneWebsites } from '@/components/elements/fields'
 import { mergeFields } from '@/components/Main/Scan/fields'
 import type { DraftValue, EntryDraft } from '@/kinds/draft'
 import type { Entry, EntryType } from '@/api/types'
@@ -65,6 +66,15 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
   const pristineJson = useMemo(() => JSON.stringify(pristine), [pristine])
   const dirty = useMemo(() => JSON.stringify(model) !== pristineJson, [model, pristineJson])
 
+  // Said to the store while this session lasts, for a jump from outside the
+  // editor to ask before it takes the editor away (`openItem`): unsaved
+  // changes, and a save that has not landed yet — it selects its row when it
+  // does, changed or not.
+  useEffect(() => {
+    setDraftPending(dirty || saving)
+    return () => setDraftPending(false)
+  }, [dirty, saving])
+
   const set = (name: string, value: DraftValue) => {
     setConfirmDiscard(false)
     setModel(current => ({ ...current, [name]: value }))
@@ -110,7 +120,7 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
     // compares the saved password with the stored one, so a password typed
     // back to what it was is no change (see `Entry::record_password_change`).
     // Never imply success on a failed write: surface the error, stay in edit.
-    saveEntry(pruneExtra(model))
+    saveEntry(pruneWebsites(pruneExtra(model)))
       .catch(() => setSaveError(t('Could not save. Please try again.')))
       .finally(() => setSaving(false))
   }

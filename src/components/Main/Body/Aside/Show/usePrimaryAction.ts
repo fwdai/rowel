@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import type { Entry, EntryMeta } from '@/api/types'
+import type { Entry, EntryType } from '@/api/types'
 import type { TKey } from '@/i18n'
 import { kindOf } from '@/kinds'
 import { isModalOpen } from '@/store'
@@ -45,12 +45,12 @@ export interface PrimaryAction {
  * touches a row's on-screen reveal state.
  */
 export function usePrimaryAction(
-  entry: EntryMeta,
+  type: EntryType,
   revealed: Entry | null,
   live = true
 ): PrimaryAction {
   const { copied, copy } = useCopied()
-  const kind = kindOf(entry.type)
+  const kind = kindOf(type)
   const secret = revealed ? kind.primarySecret(revealed) : ''
 
   useEffect(() => {

@@ -8,7 +8,10 @@
 //! come with it, as the generator derives them for a key made here.
 //!
 //! An RSA key is the one left as it came: OpenSSH reads it in PKCS#8 form,
-//! so the `rsa` crate that would decode it is not a dependency at all.
+//! so the `rsa` crate that would decode it is not a dependency at all. So is
+//! a key in one of the PEM forms `ssh-keygen` wrote before OpenSSH's own, and
+//! still writes with `-m PEM` (`-----BEGIN RSA PRIVATE KEY-----` and its EC
+//! and DSA kin), which OpenSSH reads too and nothing here decodes.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -20,6 +23,9 @@ use ssh_key::{HashAlg, LineEnding, PrivateKey, PublicKey};
 pub const OPENSSH_HEADER: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
 const PKCS8_HEADER: &str = "-----BEGIN PRIVATE KEY-----";
 const PKCS8_FOOTER: &str = "-----END PRIVATE KEY-----";
+/// What stands before `PRIVATE KEY` in the older PEM forms: PKCS#1 for RSA,
+/// SEC1 for ECDSA, and DSA's own.
+const LEGACY_LABELS: [&str; 3] = ["RSA", "EC", "DSA"];
 /// `rsaEncryption`, the algorithm a PKCS#8 RSA key names.
 const RSA_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 
@@ -82,6 +88,38 @@ pub fn public_half(private_key: &str) -> Option<PublicKey> {
         return parse_public(&converted.public_key);
     }
     None
+}
+
+/// Whether `text` is a private key no passphrase stands in front of: an
+/// OpenSSH block that decodes and is not encrypted, a plain PKCS#8 block
+/// (which is never encrypted), or a block in one of the older PEM forms with
+/// no passphrase. Not an encrypted key, and not anything this cannot read.
+pub fn is_unprotected(text: &str) -> bool {
+    if is_openssh(text) {
+        return PrivateKey::from_openssh(text.trim()).is_ok_and(|key| !key.is_encrypted());
+    }
+    if is_pkcs8(text) {
+        return from_pkcs8(text).is_ok();
+    }
+    is_plain_legacy(text)
+}
+
+/// Whether `text` is a whole block in one of the older PEM forms with no
+/// passphrase on it. An encrypted one opens with headers (`Proc-Type:
+/// 4,ENCRYPTED`, `DEK-Info: …`) where a plain one is base64 from its first
+/// line, so the body decoding is what tells them apart.
+fn is_plain_legacy(text: &str) -> bool {
+    let text = text.trim();
+    LEGACY_LABELS.iter().any(|label| {
+        let body = text
+            .strip_prefix(&format!("-----BEGIN {label} PRIVATE KEY-----"))
+            .and_then(|rest| rest.strip_suffix(&format!("-----END {label} PRIVATE KEY-----")));
+        let Some(body) = body else {
+            return false;
+        };
+        let body: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        !body.is_empty() && STANDARD.decode(body).is_ok()
+    })
 }
 
 /// A one-line public key (`ssh-ed25519 AAAA… comment`), or `None` when the
@@ -338,6 +376,78 @@ QyNTUxOQAAACCMsBkG+92FeO1IQ4QRB95kBxqhxtJBCCMO5vK3bPfY0QAAAJAWWxCmFlsQ
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBaV7k4YmJ+7kTHZ/Ih8Noc5QrKCu+Aw+iN38JvW4tIk"
         ));
         assert_eq!(print, "SHA256:j2Jamcs+CkEep3CunOmyaNg7fVBdxKc+rjIq3msTbYM");
+    }
+
+    // What a key file on disk is taken as: a key that opens without a
+    // passphrase, and not one that needs one or does not read.
+    #[test]
+    fn only_a_key_with_no_passphrase_is_unprotected() {
+        for key in [OPENSSH_ED25519, OPENSSH_RSA, ED25519, RSA] {
+            assert!(is_unprotected(key), "{key}");
+        }
+        for not in [
+            OPENSSH_ENCRYPTED,
+            OPENSSH_TRUNCATED,
+            "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n",
+            OPENSSH_ED25519_PUBLIC,
+        ] {
+            assert!(!is_unprotected(not), "{not}");
+        }
+    }
+
+    // Throwaway keys `ssh-keygen -m PEM` wrote: the forms it wrote by default
+    // before OpenSSH 7.8, which an old `~/.ssh/id_rsa` is still in.
+    const LEGACY_RSA: &str = "-----BEGIN RSA PRIVATE KEY-----
+MIICXgIBAAKBgQDPNbJnrj0N2H4uSpeJyYBZ8P0kc6eTdEeB1Il8bhtItYhQjEFC
+D4V1u6EqAPBpGx7ruiYeYCBgEty6i+IxlYMI5TmhytsuDMrE2QJL8cQVjkfeUZ+I
+RH2rbkHC3kX0duQu3YJjAnTcqFfKImNj4uSNPcDqXcwsASYhX/IAXrSLxQIDAQAB
+AoGANzaQtk3YWPMiFEWuAXoe6Fhtq6PhuEnYsACpLe3M+V/d1dC5ptep8Ugw1pdv
+eCJQ5/EvLRLiLZd5F4Akop+7TU2n7AaWM2tUGZBoLvV3FvVnqHySHqOYeLUZZDtT
+GKEFS+X3SAXql/xaZcolcI+58fmufczAIpeN0TKN8WlQhJUCQQDvwAd5esSDiVGA
+GanrGn5BnOV3+F7DyugzSvBgaAcvvlPmZGGY23bcwI9V9GQoooa6GbfFQgjAYcy2
+XGctmPcbAkEA3UENBYKRptD/pYX3+u8hOV3oh99+6d1JG5dasqa0eGt1y7jmDgqK
+pnPTIf+EaKuFImjMqhLKBlexO24qKBBWnwJBAOBC2PsKGn4L2d+goe/YFVfcok0J
+V+N/jppEM/uJ84b2Wta8+QoZ5+JwgONfOr1D4hB8dAkhTrxd/zZp0t21IxcCQQCS
+l+0mv3H9kvAvHWpGSnY66iuNCtmt3b34l/mx8J4WQyzTA/j5SKbAznEPT5rNNweI
+2uLvtG9CcIuvEri/vsOFAkEA5VkWn7WiTIlEsm5c/qAxi9dyDPwl6Xz1g53CAFnI
+9ZKXZ5ny0sLPFUOo1hmQhP/3/pZuHLWKCzx745xZP21vUg==
+-----END RSA PRIVATE KEY-----
+";
+    const LEGACY_EC: &str = "-----BEGIN EC PRIVATE KEY-----
+MIIBaAIBAQQgxPJRvO9/ScHk5vbM2OVhQMVdnHPI0FdHvQLfGEibSQSggfowgfcC
+AQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////////////////
+MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBaxjXYqjqT57Pr
+vVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSdNgiG5wSTamZ44ROdJreBn36QBEEE
+axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54W
+K84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqtpxeehPO5ysL8
+YyVRAgEBoUQDQgAELqwbzN1wzF5y3WvHr6h3OehcylGsAHe7ITdsGx8MS/WZyzjY
+exshahHW4zNCaPYxnO2qqYy4QgndVyNq2Gf16w==
+-----END EC PRIVATE KEY-----
+";
+    const LEGACY_EC_ENCRYPTED: &str = "-----BEGIN EC PRIVATE KEY-----
+Proc-Type: 4,ENCRYPTED
+DEK-Info: AES-128-CBC,AD76FA095778663C60165DC0F17C2E9C
+
+XWRDbXbQg8vMe/2oa/BgJ2/EgihJVW3dkvlrvYYYv/vVibKmhICJLNx0I3yf2Ud7
+Xbd7PRy7GmQA7MfX6f8tefcMUJ6jaFNQ0tyQqtP6drvUutMJSGV0oSBhWTtOXQjw
+pvsusWA/n+d3zqdJ4trsgcQqzrDPg7GHrcb6G9dtgIPTI0YykrFLYYJDmb3FKzGa
+r+SjdHgfdAmasNKTfmZfUrvfaIKOcr+0a36pe1HBgi/bIaSQ81u0iS9WAAEAOhxt
+3zxAhREZAyO6ZOGL9GvnrKYLYj1JOt0zjPm+X79LBP2Q8h+Fb5V8LHPVUAed2u80
+Sg15YN07FYK3b8F3G0DiZo4mW4drKifJ00LC+OeTWu9xOj2CCEyuZ0D8KilHuLYt
+Vg7SKKk56IhAgOs/hI/lhpC8G8QavUleU/uiWMwmIjZZd4jh7HM/ZbLlDf3xiV0Z
+aiGjwDJjUN3e9Qfq9Tc2jG6tDOv/lbxy5G75DbuI3ho=
+-----END EC PRIVATE KEY-----
+";
+
+    // The older PEM forms are keys on disk like any other: one with no
+    // passphrase is unprotected, and one with a passphrase, or a block under
+    // one label that ends under another, is not.
+    #[test]
+    fn a_key_in_an_older_pem_form_is_unprotected_when_it_has_no_passphrase() {
+        assert!(is_unprotected(LEGACY_RSA));
+        assert!(is_unprotected(LEGACY_EC));
+        assert!(!is_unprotected(LEGACY_EC_ENCRYPTED));
+        assert!(!is_unprotected(&LEGACY_RSA.replace("END RSA", "END EC")));
     }
 
     #[test]

@@ -12,7 +12,6 @@ use crate::state::SyncStatus;
 use crate::sync::setup::PackInfo;
 
 pub const VAULT_LOCKED: &str = "vault:locked";
-pub const VAULT_UNLOCKED: &str = "vault:unlocked";
 pub const VAULT_MERGED: &str = "vault:merged";
 pub const SYNC_STATUS: &str = "sync:status";
 pub const IMPORT_PROGRESS: &str = "import:progress";
@@ -36,6 +35,8 @@ pub const BROWSER_ASSOCIATE: &str = "browser:associate";
 pub const BROWSER_PASSKEY: &str = "browser:passkey";
 #[cfg(desktop)]
 pub const BROWSER_CLIENTS: &str = "browser:clients";
+#[cfg(desktop)]
+pub const BROWSER_UNLOCK: &str = "browser:unlock";
 // Desktop only, like the agent grants the extension host issues (`crate::agents`).
 #[cfg(desktop)]
 pub const AGENT_GRANT: &str = "agent:grant";
@@ -53,11 +54,6 @@ pub const OS_LOCK_STATUS: &str = "oslock:status";
 // Desktop only, like nearby sync (`crate::nearby`), whose whole status it is.
 #[cfg(desktop)]
 pub const NEARBY_STATUS: &str = "nearby:status";
-// Desktop only, like the quick window (`crate::quick`).
-#[cfg(desktop)]
-pub const QUICK_SHOWN: &str = "quick:shown";
-#[cfg(desktop)]
-pub const QUICK_OPEN: &str = "quick:open";
 
 #[derive(Serialize, Clone)]
 struct Entries {
@@ -104,37 +100,6 @@ pub fn vault_locked(app: &AppHandle, epoch: crate::session::Epoch) {
     );
 }
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct Unlocked<'a> {
-    window: &'a str,
-    #[serde(flatten)]
-    unlocked: &'a crate::models::UnlockResult,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    confirm_password: bool,
-}
-
-/// An unlock asked for by the window labelled `window` opened the vault: the
-/// answer that window was given, so another one showing the lock screen (the
-/// main window, behind an unlock in the quick window) can enter the same
-/// session rather than go on asking for a password it no longer needs. The
-/// window that asked enters through its own answer and passes this over.
-pub fn vault_unlocked(
-    app: &AppHandle,
-    window: &str,
-    unlocked: &crate::models::UnlockResult,
-    confirm_password: bool,
-) {
-    let _ = app.emit(
-        VAULT_UNLOCKED,
-        Unlocked {
-            window,
-            unlocked,
-            confirm_password,
-        },
-    );
-}
-
 pub fn vault_merged(app: &AppHandle, entries: Vec<EntryMetaDto>) {
     let _ = app.emit(VAULT_MERGED, Entries { entries });
 }
@@ -149,26 +114,6 @@ pub fn sync_status(app: &AppHandle, status: SyncStatus) {
 #[cfg(desktop)]
 pub fn nearby_status(app: &AppHandle, status: crate::nearby::session::NearbyStatus) {
     let _ = app.emit(NEARBY_STATUS, status);
-}
-
-/// The quick window was put on screen: it reads the open lockbox's list again
-/// and starts over on an empty search. No payload; only that window listens.
-#[cfg(desktop)]
-pub fn quick_shown(app: &AppHandle) {
-    let _ = app.emit_to(crate::quick::LABEL, QUICK_SHOWN, ());
-}
-
-#[cfg(desktop)]
-#[derive(Serialize, Clone)]
-struct Item<'a> {
-    id: &'a str,
-}
-
-/// "Open in Rowel" from the quick window: the main window, now in front,
-/// shows the item `id` selected. Only the main window listens.
-#[cfg(desktop)]
-pub fn quick_open(app: &AppHandle, id: &str) {
-    let _ = app.emit_to(crate::window::MAIN, QUICK_OPEN, Item { id });
 }
 
 #[cfg(desktop)]
@@ -402,6 +347,20 @@ pub fn browser_passkey(
 #[cfg(desktop)]
 pub fn browser_clients(app: &AppHandle) {
     let _ = app.emit(BROWSER_CLIENTS, ());
+}
+
+#[cfg(desktop)]
+#[derive(Serialize, Clone)]
+struct UnlockAsk<'a> {
+    id: &'a str,
+}
+
+/// A person clicked Unlock in the extension's popup (`browser::unlock`): the
+/// lock screen runs its biometric unlock with the window where it is, and
+/// answers through `commands::browser::browser_unlock_finished`, naming `id`.
+#[cfg(desktop)]
+pub fn browser_unlock(app: &AppHandle, id: &str) {
+    let _ = app.emit(BROWSER_UNLOCK, UnlockAsk { id });
 }
 
 /// Where a grant ask would let the item be used, as the dialog names it: the

@@ -9,12 +9,12 @@ import {
   useCurrentEntry
 } from '@/store'
 import type { EntryMeta } from '@/api/types'
-import { KINDS, addLabel } from '@/kinds'
+import { KINDS, addLabel, isKnownKind, kindOf } from '@/kinds'
 import { addEntry } from '@/components/Main/AddSecret/add'
-import { t } from '@/i18n'
-import { hintOf, type ShortcutKeys } from '@/lib/shortcuts'
+import { t, type TKey } from '@/i18n'
+import { hintOf, type Shortcut, type ShortcutKeys } from '@/lib/shortcuts'
 import { useShortcutKeys } from '@/hooks/useShortcutKeys'
-import { copyOffers, copyValue } from '@/services/entries'
+import { copyValue, type EntryValue } from '@/services/entries'
 import {
   CopyGlyph,
   GeneratorGlyph,
@@ -40,16 +40,32 @@ export interface Command {
 
 // The selected entry's copy chords, listed so they can be found — and run from
 // here, since the palette holds the keyboard while it is up. Only the values
-// its kind carries; none for a tombstone, which has nothing to reveal.
+// its kind carries; none for a tombstone, which has nothing to reveal, nor for
+// an item of a kind this build does not know, which is never revealed.
 const copyCommands = (entry: EntryMeta | null, keys: ShortcutKeys): Command[] => {
-  if (!entry || entry.deletedAt) return []
-  return copyOffers(entry.type).map(offer => ({
-    id: `copy-${offer.value}`,
-    label: t(offer.label),
-    shortcut: hintOf(keys[offer.key]),
-    glyph: CopyGlyph,
-    run: () => void copyValue(entry, offer.value)
-  }))
+  if (!entry || entry.deletedAt || !isKnownKind(entry.type)) return []
+  const kind = kindOf(entry.type)
+  const offers: { value: EntryValue; label: TKey; key: Shortcut; has: boolean }[] = [
+    { value: 'username', label: 'Copy username', key: 'copyUsername', has: !!kind.username },
+    { value: 'secret', label: kind.primaryActionLabel, key: 'copySecret', has: true },
+    { value: 'otp', label: 'Copy one-time code', key: 'copyOtp', has: !!kind.otpSecret },
+    {
+      value: 'secretOtp',
+      label: 'Copy password and one-time code',
+      key: 'copySecretOtp',
+      has: !!kind.otpSecret
+    },
+    { value: 'url', label: 'Copy URL', key: 'copyUrl', has: !!kind.url }
+  ]
+  return offers
+    .filter(offer => offer.has)
+    .map(offer => ({
+      id: `copy-${offer.value}`,
+      label: t(offer.label),
+      shortcut: hintOf(keys[offer.key]),
+      glyph: CopyGlyph,
+      run: () => void copyValue(entry, offer.value)
+    }))
 }
 
 // The palette's fixed command list. Order here is the order shown for an empty

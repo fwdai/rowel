@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type ChangeEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { UnlockResult } from '@/api/types'
 import { unlock, unlockBiometric } from '@/api/auth'
+import { browserUnlockFinished, type BrowserUnlockOutcome } from '@/api/browser'
+import { on, EVENTS } from '@/api/events'
 import { workspaceAdoptVaultPassword } from '@/api/workspace'
 import {
   errorKind,
@@ -120,14 +122,8 @@ export interface Unlock {
  * lock screen has lives here — the attempt phase, the lockout countdown, the
  * gaze the mascot reads along with — so the wide card and the phone's
  * biometric-first screen are the same behaviour laid out two ways.
- *
- * `enter` takes the vault the unlock opened into whatever this screen leads
- * to — the main window's vault by default, the quick window's search there —
- * and says whether it did: a result a lock has since ended is turned away.
  */
-export function useUnlock(
-  enter: (result: UnlockResult) => Promise<boolean> = enterMain
-): Unlock {
+export function useUnlock(): Unlock {
   const { t } = useTranslation()
   const [error, setError] = useState<string | null>(null)
   const [retryAfter, setRetryAfter] = useState(0)
@@ -142,8 +138,8 @@ export function useUnlock(
   const org = useApp(orgInFront)
   const holdTimer = useRef(0)
   // The unlock the hold is sitting on. The backend has already opened the vault
-  // by the time this is set, so it must reach `enter` whatever happens to this
-  // hook — see the unmount cleanup below.
+  // by the time this is set, so it must reach `enterMain` whatever happens to
+  // this hook — see the unmount cleanup below.
   const pending = useRef<UnlockResult | null>(null)
   const vault = useApp(selectActiveWorkspace)
   const switching = useApp(state => state.switching)
@@ -181,17 +177,14 @@ export function useUnlock(
   // it on. An unmount because the flow itself moved on — a workspace create
   // landing its own unlock, a return to setup — means someone else owns the
   // session now, and this result describes a vault that is no longer open.
-  //
-  // `enter` is a module function that a screen never swaps, so this cleanup
-  // runs on unmount alone.
   useEffect(
     () => () => {
       clearTimeout(holdTimer.current)
       const result = pending.current
       pending.current = null
-      if (result && useApp.getState().flow === 'auth') void enter(result)
+      if (result && useApp.getState().flow === 'auth') void enterMain(result)
     },
-    [enter]
+    []
   )
 
   // Let the mascot celebrate, then wait for the window to be in front, before
@@ -204,7 +197,7 @@ export function useUnlock(
       void untilFocused(FOCUS_WAIT_MS).then(async () => {
         if (pending.current !== result) return
         pending.current = null
-        if (!(await enter(result))) setPhase('idle')
+        if (!(await enterMain(result))) setPhase('idle')
       })
     }, SUCCESS_HOLD_MS)
   }
@@ -252,15 +245,20 @@ export function useUnlock(
       })
   }
 
-  const handleTouchId = () => {
+  // One biometric attempt, from the screen's own button or the browser
+  // extension's: how it ended.
+  const attemptBiometric = (): Promise<BrowserUnlockOutcome> => {
     // Biometric unlock is never subject to the password backoff (the OS gate
     // already rate-limits it), so it stays available even while locked out.
-    if (phase !== 'idle' || switching) return
+    if (phase !== 'idle' || switching) return Promise.resolve('failed')
     setError(null)
     setPhase('verifying')
-    unlockBiometric()
-      .then(holdThenEnter)
-      .catch((err: unknown) => {
+    return unlockBiometric().then(
+      result => {
+        holdThenEnter(result)
+        return 'unlocked'
+      },
+      (err: unknown) => {
         setPhase('idle')
         // A prompt the user dismissed is their choice, not a failure to
         // report in red: the screen goes back to waiting, passphrase at hand.
@@ -269,8 +267,23 @@ export function useUnlock(
         const days = reentryDueDays(err)
         if (days !== null) setRefusedDays(days)
         else if (kind !== 'cancelled' && kind !== 'locked') setError(biometricError(t, err))
-      })
+        return kind === 'cancelled' ? 'cancelled' : 'failed'
+      }
+    )
   }
+
+  // The extension's Unlock button, clicked in its popup: the same attempt,
+  // the window left where it is. Rust brings it forward for any answer but
+  // `unlocked`.
+  const unlockForBrowser = useEffectEvent((id: string) => {
+    void attemptBiometric()
+      .then(outcome => browserUnlockFinished(id, outcome))
+      .catch(() => {})
+  })
+  useEffect(() => {
+    const listening = on(EVENTS.browserUnlock, ({ id }) => unlockForBrowser(id))
+    return () => void listening.then(unlisten => unlisten()).catch(() => {})
+  }, [])
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     setCount(event.currentTarget.value.length)
@@ -324,7 +337,7 @@ export function useUnlock(
     },
     submit: handleEnter,
     retry: moving?.moved && phase === 'idle' ? () => handleEnter(moving.vaultPassword) : undefined,
-    biometric: handleTouchId,
+    biometric: () => void attemptBiometric(),
     reentry: dueDays !== null,
     change: handleChange
   }

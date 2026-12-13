@@ -68,8 +68,8 @@ const DEFAULT_SETTINGS: Settings = {
     excludeSimilarCharacters: false
   },
   shortcuts: {},
-  quickAccess: { enabled: true, shortcut: 'CmdOrCtrl+Shift+Space' },
-  passwordReentryDays: 14
+  passwordReentryDays: 14,
+  scanFolders: []
 }
 
 let settings: Settings = DEFAULT_SETTINGS
@@ -205,6 +205,7 @@ const DEFAULTS: Record<string, Handler> = {
   // sees is the `app_status` it mocks, so a recolour there is the spec's to set.
   workspace_set_color: () => undefined,
   workspace_set_agents: () => undefined,
+  workspace_set_fill: () => undefined,
 
   // First run. The probe's result never comes back through these promises —
   // it arrives as `setup:account:*`, which a spec drives through the store.
@@ -218,7 +219,6 @@ const DEFAULTS: Record<string, Handler> = {
   setup_restore_from_file_with_code: opened,
 
   reveal_entry: ({ id }) => ({ id, type: 'login', title: '' }),
-  list_entries: () => ({ entries: [], session: epoch }),
   save_entry: ({ entry }) => {
     const { id, type, title } = entry as { id: string; type: string; title: string }
     return meta(id, type, title)
@@ -251,7 +251,7 @@ const DEFAULTS: Record<string, Handler> = {
     kind: 'other',
     message: 'that transfer is no longer waiting; export from the other app again'
   }),
-  export_entries: () => null,
+  export_entries: () => ({ path: null, skipped: 0 }),
   read_env_file: reject({ kind: 'fileNotText', message: 'the file is not text' }),
 
   // Items across lockboxes: the others hold nothing a search could find, and
@@ -315,10 +315,6 @@ const DEFAULTS: Record<string, Handler> = {
   fetch_emblem: () => null,
   copy_to_clipboard: () => undefined,
   hide_window: () => undefined,
-  // The quick window: a shortcut the OS took, and nothing to answer otherwise.
-  quick_shortcut_status: () => ({ registration: 'on', wayland: false }),
-  quick_hide: () => undefined,
-  quick_open_item: () => undefined,
   scan_image: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   scan_image_bytes: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   // A picture with no QR code in it, wherever it came from.
@@ -390,6 +386,7 @@ const DEFAULTS: Record<string, Handler> = {
   }),
   browser_respond: () => undefined,
   browser_passkey_respond: () => undefined,
+  browser_unlock_finished: () => undefined,
   browser_forget_client: () => BROWSER_OFF,
   browser_set_driven_by_agent: () => BROWSER_OFF,
   // Agents: the switch answers with the status as Rust would then have it;
@@ -430,7 +427,16 @@ const DEFAULTS: Record<string, Handler> = {
 
   // Agents on this machine: none Rust knows of, so the group is not drawn. A spec
   // about connecting one seeds the list.
-  local_agents_status: () => []
+  local_agents_status: () => [],
+
+  // Health's "On this computer": a check that finds nothing, and a folder
+  // dialog that is dismissed. A spec about a finding seeds the scan and the
+  // action it is about.
+  plaintext_scan: () => ({ home: '/home/me', findings: [] }),
+  plaintext_move_env: reject({ kind: 'unsupported', message: 'this file was not found by the last check' }),
+  plaintext_reveal: () => undefined,
+  plaintext_add_folder: () => null,
+  plaintext_remove_folder: ({ path }) => settings.scanFolders.filter(folder => folder !== path)
 }
 
 const overrides = new Map<string, Handler>()

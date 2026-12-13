@@ -1,5 +1,5 @@
 import { call } from './client'
-import type { Entry, EntryType } from './types'
+import type { Entry } from './types'
 
 /**
  * Credential sharing. The entry is sealed here and uploaded to the sender's own
@@ -25,7 +25,8 @@ export interface ActiveShare {
    * copy, so the entry it came from can be deleted without touching it.
    */
   entryId: string | null
-  kind: EntryType | null
+  /** The entry's kind: one a newer build shared may be a kind this build does not know. */
+  kind: string | null
   createdAt: string
   expiresAt: string
 }

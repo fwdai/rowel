@@ -2,11 +2,9 @@ import Fuse from 'fuse.js'
 import type { Entry, EntryMeta, EntryType } from '@/api/types'
 import { generateOtp } from '@/api/tools'
 import { revealEntry } from '@/api/vault'
-import { completeEntry, kindOf } from '@/kinds'
-import type { TKey } from '@/i18n'
-import type { Shortcut } from '@/lib/shortcuts'
+import { completeEntry, isKnownKind, kindOf } from '@/kinds'
 import { flashCopied } from '@/store'
-import { copy, type CopyOptions } from './copy'
+import { copy } from './copy'
 
 /** What a copy shortcut can lift off an entry without opening it. */
 export type EntryValue = 'secret' | 'username' | 'otp' | 'secretOtp' | 'url'
@@ -36,52 +34,22 @@ const VALUES: Record<EntryValue, (entry: Entry) => string | Promise<string>> = {
 // one of its values on the clipboard, with the usual auto-clear timeout. Backs
 // the list's copy chords, which have no control on screen to flash a check on,
 // so the app-level pill is their confirmation. An entry without the value, or
-// one that will not reveal (a tombstone), copies nothing. Resolves to whether
-// the value reached the clipboard.
-export const copyValue = (
-  entry: EntryMeta,
-  value: EntryValue,
-  options?: CopyOptions
-): Promise<boolean> =>
-  revealEntry(entry.id)
+// one that will not reveal (a tombstone), copies nothing — and one of a kind
+// this build does not know is not asked to.
+export const copyValue = async (entry: EntryMeta, value: EntryValue): Promise<void> => {
+  if (!isKnownKind(entry.type)) return
+  return revealEntry(entry.id)
     .then(revealed => VALUES[value](completeEntry(revealed)))
     .then(text => {
-      if (!text) return false
-      const copied = copy(text, options)
+      if (!text) return
+      copy(text)
       flashCopied()
-      return copied.then(() => true)
     })
-    .catch(() => false)
-
-/** A copy an entry's kind offers: the value, its label, and the list chord that runs it. */
-export interface CopyOffer {
-  value: EntryValue
-  label: TKey
-  key: Shortcut
-}
-
-// The copies a kind has a value for, in the order the palette lists them: the
-// login name, the kind's own secret, the code and the secret with the code,
-// the address.
-export const copyOffers = (type: EntryType): CopyOffer[] => {
-  const kind = kindOf(type)
-  const offers: (CopyOffer & { has: boolean })[] = [
-    { value: 'username', label: 'Copy username', key: 'copyUsername', has: !!kind.username },
-    { value: 'secret', label: kind.primaryActionLabel, key: 'copySecret', has: true },
-    { value: 'otp', label: 'Copy one-time code', key: 'copyOtp', has: !!kind.otpSecret },
-    {
-      value: 'secretOtp',
-      label: 'Copy password and one-time code',
-      key: 'copySecretOtp',
-      has: !!kind.otpSecret
-    },
-    { value: 'url', label: 'Copy URL', key: 'copyUrl', has: !!kind.url }
-  ]
-  return offers.filter(offer => offer.has).map(({ value, label, key }) => ({ value, label, key }))
+    .catch(() => {})
 }
 
 /** The one secret worth a shortcut for the entry's kind — the list search's ⌘⏎. */
-export const copySecret = (entry: EntryMeta): Promise<boolean> => copyValue(entry, 'secret')
+export const copySecret = (entry: EntryMeta): Promise<void> => copyValue(entry, 'secret')
 
 interface FilterOptions {
   // null means every kind — the "All Items" view.
@@ -94,8 +62,8 @@ interface FilterOptions {
 
 // Fields a query is matched against. Only list metadata is available here
 // (secret fields like passwords/notes live in the encrypted payload); the site
-// host stands in for the website.
-const SEARCH_KEYS = ['title', 'urlHost', 'username', 'tags']
+// hosts stand in for the websites, every one of a login's.
+const SEARCH_KEYS = ['title', 'urlHost', 'urlHosts', 'username', 'tags']
 
 // The rows the kind and tag filters leave. Unordered: the list's own sort
 // (recency or A–Z) is applied downstream, so ordering here would only be thrown

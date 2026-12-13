@@ -11,6 +11,8 @@ use rowel_core::passkey;
 #[cfg(desktop)]
 mod agents;
 mod appkey;
+// A lockbox that is not open, opened beside the session with the ring's key.
+mod aside;
 // The master-password domain: the failed-unlock backoff and the rekey saga.
 mod auth;
 mod autolock;
@@ -65,8 +67,9 @@ mod org;
 // Android: a picked document copied into the app's cache, to be read as a
 // path, and the removal of that copy and of the camera's photos.
 mod picked;
+// Secrets kept in plain text in files on this computer, for Health.
 #[cfg(desktop)]
-mod quick;
+mod plaintext;
 mod recovery;
 mod retired;
 mod save;
@@ -128,9 +131,7 @@ pub fn run() {
                 );
             }))
             .plugin(tauri_plugin_updater::Builder::new().build())
-            .plugin(tauri_plugin_process::init())
-            .plugin(quick::plugin())
-            .manage(quick::QuickState::default());
+            .plugin(tauri_plugin_process::init());
     }
 
     // Mobile-only plugins.
@@ -165,6 +166,13 @@ pub fn run() {
     #[cfg(not(target_os = "ios"))]
     {
         builder = builder.manage(commands::clipboard::ClipboardClear::default());
+    }
+
+    // What Health's last check for plain-text secrets found, which its
+    // actions are held to (see `plaintext`). Desktop only, like the check.
+    #[cfg(desktop)]
+    {
+        builder = builder.manage(plaintext::Findings::default());
     }
 
     // Android: the clipboard is the app's own Kotlin plugin, which this
@@ -252,16 +260,6 @@ pub fn run() {
             // either — the registry below is the first thing that does.
             let root = storage::root_dir(app.handle())?;
             workspace::recover_interrupted_delete(&root);
-            // The extension host, when it was left on: the browsers' manifests
-            // are put right — an update moved the executable, a browser
-            // arrived since, a manifest went missing — and the listener is up
-            // from launch, so a browser that starts before the vault is
-            // unlocked finds the app and can ask for the unlock. Writing the
-            // manifests again is idempotent, and one another host owns is
-            // left alone (`browser::register_host`). A manifest from before Rowel
-            // had a host name of its own is rewritten or taken back here too.
-            // Never from a portable copy, whose settings may have come from
-            // an installed one with the host on (`browser::register_host`).
             // The command line tool's copies follow the app's own: an
             // AppImage's out of the mount, an update's onto the PATH. Off the
             // main thread, since a copy is the whole binary.
@@ -269,13 +267,15 @@ pub fn run() {
             if let Ok(local_data) = commands::cli::local_data(app.handle()) {
                 std::thread::spawn(move || cli::refresh(&local_data));
             }
+            // The local broker answers even before unlock, e.g. `rowel status`.
+            // Reconcile exactly as on a live change of either switch. Never
+            // from a portable copy, whose settings may have come from an
+            // installed one with a switch on: there the listener waits for
+            // a switch to be changed in this copy, and the manifests are
+            // never written (`browser::register_host`).
             #[cfg(desktop)]
-            {
-                let host = settings::current(app.handle()).browser;
-                if host.enabled && storage::portable_root().is_none() {
-                    browser::register_host(&root, host.keepassxc_compat);
-                    browser::server::start(app.handle());
-                }
+            if storage::portable_root().is_none() {
+                browser::server::reconcile(app.handle());
             }
             // The scanner's first recognition is its slow one; it is spent
             // here, behind the lock screen, rather than on the user's first
@@ -287,17 +287,6 @@ pub fn run() {
             *app.state::<AppState>().active_workspace.lock().unwrap() = registry.active;
 
             window::create(app.handle())?;
-            #[cfg(desktop)]
-            {
-                // Neither may keep the app from starting: a window that will
-                // not build leaves the tray's entry and the shortcut with
-                // nothing to show, and a shortcut the OS refuses is said in
-                // Settings › Keyboard.
-                if let Err(e) = quick::create(app.handle()) {
-                    log::warn!("the quick window was not built: {e}");
-                }
-                quick::apply_shortcut(app.handle());
-            }
             #[cfg(desktop)]
             tray::create(app.handle())?;
             // Launched *for* a document (Windows/Linux file associations put
@@ -349,7 +338,6 @@ pub fn run() {
             commands::app::os_lock_status,
             commands::app::set_settings,
             commands::vault::reveal_entry,
-            commands::vault::list_entries,
             commands::vault::save_entry,
             commands::vault::delete_entry,
             commands::vault::list_deleted,
@@ -432,6 +420,7 @@ pub fn run() {
             commands::workspace::workspace_rename,
             commands::workspace::workspace_set_color,
             commands::workspace::workspace_set_agents,
+            commands::workspace::workspace_set_fill,
             commands::workspace::workspace_delete,
             commands::vault_password::workspace_adopt_vault_password,
             // A company's Rowel Server: the sign-in, this device's standing
@@ -457,6 +446,8 @@ pub fn run() {
             commands::browser::browser_respond,
             #[cfg(desktop)]
             commands::browser::browser_passkey_respond,
+            #[cfg(desktop)]
+            commands::browser::browser_unlock_finished,
             #[cfg(desktop)]
             commands::browser::browser_forget_client,
             #[cfg(desktop)]
@@ -485,12 +476,6 @@ pub fn run() {
             commands::activity::audit_verify,
             // The command line tool beside the app, for Settings › General.
             #[cfg(desktop)]
-            commands::quick::quick_hide,
-            #[cfg(desktop)]
-            commands::quick::quick_open_item,
-            #[cfg(desktop)]
-            commands::quick::quick_shortcut_status,
-            #[cfg(desktop)]
             commands::cli::cli_status,
             #[cfg(desktop)]
             commands::cli::cli_install,
@@ -504,11 +489,22 @@ pub fn run() {
             commands::local_agents::local_agent_connect,
             #[cfg(desktop)]
             commands::local_agents::local_agent_disconnect,
+            // Health's "On this computer": plain-text secrets in files.
+            #[cfg(desktop)]
+            commands::plaintext::plaintext_scan,
+            #[cfg(desktop)]
+            commands::plaintext::plaintext_move_env,
+            #[cfg(desktop)]
+            commands::plaintext::plaintext_reveal,
+            #[cfg(desktop)]
+            commands::plaintext::plaintext_add_folder,
+            #[cfg(desktop)]
+            commands::plaintext::plaintext_remove_folder,
             // E2E-only vault reset. `generate_handler!` honours per-command
             // attributes, so in a release build the match arm — and with it the
             // only reference to the (also cfg'd-out) module — simply is not
             // generated. See `commands/e2e.rs` for the runtime gates.
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, desktop))]
             commands::e2e::e2e_reset,
         ])
         .build(context)

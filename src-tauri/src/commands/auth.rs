@@ -18,7 +18,7 @@ use crate::workspace::PRIMARY_ID;
 use crate::{appkey, biometrics, crypto, storage};
 use serde::Serialize;
 use std::path::Path;
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
 
 use super::blocking;
@@ -39,7 +39,6 @@ use super::blocking;
 pub async fn unlock(
     password: Zeroizing<String>,
     app: AppHandle,
-    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<UnlockResult> {
     // Held for the whole unlock, like `change_master_password` holds it for the
@@ -126,13 +125,11 @@ pub async fn unlock(
             if let Some(password) = join {
                 super::autojoin::with_password(&app, password);
             }
-            let unlocked = UnlockResult {
+            Ok(UnlockResult {
                 entries,
                 sync_configured,
                 session: opened.into(),
-            };
-            crate::events::vault_unlocked(&app, window.label(), &unlocked, false);
-            Ok(unlocked)
+            })
         }
         Err(Error::InvalidPassword) => {
             let (updated, refusal) = auth::penalize(lockout, now);
@@ -238,7 +235,6 @@ pub fn touch_activity(app: AppHandle) -> Result<()> {
 #[tauri::command]
 pub async fn unlock_biometric(
     app: AppHandle,
-    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<BiometricUnlock> {
     // Same two reasons as in `unlock`: no unlock while a change is re-keying,
@@ -299,16 +295,13 @@ pub async fn unlock_biometric(
     seed_vault_name(&app, &state);
     // The app key opens the app: every workspace sealed under it joins the ring.
     appkey::open_all(&app, &app_material);
-    let unlocked = UnlockResult {
-        entries,
-        sync_configured,
-        session: opened.into(),
-    };
-    let confirm_password = auth::proved_at(&app).is_none();
-    crate::events::vault_unlocked(&app, window.label(), &unlocked, confirm_password);
     Ok(BiometricUnlock {
-        unlocked,
-        confirm_password,
+        unlocked: UnlockResult {
+            entries,
+            sync_configured,
+            session: opened.into(),
+        },
+        confirm_password: auth::proved_at(&app).is_none(),
     })
 }
 
@@ -1045,7 +1038,7 @@ mod tests {
             ("local_agents", include_str!("local_agents.rs")),
             ("org", include_str!("org.rs")),
             ("password_sync", include_str!("password_sync.rs")),
-            ("quick", include_str!("quick.rs")),
+            ("plaintext", include_str!("plaintext.rs")),
             ("recovery", include_str!("recovery.rs")),
             ("setup", include_str!("setup.rs")),
             ("share", include_str!("share.rs")),
@@ -1234,6 +1227,7 @@ mod tests {
             refresh_token: Some("refresh".into()),
             expires_at: None,
             account: None,
+            ..Default::default()
         };
         crate::sync::persist_tokens_in(dir.path(), &old.cryptor(), &tokens).unwrap();
 

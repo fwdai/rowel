@@ -1,6 +1,5 @@
-import { boot, bootQuick } from './boot'
+import { boot } from './boot'
 import { keyCode } from './utils/keys'
-import { QUICK_WINDOW, windowLabel } from './lib/windows'
 // Design tokens + base (Tailwind v4). Sole stylesheet now the SASS is gone.
 // Type comes from the OS system stack (see --font-sans) — no bundled webfonts.
 import './styles/theme.css'
@@ -20,9 +19,7 @@ const blockReloadShortcuts = () => {
 
 blockReloadShortcuts()
 
-// Both windows load this bundle; the label Rust gave the window says which app
-// to start.
-void (windowLabel() === QUICK_WINDOW ? bootQuick() : boot())
+void boot()
 
 // E2E state-reset bridge. Dynamic import behind the DEV flag: Vite substitutes
 // a literal `false` here for production builds, so the branch — and the module

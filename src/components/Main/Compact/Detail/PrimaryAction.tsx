@@ -1,12 +1,12 @@
 import { useTranslation } from 'react-i18next'
-import type { Entry, EntryMeta } from '@/api/types'
+import type { Entry, EntryType } from '@/api/types'
 import { cx } from '@/utils/cx'
 import { usePrimaryAction } from '../../Body/Aside/Show/usePrimaryAction'
 import { CheckGlyph, CopyGlyph } from '../../icons'
 import { ACTION_BUTTON, ACTION_FILL, PRIMARY_ACTION } from '../chrome'
 
 interface Props {
-  entry: EntryMeta
+  type: EntryType
   /** The decrypted entry, or null while `revealEntry` is still in flight. */
   revealed: Entry | null
 }
@@ -20,9 +20,9 @@ interface Props {
  * being cut off by an opaque bar — the button floats, so the rows have to be
  * seen to pass under it.
  */
-export default function PrimaryAction({ entry, revealed }: Props) {
+export default function PrimaryAction({ type, revealed }: Props) {
   const { t } = useTranslation()
-  const { label, secret, copied, copy } = usePrimaryAction(entry, revealed)
+  const { label, secret, copied, copy } = usePrimaryAction(type, revealed)
 
   return (
     <>

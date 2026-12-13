@@ -259,6 +259,17 @@ export const browserPasskeyRespond = (
   account?: number
 ): Promise<void> => call('browser_passkey_respond', { id, allow, account })
 
+/** How the biometric unlock a `browser:unlock` asked for ended. */
+export type BrowserUnlockOutcome = 'unlocked' | 'cancelled' | 'failed'
+
+/**
+ * Answer the `browser:unlock` ask `id`. Rust brings the window forward for
+ * anything but `unlocked`, and honours the answer only for the ask standing
+ * under that id.
+ */
+export const browserUnlockFinished = (id: string, outcome: BrowserUnlockOutcome): Promise<void> =>
+  call('browser_unlock_finished', { id, outcome })
+
 /**
  * Answer the `agent:grant` ask `id`: the pick, or null to refuse. For a
  * step-up ask Rust verifies the person before the yes counts — the biometric

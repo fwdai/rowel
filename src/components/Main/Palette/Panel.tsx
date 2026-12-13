@@ -1,12 +1,12 @@
 import { useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { closePalette, openItem } from '@/store'
+import { closePalette, openItem, showNotice } from '@/store'
 import { useBack } from '@/hooks/useBack'
 import { useDialogPresence } from '@/hooks/useDialogPresence'
-import ItemRow from '@/components/elements/ItemRow'
 import { LABEL } from '@/components/elements/tokens'
 import Input from './Input'
 import CommandRow from './CommandRow'
+import ItemRow from './ItemRow'
 import { useResults } from './useResults'
 
 // Only one palette is ever mounted, so a constant is id enough. The rows need
@@ -36,18 +36,25 @@ export default function Panel() {
   // Results shrink as the query narrows; clamp rather than reset so the focus
   // survives a backspace.
   const focused = Math.min(focus, Math.max(count - 1, 0))
-  const focusedId =
-    focused < commands.length
-      ? commands[focused] && optionId(commands[focused].id)
-      : items[focused - commands.length] && itemId(items[focused - commands.length].id)
+  const focusedItem = items[focused - commands.length]
+  const focusedId = commands[focused]
+    ? optionId(commands[focused].id)
+    : focusedItem && itemId(focusedItem.id)
 
   const move = (step: number) => setFocus(count === 0 ? 0 : (focused + step + count) % count)
+
+  // An item is opened unless the editor behind the palette holds unsaved
+  // changes or a save still out (`openItem`): the editor stays, and the
+  // notice says what to do.
+  const open = (id: string) => {
+    if (!openItem(id)) showNotice(t('Save or discard your changes before opening another item.'))
+  }
 
   const run = (index: number) => {
     const command = commands[index]
     const item = items[index - commands.length]
     if (command) command.run()
-    else if (item) openItem(item.id)
+    else if (item) open(item.id)
     else return
     closePalette()
   }
@@ -131,9 +138,8 @@ export default function Panel() {
                     id={itemId(entry.id)}
                     entry={entry}
                     focused={at === focused}
-                    onClick={() => run(at)}
+                    onOpen={() => run(at)}
                     onHover={() => setFocus(at)}
-                    testid="palette-item"
                   />
                 )
               })}

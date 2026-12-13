@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::storage;
 
 pub const DEFAULT_AUTOLOCK_SECS: u64 = 60;
@@ -74,10 +74,8 @@ impl Default for GeneratorDefaults {
 pub const DEFAULT_STANDING_DAYS: u32 = 7;
 pub const MAX_STANDING_DAYS: u32 = 90;
 
-/// Agents through the browser extension: whether a fill in agent mode may be
-/// a grant at all. Off by default, and so is agent access on every lockbox
-/// (`workspace::agents_enabled`): a user who never turns either on sees
-/// nothing change on the wire.
+/// Agent and sidecar connections, and grants for browser fills in agent
+/// mode. Off by default, as is agent access on each lockbox.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentsSettings {
@@ -95,9 +93,9 @@ impl Default for AgentsSettings {
     }
 }
 
-/// The browser extension host: whether it listens at all. Off until the user
-/// turns it on in Settings, which is also what writes the native messaging
-/// manifests a browser finds the app by. Which extensions may talk to it is
+/// The browser and agent switches share a settings group, not a permission.
+/// `enabled` allows extensions and writes the native messaging manifests
+/// a browser finds the app by. Which extensions may talk to it is
 /// not a preference: that list lives inside each vault (`browser::clients`).
 ///
 /// `keepassxc_compat` also registers under KeePassXC's host name, for the
@@ -111,35 +109,22 @@ pub struct BrowserSettings {
     pub agents: AgentsSettings,
 }
 
+#[cfg(desktop)]
+impl BrowserSettings {
+    pub fn client_access(&self) -> rowel_broker::actions::ClientAccess {
+        rowel_broker::actions::ClientAccess {
+            extensions: self.enabled,
+            agents: self.agents.enabled,
+        }
+    }
+}
+
 impl Default for BrowserSettings {
     fn default() -> Self {
         Self {
             enabled: false,
             keepassxc_compat: true,
             agents: AgentsSettings::default(),
-        }
-    }
-}
-
-/// The accelerator a fresh install raises the quick window with: ⌘⇧Space on a
-/// Mac, Ctrl+Shift+Space elsewhere.
-pub const DEFAULT_QUICK_SHORTCUT: &str = "CmdOrCtrl+Shift+Space";
-
-/// Desktop: the global shortcut that raises the quick window (`quick`), and
-/// whether there is one at all. The accelerator is kept as written; whether
-/// the OS took it is not a preference (`quick::ShortcutStatus`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct QuickAccessSettings {
-    pub enabled: bool,
-    pub shortcut: String,
-}
-
-impl Default for QuickAccessSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            shortcut: DEFAULT_QUICK_SHORTCUT.into(),
         }
     }
 }
@@ -188,12 +173,16 @@ pub struct Settings {
     /// actions and their defaults (`lib/shortcuts.ts`) and drops what it does
     /// not recognise on the way in.
     pub shortcuts: BTreeMap<String, String>,
-    pub quick_access: QuickAccessSettings,
     /// Days after the master password was last typed that biometric unlock
     /// refuses and asks for it instead (`auth::password_due`). When it was
     /// last typed is not a preference and is not kept here
     /// (`storage::PASSWORD_PROVED_FILE`).
     pub password_reentry_days: u32,
+    /// Desktop: the folders Health checks for `.env` files (`plaintext`), as
+    /// absolute paths. Only ever written by Rust (`set_scan_folders`), after
+    /// the user picked a folder in the system's own dialog: `set` refuses a
+    /// patch that names them, so the webview cannot point a check anywhere.
+    pub scan_folders: Vec<String>,
 }
 
 impl Default for Settings {
@@ -214,8 +203,8 @@ impl Default for Settings {
             generator: GeneratorDefaults::default(),
             browser: BrowserSettings::default(),
             shortcuts: BTreeMap::new(),
-            quick_access: QuickAccessSettings::default(),
             password_reentry_days: DEFAULT_REENTRY_DAYS,
+            scan_folders: Vec::new(),
         }
     }
 }
@@ -324,7 +313,11 @@ pub fn boot(app: &AppHandle) {
 /// where the switch the session holds follows the file in the same breath
 /// and the change is acted on; every other patch is written as it always
 /// was.
+///
+/// A patch naming `scanFolders` is refused: those are written only by
+/// `set_scan_folders`.
 pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
+    refuse_scan_folders(patch)?;
     #[cfg(desktop)]
     let written = if patch.get("browser").is_some() {
         crate::agents::change_access(app, "switch", |access| {
@@ -340,6 +333,13 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
     };
     #[cfg(not(desktop))]
     let written = write(app, patch)?;
+    // A group patch may change either switch, even when it did not come
+    // through the dedicated commands. Never bind or register under the
+    // session, agents or settings locks.
+    #[cfg(desktop)]
+    if patch.get("browser").is_some() {
+        crate::browser::server::reconcile(app);
+    }
     if written.autolock_changed {
         crate::autolock::touch(app);
     }
@@ -361,13 +361,24 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
     if written.screenshots_changed {
         crate::window::apply_screenshot_setting(app);
     }
-    // Registering a global shortcut runs on the main thread too, and reads
-    // the setting when its turn comes for the same reason.
-    #[cfg(desktop)]
-    if written.quick_changed {
-        crate::quick::apply_shortcut(app);
-    }
     Ok(written.settings)
+}
+
+fn refuse_scan_folders(patch: &Value) -> Result<()> {
+    match patch.get("scanFolders") {
+        Some(_) => Err(Error::Unsupported(
+            "the folders to check are added with the folder picker".into(),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Replace the folders Health checks for `.env` files with `folders`, and
+/// hand back the settings as they now stand. The one writer of the list: its
+/// callers add only a folder the user picked in the system's dialog.
+#[cfg(desktop)]
+pub fn set_scan_folders(app: &AppHandle, folders: Vec<String>) -> Result<Settings> {
+    Ok(write(app, &serde_json::json!({ "scanFolders": folders }))?.settings)
 }
 
 /// What one write of the settings came to: the settings as they now stand,
@@ -380,8 +391,6 @@ struct Written {
     #[cfg_attr(not(desktop), allow(dead_code))]
     agents_changed: bool,
     screenshots_changed: bool,
-    #[cfg_attr(not(desktop), allow(dead_code))]
-    quick_changed: bool,
 }
 
 /// `set`'s transaction under the settings lock: merge, write, remember.
@@ -398,7 +407,6 @@ fn write(app: &AppHandle, patch: &Value) -> Result<Written> {
     let locale_changed = merged.locale != guard.locale;
     let agents_changed = merged.browser.agents.enabled != guard.browser.agents.enabled;
     let screenshots_changed = merged.allow_screenshots != guard.allow_screenshots;
-    let quick_changed = merged.quick_access != guard.quick_access;
     *guard = merged.clone();
     Ok(Written {
         settings: merged,
@@ -406,7 +414,6 @@ fn write(app: &AppHandle, patch: &Value) -> Result<Written> {
         locale_changed,
         agents_changed,
         screenshots_changed,
-        quick_changed,
     })
 }
 
@@ -434,6 +441,21 @@ mod tests {
         assert_eq!(MAX_STANDING_DAYS, defaults::MAX_STANDING_DAYS);
     }
 
+    #[cfg(desktop)]
+    #[test]
+    fn persisted_switches_are_independent_on_launch() {
+        for (extensions, agents) in [(false, false), (true, false), (false, true), (true, true)] {
+            let stored: Settings = serde_json::from_value(serde_json::json!({
+                "browser": { "enabled": extensions, "agents": { "enabled": agents } }
+            }))
+            .unwrap();
+            let access = stored.browser.client_access();
+            assert_eq!(access.extensions, extensions);
+            assert_eq!(access.agents, agents);
+            assert_eq!(access.listening(), extensions || agents);
+        }
+    }
+
     #[test]
     fn defaults_match_what_a_fresh_install_shows() {
         let settings = Settings::default();
@@ -452,9 +474,23 @@ mod tests {
         assert_eq!(settings.generator.length, 20);
         assert!(!settings.browser.enabled);
         assert!(settings.browser.keepassxc_compat);
-        assert!(settings.quick_access.enabled);
-        assert_eq!(settings.quick_access.shortcut, "CmdOrCtrl+Shift+Space");
         assert_eq!(settings.password_reentry_days, 14);
+        assert!(settings.scan_folders.is_empty());
+    }
+
+    // The folders a check walks are the user's picks: a patch from the
+    // webview may not name them, and any other patch leaves them as they are.
+    #[test]
+    fn the_folders_to_check_are_not_patched() {
+        assert!(matches!(
+            refuse_scan_folders(&serde_json::json!({ "scanFolders": ["/"] })),
+            Err(Error::Unsupported(_))
+        ));
+        assert!(refuse_scan_folders(&serde_json::json!({ "theme": "dark" })).is_ok());
+
+        let stored: Settings = serde_json::from_str(r#"{"scanFolders":["/code"]}"#).unwrap();
+        let later = merge(&stored, &serde_json::json!({ "theme": "dark" })).unwrap();
+        assert_eq!(later.scan_folders, ["/code"]);
     }
 
     // A file from before the compatibility setting existed keeps the stock
@@ -630,28 +666,6 @@ mod tests {
         // empty one.
         let reset = merge(&moved, &serde_json::json!({ "shortcuts": {} })).unwrap();
         assert!(reset.shortcuts.is_empty());
-    }
-
-    // A file from before the quick window has its shortcut on, on the default
-    // key; a rebind or turning it off is kept through a later, unrelated patch.
-    #[test]
-    fn the_quick_access_shortcut_persists() {
-        let older: Settings = serde_json::from_str(r#"{"breachCheck":true}"#).unwrap();
-        assert!(older.quick_access.enabled);
-        assert_eq!(older.quick_access.shortcut, DEFAULT_QUICK_SHORTCUT);
-
-        let moved = merge(
-            &older,
-            &serde_json::json!({ "quickAccess": { "enabled": false, "shortcut": "Alt+Space" } }),
-        )
-        .unwrap();
-        let later = merge(&moved, &serde_json::json!({ "theme": "dark" })).unwrap();
-        assert!(!later.quick_access.enabled);
-        assert_eq!(later.quick_access.shortcut, "Alt+Space");
-
-        let json = serde_json::to_string(&later).unwrap();
-        assert!(json.contains("\"quickAccess\":{\"enabled\":false,\"shortcut\":\"Alt+Space\"}"));
-        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), later);
     }
 
     #[test]

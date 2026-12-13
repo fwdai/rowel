@@ -2,7 +2,6 @@ import { call } from './client'
 import type { SyncStatus } from './sync'
 import type { GeneratorOptions } from './tools'
 import type { Provider } from './provider'
-import type { QuickAccess } from './quick'
 import type { RecoveryKitStatus } from './recovery'
 import type { BiometricMode, BiometryType, Workspace } from './types'
 import type { Accent, ThemePreference } from '@/theme'
@@ -71,10 +70,14 @@ export interface Settings {
    * one keyboard can clash on another.
    */
   shortcuts: ShortcutOverrides
-  /** Desktop: the global shortcut to the quick window, and whether there is one. */
-  quickAccess: QuickAccess
   /** Days after the master password was last typed that biometric unlock asks for it; enforced by Rust. */
   passwordReentryDays: number
+  /**
+   * Desktop: the folders Health checks for `.env` files, as absolute paths.
+   * Read-only here: Rust refuses a `set_settings` patch naming them, and a
+   * folder is added only through the system dialog (`api/plaintext`).
+   */
+  scanFolders: string[]
 }
 
 // The intervals the row offers, in its order, and the one a fresh install

@@ -1,5 +1,5 @@
 import { call } from './client'
-import type { Provider } from './provider'
+import type { Provider, WebDavLogin } from './provider'
 import type { UnlockResult } from './types'
 
 /**
@@ -63,6 +63,14 @@ export const workspaceSetAgents = (id: string, enabled: boolean): Promise<void> 
   call('workspace_set_agents', { id, enabled })
 
 /**
+ * Let the browser extension and iOS AutoFill offer a workspace's logins while
+ * another is open, or stop. Kept on this device only, like the colour; the
+ * open workspace always answers whatever this says.
+ */
+export const workspaceSetFill = (id: string, enabled: boolean): Promise<void> =>
+  call('workspace_set_fill', { id, enabled })
+
+/**
  * Remove a workspace's vault from this device. `password` is that workspace's
  * own master password — a locked workspace's key is nowhere in memory, so the
  * backend derives from its descriptor and lets the database answer; a wrong one
@@ -115,8 +123,8 @@ export const workspaceAdoptVaultPassword = (
  * The tokens it leaves pending are forgotten with `setupDisconnect`, which both
  * flows share.
  */
-export const workspaceConnect = (provider: Provider): Promise<void> =>
-  call('workspace_connect', { provider })
+export const workspaceConnect = (provider: Provider, login?: WebDavLogin): Promise<void> =>
+  call('workspace_connect', login ? { provider, login } : { provider })
 
 /**
  * Make a new workspace out of one of the connected account's vaults. `fileId`

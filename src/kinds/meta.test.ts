@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { KINDS, kindOf } from '.'
+import { KINDS, isKnownKind, kindOf } from '.'
 import type { EntryDraft } from '@/kinds/draft'
 import type { Passkey } from '@/api/types'
 
@@ -85,6 +85,17 @@ describe('KINDS', () => {
       'env'
     ])
     for (const kind of KINDS) expect(kindOf(kind.type)).toBe(kind)
+  })
+
+  // A row a newer build wrote names a kind that is not here, and an object's
+  // own keys are the only ones that count: `toString` is no kind either.
+  it('knows exactly the kinds it registers, and names any other neutrally', () => {
+    for (const kind of KINDS) expect(isKnownKind(kind.type)).toBe(true)
+    for (const type of ['custom', 'future_kind', 'toString', '']) {
+      expect(isKnownKind(type)).toBe(false)
+      expect(kindOf(type).label).toBe('Item')
+      expect(kindOf(type).tint).toBeUndefined()
+    }
   })
 })
 

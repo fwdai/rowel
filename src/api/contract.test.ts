@@ -207,14 +207,22 @@ const omittableStrings = () => {
 // Optional on the webview side as well, so nothing has to fill them in.
 const OPTIONAL_IN_TS = ['createdAt', 'updatedAt', 'password_updated_at']
 
+// The fields of kinds this build's webview does not draw: it never reveals an
+// item of one (see `isKnownKind`), so no kind here needs a default for them.
+const NOT_DRAWN = [
+  // `custom`'s template id.
+  'template'
+]
+
 // The wire name of every field of one Rust struct: its `rename` when it has
-// one, its own name otherwise.
+// one, its own name otherwise. A `#[serde(flatten)]` member is no field of its
+// own on the wire: it holds the keys this build does not know, as they came.
 const rustFields = (struct: string) => {
   const body = modelsRs.match(new RegExp(`pub struct ${struct} \\{([\\s\\S]*?)\\n\\}`))?.[1] ?? ''
   return unique(
-    [...body.matchAll(/(?:#\[serde\(([^\]]*?)\)\]\s*)?pub (\w+):/g)].map(
-      ([, attrs, name]) => attrs?.match(/rename = "(\w+)"/)?.[1] ?? name
-    )
+    [...body.matchAll(/(?:#\[serde\(([^\]]*?)\)\]\s*)?pub (\w+):/g)]
+      .filter(([, attrs]) => !/\bflatten\b/.test(attrs ?? ''))
+      .map(([, attrs, name]) => attrs?.match(/rename = "(\w+)"/)?.[1] ?? name)
   )
 }
 
@@ -234,8 +242,12 @@ describe('the Rust/webview contract', () => {
   it('has a default for every text field Rust may leave off an entry', () => {
     const fields = omittableStrings()
     expect(fields.length).toBeGreaterThan(20)
+    // Each still one Rust may leave off, so the list cannot outlive its field.
+    expect(fields).toEqual(expect.arrayContaining(NOT_DRAWN))
     const defaulted = new Set(KINDS.flatMap(kind => Object.keys(kind.defaults)))
-    const orphans = fields.filter(f => !OPTIONAL_IN_TS.includes(f) && !defaulted.has(f))
+    const orphans = fields.filter(
+      f => !OPTIONAL_IN_TS.includes(f) && !NOT_DRAWN.includes(f) && !defaulted.has(f)
+    )
     expect(orphans).toEqual([])
   })
 
@@ -256,6 +268,32 @@ describe('the Rust/webview contract', () => {
     expect(rustFields('PasswordHistoryItem')).toEqual(tsFields('PasswordHistoryItem'))
     expect(rustFields('Entry')).toContain('passwordHistory')
     expect(tsFields('LoginEntry')).toContain('passwordHistory')
+  })
+
+  // The custom fields editor spreads the row it changes, so a key either side
+  // does not declare still rides along; these are the ones the webview reads.
+  it('reads a custom field the way Rust writes one', () => {
+    expect(tsFields('ExtraField')).toEqual(['key', 'label', 'secret', 'type', 'value'])
+    expect(rustFields('ExtraField')).toEqual(tsFields('ExtraField'))
+  })
+
+  // Carried through the editor as revealed, so its shape is the wire's.
+  it('reads a login’s websites the way Rust writes them', () => {
+    expect(tsFields('Website')).toEqual(['match', 'url'])
+    expect(rustFields('Website')).toEqual(tsFields('Website'))
+    expect(rustFields('Entry')).toContain('websites')
+    expect(tsFields('LoginEntry')).toContain('websites')
+  })
+
+  it('reads a struct’s keys without the ones it keeps for a newer build', () => {
+    expect(modelsRs).toMatch(/#\[serde\(flatten\)\]\s*pub unknown:/)
+    expect(rustFields('Entry')).not.toContain('unknown')
+    expect(rustFields('ExtraField')).not.toContain('unknown')
+  })
+
+  it('completes an entry of a kind this build does not know as it came', () => {
+    const custom = { id: 'c1', type: 'custom', title: 'Wi-Fi', template: 'wifi' }
+    expect(completeEntry(custom as unknown as Entry)).toEqual(custom)
   })
 
   it('invokes exactly the commands Rust registers', () => {

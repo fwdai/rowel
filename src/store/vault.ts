@@ -12,6 +12,7 @@ import {
 import { addAttachment, addAttachmentBytes, deleteAttachment } from '@/api/attachments'
 import { getAudit, type Audit } from '@/api/tools'
 import type { EntryDraft } from '@/kinds/draft'
+import { isKnownKind } from '@/kinds/known'
 import { usePrefs, setPref } from './prefs'
 import { useUi, setFilterType, setView } from './ui'
 import { scheduleSync } from './app'
@@ -43,6 +44,13 @@ export interface VaultState {
   editing: boolean
   /** The kind of a new entry being drafted, or null when none is. */
   creating: EntryType | null
+  /**
+   * The editor that is open holds something not settled yet: changes nobody
+   * saved, or a save still out with the backend. Its own word (`useDraft`),
+   * kept here for what would take the editor away from outside it
+   * (`openItem`) to ask before it does.
+   */
+  draftPending: boolean
   // Field values waiting for an editor to take them (what a scan read out of an
   // image). Consumed once — `useDraft` folds them into the draft and clears
   // them, so nothing is left to seed the next entry with.
@@ -89,6 +97,7 @@ export const initialVault: VaultState = {
   anchor: null,
   editing: false,
   creating: null,
+  draftPending: false,
   prefill: null,
   generatorAsked: false,
   audit: null,
@@ -129,6 +138,9 @@ const NO_BATCH = { picked: NONE, anchor: null }
 const NOTHING_OPEN = { currentId: null, editing: false, creating: null, prefill: null, ...NO_BATCH }
 
 export const setNoEntry = () => useVault.setState(NOTHING_OPEN)
+
+/** The open editor's word on whether it holds anything unsettled (`useDraft`). */
+export const setDraftPending = (pending: boolean) => useVault.setState({ draftPending: pending })
 
 // Also what a save lands on: selecting the row just written is the same state
 // change as selecting any other row.
@@ -225,10 +237,11 @@ export const clearPrefill = () => useVault.setState({ prefill: null })
 // edit would open a pane that can never load its own values and whose save
 // would resurrect the entry behind the user's back. Refusing here rather than
 // at each entry point means ⌘E, the read header, the palette and anything
-// added later all inherit it.
+// added later all inherit it. An item of a kind this build does not know has
+// no form either: it is never revealed, and this build has no fields for it.
 const edit = (generator: boolean) => {
   const current = selectCurrent(useVault.getState())
-  if (!current || current.deletedAt) return
+  if (!current || current.deletedAt || !isKnownKind(current.type)) return
   useVault.setState({ editing: true, creating: null, generatorAsked: generator })
 }
 
@@ -532,6 +545,14 @@ export const toggleFavorite = async (id: string) => {
   // selected would leave the detail pane on an entry the list no longer has.
   if (useUi.getState().view === 'favorites' && !meta.favorite) setNoEntry()
   else setCurrentEntry(meta.id)
+  scheduleSync()
+}
+
+// A row Rust wrote on its own — a `.env` moved in from Health's "On this
+// computer" — listed and synced as a save is. It holds no password, so what
+// the audit said stands.
+export const addWritten = (meta: EntryMeta) => {
+  setEntries(upsert(useVault.getState().items, meta), { samePasswords: true })
   scheduleSync()
 }
 

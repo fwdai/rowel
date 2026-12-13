@@ -77,7 +77,8 @@ struct CredentialList: View {
                         // credential id on two logins.
                         ForEach(shownPasskeys, id: \.self) { account in
                             Button { selectPasskey(account) } label: {
-                                Row(title: account.userName, detail: account.userDisplayName)
+                                Row(title: account.userName,
+                                    detail: detail(account.userDisplayName, in: account.lockbox))
                             }
                         }
                     }
@@ -86,7 +87,8 @@ struct CredentialList: View {
                     ForEach(shownPasswords, id: \.record) { credential in
                         Button { select(credential) } label: {
                             Row(title: credential.title,
-                                detail: credential.user.isEmpty ? credential.host : credential.user)
+                                detail: detail(credential.user.isEmpty ? credential.host : credential.user,
+                                               in: credential.lockbox))
                         }
                     }
                 } header: {
@@ -133,6 +135,12 @@ struct CredentialList: View {
                 || $0.userDisplayName.localizedCaseInsensitiveContains(query)
         }
     }
+}
+
+/// A row's detail, followed by the lockbox it is in when that is not the
+/// active one.
+private func detail(_ text: String, in lockbox: String?) -> String {
+    [text, lockbox ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
 }
 
 private struct Row: View {
