@@ -3563,6 +3563,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "memsafe"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f22600580b9bb18fdfae45a10f1150a3710c11c4210dee93769cc0298fbd6a0"
+dependencies = [
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5054,6 +5064,7 @@ dependencies = [
  "libc",
  "log",
  "mdns-sd",
+ "memsafe",
  "objc2",
  "objc2-app-kit",
  "objc2-authentication-services",

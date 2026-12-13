@@ -299,7 +299,7 @@ impl OpenVault {
                 .ok_or(Error::NoRemoteVault)
                 .map(|vault_id| Account {
                     cryptor: key.cryptor(),
-                    marker_keys: marker_keys(&dir, key, &workspace_id),
+                    marker_keys: marker_keys(&dir, &key, &workspace_id),
                     vault_id,
                 })
         } else {

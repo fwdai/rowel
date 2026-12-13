@@ -34,7 +34,14 @@ impl AppHost {
         let workspaces = Registry::load(root).workspaces;
         let active = active_id(&self.app);
         let state = self.app.state::<AppState>();
-        let open = state.session.lock().unwrap().key().ok().map(material);
+        let open = state
+            .session
+            .lock()
+            .unwrap()
+            .key()
+            .ok()
+            .as_ref()
+            .map(material);
         let ring = state.keyring.lock().unwrap();
         workspaces
             .into_iter()

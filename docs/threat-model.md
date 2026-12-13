@@ -851,13 +851,27 @@ What can reach the disk while the vault is unlocked:
   on older ones) is soon passed. iOS and Android leave the setting off, and
   with it the overwriting of SQLite's own memory: its cost has not been
   measured on a device.
-- **The Rust copies of the key** (`appkey::Keyring`, `VaultKey` and the
-  subkeys derived from them) are `Zeroizing` buffers, scrubbed when dropped
-  but not locked, so the OS may write them to swap. Locking them would take
-  allocations of their own, page-aligned so that unlocking one cannot
-  unlock another on the same page, in every place a key is built or copied.
-  A revealed secret on its way to the webview, and the webview's own
-  memory, are not locked either.
+- **The resident keys, on desktop** (the session's vault key and every key in
+  `appkey::Keyring`) live between uses in one region of memory the app
+  reserves and locks when it starts, before any vault is opened
+  (`keyslots.rs`, through the `memsafe` crate). The system does not write it
+  to swap, it is left out of a core dump and zeroed in a forked child on
+  Linux, and it is sealed between uses, so a stray read in the process faults
+  (Windows can only make it read-only, so a read there still succeeds). The
+  session and the keyring hold one copy of a workspace's key between them, in
+  one slot, wiped when the last of them lets it go. The app first raises its
+  own limit on locked memory where the system allows (the soft
+  `RLIMIT_MEMLOCK` up to the hard one; the working set on Windows), so an
+  unlock only writes into memory already locked and is never refused a
+  lock. If the system refuses the region at start, the keys are held as
+  before, on the heap, and the log says so once; a key too long for a slot,
+  or past the region's 64, is held there too.
+- **The Rust copies made for one operation** (a `VaultKey` read out of the
+  region, and the subkeys derived from it) are `Zeroizing` buffers, scrubbed
+  when dropped but not locked, so the OS may write them to swap while they
+  are in use. So may every key on iOS and Android, which reserve no region.
+  A revealed secret on its way to the webview, and the webview's own memory,
+  are not locked either.
 - **A hibernation file** holds all of memory, locked pages included.
 
 ### Lock
@@ -3522,8 +3536,9 @@ lockbox it does not hold the key to.
   may keep a copy that no clear reaches.
 - **Physical memory attacks.** Cold-boot or DMA attacks against an unlocked
   session are out of scope, and so is key material the OS wrote to swap or
-  a hibernation file while the vault was unlocked: Rowel does not lock its
-  own copies of the key into RAM ([In memory](#in-memory)).
+  a hibernation file while the vault was unlocked: Rowel locks only the
+  desktop app's resident keys into RAM, not the copies made for one
+  operation or a phone's keys ([In memory](#in-memory)).
 
 ### Offline guessing
 

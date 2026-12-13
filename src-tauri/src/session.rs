@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager};
 use crate::crypto::{self, Cryptor, KdfParams, PayloadCipher, VaultKey};
 use crate::error::{Error, Result};
 use crate::events;
+use crate::keyslots::HeldKey;
 use crate::models::EntryMetaDto;
 use crate::state::AppState;
 use crate::storage;
@@ -78,9 +79,10 @@ impl Lease {
 // are away win over the operation that took them.
 #[derive(Default)]
 pub struct Session {
-    // The active vault key (Argon2id master or legacy secret). It owns its own
-    // zeroize-on-drop, so the material is scrubbed on lock/clear/replace.
-    key: Option<VaultKey>,
+    // The active vault key (Argon2id master or legacy secret), in the locked
+    // region (`crate::keyslots`), in the slot the keyring holds the same
+    // workspace's key in. Freed and wiped with its last holder.
+    key: Option<Resident>,
     // The open SQLCipher store. Dropped (connection closed) on lock.
     store: Option<SqliteStore>,
     pub sync_configured: bool,
@@ -91,6 +93,37 @@ pub struct Session {
     // connection between uses (`set_background`). About the app, not the
     // session: a lock and an unlock leave it as it is.
     backgrounded: bool,
+}
+
+/// The session's key at rest: its material in a locked slot, and which kind
+/// of key that material is. A [`VaultKey`] is made from it for each use and
+/// scrubbed after.
+struct Resident {
+    material: HeldKey,
+    argon2: bool,
+}
+
+impl Resident {
+    fn hold(key: VaultKey) -> Self {
+        Self {
+            material: HeldKey::new(key.biometric_material()),
+            argon2: matches!(key, VaultKey::Argon2 { .. }),
+        }
+    }
+
+    fn key(&self) -> Result<VaultKey> {
+        Ok(VaultKey::from_material(
+            self.material.material()?,
+            self.argon2,
+        ))
+    }
+}
+
+#[cfg(test)]
+impl Session {
+    pub fn held_for_test(&self) -> Option<&HeldKey> {
+        self.key.as_ref().map(|resident| &resident.material)
+    }
 }
 
 impl Session {
@@ -126,9 +159,10 @@ impl Session {
         self.held_out = false;
     }
 
-    // The held vault key, or fail if locked.
-    pub fn key(&self) -> Result<&VaultKey> {
-        self.key.as_ref().ok_or(Error::Locked)
+    // The held vault key, or fail if locked: a copy out of the locked region
+    // for the caller's one operation, scrubbed when it drops.
+    pub fn key(&self) -> Result<VaultKey> {
+        self.key.as_ref().ok_or(Error::Locked)?.key()
     }
 
     // The per-entry payload cipher for this session, or fail if locked.
@@ -188,7 +222,7 @@ impl Session {
 
     fn install(&mut self, key: VaultKey, store: SqliteStore, sync_configured: bool) {
         self.advance();
-        self.key = Some(key);
+        self.key = Some(Resident::hold(key));
         self.store = Some(store);
         self.sync_configured = sync_configured;
         self.place();
@@ -218,6 +252,11 @@ impl Session {
             return;
         };
         if self.backgrounded {
+            // A region that will not unseal leaves the store open, as it
+            // was, rather than parked without a key to come back with.
+            let Ok(key) = key.key() else {
+                return;
+            };
             store.park(&*key.sqlcipher_key());
         } else {
             store.unpark();
@@ -241,7 +280,8 @@ impl Session {
 
     /// Take the key and store out for a whole-vault operation. Fails if locked.
     pub fn take_out(&mut self) -> Result<Lease> {
-        let key = self.key.take().ok_or(Error::Locked)?;
+        let key = self.key.as_ref().ok_or(Error::Locked)?.key()?;
+        self.key = None;
         let store = self.store.take().ok_or(Error::Locked)?;
         let sync_configured = self.sync_configured;
         self.advance();
@@ -272,7 +312,7 @@ impl Session {
             return false;
         }
         self.held_out = false;
-        self.key = Some(key);
+        self.key = Some(Resident::hold(key));
         self.store = Some(store);
         self.sync_configured = sync_configured;
         self.place();
@@ -1226,6 +1266,38 @@ mod epoch_tests {
             session.store_at(prepared),
             Err(Error::StaleSession)
         ));
+    }
+
+    // The point of the locked region: the session and the ring hold one copy
+    // of a workspace's key between them, in locked memory, and a lock frees it.
+    #[cfg(desktop)]
+    #[test]
+    fn the_session_and_the_ring_hold_one_locked_copy_of_a_key() {
+        crate::keyslots::reserve();
+        let state = AppState::default();
+        let dir = tempfile::tempdir().unwrap();
+        let key = key("shared");
+        let store = store_in(&dir, &key);
+        let material = key.biometric_material().to_vec();
+        state.keyring.lock().unwrap().insert("w1", &material);
+        state.session.lock().unwrap().set(key, store, false);
+
+        let ring = state.keyring.lock().unwrap().held_for_test("w1").unwrap();
+        let session = state.session.lock().unwrap();
+        let held = session.held_for_test().unwrap();
+        assert!(
+            held.is_locked(),
+            "the session's key is in the locked region"
+        );
+        assert!(held.shares(&ring), "and in the slot the ring's copy is in");
+        assert_eq!(session.key().unwrap().biometric_material(), &material[..]);
+        drop(session);
+        drop(ring);
+
+        let sealed = seal(&state);
+        assert!(sealed.live && sealed.held);
+        assert!(state.session.lock().unwrap().held_for_test().is_none());
+        assert!(state.keyring.lock().unwrap().held_for_test("w1").is_none());
     }
 
     #[test]
