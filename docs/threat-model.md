@@ -2744,9 +2744,12 @@ directory (mode `0600`, in the `0700` directory), or on Windows a named pipe
 whose name carries a digest of the data directory
 (`app.rowel.desktop.ssh-agent.<digest>`), created under the same owner-only
 descriptor as the browser's pipe ([Transport](#transport)). The listener
-starts the first time the switch is on, at launch or from Settings, and
-stays for the life of the process. With the switch off a new connection is
-dropped unanswered, and one already open is closed at its next message.
+starts the first time the switch is on, at launch or from Settings, under
+the one-broker lock the shared listener takes (so never beside a live
+`rowel serve` on the same data directory, and never from a portable copy
+until a switch is changed in that copy), and stays for the life of the
+process. With the switch off a new connection is dropped unanswered, and
+one already open is closed at its next message.
 Nothing is registered with launchd or systemd, and nothing sets
 `SSH_AUTH_SOCK`.
 
@@ -2760,9 +2763,13 @@ parent). That name is attribution, not a boundary: a program chooses its own
 name.
 
 **What it reads.** The open lockbox's `ssh` items, unsealed for each request
-in the Rust process; a key encrypted with a passphrase is opened with the
-item's own passphrase field. Ed25519 and ECDSA (P-256, P-384, P-521) keys are
-offered; RSA is not. A locked vault offers no keys. Outside the data
+in the Rust process. Ed25519 and ECDSA (P-256, P-384, P-521) keys are
+offered; RSA is not. Keys are listed from their public half, which OpenSSH
+keeps in the clear, so listing opens none; a key encrypted with a passphrase
+is offered when its item keeps one. A private key is opened, with the item's
+own passphrase field, only for a sign request: once before anyone is asked,
+so a key that does not open raises no dialog, and again to sign. None is
+held while a person decides. A locked vault offers no keys. Outside the data
 directory it reads `~/.ssh/known_hosts` (never writes it) to name a host,
 and the peer's process name as above.
 
@@ -2771,16 +2778,19 @@ keys, and every other request, are answered with `SSH_AGENT_FAILURE`.
 
 **Every signature is a grant.** A sign request goes through the grant engine
 as client *SSH on this computer*, the item the key's, mode `sign`, and a
-target read out of the data being signed:
+target that names the signing key by its `SHA256:` fingerprint and what the
+signature is for, read out of the data being signed:
 
 - **A sign-in, by host and user**, only when the connection has bound the
   session with `session-bind@openssh.com` (OpenSSH 8.9 and later): the host
   key's signature over the session id is verified and remembered for that
   connection, binds follow OpenSSH's own rules (no bind after the sign-in's,
   at most 16), and the signed data must be a `publickey` request for a session
-  the connection bound and for this key. The host is the first plain name
-  `~/.ssh/known_hosts` lists with that host key, or the key's `SHA256:`
-  fingerprint when it is listed only hashed or not at all.
+  the connection bound and for this key. The host is its key, by `SHA256:`
+  fingerprint. Beside it goes a label for the dialog and the lists: the
+  first plain name `~/.ssh/known_hosts` lists with that host key, or the
+  fingerprint again when it is listed only hashed or not at all. The label
+  decides nothing.
 - **A namespace**, for an `SSHSIG` request (`ssh-keygen -Y sign`, which git
   runs for a signed commit). The namespace is the requester's word.
 - **Unverified**, for anything else. It is asked for every time: the dialog
@@ -2788,15 +2798,26 @@ target read out of the data being signed:
   whatever an answer says (`Target::may_stand`).
 
 The baseline lets the client ask, for one signature per yes. **Allow for N
-days** writes a standing rule for this client, this key and this exact
-target, local to the device like every rule. Mode `sign` belongs to this
+days** writes a standing rule for this client, this item and this exact
+target, local to the device like every rule: this signing key, and this user
+at this host key, or this namespace. A rule covers neither another host key
+under the same name nor another key later put in the same item. Mode `sign` belongs to this
 client alone: the engine refuses it to any other client, and refuses this
 client any other mode. A connection bound for forwarding (a bind with the
 forwarding flag set) gets no signature. Rate limits, the consent slot, the
-epoch and the audit rows are the ones every grant has; a change of the SSH
-agent's switch bumps the epoch and settles a dialog on screen as a no. A
-row's actor is the client named with its process, its item the key, and its
-target `user@host`, `namespace <name>` or `unverified`.
+epoch and the audit rows are the ones every grant has. The SSH agent's
+switch is held with the other two in the session's access state and read
+under the locks a grant is decided and settled under: off, the engine
+refuses the client whatever rule stands, and a change of it bumps the epoch
+and settles a dialog on screen as a no. A row's actor is the client named
+with its process, its item the key, and its target `user@host (host key
+fingerprint)`, `namespace <name>` or `unverified`.
+
+**The signature is made under the session lock, after the yes.** The item is
+read again there and signs only if it is still the session the request began
+in, the switch is still on as that session holds it, and the item still
+holds the key the request named. A key replaced in its item while the dialog
+was up, a lock, or a lockbox switch signs nothing.
 
 **What it does not defend against.**
 
@@ -2805,9 +2826,22 @@ target `user@host`, `namespace <name>` or `unverified`.
   there with that key, and a rule for the `git` namespace lets any program
   sign any commit or tag as the user, without asking. The process name in
   the dialog can be chosen by the program.
-- **A host is named by what `known_hosts` says.** A key accepted there on
-  first use for the wrong server is named as the right one. A hashed entry
-  shows only a fingerprint.
+- **A host is called what `known_hosts` says.** A key accepted there on
+  first use for the wrong server is called by the right one's name, and any
+  program running as the user can write a name into that file. The dialog
+  gives the host key's fingerprint under the name, and a rule is for the
+  key, so a renamed key rides no existing rule; a first ask under a false
+  name is still the person's to catch. A hashed entry shows only a
+  fingerprint.
+- **A session is bound on the client's word.** The agent checks that the host
+  key signed the session id, not that the session was made with that host. A
+  program holding the private half of a host key the user has a rule for
+  could bind another server's session under it and, with the plain
+  `publickey` method, get a signature that server accepts for the same user
+  and key. OpenSSH's own agent has the same limit for destination
+  constraints. The host-bound method (`publickey-hostbound-v00@openssh.com`)
+  signs the host key into the request and closes it where both ends speak
+  it.
 - **An unverified signature could be for anything.** A client that does not
   bind its session (an older OpenSSH, another client), a server whose host key
   is RSA (which this build cannot verify), and data in no known form all ask

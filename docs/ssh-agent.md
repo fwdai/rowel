@@ -22,7 +22,11 @@ copy. Rowel writes neither your `~/.ssh/config` nor your git config, and does
 not set `SSH_AUTH_SOCK`: you paste the lines where they go.
 
 Turning the switch off answers nothing from then on: a program connected
-already is cut off at its next request.
+already is cut off at its next request, a dialog on screen closes as a no,
+and a standing rule signs nothing while it is off.
+
+Rowel is one broker per data directory. While `rowel serve` runs on the same
+data directory, the app's SSH agent does not listen.
 
 ## Signing in with ssh
 
@@ -38,10 +42,11 @@ and asks Rowel for a signature when the server takes one.
 
 The keys on offer are the open lockbox's SSH items whose private key is
 Ed25519 or ECDSA (P-256, P-384 or P-521), each under its item's title. RSA
-keys are not offered. A key protected by a passphrase is offered only when
-the item's **Passphrase** field opens it. While Rowel is locked the agent
-holds no keys, and after a lockbox switch it offers the keys of the lockbox
-now open.
+keys are not offered. A key protected by a passphrase is offered when its
+item has a **Passphrase**; if that passphrase does not open the key, signing
+with it fails without asking you anything. While Rowel is locked the agent
+holds no keys, so `ssh` goes on as if it had none: unlock Rowel and try
+again. After a lockbox switch it offers the keys of the lockbox now open.
 
 ## Signing git commits
 
@@ -56,7 +61,7 @@ The third names the key, and is on the SSH item itself: its **Git signing**
 row copies
 
 ```bash
-git config --global user.signingkey "key::ssh-ed25519 AAAA…"
+git config --global user.signingkey 'key::ssh-ed25519 AAAA…'
 ```
 
 `ssh-keygen` does not read `~/.ssh/config`. It finds an agent only through
@@ -78,8 +83,9 @@ for:
 - **Sign in to github.com as git with Laptop key**: a sign-in to a server
   that proved to Rowel which host key it has (OpenSSH 8.9 and later send that
   proof). The host's name is the first plain name `~/.ssh/known_hosts` lists
-  for that key. A host listed only hashed, or not at all, is shown by its
-  key's `SHA256:` fingerprint.
+  for that key, and the dialog gives the key's `SHA256:` fingerprint under
+  it. A host listed only hashed, or not at all, is shown by the fingerprint
+  alone. The name is a label: what you allow is the key.
 - **Sign a git commit with Laptop key**: a signature in git's namespace, as
   `git commit -S` and `git tag -s` ask for. Another namespace reads
   **Sign for file with Laptop key**.
@@ -94,8 +100,11 @@ what it is.
 
 - **Allow once**: one signature.
 - **Allow for N days**: one signature now, and a rule: any program on this
-  computer may sign with this key for exactly this sign-in (host and user) or
-  this namespace, without asking, until then.
+  computer may sign with this key for exactly this sign-in (this user, at the
+  host holding this host key) or this namespace, without asking, until then.
+  The rule is for the two keys themselves, by fingerprint. Another server
+  that `known_hosts` gives the same name is asked for again, and so is
+  another key put in the same item.
 - **Deny**: no signature; `ssh` tries its next key or gives up.
 
 Rules and grants are listed in Settings › Browser & agents under **Rules**
