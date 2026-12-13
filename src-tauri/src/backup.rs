@@ -149,10 +149,19 @@ pub fn check(app: &AppHandle) {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
+    // Let go however the check ends, a panic included: one that never let go
+    // would turn every later check away, and backups would stop without a
+    // word.
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _running = Running;
     if let Err(e) = run(app) {
         log::info!("no automatic backup this time: {e}");
     }
-    RUNNING.store(false, Ordering::SeqCst);
 }
 
 fn run(app: &AppHandle) -> Result<()> {
