@@ -1,9 +1,9 @@
 import type { HTMLAttributes } from 'react'
 import { cx } from '@/utils/cx'
-import Field from '../Field'
-import Note from '../Note'
-import { inputClass } from '../formStyles'
-import { verbatimInput } from '../inputProps'
+import Field from './Field'
+import Note from './Note'
+import { inputClass } from './formStyles'
+import { verbatimInput } from './inputProps'
 
 interface Props {
   id: string
@@ -23,7 +23,10 @@ interface Props {
   onEnter: () => void
 }
 
-/** One labelled field of the WebDAV form, its hint or its problem under it. */
+/**
+ * One labelled field of a form whose value is typed verbatim (an address, a
+ * user name, a password), with its hint or its problem under it.
+ */
 export default function TextField({
   id,
   label,

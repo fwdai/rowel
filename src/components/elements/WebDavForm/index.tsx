@@ -5,7 +5,7 @@ import { useApp } from '@/store'
 import { cx } from '@/utils/cx'
 import Button from '../Button'
 import Note from '../Note'
-import TextField from './TextField'
+import TextField from '../TextField'
 import { check, hasProblems, type Problems } from './validate'
 
 interface Props {
