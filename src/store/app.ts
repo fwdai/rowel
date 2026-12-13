@@ -373,7 +373,10 @@ export const clearSession = () => {
  * Rust answers then — rows, an id to select, an error to tell — belongs to the
  * lockbox that was open, and the one open now never asked for it. Rust keeps
  * the same check around its own awaits, so nothing is written there either.
- * Every write whose answer goes into the list waits through here.
+ *
+ * For a write whose caller shows nothing once the session is gone: a save, a
+ * copy. A caller that reports the outcome itself — a `.env` moved out of a
+ * file on disk — must hear the error, and keeps its own check.
  */
 export const inSession = async <T>(request: () => Promise<T>): Promise<T | null> => {
   const session = useApp.getState().locks

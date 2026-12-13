@@ -7,7 +7,7 @@ import {
   scanPlaintext,
   type PlaintextScan
 } from '@/api/plaintext'
-import { inSession } from './app'
+import { useApp } from './app'
 import { usePrefs } from './prefs'
 import { addWritten } from './vault'
 
@@ -60,12 +60,13 @@ const forget = (path: string) =>
 /**
  * Move a `.env` into the open lockbox: the item is listed like any save, and
  * the file leaves the findings. An answer that lands after the session it was
- * asked in has gone (`inSession`) is left out of the one now open, whose rows
- * and findings are not that lockbox's.
+ * asked in has gone (`locks`) is left out of the one now open, whose rows and
+ * findings are not that lockbox's.
  */
 export const moveIntoVault = async (path: string) => {
-  const meta = await inSession(() => moveEnvFile(path))
-  if (!meta) return
+  const session = useApp.getState().locks
+  const meta = await moveEnvFile(path)
+  if (useApp.getState().locks !== session) return
   addWritten(meta)
   forget(path)
 }
