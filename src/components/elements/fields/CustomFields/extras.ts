@@ -14,6 +14,16 @@ const isExtraField = (value: unknown): value is ExtraField =>
 export const rowsOf = (value: unknown): ExtraField[] =>
   Array.isArray(value) ? value.filter(isExtraField) : []
 
+/**
+ * Whether the field is concealed: the flag, or `type` naming a secret, as a
+ * writer that knows only `type` would put it. A field can carry the flag and
+ * another type at once — concealed after it was typed — and is a secret then.
+ * The one reader of it, as `ExtraField::is_secret` is in the core: what masks
+ * a value, draws its type, counts it or copies it asks here.
+ */
+export const isSecret = (field: ExtraField): boolean =>
+  field.secret === true || field.type === 'secret'
+
 /** A row nobody typed anything into is not a field. */
 export const isBlank = (field: ExtraField) => !field.label.trim() && !field.value.trim()
 

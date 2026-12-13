@@ -62,6 +62,7 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [saveAsked, setSaveAsked] = useState(false)
   const [model, setModel] = useState<EntryDraft>(initial)
   // What the model looked like when it was loaded — the dirty baseline.
   const [pristine] = useState<EntryDraft>(initial)
@@ -103,11 +104,24 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
     setConfirmDiscard(true)
   }
 
+  // A box brings what was typed to its stored form as the caret leaves it: a
+  // date to ISO, a URL its scheme, whatever a field's own leaving does. ⌘⏎
+  // saves with the caret still in the box, so a save first takes the caret
+  // out, and the write waits for the render that carries what leaving wrote
+  // (`write`, below). However the save was asked for, what is stored is what
+  // leaving the box would have stored.
+  //
   // One write at a time. A new entry has no id until the backend answers, so a
   // second press while the first is in flight minted a second id — and a second
   // row — for the same draft.
   const save = () => {
     if (saving) return
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement) focused.blur()
+    setSaveAsked(true)
+  }
+
+  const write = () => {
     if (!kind.isValid(model)) {
       setAttempted(true)
       return
@@ -122,6 +136,14 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
       .catch(() => setSaveError(t('Could not save. Please try again.')))
       .finally(() => setSaving(false))
   }
+
+  useEffect(() => {
+    if (!saveAsked) return
+    setSaveAsked(false)
+    write()
+    // Run by the ask alone, with the draft of the render the ask landed in.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saveAsked])
 
   // Bound fresh every render: both handlers close over the current draft.
   //

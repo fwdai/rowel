@@ -205,6 +205,22 @@ describe('Type-aware fields', () => {
     )
   })
 
+  // ⌘⏎ saves with the caret still in the box: what is stored is what leaving
+  // the box would have stored.
+  it('stores a date ISO when saved from inside the box, without leaving it first', async () => {
+    render(<Show type="identity" editing />)
+    await userEvent.type(input('title'), 'Ada')
+    await userEvent.type(input('name'), 'ADA LOVELACE')
+    await userEvent.type(input('number'), 'X1234567')
+    await userEvent.type(input('country'), 'GBR')
+    await userEvent.type(input('expiry_date'), '6/1/2035')
+    await userEvent.keyboard('{Meta>}{Enter}{/Meta}')
+
+    expect(calls('save_entry')).toContainEqual({
+      entry: expect.objectContaining({ expiry_date: '2035-06-01' })
+    })
+  })
+
   it('takes an otpauth:// link and keeps only the secret inside it', async () => {
     render(<Show type="login" editing />)
     await userEvent.click(input('otp'))
@@ -663,6 +679,38 @@ describe('Custom fields', () => {
     expect(value).not.toHaveTextContent('8842')
   })
 
+  // An older build's conceal button set the flag and left the type an import
+  // gave the field. Such a field is a secret: masked until revealed, with a
+  // secret's sigil and no link to open, whatever type it also carries.
+  it('masks a concealed field whatever type it also carries', async () => {
+    mockCommand('reveal_entry', () =>
+      identityEntry([
+        { label: 'Portal', value: 'https://vault.example/s3cret', type: 'url', secret: true },
+        { label: 'Born', value: '1990-02-03', type: 'date', secret: true }
+      ])
+    )
+    render(<Show entry={identityMeta()} />)
+
+    const portal = await screen.findByTestId('entry-extra-value-0')
+    expect(portal).not.toHaveTextContent('vault.example')
+    expect(screen.getByTestId('entry-extra-value-1')).not.toHaveTextContent('1990')
+    expect(screen.queryByTestId('open-extra-0')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('reveal-extra-0'))
+    expect(portal).toHaveTextContent('https://vault.example/s3cret')
+  })
+
+  it('names a concealed typed field a secret in the editor, and saves it as it came', async () => {
+    const concealed = { label: 'Portal', value: 'https://vault.example', type: 'url', secret: true }
+    mockCommand('reveal_entry', () => identityEntry([concealed]))
+    render(<Show entry={identityMeta()} editing />)
+
+    await waitFor(() => expect(input('extra-value-0').value).toBe('https://vault.example'))
+    expect(screen.getByTestId('type-extra-0')).toHaveAttribute('title', 'Field type: Secret')
+    await userEvent.click(screen.getByText('Save'))
+    expect(savedDraft().extra).toEqual([concealed])
+  })
+
   it('conceals a value from the editor and saves it so', async () => {
     mockCommand('reveal_entry', () => identityEntry([{ label: 'Recovery PIN', value: '8842' }]))
     render(<Show entry={identityMeta()} editing />)
@@ -813,6 +861,27 @@ describe('Typed custom fields', () => {
 
     await userEvent.click(screen.getByText('Save'))
     expect(savedDraft().extra).toEqual([{ label: 'Since', value: '2024-12-31', type: 'date' }])
+  })
+
+  it('stores a date ISO when saved from inside its box, without leaving it first', async () => {
+    mockCommand('reveal_entry', () =>
+      identityEntry([
+        { label: 'Since', value: '2021-03-04', type: 'date' },
+        { label: 'Portal', value: '', type: 'url' }
+      ])
+    )
+    render(<Show entry={identityMeta()} editing />)
+
+    await waitFor(() => expect(input('extra-value-0').value).toBe('03/04/2021'))
+    await userEvent.type(input('extra-value-1'), 'example.com')
+    await userEvent.clear(input('extra-value-0'))
+    await userEvent.type(input('extra-value-0'), '12/31/2024')
+    await userEvent.keyboard('{Control>}{Enter}{/Control}')
+
+    expect(savedDraft().extra).toEqual([
+      { label: 'Since', value: '2024-12-31', type: 'date' },
+      { label: 'Portal', value: 'https://example.com', type: 'url' }
+    ])
   })
 
   it('reads a date in the user’s pattern, and copies it so', async () => {

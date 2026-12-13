@@ -1,5 +1,5 @@
 import type { Entry, EntryType } from '@/api/types'
-import { rowsOf } from '@/components/elements/fields/CustomFields/extras'
+import { isSecret, rowsOf } from '@/components/elements/fields/CustomFields/extras'
 
 /**
  * Which of each kind's fields hold a secret — the same set the vault seals
@@ -29,6 +29,9 @@ const SECRET_FIELDS: Record<EntryType, string[]> = {
  */
 export const secretFieldCount = (entry: Entry): number => {
   const values = entry as unknown as Record<string, unknown>
-  const concealed = entry.type === 'custom' ? rowsOf(entry.extra).filter(field => field.secret && field.value) : []
+  const concealed =
+    entry.type === 'custom'
+      ? rowsOf(entry.extra).filter(field => isSecret(field) && field.value)
+      : []
   return SECRET_FIELDS[entry.type].filter(field => !!values[field]).length + concealed.length
 }

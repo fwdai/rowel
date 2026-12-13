@@ -691,10 +691,12 @@ impl fmt::Debug for Passkey {
 
 /// One free-form field on an entry: a label the user wrote and its value.
 ///
-/// Its type is the `secret` flag and the optional `type` together: no `type`
-/// is [`FIELD_TEXT`], or [`FIELD_SECRET`] when `secret` is set, which is how
-/// every field written before types existed reads; `type` names the others.
-/// See [`ExtraField::field_type`].
+/// Its type is the `secret` flag and the optional `type` together. A
+/// concealed field is [`FIELD_SECRET`] whatever `type` says beside the flag —
+/// a field can carry both, concealed after it was typed — and
+/// [`ExtraField::is_secret`] is the one reader of that. Otherwise `type` names
+/// the type, and no `type` is [`FIELD_TEXT`], which is how every field
+/// written before types existed reads. See [`ExtraField::field_type`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExtraField {
     pub label: String,
@@ -740,12 +742,23 @@ impl ExtraField {
         }
     }
 
-    /// The field's type: `type` when it is set, else [`FIELD_SECRET`] or
-    /// [`FIELD_TEXT`] by the flag.
+    /// Whether the field is concealed: the flag, or `type` naming a secret,
+    /// as a writer that knows only `type` would put it. Everything that
+    /// masks, counts, exports or types a field asks here, so a concealed
+    /// field is never drawn or written out as the type it also carries.
+    pub fn is_secret(&self) -> bool {
+        self.secret || self.field_type.as_deref() == Some(FIELD_SECRET)
+    }
+
+    /// The field's type: [`FIELD_SECRET`] when it is concealed
+    /// ([`ExtraField::is_secret`]), else `type` when it is set, else
+    /// [`FIELD_TEXT`].
     pub fn field_type(&self) -> &str {
+        if self.is_secret() {
+            return FIELD_SECRET;
+        }
         match self.field_type.as_deref() {
             Some(t) if !t.is_empty() => t,
-            _ if self.secret => FIELD_SECRET,
             _ => FIELD_TEXT,
         }
     }
@@ -1373,6 +1386,24 @@ mod tests {
         let future = r#"{"label":"a","value":"b","type":"colour"}"#;
         assert_eq!(read(future).field_type(), "colour");
         assert_eq!(serde_json::to_string(&read(future)).unwrap(), future);
+    }
+
+    // A field can carry the flag and a type at once: an older build's conceal
+    // button set the flag and left the type an import gave the field. It is
+    // a secret, whatever the type beside the flag says, and is stored back
+    // as it came.
+    #[test]
+    fn a_concealed_field_is_a_secret_whatever_type_it_also_carries() {
+        let read = |json: &str| serde_json::from_str::<ExtraField>(json).unwrap();
+        let concealed = r#"{"label":"a","value":"https://x.example","secret":true,"type":"url"}"#;
+        assert!(read(concealed).is_secret());
+        assert_eq!(read(concealed).field_type(), FIELD_SECRET);
+        assert_eq!(serde_json::to_string(&read(concealed)).unwrap(), concealed);
+
+        let named = read(r#"{"label":"a","value":"b","type":"secret"}"#);
+        assert!(named.is_secret());
+        assert_eq!(named.field_type(), FIELD_SECRET);
+        assert!(!read(r#"{"label":"a","value":"b","type":"url"}"#).is_secret());
     }
 
     // Written in the one form each type is stored in: text as nothing, a

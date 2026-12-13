@@ -1,5 +1,6 @@
 import type { ExtraField } from '@/api/types'
 import type { TKey } from '@/i18n'
+import { isSecret } from './extras'
 import {
   AtGlyph,
   CalendarFieldGlyph,
@@ -13,8 +14,10 @@ import {
 /**
  * What a custom field holds. Stored as the core stores it (`ExtraField` in
  * models.rs): text is no `type`, a secret is the `secret` flag with no `type`,
- * and the rest are `type`. A field a newer build typed with a name this list
- * does not have keeps it, and is drawn as text.
+ * and the rest are `type`. A field that carries the flag beside a `type` — an
+ * older build's conceal button left the type where it was — is a secret
+ * (`isSecret`). A field a newer build typed with a name this list does not
+ * have keeps it, and is drawn as text.
  */
 export const FIELD_TYPES = ['text', 'secret', 'multiline', 'date', 'url', 'email', 'phone'] as const
 
@@ -43,9 +46,9 @@ export const FIELD_TYPE_GLYPHS: Record<FieldType, typeof TextGlyph> = {
 const isFieldType = (value: string): value is FieldType =>
   (FIELD_TYPES as readonly string[]).includes(value)
 
-/** The field's type as written: `type` when set, else the flag's. */
+/** The field's type: a secret when it is concealed, else `type`, else text. */
 export const typeOf = (field: ExtraField): string =>
-  field.type || (field.secret ? 'secret' : 'text')
+  isSecret(field) ? 'secret' : field.type || 'text'
 
 /** The type the row draws the field as: one this build knows, else text. */
 export const shownType = (field: ExtraField): FieldType => {

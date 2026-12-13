@@ -1,7 +1,7 @@
 import type { Entry, EntryMeta } from '@/api/types'
 import type { EntryDraft } from '@/kinds/draft'
 import { filled } from '@/components/elements/fields/formats'
-import { rowsOf } from '@/components/elements/fields/CustomFields/extras'
+import { isSecret, rowsOf } from '@/components/elements/fields/CustomFields/extras'
 import type { Kind } from '../types'
 import { templateName, templateOf } from './templates'
 
@@ -16,7 +16,7 @@ export const isValid = (draft: EntryDraft): boolean => filled(draft.title)
 
 /** The first secret the item holds — a Wi-Fi password, an account number. */
 export const primarySecret = (entry: Entry): string =>
-  rowsOf(entry.extra).find(field => field.secret && field.value)?.value ?? ''
+  rowsOf(entry.extra).find(field => isSecret(field) && field.value)?.value ?? ''
 
 /** The template's name, then the tags: the row's metadata, never a field's value. */
 export const listSubtitle = (entry: EntryMeta): string =>
