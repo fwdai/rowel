@@ -577,13 +577,22 @@ export const clearPasswordHistory = async (id: string) => {
 // title is the first thing to change. Answers how many of the original's
 // files did not come along (see `Duplicated`), and nothing of a copy asked
 // for in a session that is gone (`inSession`).
+//
+// A copy with files takes a while, and the user is not held for it. The copy
+// is opened only if the screen is still where it was asked from: the original
+// open, nothing being edited or drafted. Anywhere else — another item open,
+// an editor with whatever was typed into it — the copy is listed and left at
+// that, rather than taking the screen from what the user has gone on to.
 export const duplicateEntry = async (id: string, title: string): Promise<number> => {
   const duplicated = await inSession(() => duplicateEntryCmd(id, title))
   if (!duplicated) return 0
   const { entry, attachmentsSkipped } = duplicated
   setEntries(upsert(useVault.getState().items, entry))
-  landOn(entry)
-  edit(false)
+  const { currentId, editing, creating } = useVault.getState()
+  if (currentId === id && !editing && creating === null) {
+    landOn(entry)
+    edit(false)
+  }
   scheduleSync()
   return attachmentsSkipped
 }

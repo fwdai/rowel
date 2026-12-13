@@ -148,6 +148,45 @@ describe('a save in Favorites', () => {
   })
 })
 
+// A copy with files takes a while, and the user goes on working. Its answer
+// opens the copy only where it was asked from; an editor opened since, on
+// another item or on the original, is left with what was typed into it, and
+// so is another item merely opened.
+describe('a copy that lands after the user has moved on', () => {
+  const copyOf = (id: string) => ({ entry: meta(`${id}-copy`), attachmentsSkipped: 0 })
+
+  it.each([
+    ['another item being edited', () => (setCurrentEntry('b'), editEntry()), 'b', true],
+    ['the original being edited', () => editEntry(), 'a', true],
+    ['another item open', () => setCurrentEntry('b'), 'b', false]
+  ])('lists the copy and leaves %s as it is', async (_, moveOn, open, editing) => {
+    const answer = deferred<unknown>()
+    mockCommand('duplicate_entry', () => answer.promise)
+    setEntries([meta('a'), meta('b')])
+    setCurrentEntry('a')
+    const copied = duplicateEntry('a', 'a copy')
+
+    moveOn()
+    answer.resolve(copyOf('a'))
+    await copied
+
+    expect(useVault.getState().items.map(item => item.id)).toContain('a-copy')
+    expect(useVault.getState().currentId).toBe(open)
+    expect(useVault.getState().editing).toBe(editing)
+  })
+
+  it('opens the copy for editing when the original is still what is open', async () => {
+    mockCommand('duplicate_entry', () => copyOf('a'))
+    setEntries([meta('a'), meta('b')])
+    setCurrentEntry('a')
+
+    await duplicateEntry('a', 'a copy')
+
+    expect(useVault.getState().currentId).toBe('a-copy')
+    expect(useVault.getState().editing).toBe(true)
+  })
+})
+
 // A write's answer is the row to list and select. One that lands after the
 // session that asked is gone — the vault locked, another lockbox opened — is
 // that lockbox's row, and the one open now never asked for it.
