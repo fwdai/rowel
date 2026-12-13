@@ -44,6 +44,12 @@ export interface VaultState {
   editing: boolean
   /** The kind of a new entry being drafted, or null when none is. */
   creating: EntryType | null
+  /**
+   * The editor that is open holds changes nobody saved: its own word
+   * (`useDraft`), kept here for what would take the editor away from outside
+   * it (`openItem`) to ask before it does.
+   */
+  draftDirty: boolean
   // Field values waiting for an editor to take them (what a scan read out of an
   // image). Consumed once — `useDraft` folds them into the draft and clears
   // them, so nothing is left to seed the next entry with.
@@ -90,6 +96,7 @@ export const initialVault: VaultState = {
   anchor: null,
   editing: false,
   creating: null,
+  draftDirty: false,
   prefill: null,
   generatorAsked: false,
   audit: null,
@@ -130,6 +137,9 @@ const NO_BATCH = { picked: NONE, anchor: null }
 const NOTHING_OPEN = { currentId: null, editing: false, creating: null, prefill: null, ...NO_BATCH }
 
 export const setNoEntry = () => useVault.setState(NOTHING_OPEN)
+
+/** The open editor's word on whether it holds unsaved changes (`useDraft`). */
+export const setDraftDirty = (dirty: boolean) => useVault.setState({ draftDirty: dirty })
 
 // Also what a save lands on: selecting the row just written is the same state
 // change as selecting any other row.

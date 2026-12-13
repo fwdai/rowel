@@ -162,7 +162,7 @@
   "Discard changes?": "Discard changes?",
   "Close": "Close",
   "Back": "Back",
-  "Run a command": "Run a command",
+  "Search commands and items": "Search commands and items",
   "No results": "No results",
   "Lock vault": "Lock vault",
   "Toggle theme": "Toggle theme",
@@ -1218,5 +1218,7 @@
   "{{count}} codes to add to existing logins_one": "{{count}} code to add to an existing login",
   "{{count}} codes to add to existing logins_other": "{{count}} codes to add to existing logins",
   "{{count}} codes added to existing logins_one": "{{count}} code added to an existing login",
-  "{{count}} codes added to existing logins_other": "{{count}} codes added to existing logins"
+  "{{count}} codes added to existing logins_other": "{{count}} codes added to existing logins",
+  "Items": "Items",
+  "Save or discard your changes before opening another item.": "Save or discard your changes before opening another item."
 }

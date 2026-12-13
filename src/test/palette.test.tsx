@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Main from '@/components/Main'
-import { useUi, usePrefs } from '@/store'
-import { withEntries, loginMeta } from './utils'
+import { editEntry, setView, useUi, usePrefs, useVault } from '@/store'
+import { withEntries, loginEntry, loginMeta } from './utils'
+import { mockCommand } from './ipc'
 
 const open = () => userEvent.keyboard('{Meta>}k{/Meta}')
 
@@ -39,18 +40,95 @@ describe('command palette', () => {
     expect(palette.getByText('Settings')).toBeInTheDocument()
   })
 
-  it('runs commands only — entries are the list column’s job', async () => {
+  it('lists no items before anything is typed', async () => {
+    seed()
+    render(<Main />)
+    await open()
+
+    const palette = within(screen.getByTestId('command-palette'))
+    expect(palette.queryByRole('group', { name: 'Items' })).not.toBeInTheDocument()
+    expect(palette.queryAllByTestId('palette-entry')).toHaveLength(0)
+  })
+
+  it('lists the items a query matches below the commands', async () => {
     seed()
     render(<Main />)
     await open()
     await userEvent.keyboard('google')
 
-    // "Google" is in the vault and matches the query, but the palette does not
-    // search entries; the list column behind it still does.
     const palette = within(screen.getByTestId('command-palette'))
-    expect(palette.queryByText('Google')).not.toBeInTheDocument()
-    expect(palette.getByText('No results')).toBeInTheDocument()
-    expect(screen.getByText('Google')).toBeInTheDocument()
+    const items = within(palette.getByRole('group', { name: 'Items' }))
+    expect(items.getByText('Google')).toBeInTheDocument()
+    expect(items.queryByText('Airbnb')).not.toBeInTheDocument()
+  })
+
+  it('lists no more than eight items: the list column shows every match', async () => {
+    withEntries(
+      Array.from({ length: 12 }, (_, n) => loginMeta({ id: `m${n}`, title: `Mail ${n}` }))
+    )
+    render(<Main />)
+    await open()
+    await userEvent.keyboard('mail')
+
+    expect(screen.getAllByTestId('palette-entry')).toHaveLength(8)
+  })
+
+  it('opens the focused item in All Items on ⏎', async () => {
+    seed()
+    render(<Main />)
+    act(() => setView('favorites'))
+    await open()
+    await userEvent.keyboard('airbnb{Enter}')
+
+    expect(useVault.getState().currentId).toBe('l2')
+    expect(useUi.getState().view).toBe('items')
+    expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument()
+  })
+
+  // An editor holding unsaved changes is not jumped away from: the item stays
+  // unopened, the draft stays, and a notice says what to do.
+  it('keeps an unsaved draft rather than opening an item over it', async () => {
+    seed()
+    mockCommand('reveal_entry', ({ id }) => loginEntry({ id: id as string }))
+    render(<Main />)
+    await userEvent.click(screen.getAllByTestId('entry-item')[0])
+    const editing = useVault.getState().currentId
+    act(() => editEntry())
+    const title = await waitFor(() => {
+      const box = document.querySelector<HTMLInputElement>('input[name="title"]')
+      expect(box).not.toBeNull()
+      return box!
+    })
+    await userEvent.type(title, ' edited')
+
+    await open()
+    await userEvent.keyboard('visa{Enter}')
+
+    expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument()
+    expect(useVault.getState().currentId).toBe(editing)
+    expect(useVault.getState().editing).toBe(true)
+    expect(title.value).toContain(' edited')
+    expect(await screen.findByTestId('notice-toast')).toHaveTextContent(
+      'Save or discard your changes before opening another item.'
+    )
+  })
+
+  // The same editor with nothing typed is left like any other open item.
+  it('opens an item over an editor with nothing unsaved', async () => {
+    seed()
+    mockCommand('reveal_entry', ({ id }) => loginEntry({ id: id as string }))
+    render(<Main />)
+    await userEvent.click(screen.getAllByTestId('entry-item')[0])
+    act(() => editEntry())
+    await waitFor(() =>
+      expect(document.querySelector('input[name="title"]')).not.toBeNull()
+    )
+
+    await open()
+    await userEvent.keyboard('visa{Enter}')
+
+    expect(useVault.getState().currentId).toBe('c1')
+    expect(useVault.getState().editing).toBe(false)
   })
 
   it('ranks the matching commands, best first', async () => {

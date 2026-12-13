@@ -275,6 +275,20 @@ const enterView = (view: View, patch: Partial<UiState> = {}) => {
 
 export const setView = (view: View) => enterView(view)
 
+/**
+ * Open item `id` from outside the list — one picked in the ⌘K palette: All
+ * Items, with nothing filtering it out of sight, and the row open beside it.
+ * Not over an editor holding unsaved changes: the jump would unmount it and
+ * the draft with it, past the editor's own two-press Cancel, so the item stays
+ * unopened and `false` comes back for the caller to say why.
+ */
+export const openItem = (id: string): boolean => {
+  if (useVault.getState().draftDirty) return false
+  enterView('items', { query: '' })
+  setCurrentEntry(id)
+  return true
+}
+
 export const showTag = (tag: string) => enterView('tags', { filterTag: tag })
 
 export const setFilterQuery = (query: string) => useUi.setState({ query })

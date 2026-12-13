@@ -4,6 +4,7 @@ import {
   setCurrentEntry,
   setNoEntry,
   saveEntry,
+  setDraftDirty,
   clearPrefill,
   isModalOpen
 } from '@/store'
@@ -64,6 +65,13 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
   // re-renders on every keystroke and the baseline never changes.
   const pristineJson = useMemo(() => JSON.stringify(pristine), [pristine])
   const dirty = useMemo(() => JSON.stringify(model) !== pristineJson, [model, pristineJson])
+
+  // Said to the store while this session lasts, for a jump from outside the
+  // editor to ask before it takes the draft away (`openItem`).
+  useEffect(() => {
+    setDraftDirty(dirty)
+    return () => setDraftDirty(false)
+  }, [dirty])
 
   const set = (name: string, value: DraftValue) => {
     setConfirmDiscard(false)

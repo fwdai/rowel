@@ -165,7 +165,7 @@
   "Discard changes?": "Kassera ändringarna?",
   "Close": "Stäng",
   "Back": "Tillbaka",
-  "Run a command": "Kör ett kommando",
+  "Search commands and items": "Sök bland kommandon och objekt",
   "No results": "Inga resultat",
   "Lock vault": "Lås valvet",
   "Toggle theme": "Byt tema",
@@ -1218,5 +1218,7 @@
   "{{count}} codes to add to existing logins_one": "{{count}} kod att lägga till i en befintlig inloggning",
   "{{count}} codes to add to existing logins_other": "{{count}} koder att lägga till i befintliga inloggningar",
   "{{count}} codes added to existing logins_one": "{{count}} kod tillagd i en befintlig inloggning",
-  "{{count}} codes added to existing logins_other": "{{count}} koder tillagda i befintliga inloggningar"
+  "{{count}} codes added to existing logins_other": "{{count}} koder tillagda i befintliga inloggningar",
+  "Items": "Objekt",
+  "Save or discard your changes before opening another item.": "Spara eller släng dina ändringar innan du öppnar ett annat objekt."
 }

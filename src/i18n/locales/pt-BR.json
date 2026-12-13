@@ -165,7 +165,7 @@
   "Discard changes?": "Descartar alterações?",
   "Close": "Fechar",
   "Back": "Voltar",
-  "Run a command": "Executar um comando",
+  "Search commands and items": "Buscar comandos e itens",
   "No results": "Nenhum resultado",
   "Lock vault": "Bloquear cofre",
   "Toggle theme": "Alternar tema",
@@ -1254,5 +1254,7 @@
   "{{count}} codes to add to existing logins_other": "{{count}} códigos a adicionar a logins existentes",
   "{{count}} codes added to existing logins_one": "{{count}} código adicionado a um login existente",
   "{{count}} codes added to existing logins_many": "{{count}} códigos adicionados a logins existentes",
-  "{{count}} codes added to existing logins_other": "{{count}} códigos adicionados a logins existentes"
+  "{{count}} codes added to existing logins_other": "{{count}} códigos adicionados a logins existentes",
+  "Items": "Itens",
+  "Save or discard your changes before opening another item.": "Salve ou descarte suas alterações antes de abrir outro item."
 }
