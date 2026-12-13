@@ -32,7 +32,12 @@ function Pile({ rows }: { rows: EntryMeta[] }) {
               FAN[depth]
             )}
           >
-            <div className={cx('grid h-full w-full place-items-center', KIND_TINT[tint])}>
+            <div
+              className={cx(
+                'grid h-full w-full place-items-center',
+                tint ? KIND_TINT[tint] : 'bg-tile text-text2'
+              )}
+            >
               <Glyph size={26} />
             </div>
           </div>

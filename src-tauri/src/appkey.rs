@@ -768,6 +768,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 })
                 .collect(),
         };

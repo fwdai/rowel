@@ -16,9 +16,9 @@ import { clampDays, offersDays } from './days'
  * in place; the field commits a clamped value when it loses focus, and the
  * standing button clamps again on the way out, so Rust is never sent a length
  * it would refuse. The note under the days says what the rule would let
- * through, in the mode's own terms: a fill on a site, a header to an API, a
- * value to one command line; for the body it says instead that each such
- * grant is asked for.
+ * through, in the mode's own terms: a fill on a site, a header (or a token
+ * in one) to an API, a value to one command line; for the body it says
+ * instead that each such grant is asked for.
  */
 export default function Choices({
   mode,
@@ -55,7 +55,7 @@ export default function Choices({
   const standingLabel =
     days === 1 ? t('Allow for 1 day') : t('Allow for {{days}} days', { days })
   const note =
-    mode === 'header'
+    mode === 'header' || mode === 'token'
       ? several
         ? t(
             'Allowing for days writes a rule: this client sends these items in requests to that place without asking until then. Remove it any time in Settings › Browser & agents.'

@@ -81,3 +81,13 @@ export interface Kind {
    */
   Fields: ComponentType
 }
+
+/**
+ * What names an item of any kind, the ones this build does not know included:
+ * its kind's words, its glyph and its list row. No tint for an unknown kind,
+ * which is drawn on the neutral tile.
+ */
+export type KindLook = Pick<
+  Kind,
+  'label' | 'pluralLabel' | 'untitledLabel' | 'Glyph' | 'ListRow'
+> & { tint?: Kind['tint'] }

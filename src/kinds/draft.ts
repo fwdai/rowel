@@ -1,12 +1,18 @@
-import type { EntryType, ExtraField, Passkey, PasswordHistoryItem } from '@/api/types'
+import type { EntryType, ExtraField, Passkey, PasswordHistoryItem, Website } from '@/api/types'
 
 /**
  * Everything a draft key can hold. Text is what the fields type; the list
  * shapes are the blocks that edit a whole collection at once — tags, the
- * passkeys a login carries, and the free-form extra fields — plus the password
- * history a revealed login carries and nothing edits.
+ * passkeys a login carries, the free-form extra fields and a login's websites
+ * — plus the password history a revealed login carries and nothing edits.
  */
-export type DraftValue = string | string[] | Passkey[] | ExtraField[] | PasswordHistoryItem[]
+export type DraftValue =
+  | string
+  | string[]
+  | Passkey[]
+  | ExtraField[]
+  | PasswordHistoryItem[]
+  | Website[]
 
 // Editable draft used by the entry form; ids/timestamps are added on save.
 // The empty draft each kind starts from lives with that kind (src/kinds).

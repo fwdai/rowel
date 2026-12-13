@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import type { EntryMeta, EntryType } from '@/api/types'
 import { useSwapped } from '@/hooks/useSwapped'
+import { isKnownKind } from '@/kinds'
 import Read from './Read'
 import Edit from './Edit'
 import RevealError from './RevealError'
@@ -18,9 +19,9 @@ interface Props {
 // than in either mode, so entering and leaving edit doesn't re-fetch the
 // secrets and blank the rows on the way through.
 export default function Show({ entry, type, editing }: Props) {
-  const { kindType, current, failed, retry } = useShown(entry, type)
+  const { kindType, current, sealed, failed, retry } = useShown(entry, type)
   const anchor = useRef<HTMLDivElement>(null)
-  const ready = !entry || !!current || !!entry.deletedAt
+  const ready = !entry || !!current || sealed
   const { shown, settling } = useSwapped(
     { entry, revealed: current, editing: !!editing },
     `${entry?.id ?? `new-${kindType}`}:${!!editing}`,
@@ -39,12 +40,14 @@ export default function Show({ entry, type, editing }: Props) {
     // Keyed per entry: each editing session starts from a fresh draft. A new
     // entry has no id to key on, so it is keyed by its kind — choosing another
     // kind (the picker again, or a scan that recognized a different one) is a
-    // different draft, not the same one with other rows on it.
-    if (shown.editing)
+    // different draft, not the same one with other rows on it. Only a kind
+    // this build knows is ever edited (see `editEntry`).
+    const edited = shown.entry?.type ?? kindType
+    if (shown.editing && isKnownKind(edited))
       return (
         <Edit
           key={shown.entry?.id ?? `new-${kindType}`}
-          type={shown.entry?.type ?? kindType}
+          type={edited}
           revealed={shown.revealed}
         />
       )

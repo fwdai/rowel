@@ -1,12 +1,15 @@
 import { useState } from 'react'
 import type { Entry, EntryMeta, EntryType } from '@/api/types'
 import { useRevealed } from '@/hooks/useRevealed'
+import { isKnownKind } from '@/kinds'
 
 export interface Shown {
   /** The kind on screen: the one being created, or the entry's own. */
-  kindType?: EntryType
+  kindType?: string
   /** The decrypted entry, matched to the entry in hand, or null. */
   current: Entry | null
+  /** The entry has no secrets to wait for: none will be asked for. */
+  sealed: boolean
   /**
    * The secrets have never landed for this entry. An editor seeded from a
    * reveal that has not arrived would discard whatever is typed meanwhile, so
@@ -25,9 +28,12 @@ export interface Shown {
  *
  * A tombstone has nothing to reveal: `reveal_entry` does not serve deleted
  * rows, so asking would only buy a rejected invoke per selection in the Archive.
+ * Nor has an item of a kind this build does not know, which it has no fields
+ * to show in.
  */
 export function useShown(entry?: EntryMeta, type?: EntryType): Shown {
-  const { entry: revealed, failed, retry } = useRevealed(entry?.deletedAt ? null : entry)
+  const sealed = !!entry && (!!entry.deletedAt || !isKnownKind(entry.type))
+  const { entry: revealed, failed, retry } = useRevealed(sealed ? null : entry)
   // The reveal is cleared in an effect, so the first render after the props
   // change still carries the previous entry's secrets. Match it to the entry in
   // hand before handing it on — a draft (no entry) never gets one at all.
@@ -47,6 +53,7 @@ export function useShown(entry?: EntryMeta, type?: EntryType): Shown {
   return {
     kindType: type ?? entry?.type,
     current,
+    sealed,
     held: !!entry && !current && served !== entry.id,
     failed: !!entry && !current && failed,
     retry

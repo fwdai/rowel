@@ -9,8 +9,10 @@ use crate::grant::{
 };
 use crate::lockbox::{write_clients, CLIENTS_META};
 use crate::policy::{defaults, RateState};
+use crate::token::{Exchange, Minted};
 use rowel_core::crypto::PayloadCipher;
 use rowel_core::store::VaultStore;
+use zeroize::Zeroizing;
 
 fn active(id: &str, now_ms: i64, ttl_ms: i64) -> Grant {
     let req = GrantRequest {
@@ -765,6 +767,12 @@ const RUN_PAGE: &str = "https://github.com/login";
 
 /// A store with GitHub's login and two agents let in, and the switches on.
 fn run_setup() -> (tempfile::TempDir, SqliteStore, AgentState) {
+    let (dir, store, _cipher, held) = sealed_setup();
+    (dir, store, held)
+}
+
+/// [`run_setup`], with the cipher its payloads are sealed with.
+fn sealed_setup() -> (tempfile::TempDir, SqliteStore, PayloadCipher, AgentState) {
     let (dir, store, cipher) = crate::testing::vault();
     crate::testing::seed(
         &store,
@@ -794,7 +802,7 @@ fn run_setup() -> (tempfile::TempDir, SqliteStore, AgentState) {
         enabled: true,
         lockbox_on: true,
     });
-    (dir, store, held)
+    (dir, store, cipher, held)
 }
 
 fn run_request(client_key: &str, run_id: Option<&str>) -> GrantRequest {
@@ -1721,24 +1729,37 @@ enum Asked {
     Yes,
 }
 
+/// What happens at a [`Scripted`] host while a token exchange is under way:
+/// an item edited, a grant ended.
+type DuringMint = Box<dyn FnOnce(&Scripted) + Send>;
+
 /// A host for the shell over the lockbox `run_setup` makes: the session it
-/// is open in, the agents' state, a person who does what `asked` says, and
-/// every change the shell reported.
+/// is open in, the agents' state, a person who does what `asked` says, a
+/// token endpoint that issues what `issues` holds in turn, and every change
+/// the shell reported and every exchange it had made.
 struct Scripted {
     session: Mutex<(u64, SqliteStore)>,
+    cipher: PayloadCipher,
     held: Mutex<AgentState>,
     asked: Asked,
     changes: Mutex<Vec<Change>>,
+    issues: Mutex<Vec<std::result::Result<Minted, crate::protocol::Code>>>,
+    exchanges: Mutex<Vec<String>>,
+    during_mint: Mutex<Option<DuringMint>>,
 }
 
 impl Scripted {
     fn new(asked: Asked) -> (tempfile::TempDir, Self) {
-        let (dir, store, held) = run_setup();
+        let (dir, store, cipher, held) = sealed_setup();
         let scripted = Self {
             session: Mutex::new((1, store)),
+            cipher,
             held: Mutex::new(held),
             asked,
             changes: Mutex::new(Vec::new()),
+            issues: Mutex::new(Vec::new()),
+            exchanges: Mutex::new(Vec::new()),
+            during_mint: Mutex::new(None),
         };
         (dir, scripted)
     }
@@ -1771,13 +1792,16 @@ impl AgentHost for Scripted {
         op(session.0, Some(&session.1))
     }
 
-    // Nothing here unseals.
     fn with_vault<T>(
         &self,
-        _at: Option<u64>,
+        at: Option<u64>,
         op: impl FnOnce(Result<(&SqliteStore, &PayloadCipher)>) -> T,
     ) -> T {
-        op(Err(Error::Locked))
+        let session = self.session.lock().unwrap();
+        if at.is_some_and(|epoch| epoch != session.0) {
+            return op(Err(Error::Locked));
+        }
+        op(Ok((&session.1, &self.cipher)))
     }
 
     fn agents(&self) -> MutexGuard<'_, AgentState> {
@@ -1793,7 +1817,7 @@ impl AgentHost for Scripted {
     fn ask_grant(
         &self,
         _client: &Client,
-        _asking: &Asking,
+        asking: &Asking,
         going_up: impl FnOnce(&mut AgentState) -> std::result::Result<(), &'static str>,
     ) -> std::result::Result<Verdict, Unasked> {
         match self.asked {
@@ -1806,7 +1830,7 @@ impl AgentHost for Scripted {
             self.session.lock().unwrap().0 += 1;
         }
         Ok(Verdict::Answered(Some(GrantAnswer {
-            item_id: "gh".into(),
+            item_id: asking.candidates[0].item.id.clone(),
             standing_days: None,
             for_run: false,
         })))
@@ -1814,6 +1838,17 @@ impl AgentHost for Scripted {
 
     fn changed(&self, change: Change) {
         self.changes.lock().unwrap().push(change);
+    }
+
+    fn mint(&self, exchange: &Exchange) -> std::result::Result<Minted, crate::protocol::Code> {
+        self.exchanges
+            .lock()
+            .unwrap()
+            .push(exchange.form().to_string());
+        if let Some(meanwhile) = self.during_mint.lock().unwrap().take() {
+            meanwhile(self);
+        }
+        self.issues.lock().unwrap().remove(0)
     }
 }
 
@@ -1878,4 +1913,358 @@ fn a_yes_from_a_session_that_moved_on_issues_nothing() {
             wake_extensions: true
         }]
     );
+}
+
+// --- a token minted -------------------------------------------------------------------
+
+/// The Graph key: a refresh token, and where and as whom it is exchanged.
+fn graph_key() -> rowel_core::models::Entry {
+    rowel_core::models::Entry {
+        id: "graph".into(),
+        kind: "apikey".into(),
+        title: "Graph".into(),
+        api_key: Some("rt-1".into()),
+        token_url: Some("https://login.example.com/oauth/token".into()),
+        client_id: Some("rowel".into()),
+        ..Default::default()
+    }
+}
+
+/// What a token endpoint issues: `access`, lasting `expires_in_s`, with the
+/// refresh token it rotated to.
+fn issued(access: &str, expires_in_s: Option<u64>, refresh: Option<&str>) -> Minted {
+    Minted {
+        access_token: Zeroizing::new(access.into()),
+        expires_in_s,
+        refresh_token: refresh.map(|r| Zeroizing::new(r.into())),
+    }
+}
+
+impl Scripted {
+    /// `entry` in the lockbox, an active `token` grant `g1` for it at the
+    /// Graph API held, and the token endpoint issuing `issues` in turn.
+    fn minting(
+        entry: rowel_core::models::Entry,
+        issues: Vec<std::result::Result<Minted, crate::protocol::Code>>,
+    ) -> (tempfile::TempDir, Self) {
+        let (dir, scripted) = Scripted::new(Asked::Yes);
+        crate::testing::seed(
+            &scripted.session.lock().unwrap().1,
+            &scripted.cipher,
+            &entry,
+        );
+        scripted.agents().grants.push(Grant {
+            items: ItemSelector::Ids(vec![entry.id.clone()]),
+            targets: vec![http("graph.example.com", "/v1/*")],
+            modes: vec![Mode::Token],
+            ..active("g1", now_ms(), 60 * 60 * 1000)
+        });
+        *scripted.issues.lock().unwrap() = issues;
+        (dir, scripted)
+    }
+
+    /// What the sidecar is handed for the Graph key's placeholder at
+    /// `GET graph.example.com/v1/me`, in a header or in the body.
+    fn resolve_graph(
+        &self,
+        body: bool,
+    ) -> std::result::Result<Zeroizing<String>, crate::protocol::Code> {
+        let (host, path, method) = ("graph.example.com".into(), "/v1/me".into(), "GET".into());
+        let target = if body {
+            ResolveTarget::Body { host, path, method }
+        } else {
+            ResolveTarget::Http { host, path, method }
+        };
+        host::resolve(
+            self,
+            &Lockbox {
+                id: "lb".into(),
+                name: None,
+            },
+            &client("sidecar", "sidecar", ClientKind::Sidecar),
+            "g1",
+            &crate::reference::Reference::parse("rowel://lb/graph/apiKey").unwrap(),
+            &crate::grant::ResolveContext { target },
+        )
+    }
+
+    fn stored_key(&self) -> Option<String> {
+        let session = self.session.lock().unwrap();
+        crate::testing::stored(&session.1, &self.cipher, "graph").api_key
+    }
+
+    fn uses(&self) -> u32 {
+        self.agents().grants[0].uses
+    }
+}
+
+// A `token` grant is served an access token minted from the key, never the
+// key: one exchange, the refresh token and the client in its form, then the
+// same token handed out again with no exchange until it nears its end, and
+// a new one minted then. Each mint is a `minted` row naming the endpoint's
+// host, each hand-out a `used` row in `token` mode, and no row holds either
+// token.
+#[test]
+fn a_token_grant_mints_once_and_hands_the_token_out_until_it_nears_its_end() {
+    let (_dir, scripted) = Scripted::minting(
+        graph_key(),
+        vec![
+            Ok(issued("at-1", Some(3600), None)),
+            Ok(issued("at-2", Some(3600), None)),
+        ],
+    );
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-1");
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-1");
+    assert_eq!(
+        *scripted.exchanges.lock().unwrap(),
+        ["grant_type=refresh_token&refresh_token=rt-1&client_id=rowel"]
+    );
+
+    scripted.agents().tokens.get_mut("graph").unwrap().until_ms = 0;
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-2");
+    assert_eq!(scripted.exchanges.lock().unwrap().len(), 2);
+    assert_eq!(scripted.uses(), 3);
+
+    let minted = r#"minted {"host":"login.example.com","rotated":false}"#;
+    let used = r#"used {"via":"resolve","field":"apiKey"}"#;
+    assert_eq!(scripted.rows(), [minted, used, used, minted, used]);
+    let session = scripted.session.lock().unwrap();
+    for row in session.1.audit_rows("dev").unwrap() {
+        assert_eq!(row.mode.as_deref(), Some("token"));
+        assert_eq!(row.item_id.as_deref(), Some("graph"));
+        let text = format!("{row:?}");
+        assert!(!text.contains("rt-1") && !text.contains("at-"), "{text}");
+    }
+    drop(session);
+    assert_eq!(scripted.stored_key().as_deref(), Some("rt-1"));
+    assert!(scripted.changes.lock().unwrap().is_empty());
+}
+
+// A token endpoint that rotates the refresh token has it written to the item
+// before the access token goes anywhere, in the one write with the `minted`
+// row; the token is held for the item as that write left it, and the next
+// exchange spends the new one; the host hears the item changed.
+#[test]
+fn a_rotated_refresh_token_is_written_to_the_item_before_the_token_is_released() {
+    let (_dir, scripted) = Scripted::minting(
+        graph_key(),
+        vec![
+            Ok(issued("at-1", None, Some("rt-2"))),
+            Ok(issued("at-2", None, None)),
+        ],
+    );
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-1");
+    assert_eq!(scripted.stored_key().as_deref(), Some("rt-2"));
+    assert_eq!(
+        scripted.rows()[0],
+        r#"minted {"host":"login.example.com","rotated":true}"#
+    );
+    assert_eq!(*scripted.changes.lock().unwrap(), [Change::Items]);
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-1");
+    assert_eq!(scripted.exchanges.lock().unwrap().len(), 1);
+
+    scripted.agents().tokens.clear();
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-2");
+    assert!(scripted.exchanges.lock().unwrap()[1].contains("refresh_token=rt-2"));
+}
+
+// The rotated refresh token is kept, or the access token is not released:
+// with the log refusing the row, the item keeps its key, nothing is held and
+// no use is counted. An endpoint that issues nothing releases nothing either.
+#[test]
+fn a_token_whose_rotation_will_not_write_or_that_was_never_issued_is_not_released() {
+    let (_dir, scripted) =
+        Scripted::minting(graph_key(), vec![Ok(issued("at-1", None, Some("rt-2")))]);
+    scripted
+        .session
+        .lock()
+        .unwrap()
+        .1
+        .refuse_audit_writes()
+        .unwrap();
+    assert_eq!(
+        scripted.resolve_graph(false).err(),
+        Some(crate::protocol::Code::AuditUnavailable)
+    );
+    assert_eq!(scripted.stored_key().as_deref(), Some("rt-1"));
+    assert!(scripted.agents().tokens.is_empty());
+    assert_eq!(scripted.uses(), 0);
+
+    let (_dir, scripted) = Scripted::minting(
+        graph_key(),
+        vec![Err(crate::protocol::Code::TokenUnavailable)],
+    );
+    assert_eq!(
+        scripted.resolve_graph(false).err(),
+        Some(crate::protocol::Code::TokenUnavailable)
+    );
+    assert!(scripted.rows().is_empty());
+    assert!(scripted.agents().tokens.is_empty());
+    assert_eq!(scripted.uses(), 0);
+}
+
+// A grant that ended while its token was being minted is served nothing, and
+// the item still takes the refresh token its endpoint rotated to: the old one
+// is spent whatever became of the grant. The host hears the item changed, and
+// the token is held for whoever is next let at the item.
+#[test]
+fn a_grant_ended_while_its_token_was_minted_is_served_nothing_and_the_rotation_is_kept() {
+    let (_dir, scripted) =
+        Scripted::minting(graph_key(), vec![Ok(issued("at-1", None, Some("rt-2")))]);
+    *scripted.during_mint.lock().unwrap() = Some(Box::new(|scripted| {
+        scripted.agents().grants[0].state = State::Revoked;
+    }));
+    assert_eq!(
+        scripted.resolve_graph(false).err(),
+        Some(crate::protocol::Code::GrantDenied)
+    );
+    assert_eq!(scripted.stored_key().as_deref(), Some("rt-2"));
+    assert_eq!(
+        scripted.rows(),
+        [r#"minted {"host":"login.example.com","rotated":true}"#]
+    );
+    assert_eq!(*scripted.changes.lock().unwrap(), [Change::Items]);
+    assert_eq!(scripted.uses(), 0);
+
+    scripted.agents().grants[0].state = State::Active;
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-1");
+    assert_eq!(scripted.exchanges.lock().unwrap().len(), 1);
+}
+
+// A token that ends within the margin a held token is kept clear of is never
+// one to hand out, the first time included: the sidecar is told the endpoint
+// issued nothing it can use.
+#[test]
+fn a_token_that_ends_within_the_margin_is_not_handed_out() {
+    let (_dir, scripted) = Scripted::minting(graph_key(), vec![Ok(issued("at-1", Some(10), None))]);
+    assert_eq!(
+        scripted.resolve_graph(false).err(),
+        Some(crate::protocol::Code::TokenUnavailable)
+    );
+    assert_eq!(scripted.uses(), 0);
+}
+
+// An item edited while its token was being minted is not the item it was
+// minted for: nothing is written over the edit, nothing held, nothing
+// released.
+#[test]
+fn an_item_edited_while_its_token_was_minted_is_served_nothing() {
+    let (_dir, scripted) =
+        Scripted::minting(graph_key(), vec![Ok(issued("at-1", None, Some("rt-2")))]);
+    *scripted.during_mint.lock().unwrap() = Some(Box::new(|scripted| {
+        let edited = rowel_core::models::Entry {
+            api_key: Some("rt-pasted".into()),
+            ..graph_key()
+        };
+        let session = scripted.session.lock().unwrap();
+        crate::testing::seed(&session.1, &scripted.cipher, &edited);
+    }));
+    assert_eq!(
+        scripted.resolve_graph(false).err(),
+        Some(crate::protocol::Code::GrantDenied)
+    );
+    assert_eq!(scripted.stored_key().as_deref(), Some("rt-pasted"));
+    assert!(scripted.rows().is_empty());
+    assert!(scripted.agents().tokens.is_empty());
+}
+
+// A held token is for the item as it was minted from: once its key is
+// replaced (a revoked refresh token pasted over, say) the next resolve mints
+// afresh with the new key, and once the item no longer says how to mint it
+// is told so, the held token handed out to neither.
+#[test]
+fn a_held_token_is_not_handed_out_once_its_item_is_edited() {
+    let (_dir, scripted) = Scripted::minting(
+        graph_key(),
+        vec![
+            Ok(issued("at-1", Some(3600), None)),
+            Ok(issued("at-2", Some(3600), None)),
+        ],
+    );
+    let edit = |entry: rowel_core::models::Entry| {
+        let session = scripted.session.lock().unwrap();
+        crate::testing::seed(&session.1, &scripted.cipher, &entry);
+    };
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-1");
+
+    edit(rowel_core::models::Entry {
+        api_key: Some("rt-pasted".into()),
+        ..graph_key()
+    });
+    assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-2");
+    assert!(scripted.exchanges.lock().unwrap()[1].contains("refresh_token=rt-pasted"));
+
+    edit(rowel_core::models::Entry {
+        api_key: Some("rt-pasted".into()),
+        token_url: None,
+        ..graph_key()
+    });
+    assert_eq!(
+        scripted.resolve_graph(false).err(),
+        Some(crate::protocol::Code::TokenNotSetUp)
+    );
+    assert_eq!(scripted.exchanges.lock().unwrap().len(), 2);
+    assert_eq!(scripted.uses(), 2);
+}
+
+// A `token` grant puts nothing in a body, and an item that does not say how
+// to mint is told so, with no exchange made.
+#[test]
+fn a_token_grant_serves_no_body_and_an_item_that_cannot_mint_says_so() {
+    let (_dir, scripted) = Scripted::minting(graph_key(), vec![Ok(issued("at-1", None, None))]);
+    assert_eq!(
+        scripted.resolve_graph(true).err(),
+        Some(crate::protocol::Code::GrantDenied)
+    );
+    assert!(scripted.exchanges.lock().unwrap().is_empty());
+
+    let no_endpoint = rowel_core::models::Entry {
+        token_url: None,
+        ..graph_key()
+    };
+    let (_dir, scripted) = Scripted::minting(no_endpoint, Vec::new());
+    assert_eq!(
+        scripted.resolve_graph(false).err(),
+        Some(crate::protocol::Code::TokenNotSetUp)
+    );
+    assert!(scripted.exchanges.lock().unwrap().is_empty());
+}
+
+// A `token` ask for an item with no client ID never goes up: refused on
+// record, with what is missing said. The same ask for an item that can mint
+// is put to the person.
+#[test]
+fn a_token_ask_for_an_item_that_cannot_mint_is_refused_before_it_goes_up() {
+    let ask = |entry: rowel_core::models::Entry| {
+        let (dir, scripted) = Scripted::new(Asked::Yes);
+        crate::testing::seed(
+            &scripted.session.lock().unwrap().1,
+            &scripted.cipher,
+            &entry,
+        );
+        let req = GrantRequest {
+            items: ItemSelector::Ids(vec!["graph".into()]),
+            ..shaped(vec![http("graph.example.com", "/v1/*")], vec![Mode::Token])
+        };
+        let reply = host::request_grant(
+            &scripted,
+            "lb",
+            &[],
+            &client("Claude Code", "agent", ClientKind::Agent),
+            req,
+        );
+        (dir, scripted, reply)
+    };
+
+    let (_dir, scripted, reply) = ask(rowel_core::models::Entry {
+        client_id: None,
+        ..graph_key()
+    });
+    assert_eq!(reply.err(), Some(crate::protocol::Code::TokenNotSetUp));
+    assert_eq!(scripted.rows(), [r#"denied {"reason":"token"}"#]);
+    assert!(scripted.agents().grants.is_empty());
+
+    let (_dir, scripted, reply) = ask(graph_key());
+    assert_eq!(reply.unwrap().state, State::Active);
+    assert_eq!(scripted.agents().grants[0].modes, [Mode::Token]);
 }

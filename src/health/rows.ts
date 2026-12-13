@@ -1,8 +1,12 @@
 import type { Audit, AuditItem } from '@/api/tools'
 import { ISSUES, issuesOf, rankOf, type IssueKind } from './issues'
 
-/** What the Health list shows: every entry with an issue, or those with one kind of it. */
-export type HealthFilter = 'all' | IssueKind
+/**
+ * What the Health list shows: every entry with an issue, those with one kind
+ * of it, or — on the desktop — the files on this computer that keep a secret
+ * in plain text (`files`), which are no entry's.
+ */
+export type HealthFilter = 'all' | IssueKind | 'files'
 
 /** The least a row needs to be placed: the entry's id, and a title to break ties on. */
 interface Titled {
@@ -10,8 +14,10 @@ interface Titled {
   title: string
 }
 
-// Whether an entry belongs under a filter: any issue at all for `all`.
+// Whether an entry belongs under a filter: any issue at all for `all`, and
+// never under `files`.
 export const inFilter = (item: AuditItem | undefined, filter: HealthFilter): boolean => {
+  if (filter === 'files') return false
   const kinds = issuesOf(item)
   return filter === 'all' ? kinds.length > 0 : kinds.includes(filter)
 }

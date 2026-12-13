@@ -2,6 +2,7 @@ import type { ComponentType } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Entry, EntryMeta } from '@/api/types'
 import { explained, issueOf, toneOf, type IssueKind, type Tone } from '@/health/issues'
+import { isKnownKind } from '@/kinds'
 import { cx } from '@/utils/cx'
 import { CARD } from '@/components/elements/tokens'
 import Actions from './Actions'
@@ -70,7 +71,9 @@ export default function Issues({ entry, revealed }: Props) {
           )
         })}
       </ul>
-      <Actions kinds={kinds} revealed={revealed} />
+      {/* Every fix takes the editor or the reveal, and an item of a kind
+          this build does not know has neither. */}
+      {isKnownKind(entry.type) && <Actions kinds={kinds} revealed={revealed} />}
     </section>
   )
 }

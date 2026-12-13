@@ -8,6 +8,8 @@
  * - `ui`    — surfaces open over the vault and the list's filters; wiped on lock.
  * - `org`   — the Rowel Servers this device is connected to; read on demand,
  *             kept across a lock.
+ * - `plaintext` — what Health's last check of this computer's files found;
+ *             wiped on lock.
  * - `across` — the other lockboxes' rows, for search; read on demand, wiped
  *             on lock.
  *
@@ -23,4 +25,5 @@ export * from './ui'
 export * from './workspace'
 export * from './account'
 export * from './org'
+export * from './plaintext'
 export * from './across'

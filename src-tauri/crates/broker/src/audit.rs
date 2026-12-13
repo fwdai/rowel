@@ -41,6 +41,10 @@ pub enum Event {
     Granted,
     Denied,
     Used,
+    /// An access token minted from an item's refresh token, for a `token`
+    /// grant: the token endpoint's host and whether it rotated the refresh
+    /// token, never either token.
+    Minted,
     Exposed,
     Ended,
     Revoked,
@@ -61,6 +65,7 @@ impl Event {
             Event::Granted => "granted",
             Event::Denied => "denied",
             Event::Used => "used",
+            Event::Minted => "minted",
             Event::Exposed => "exposed",
             Event::Ended => "ended",
             Event::Revoked => "revoked",
@@ -804,6 +809,7 @@ mod tests {
             Event::Granted,
             Event::Denied,
             Event::Used,
+            Event::Minted,
             Event::Exposed,
             Event::Ended,
             Event::Revoked,

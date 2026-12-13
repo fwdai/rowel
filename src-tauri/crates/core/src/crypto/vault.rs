@@ -452,6 +452,37 @@ mod tests {
         assert!(other.payload_cipher().unseal("1", &sealed).is_err());
     }
 
+    // What a newer build wrote into a payload is kept by every edit made in
+    // Rust alone — unseal, change a field, seal, under this key or another
+    // lockbox's — at the top level and inside a field and a website alike.
+    #[test]
+    fn unknown_payload_keys_survive_an_unseal_and_a_seal() {
+        let written: Entry = serde_json::from_value(serde_json::json!({
+            "id": "1", "type": "login", "title": "Site", "password": "pw",
+            "website": "https://a.test",
+            "websites": [{"url": "https://a.test", "match": "site", "since": 1}],
+            "extra": [{"label": "L", "value": "v", "hint": "h"}],
+            "recoveryCodes": ["a", "b"], "risk": {"score": 3}
+        }))
+        .unwrap();
+        let from = argon2_key().payload_cipher();
+        let to = VaultKey::Argon2 {
+            master: Zeroizing::new(vec![9u8; KEY_LEN]),
+        }
+        .payload_cipher();
+
+        let mut edited = from.unseal("1", &from.seal(&written).unwrap()).unwrap();
+        edited.otp = Some("SEED".into());
+        let moved = to.unseal("1", &to.seal(&edited).unwrap()).unwrap();
+
+        let out = serde_json::to_value(&moved).unwrap();
+        assert_eq!(out["recoveryCodes"], serde_json::json!(["a", "b"]));
+        assert_eq!(out["risk"], serde_json::json!({"score": 3}));
+        assert_eq!(out["websites"][0]["since"], 1);
+        assert_eq!(out["extra"][0]["hint"], "h");
+        assert_eq!(out["otp"], "SEED");
+    }
+
     #[test]
     fn legacy_payload_round_trips() {
         let cipher = VaultKey::legacy_from_password("pw").payload_cipher();

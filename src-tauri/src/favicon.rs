@@ -190,7 +190,8 @@ async fn lookup(host: &str, allowed: &impl Fn() -> bool) -> Option<String> {
 // name. A page can point its icon at a CDN, which is fine; it cannot point it
 // at `http://10.0.0.1/` or have a redirect land there. This is the cheap half
 // of the gate, on the name; where the name actually points is [`public_addrs`].
-fn is_public_https(url: &Url) -> bool {
+// The token exchange (`browser::token`) is held to the same gate.
+pub(crate) fn is_public_https(url: &Url) -> bool {
     url.scheme() == "https" && url.host_str().and_then(safe_host).is_some()
 }
 
@@ -233,7 +234,7 @@ async fn get(mut url: Url, allowed: &impl Fn() -> bool) -> Option<Response> {
 // A client that will connect to `url`'s host only at the public addresses it
 // resolved to just now, and will not follow a redirect on its own. Only a
 // name qualifies: an address literal was refused by name already.
-async fn pinned_client(url: &Url) -> Option<Client> {
+pub(crate) async fn pinned_client(url: &Url) -> Option<Client> {
     let Host::Domain(domain) = url.host()? else {
         return None;
     };

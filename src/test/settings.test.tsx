@@ -2330,7 +2330,7 @@ describe('Settings › export', () => {
   // One warning covers every format, CXF included — it is as plaintext as the
   // other two — and nothing is written until it has been acknowledged.
   it('exports to CXF once the risk is acknowledged', async () => {
-    mockCommand('export_entries', () => '/tmp/rowel-export.json')
+    mockCommand('export_entries', () => ({ path: '/tmp/rowel-export.json', skipped: 0 }))
     await exportPane()
 
     expect(screen.getByTestId('settings-export-format-bitwarden')).toHaveAttribute(
@@ -2358,6 +2358,22 @@ describe('Settings › export', () => {
     })
     expect(await screen.findByText(/rowel-export\.json/)).toBeInTheDocument()
     expect(screen.getByTestId('settings-export-password')).toHaveValue('')
+    expect(screen.queryByTestId('settings-export-skipped')).not.toBeInTheDocument()
+  })
+
+  // What the format cannot hold (a kind this build does not know, a custom
+  // item in CSV) is left out rather than failing the export, and said.
+  it('says how many items the format left out', async () => {
+    mockCommand('export_entries', () => ({ path: '/tmp/rowel-export.csv', skipped: 2 }))
+    await exportPane()
+    await userEvent.click(screen.getByTestId('settings-export-ack'))
+    await userEvent.type(screen.getByTestId('settings-export-password'), 'master-pw')
+    await userEvent.click(screen.getByTestId('settings-export-run'))
+
+    expect(await screen.findByText(/rowel-export\.csv/)).toBeInTheDocument()
+    expect(screen.getByTestId('settings-export-skipped')).toHaveTextContent(
+      '2 items were left out because this format cannot hold them'
+    )
   })
 
   it('says so when the master password is wrong', async () => {
@@ -4168,6 +4184,31 @@ describe('Settings › General › command line tool', () => {
     expect(await screen.findByTestId('settings-cli-installed')).toHaveTextContent(
       `add ${own} to your PATH`
     )
+  })
+
+  // The tool reaches the app only while the Agents switch is on, wherever
+  // autofill stands: a tool that is here with it off says where to turn it on.
+  it('says Agents has to be on for the command to work, until it is', async () => {
+    mockCommand('cli_status', () => linked)
+    await open()
+    expect(await screen.findByTestId('settings-cli-agents-off')).toHaveTextContent(
+      'works only while Agents is on in Settings › Browser & agents'
+    )
+  })
+
+  it('says nothing about Agents once the switch is on, or with no tool here', async () => {
+    mockCommand('cli_status', () => linked)
+    mockCommand('browser_status', () => ({
+      enabled: false,
+      keepassxcCompat: true,
+      agents: { enabled: true, defaultStandingDays: 7 },
+      browsers: [],
+      clients: []
+    }))
+    await open()
+    expect(await screen.findByTestId('settings-cli-installed')).toBeInTheDocument()
+    expect(calls('browser_status')).toHaveLength(1)
+    expect(screen.queryByTestId('settings-cli-agents-off')).not.toBeInTheDocument()
   })
 
   it('removes the command again', async () => {

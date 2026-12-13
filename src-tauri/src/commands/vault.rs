@@ -85,6 +85,11 @@ pub(super) fn now() -> String {
 // redacts, so there is no path by which the webview came to hold one: a key
 // here is one it invented, and honouring it would let it overwrite the key the
 // core holds for that credential with something it can sign with itself.
+//
+// The payload keys this build does not know come off the stored row too (see
+// `Entry::keep_unknown`): the reveal never sent them. And a login's `website`
+// and its list of websites are brought in line with whichever of the two the
+// caller edited, told by the stored row (see `Entry::settle_websites`).
 fn merge_stored(
     entry: &mut Entry,
     store: &SqliteStore,
@@ -108,6 +113,8 @@ fn merge_stored(
         .map_err(store_err)?
         .map(|record| cipher.unseal(&record.id, &record.payload))
         .transpose()?;
+    entry.keep_unknown(stored.as_mut());
+    entry.settle_websites(stored.as_ref());
     entry.record_password_change(stored.as_mut(), now);
     entry.reconcile_ssh_public(stored.as_ref());
     entry.restore_passkey_keys(stored)
@@ -778,6 +785,143 @@ mod tests {
         let stored: Entry = cipher.unseal(&record.id, &record.payload).unwrap();
         assert_eq!(stored.title, "Renamed");
         assert_eq!(stored.passkeys.unwrap()[0].private_key, "k1");
+    }
+
+    // The round trip `reveal_entry` and `save_entry` make with the webview,
+    // as JSON: the reveal as it is sent, `edit` doing what the editor does to
+    // it (a key set, a row of a list spread and changed), and the save that
+    // comes back merged, sealed and written.
+    fn save_from_the_webview(
+        store: &SqliteStore,
+        cipher: &PayloadCipher,
+        edit: impl FnOnce(&mut serde_json::Value),
+    ) -> serde_json::Value {
+        let mut revealed = unsealed(store, cipher);
+        revealed.reconcile_ssh_public(None);
+        let mut json = serde_json::to_value(revealed.redacted()).unwrap();
+        let sent = json.clone();
+        edit(&mut json);
+        let mut incoming: Entry = serde_json::from_value(json).unwrap();
+        merge_stored(&mut incoming, store, cipher, NOW).unwrap();
+        save(store, cipher, &incoming);
+        sent
+    }
+
+    fn stored_json(store: &SqliteStore, cipher: &PayloadCipher) -> serde_json::Value {
+        serde_json::to_value(unsealed(store, cipher)).unwrap()
+    }
+
+    // What a newer build put in a payload survives an edit made here: the
+    // keys this build does not know are never sent to the webview and are
+    // put back from the stored row, and those inside a custom field or a
+    // website ride in the row the editor spreads.
+    #[test]
+    fn unknown_keys_survive_an_edit_made_in_the_webview() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        let written: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site", "password": "pw",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test", "match": "site", "since": 1},
+                {"url": "https://b.test", "match": "exact"}
+            ],
+            "extra": [{"label": "Code", "value": "1", "hint": {"of": "h"}}],
+            "recoveryCodes": ["a", "b"], "risk": {"score": 3}
+        }))
+        .unwrap();
+        save(&store, &cipher, &written);
+
+        let sent = save_from_the_webview(&store, &cipher, |json| {
+            json["title"] = "Renamed".into();
+            json["recoveryCodes"] = "planted".into();
+            let row = json["extra"][0].as_object_mut().unwrap();
+            row.insert("value".into(), "2".into());
+        });
+        assert!(sent.get("recoveryCodes").is_none());
+        assert!(sent.get("risk").is_none());
+
+        let stored = stored_json(&store, &cipher);
+        assert_eq!(stored["title"], "Renamed");
+        assert_eq!(stored["recoveryCodes"], serde_json::json!(["a", "b"]));
+        assert_eq!(stored["risk"], serde_json::json!({"score": 3}));
+        assert_eq!(
+            stored["extra"][0],
+            serde_json::json!({"label": "Code", "value": "2", "hint": {"of": "h"}})
+        );
+        assert_eq!(stored["websites"][0]["since"], 1);
+    }
+
+    // Today's editor edits a login's website and knows nothing of the list:
+    // renaming the login keeps every website, and editing the website moves
+    // the first one, the rest kept with their rules — the hosts column
+    // following both, without the website that is never offered.
+    #[test]
+    fn editing_a_login_keeps_its_other_websites() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        let websites = serde_json::json!([
+            {"url": "https://a.test/in", "match": "site"},
+            {"url": "https://b.test", "match": "exact"},
+            {"url": "https://c.test", "match": "never"}
+        ]);
+        let written: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test/in", "websites": websites
+        }))
+        .unwrap();
+        save(&store, &cipher, &written);
+
+        save_from_the_webview(&store, &cipher, |json| json["title"] = "Renamed".into());
+        let stored = stored_json(&store, &cipher);
+        assert_eq!(stored["title"], "Renamed");
+        assert_eq!(stored["websites"], websites);
+
+        save_from_the_webview(&store, &cipher, |json| {
+            json["website"] = "https://a2.test".into();
+        });
+        let stored = stored_json(&store, &cipher);
+        assert_eq!(stored["website"], "https://a2.test");
+        assert_eq!(
+            stored["websites"][0],
+            serde_json::json!({"url": "https://a2.test", "match": "site"})
+        );
+        assert_eq!(stored["websites"][1], websites[1]);
+        assert_eq!(stored["websites"][2], websites[2]);
+
+        let meta = store.row_meta("l1").unwrap().unwrap();
+        assert_eq!(meta.url_host, "a2.test");
+        assert_eq!(meta.url_hosts.as_deref(), Some(r#"["a2.test","b.test"]"#));
+    }
+
+    // An editor of the list sends `website` as it was revealed and the list
+    // changed: the list's first URL becomes the login's website, and the
+    // columns follow it.
+    #[test]
+    fn editing_the_list_of_websites_moves_the_website_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher) = open(&dir);
+        let written: Entry = serde_json::from_value(serde_json::json!({
+            "id": "l1", "type": "login", "title": "Site",
+            "website": "https://a.test",
+            "websites": [
+                {"url": "https://a.test", "match": "site"},
+                {"url": "https://b.test", "match": "exact"}
+            ]
+        }))
+        .unwrap();
+        save(&store, &cipher, &written);
+
+        save_from_the_webview(&store, &cipher, |json| {
+            json["websites"].as_array_mut().unwrap().reverse();
+        });
+        let stored = stored_json(&store, &cipher);
+        assert_eq!(stored["website"], "https://b.test");
+        assert_eq!(stored["websites"][0]["match"], "exact");
+        assert_eq!(stored["websites"][1]["url"], "https://a.test");
+        let meta = store.row_meta("l1").unwrap().unwrap();
+        assert_eq!(meta.url_host, "b.test");
+        assert_eq!(meta.url_hosts.as_deref(), Some(r#"["b.test","a.test"]"#));
     }
 
     // A keyless passkey the stored row cannot account for — here a brand new
