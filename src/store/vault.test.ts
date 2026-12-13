@@ -22,6 +22,8 @@ import {
   takeGenerator,
   newEntry,
   saveEntry,
+  duplicateEntry,
+  clearSession,
   deleteEntry,
   attachFile,
   removeAttachment,
@@ -123,6 +125,51 @@ describe('saveEntry', () => {
     const saved = calls('save_entry')[0].entry as Entry
     expect(saved.type === 'login' && saved.passkeys).toEqual(passkeys)
     expect(useVault.getState().items[0]).not.toHaveProperty('passkeys')
+  })
+})
+
+// A write's answer is the row to list and select. One that lands after the
+// session that asked is gone — the vault locked, another lockbox opened — is
+// that lockbox's row, and the one open now never asked for it.
+describe('an answer that outlives its session', () => {
+  it.each([
+    [
+      'a save',
+      'save_entry',
+      () => saveEntry({ type: 'login', title: 'Old lockbox', username: 'u', password: 'p' }),
+      meta('late', 'Old lockbox')
+    ],
+    [
+      'a duplicate',
+      'duplicate_entry',
+      () => duplicateEntry('a', 'Old lockbox copy'),
+      { entry: meta('late', 'Old lockbox copy'), attachmentsSkipped: 2 }
+    ]
+  ])('%s is left out of the lockbox open now', async (_, command, write, answered) => {
+    const answer = deferred<unknown>()
+    mockCommand(command, () => answer.promise)
+    setEntries([meta('a')])
+    const written = write()
+
+    clearSession()
+    setEntries([meta('b')])
+    answer.resolve(answered)
+
+    expect((await written) ?? 0).toBe(0)
+    expect(useVault.getState().items.map(item => item.id)).toEqual(['b'])
+    expect(useVault.getState().currentId).toBeNull()
+    expect(useVault.getState().editing).toBe(false)
+  })
+
+  it('tells nobody of a write that failed after its session went', async () => {
+    const answer = deferred<unknown>()
+    mockCommand('duplicate_entry', () => answer.promise)
+    const written = duplicateEntry('a', 'Old lockbox copy')
+
+    clearSession()
+    answer.reject({ kind: 'locked' })
+
+    await expect(written).resolves.toBe(0)
   })
 })
 

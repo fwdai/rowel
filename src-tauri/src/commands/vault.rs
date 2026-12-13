@@ -1,5 +1,5 @@
 use crate::app::APP_NAME;
-use crate::crypto::{AttachmentCipher, PayloadCipher, VaultKey};
+use crate::crypto::{PayloadCipher, VaultKey};
 use crate::error::{Error, Result};
 use crate::events;
 use crate::grants::{self, PathGrants, Purpose};
@@ -7,7 +7,7 @@ use crate::models::{Entry, EntryMetaDto, VaultData};
 use crate::org::lockboxes::is_org_lockbox_dir;
 use crate::session::{list_deleted_metas, list_metas, meta_dto_of, store_err, Session};
 use crate::state::AppState;
-use crate::store::{migrate, Record, SqliteStore, VaultStore};
+use crate::store::{migrate, Attachment, Record, SqliteStore, VaultStore};
 use crate::sync::engine::WorkspaceVault;
 use crate::workspace::{self, Registry};
 use crate::{auth, credential_identities, crypto, save, storage, sync};
@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq;
 use tauri::{AppHandle, Manager, State};
 use zeroize::Zeroizing;
+
+use super::across::{refiled, Ciphers, Stored};
+use super::attachments::MAX_VAULT_ATTACHMENT_BYTES;
 
 // Decrypt one entry on demand (view/edit): fetch its payload and unseal it with
 // the session payload key. Nothing is cached in the session.
@@ -158,32 +161,48 @@ pub struct Duplicated {
 }
 
 // Copy a live entry into a new one titled `title` (the webview's translated
-// "X copy"), its files with it (see `attachments::copies_of`). Made here rather
-// than as a save of what a reveal hands out, which carries neither the payload
-// keys this build does not know nor the files.
+// "X copy"), its files with it. Made here rather than as a save of what a
+// reveal hands out, which carries neither the payload keys this build does
+// not know nor the files.
 //
-// On the blocking pool, with the session guard held throughout: the entry and
-// its files are written together into the session that asked, and the files
-// are re-sealed one by one, which for a lockbox near its budget is tens of
-// megabytes.
+// In the three steps a copy into another lockbox takes (`across`), with its
+// pieces: the item and its files are read as they are stored, under the
+// session lock; sealed again with the lock let go, since the files of a
+// lockbox near its budget are tens of megabytes; and written in one
+// transaction, into the session they were read from and no other — a lock,
+// another lockbox opened or a password changed meanwhile writes nothing.
+//
+// What a copy carries is not what a copy into another lockbox carries
+// (`across::resealed`): there the item arrives whole, passkeys included, as
+// the one holder of them in that lockbox. Here the copy sits beside its
+// original, and leaves behind what can belong to one item only
+// (`Entry::duplicate`).
 #[tauri::command]
-pub async fn duplicate_entry(id: String, title: String, app: AppHandle) -> Result<Duplicated> {
+pub async fn duplicate_entry(
+    id: String,
+    title: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Duplicated> {
+    let epoch = super::unlocked_epoch(&state)?;
     let handle = app.clone();
     let duplicated = super::blocking(move || {
         let state = handle.state::<AppState>();
+        let (stored, ciphers, room) = {
+            let session = state.session.lock().unwrap();
+            let store = session.store_at(epoch)?;
+            (
+                Stored::read(store, &id)?,
+                Ciphers::of(session.key()?),
+                attachment_room(store)?,
+            )
+        };
+        let copy = duplicate_of(&stored, &ciphers, &title, &now(), room)?;
         let session = state.session.lock().unwrap();
-        let store = session.store()?;
-        let files = session.key()?.attachment_cipher();
-        let (copy, attachments_skipped) = duplicate_in(
-            store,
-            &session.payload_cipher()?,
-            files.as_ref(),
-            &id,
-            &title,
-            &now(),
-        )?;
+        let store = session.store_at(epoch)?;
+        let attachments_skipped = write_duplicate(store, &copy)?;
         Ok(Duplicated {
-            entry: meta_dto_of(store, &copy)?,
+            entry: meta_dto_of(store, &copy.record.id)?,
             attachments_skipped,
         })
     })
@@ -192,39 +211,73 @@ pub async fn duplicate_entry(id: String, title: String, app: AppHandle) -> Resul
     Ok(duplicated)
 }
 
-// The copy of `id` written under a new id, and how many of its files were
-// left behind. Everything is sealed before anything is written, so a file
-// that will not open leaves no half-made copy. A vault on the legacy key
-// (`files` is `None`) has no files to copy.
-fn duplicate_in(
-    store: &SqliteStore,
-    cipher: &PayloadCipher,
-    files: Option<&AttachmentCipher>,
-    id: &str,
+/// What is left of `store`'s budget for files.
+fn attachment_room(store: &SqliteStore) -> Result<u64> {
+    let used = store.attachment_bytes().map_err(store_err)?;
+    Ok(MAX_VAULT_ATTACHMENT_BYTES.saturating_sub(used))
+}
+
+/// A copy of an item, sealed and not yet written.
+struct Duplicate {
+    record: Record,
+    files: Vec<Attachment>,
+    /// How many of the original's files were left behind.
+    skipped: usize,
+}
+
+/// The copy of `stored` under a new id and `title`, sealed with the ciphers
+/// it was sealed with. Its files come with it, each sealed again under an id
+/// of its own, since a seal is bound to its id: all of them or none, and none
+/// when together they do not fit `room`, with nothing unsealed for it.
+fn duplicate_of(
+    stored: &Stored,
+    ciphers: &Ciphers,
     title: &str,
     now: &str,
-) -> Result<(String, usize)> {
+    room: u64,
+) -> Result<Duplicate> {
     if title.trim().is_empty() {
         return Err(Error::Unsupported("a copy needs a title".into()));
     }
-    let record = store.get(id).map_err(store_err)?.ok_or(Error::NotFound)?;
-    let copy = cipher.unseal(&record.id, &record.payload)?.duplicate(
-        migrate::new_entry_id(),
-        title.to_string(),
-        now,
-    );
-    let (attachments, skipped) = match files {
-        Some(files) => super::attachments::copies_of(store, files, id, &copy.id)?,
-        None => (Vec::new(), 0),
-    };
-    let payload = cipher.seal(&copy)?;
-    store
-        .upsert(&migrate::build_record(&copy, payload)?)
-        .map_err(store_err)?;
-    for attachment in &attachments {
-        store.insert_attachment(attachment).map_err(store_err)?;
+    let copy = ciphers
+        .items
+        .unseal(&stored.record.id, &stored.record.payload)?
+        .duplicate(migrate::new_entry_id(), title.to_string(), now);
+    let record = migrate::build_record(&copy, ciphers.items.seal(&copy)?)?;
+    if stored.files_size() > room {
+        return Ok(Duplicate {
+            record,
+            files: Vec::new(),
+            skipped: stored.files.len(),
+        });
     }
-    Ok((copy.id, skipped))
+    let files = stored
+        .files
+        .iter()
+        .map(|file| refiled(file, &record.id, ciphers, ciphers, record.updated_at))
+        .collect::<Result<_>>()?;
+    Ok(Duplicate {
+        record,
+        files,
+        skipped: 0,
+    })
+}
+
+/// `copy` written in one transaction, its row and its files together, so a
+/// write that fails leaves nothing of it. The budget is asked about again
+/// here, under the lock the write is made under: files that fitted when they
+/// were read and no longer do are left behind like any that do not fit. How
+/// many files the copy went without.
+fn write_duplicate(store: &SqliteStore, copy: &Duplicate) -> Result<usize> {
+    let size: u64 = copy.files.iter().map(|f| f.meta.size.max(0) as u64).sum();
+    let files: &[Attachment] = match size > attachment_room(store)? {
+        true => &[],
+        false => &copy.files,
+    };
+    store
+        .merge(std::slice::from_ref(&copy.record), files, &[])
+        .map_err(store_err)?;
+    Ok(copy.skipped + copy.files.len() - files.len())
 }
 
 // Tombstone one entry (retained for sync); it drops out of the list.
@@ -753,7 +806,7 @@ pub async fn save_env_file(
 mod tests {
     use super::*;
     use crate::commands::attachments::MAX_VAULT_ATTACHMENT_BYTES;
-    use crate::crypto::{KdfParams, VaultKey};
+    use crate::crypto::{AttachmentCipher, KdfParams, VaultKey};
     use crate::models::{Passkey, PasswordHistoryItem};
     use crate::store::{Attachment, AttachmentMeta, SqliteStore};
     use crate::workspace::{dir_of, statuses, PRIMARY_ID};
@@ -782,8 +835,12 @@ mod tests {
         }
     }
 
+    fn legacy_key() -> VaultKey {
+        VaultKey::legacy_from_password("pw")
+    }
+
     fn open(dir: &tempfile::TempDir) -> (SqliteStore, PayloadCipher) {
-        let key = VaultKey::legacy_from_password("pw");
+        let key = legacy_key();
         let store = SqliteStore::open(&dir.path().join("vault.db"), key.sqlcipher_key().as_slice())
             .unwrap();
         (store, key.payload_cipher())
@@ -1212,11 +1269,15 @@ mod tests {
         cipher.unseal(&record.id, &record.payload).unwrap()
     }
 
+    fn files_key() -> VaultKey {
+        VaultKey::Argon2 {
+            master: Zeroizing::new(vec![3u8; 32]),
+        }
+    }
+
     // A vault whose key seals files, as every one but a legacy vault's does.
     fn open_with_files(dir: &tempfile::TempDir) -> (SqliteStore, PayloadCipher, AttachmentCipher) {
-        let key = VaultKey::Argon2 {
-            master: Zeroizing::new(vec![3u8; 32]),
-        };
+        let key = files_key();
         let store = SqliteStore::open(&dir.path().join("vault.db"), key.sqlcipher_key().as_slice())
             .unwrap();
         (
@@ -1245,6 +1306,56 @@ mod tests {
             .unwrap();
     }
 
+    // Another item whose one file takes the lockbox's budget for files down
+    // to `left` bytes. The budget counts sizes, so the file need not hold
+    // the bytes.
+    fn fill(store: &SqliteStore, cipher: &PayloadCipher, left: u64) {
+        save(
+            store,
+            cipher,
+            &Entry {
+                id: "other".into(),
+                ..login(vec![])
+            },
+        );
+        let used = store.attachment_bytes().unwrap();
+        store
+            .import_attachments(&[Attachment {
+                meta: AttachmentMeta {
+                    id: "big".into(),
+                    entry_id: "other".into(),
+                    name: "big.bin".into(),
+                    mime: None,
+                    size: (MAX_VAULT_ATTACHMENT_BYTES - used - left) as i64,
+                    created_at: 1,
+                    updated_at: 1,
+                    deleted_at: None,
+                },
+                blob: b"sealed".to_vec(),
+            }])
+            .unwrap();
+    }
+
+    // stored, sealed again, written.
+    fn duplicate_in(
+        store: &SqliteStore,
+        key: &VaultKey,
+        id: &str,
+        title: &str,
+        now: &str,
+    ) -> Result<(String, usize)> {
+        let stored = Stored::read(store, id)?;
+        let copy = duplicate_of(
+            &stored,
+            &Ciphers::of(key),
+            title,
+            now,
+            attachment_room(store)?,
+        )?;
+        let skipped = write_duplicate(store, &copy)?;
+        Ok((copy.record.id.clone(), skipped))
+    }
+
     // A copy is a new row holding everything the original holds, a newer
     // build's keys among it, under its own id, title and stamps; the original
     // is left as it was.
@@ -1262,7 +1373,7 @@ mod tests {
         save(&store, &cipher, &original);
         let before = stored_json(&store, &cipher);
 
-        let (id, skipped) = duplicate_in(&store, &cipher, None, "l1", "Bank copy", NOW).unwrap();
+        let (id, skipped) = duplicate_in(&store, &legacy_key(), "l1", "Bank copy", NOW).unwrap();
         assert_ne!(id, "l1");
         assert_eq!(skipped, 0);
 
@@ -1314,7 +1425,7 @@ mod tests {
             },
         );
 
-        let (id, _) = duplicate_in(&store, &cipher, None, "l1", "Site copy", NOW).unwrap();
+        let (id, _) = duplicate_in(&store, &legacy_key(), "l1", "Site copy", NOW).unwrap();
         let copy = read(&store, &cipher, &id);
         assert_eq!(copy.password.as_deref(), Some("new"));
         assert!(copy.passkeys.is_none());
@@ -1341,16 +1452,16 @@ mod tests {
         save(&store, &cipher, &login(vec![]));
 
         assert!(matches!(
-            duplicate_in(&store, &cipher, None, "l1", "  ", NOW),
+            duplicate_in(&store, &legacy_key(), "l1", "  ", NOW),
             Err(Error::Unsupported(_))
         ));
         assert!(matches!(
-            duplicate_in(&store, &cipher, None, "missing", "Copy", NOW),
+            duplicate_in(&store, &legacy_key(), "missing", "Copy", NOW),
             Err(Error::NotFound)
         ));
         store.delete("l1").unwrap();
         assert!(matches!(
-            duplicate_in(&store, &cipher, None, "l1", "Copy", NOW),
+            duplicate_in(&store, &legacy_key(), "l1", "Copy", NOW),
             Err(Error::NotFound)
         ));
         assert!(list_metas(&store).unwrap().is_empty());
@@ -1367,8 +1478,7 @@ mod tests {
         attach(&store, &files, "a1", "scan.pdf", b"the scan");
         attach(&store, &files, "a2", "photo.png", b"the photo");
 
-        let (id, skipped) =
-            duplicate_in(&store, &cipher, Some(&files), "l1", "Site copy", NOW).unwrap();
+        let (id, skipped) = duplicate_in(&store, &files_key(), "l1", "Site copy", NOW).unwrap();
         assert_eq!(skipped, 0);
 
         let mut copied: Vec<(String, Vec<u8>)> = store
@@ -1412,26 +1522,10 @@ mod tests {
         save(&store, &cipher, &login(vec![]));
         attach(&store, &files, "a1", "a.txt", b"1234");
         attach(&store, &files, "a2", "b.txt", b"5678");
-        // The budget counts sizes, so the filler need not hold the bytes: it
-        // leaves room for one more four-byte file, not two.
-        store
-            .import_attachments(&[Attachment {
-                meta: AttachmentMeta {
-                    id: "big".into(),
-                    entry_id: "other".into(),
-                    name: "big.bin".into(),
-                    mime: None,
-                    size: (MAX_VAULT_ATTACHMENT_BYTES - 8 - 7) as i64,
-                    created_at: 1,
-                    updated_at: 1,
-                    deleted_at: None,
-                },
-                blob: b"sealed".to_vec(),
-            }])
-            .unwrap();
+        // Room for one more four-byte file, not two.
+        fill(&store, &cipher, 7);
 
-        let (id, skipped) =
-            duplicate_in(&store, &cipher, Some(&files), "l1", "Site copy", NOW).unwrap();
+        let (id, skipped) = duplicate_in(&store, &files_key(), "l1", "Site copy", NOW).unwrap();
         assert_eq!(skipped, 2);
         assert!(store.list_attachments(&id).unwrap().is_empty());
         assert_eq!(read(&store, &cipher, &id).title, "Site copy");
@@ -1439,6 +1533,33 @@ mod tests {
         assert_eq!(
             store.attachment_bytes().unwrap(),
             MAX_VAULT_ATTACHMENT_BYTES - 7
+        );
+    }
+
+    // The files are sealed with the lock let go, so the budget can fill up
+    // between the read and the write. The write asks again: files that no
+    // longer fit are left behind, and the copy is made without them, rather
+    // than written over the budget.
+    #[test]
+    fn a_duplicate_whose_files_stopped_fitting_is_written_without_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, cipher, files) = open_with_files(&dir);
+        save(&store, &cipher, &login(vec![]));
+        attach(&store, &files, "a1", "a.txt", b"1234");
+
+        let stored = Stored::read(&store, "l1").unwrap();
+        let room = attachment_room(&store).unwrap();
+        let copy =
+            duplicate_of(&stored, &Ciphers::of(&files_key()), "Site copy", NOW, room).unwrap();
+        assert_eq!((copy.files.len(), copy.skipped), (1, 0));
+
+        fill(&store, &cipher, 3);
+        assert_eq!(write_duplicate(&store, &copy).unwrap(), 1);
+        assert!(store.list_attachments(&copy.record.id).unwrap().is_empty());
+        assert_eq!(read(&store, &cipher, &copy.record.id).title, "Site copy");
+        assert_eq!(
+            store.attachment_bytes().unwrap(),
+            MAX_VAULT_ATTACHMENT_BYTES - 3
         );
     }
 

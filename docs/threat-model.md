@@ -746,8 +746,14 @@ whole and its bytes would reach the webview on every reveal.
   `commands/vault.rs`) copies its files in Rust: each is unsealed and sealed
   again under a fresh id bound to the copy, so the webview never holds the
   bytes. The copy takes them only if all of them fit in what is left of the
-  128 MiB, and none otherwise. The copy carries no passkey, so a credential
-  never exists on two items, and no password history.
+  128 MiB, and none otherwise. The item and its files are read under the
+  session lock, sealed again with it let go, and written in one transaction
+  into the session they were read from: a write that fails leaves nothing of
+  the copy, and a lock, a lockbox switch or a password change in between
+  writes nothing. The copy carries no passkey, so a credential never exists
+  on two items in a lockbox, and no password history. A copy into another
+  lockbox (`commands/across.rs`) is a different act and carries the item
+  whole.
 
 ### Password history
 

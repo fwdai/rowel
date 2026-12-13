@@ -366,6 +366,26 @@ export const clearSession = () => {
   useApp.setState(state => ({ remoteVaults: [], locks: state.locks + 1 }))
 }
 
+/**
+ * `request`'s answer, or `null` when the session that asked is gone by the time
+ * it lands (`locks`): the vault locked, or another lockbox was opened. What
+ * Rust answers then — rows, an id to select, an error to tell — belongs to the
+ * lockbox that was open, and the one open now never asked for it. Rust keeps
+ * the same check around its own awaits, so nothing is written there either.
+ * Every write whose answer goes into the list waits through here.
+ */
+export const inSession = async <T>(request: () => Promise<T>): Promise<T | null> => {
+  const session = useApp.getState().locks
+  const gone = () => useApp.getState().locks !== session
+  try {
+    const answer = await request()
+    return gone() ? null : answer
+  } catch (error) {
+    if (gone()) return null
+    throw error
+  }
+}
+
 /** What the last sync run found in the account and not here. */
 export const setRemoteVaults = (files: RemotePack[]) => useApp.setState({ remoteVaults: files })
 

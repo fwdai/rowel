@@ -235,13 +235,13 @@ fn target_of(root: &Path, registry: &Registry, active: &str, id: &str) -> Result
 
 /// A lockbox's two ciphers: its items' and their files'. A legacy key has no
 /// cipher for files.
-struct Ciphers {
-    items: PayloadCipher,
-    files: Option<AttachmentCipher>,
+pub(super) struct Ciphers {
+    pub(super) items: PayloadCipher,
+    pub(super) files: Option<AttachmentCipher>,
 }
 
 impl Ciphers {
-    fn of(key: &VaultKey) -> Self {
+    pub(super) fn of(key: &VaultKey) -> Self {
         Self {
             items: key.payload_cipher(),
             files: key.attachment_cipher(),
@@ -270,9 +270,33 @@ impl<'a> Destination<'a> {
 
 /// One item of the open lockbox as it is stored: its row and its files, both
 /// sealed.
-struct Stored {
-    record: Record,
-    files: Vec<Attachment>,
+pub(super) struct Stored {
+    pub(super) record: Record,
+    pub(super) files: Vec<Attachment>,
+}
+
+impl Stored {
+    /// The live item `id` of `store`, and its live files.
+    pub(super) fn read(store: &SqliteStore, id: &str) -> Result<Self> {
+        let record = store.get(id).map_err(store_err)?.ok_or(Error::NotFound)?;
+        let files = store
+            .list_attachments(id)
+            .map_err(store_err)?
+            .iter()
+            .map(|meta| {
+                store
+                    .get_attachment(&meta.id)
+                    .map_err(store_err)?
+                    .ok_or(Error::NotFound)
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { record, files })
+    }
+
+    /// What the files weigh against a lockbox's budget for them.
+    pub(super) fn files_size(&self) -> u64 {
+        self.files.iter().map(|f| f.meta.size.max(0) as u64).sum()
+    }
 }
 
 /// Each of `ids` into `to`, a moved one then taken out of the open lockbox by
@@ -322,20 +346,7 @@ fn transfer_all(
 
 fn read_stored(state: &AppState, epoch: Epoch, id: &str) -> Result<Stored> {
     let session = state.session.lock().unwrap();
-    let store = session.store_at(epoch)?;
-    let record = store.get(id).map_err(store_err)?.ok_or(Error::NotFound)?;
-    let files = store
-        .list_attachments(id)
-        .map_err(store_err)?
-        .iter()
-        .map(|meta| {
-            store
-                .get_attachment(&meta.id)
-                .map_err(store_err)?
-                .ok_or(Error::NotFound)
-        })
-        .collect::<Result<_>>()?;
-    Ok(Stored { record, files })
+    Stored::read(session.store_at(epoch)?, id)
 }
 
 /// `stored`, unsealed with the open lockbox's ciphers, sealed with the other's
@@ -349,7 +360,7 @@ fn read_stored(state: &AppState, epoch: Epoch, id: &str) -> Result<Stored> {
 /// after it had been removed here. The id is new to the other lockbox, so the
 /// merge writes the rows as they are.
 fn place(stored: &Stored, from: &Ciphers, to: &mut Destination, mode: Mode) -> Result<()> {
-    let size: u64 = stored.files.iter().map(|f| f.meta.size.max(0) as u64).sum();
+    let size = stored.files_size();
     if size > to.room {
         return Err(Error::VaultFull);
     }
@@ -404,7 +415,7 @@ fn resealed(
 
 /// One file of the item, unsealed with `from` and sealed with `to` under a new
 /// id, which is what its seal is bound to.
-fn refiled(
+pub(super) fn refiled(
     file: &Attachment,
     entry_id: &str,
     from: &Ciphers,

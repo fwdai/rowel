@@ -16,7 +16,7 @@ import type { EntryDraft } from '@/kinds/draft'
 import { isKnownKind } from '@/kinds/known'
 import { usePrefs, setPref } from './prefs'
 import { useUi, setFilterType, setView } from './ui'
-import { scheduleSync } from './app'
+import { inSession, scheduleSync } from './app'
 
 /**
  * What the unlocked vault put on screen: the rows, which one is selected and
@@ -423,7 +423,8 @@ const each = async <T>(ids: readonly string[], op: (id: string) => Promise<T>) =
 }
 
 export const saveEntry = async (draft: EntryDraft) => {
-  const meta = await saveEntryCmd(buildEntry(draft))
+  const meta = await inSession(() => saveEntryCmd(buildEntry(draft)))
+  if (!meta) return
   setEntries(upsert(useVault.getState().items, meta))
   // A save always lands somewhere the user can see it: a filter that would
   // hide the row just written is dropped rather than silently swallowing it.
@@ -556,9 +557,12 @@ export const clearPasswordHistory = async (id: string) => {
 
 // Copies an item into a new one and opens the copy in the editor, where its
 // title is the first thing to change. Answers how many of the original's
-// files did not come along (see `Duplicated`).
+// files did not come along (see `Duplicated`), and nothing of a copy asked
+// for in a session that is gone (`inSession`).
 export const duplicateEntry = async (id: string, title: string): Promise<number> => {
-  const { entry, attachmentsSkipped } = await duplicateEntryCmd(id, title)
+  const duplicated = await inSession(() => duplicateEntryCmd(id, title))
+  if (!duplicated) return 0
+  const { entry, attachmentsSkipped } = duplicated
   setEntries(upsert(useVault.getState().items, entry))
   setCurrentEntry(entry.id)
   edit(false)

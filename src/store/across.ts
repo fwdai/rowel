@@ -6,7 +6,7 @@ import {
   type LockboxEntry,
   type TransferReport
 } from '@/api/across'
-import { refreshApp, scheduleSync, useApp } from './app'
+import { inSession, refreshApp, scheduleSync } from './app'
 import { setEntries, useVault } from './vault'
 
 /**
@@ -74,9 +74,10 @@ export const transferEntries = async (
   ids: string[],
   workspaceId: string
 ): Promise<TransferReport | null> => {
-  const session = useApp.getState().locks
-  const report = await (mode === 'move' ? entriesMove : entriesCopy)(ids, workspaceId)
-  if (useApp.getState().locks !== session) return null
+  const report = await inSession(() =>
+    (mode === 'move' ? entriesMove : entriesCopy)(ids, workspaceId)
+  )
+  if (!report) return null
   const crossed = report.done.length > 0
   if (crossed && mode === 'move') {
     const gone = new Set(report.done)
