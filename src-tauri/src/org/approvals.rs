@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use rowel_broker::actions::ClientKind;
 use rowel_broker::agents::{now_ms, Verdict};
-use rowel_broker::grant::Target;
+use rowel_broker::grant::{SshUse, Target};
 use tauri::async_runtime::block_on;
 use tauri::{AppHandle, Manager};
 
@@ -295,6 +295,27 @@ fn target_of(target: &events::AskTarget) -> Target {
             methods: methods.clone(),
         },
         events::AskTarget::Command { line } => Target::Command(line.clone()),
+        events::AskTarget::SshLogin {
+            key,
+            user,
+            host,
+            host_key,
+        } => Target::Ssh {
+            key: key.clone(),
+            purpose: SshUse::Login {
+                user: user.clone(),
+                host: host.clone(),
+                host_key: host_key.clone(),
+            },
+        },
+        events::AskTarget::SshNamespace { key, namespace } => Target::Ssh {
+            key: key.clone(),
+            purpose: SshUse::Namespace(namespace.clone()),
+        },
+        events::AskTarget::SshUnverified { key } => Target::Ssh {
+            key: key.clone(),
+            purpose: SshUse::Unverified,
+        },
     }
 }
 

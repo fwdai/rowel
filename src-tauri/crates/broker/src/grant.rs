@@ -25,7 +25,8 @@ use rowel_core::host::{is_public_suffix, site_matches};
 /// someone else — so a grant for one never covers the other. `token` puts a
 /// request header's worth of short-lived access token there instead, minted
 /// in the broker from the item's refresh token (`crate::token`), which never
-/// leaves it.
+/// leaves it. `sign` is an SSH key's signature, made for whoever asked
+/// through the SSH agent: the key never leaves, only what it signed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -35,6 +36,7 @@ pub enum Mode {
     Body,
     Token,
     Env,
+    Sign,
 }
 
 impl Mode {
@@ -47,6 +49,7 @@ impl Mode {
             Mode::Body => "body",
             Mode::Token => "token",
             Mode::Env => "env",
+            Mode::Sign => "sign",
         }
     }
 
@@ -110,9 +113,60 @@ pub enum Target {
     /// `env`: a glob over the *full* command line, never `argv[0]` alone, so a
     /// rule for `node deploy.js*` says nothing about `node -e …`.
     Command(String),
+    /// `sign`: the SSH key that signs, by its `SHA256:…` fingerprint, and
+    /// what its signature is for ([`SshUse`]). The key is named itself, not
+    /// by the item that holds it, so a grant or a rule is for that key and
+    /// stops covering the item once another key is put in it.
+    Ssh { key: String, purpose: SshUse },
 }
 
-/// What is being asked for, as the host saw it: a page, a request, a command.
+/// What an SSH signature is for, as the SSH agent reads it out of the data it
+/// is asked to sign (`ssh::purpose`): signing in as `user` to the host that
+/// holds `host_key` — the `SHA256:…` fingerprint of the key the connection
+/// proved it is talking to — a signature under a namespace, as
+/// `ssh-keygen -Y sign -n` makes one (`git` for a commit); or neither — a
+/// sign-in to a host nothing proved, or data that is neither — which no
+/// grant or rule covers, so it is asked for every time.
+///
+/// `host` is what to call the host: the name `~/.ssh/known_hosts` gave its
+/// key when the signature was asked for, or the fingerprint again. It is a
+/// label for the dialog and the lists and decides nothing: the file is the
+/// user's to write, and any program of theirs can write a name into it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SshUse {
+    Login {
+        user: String,
+        host: String,
+        host_key: String,
+    },
+    Namespace(String),
+    Unverified,
+}
+
+impl SshUse {
+    /// Whether a grant or a rule for `self` covers a signature for `asked`:
+    /// the same user at the host with the same key, whatever either calls
+    /// that host, or the same namespace. An unverified use covers nothing,
+    /// and is covered by nothing.
+    fn covers(&self, asked: &SshUse) -> bool {
+        match (self, asked) {
+            (
+                SshUse::Login { user, host_key, .. },
+                SshUse::Login {
+                    user: asked_user,
+                    host_key: asked_host_key,
+                    ..
+                },
+            ) => user == asked_user && host_key == asked_host_key,
+            (SshUse::Namespace(saved), SshUse::Namespace(asked)) => saved == asked,
+            _ => false,
+        }
+    }
+}
+
+/// What is being asked for, as the host saw it: a page, a request, a command,
+/// a signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probe<'a> {
     Origin(&'a str),
@@ -122,6 +176,10 @@ pub enum Probe<'a> {
         method: &'a str,
     },
     Command(&'a str),
+    Ssh {
+        key: &'a str,
+        purpose: &'a SshUse,
+    },
 }
 
 impl Target {
@@ -147,6 +205,13 @@ impl Target {
                         || methods.iter().any(|m| m.eq_ignore_ascii_case(method)))
             }
             (Target::Command(pattern), Probe::Command(line)) => command_matches(pattern, line),
+            (
+                Target::Ssh { key, purpose },
+                Probe::Ssh {
+                    key: asked_key,
+                    purpose: asked,
+                },
+            ) => key == asked_key && purpose.covers(asked),
             _ => false,
         }
     }
@@ -158,9 +223,9 @@ impl Target {
     /// pattern for `header`, `token` and `body` whose host stays inside one
     /// registrable domain, and which for `body` is one endpoint
     /// ([`http_target_fits`]); a command line for `env` with no bare `*`, so
-    /// it covers the line as written and no other ([`command_is_literal`]).
-    /// The one pairing for every ask put to a person, a client's or one a
-    /// Rowel Server routes.
+    /// it covers the line as written and no other ([`command_is_literal`]);
+    /// an SSH use for `sign`. The one pairing for every ask put to a person,
+    /// a client's or one a Rowel Server routes.
     pub fn fits(&self, mode: Mode) -> bool {
         self.unshowable().is_none()
             && match (self, mode) {
@@ -169,13 +234,28 @@ impl Target {
                     http_target_fits(host, path, mode)
                 }
                 (Target::Command(line), Mode::Env) => command_is_literal(line),
+                (Target::Ssh { .. }, Mode::Sign) => true,
                 _ => false,
             }
     }
 
+    /// Whether a yes for this target may be kept as a standing rule: every
+    /// target but an unverified SSH use, which no rule could cover
+    /// ([`SshUse::covers`]), so a rule written for one would only be listed.
+    pub fn may_stand(&self) -> bool {
+        !matches!(
+            self,
+            Target::Ssh {
+                purpose: SshUse::Unverified,
+                ..
+            }
+        )
+    }
+
     /// Why a dialog could not show this target whole and as it is, or `None`
     /// when it can: one of its texts — the command line; the host, the path
-    /// and each method; the origin — holds a character that hides text
+    /// and each method; the origin; an SSH user and host, or namespace —
+    /// holds a character that hides text
     /// ([`hides_text`]), or they come to more than [`MAX_TARGET_CHARS`]
     /// characters together. An origin is held to the characters and not to
     /// the length: the extension in agent mode names the page's whole URL, as
@@ -193,6 +273,15 @@ impl Target {
                 .map(String::as_str)
                 .collect(),
             Target::Command(line) => vec![line],
+            Target::Ssh { key, purpose } => match purpose {
+                SshUse::Login {
+                    user,
+                    host,
+                    host_key,
+                } => vec![key, user, host, host_key],
+                SshUse::Namespace(namespace) => vec![key, namespace],
+                SshUse::Unverified => vec![key],
+            },
         };
         if let Some(c) = texts
             .iter()
@@ -210,7 +299,7 @@ impl Target {
     /// evaluated: an origin is itself; an HTTP target is one probe per method
     /// it names, or one with method `*` when it names none, so a rule that
     /// names methods does not cover a request for any method while a rule
-    /// naming none does; a command is its line.
+    /// naming none does; a command is its line; an SSH use is itself.
     pub fn probes(&self) -> Vec<Probe<'_>> {
         match self {
             Target::Origin(origin) => vec![Probe::Origin(origin)],
@@ -232,6 +321,7 @@ impl Target {
                     .collect()
             }
             Target::Command(line) => vec![Probe::Command(line)],
+            Target::Ssh { key, purpose } => vec![Probe::Ssh { key, purpose }],
         }
     }
 }
@@ -892,6 +982,85 @@ mod tests {
         );
 
         assert!(!saved.matches(&Probe::Command("curl https://example.com")));
+    }
+
+    // An SSH sign-in is covered for the same key and the same user at the
+    // host with the same key, whatever name either gives that host: a name
+    // is a label, and another host's key under the same name is another
+    // host. A namespace is covered by the same key's same namespace. An
+    // unverified signature is covered by nothing, not even itself, so it may
+    // not stand as a rule. Only `sign` is performed at any of them.
+    #[test]
+    fn an_ssh_target_covers_its_own_key_at_its_own_host_key_or_namespace() {
+        let login = |user: &str, host: &str, host_key: &str| SshUse::Login {
+            user: user.into(),
+            host: host.into(),
+            host_key: host_key.into(),
+        };
+        let with = |key: &str, purpose: SshUse| Target::Ssh {
+            key: key.into(),
+            purpose,
+        };
+        let covers = |saved: &Target, key: &str, purpose: SshUse| {
+            saved.matches(&Probe::Ssh {
+                key,
+                purpose: &purpose,
+            })
+        };
+        let saved = with("SHA256:mine", login("git", "github.com", "SHA256:gh"));
+        assert!(covers(
+            &saved,
+            "SHA256:mine",
+            login("git", "github.com", "SHA256:gh")
+        ));
+        assert!(covers(
+            &saved,
+            "SHA256:mine",
+            login("git", "SHA256:gh", "SHA256:gh")
+        ));
+        assert!(!covers(
+            &saved,
+            "SHA256:mine",
+            login("git", "github.com", "SHA256:other")
+        ));
+        assert!(!covers(
+            &saved,
+            "SHA256:mine",
+            login("root", "github.com", "SHA256:gh")
+        ));
+        assert!(!covers(
+            &saved,
+            "SHA256:another",
+            login("git", "github.com", "SHA256:gh")
+        ));
+        assert!(!saved.matches(&Probe::Origin("https://github.com")));
+
+        let git = with("SHA256:mine", SshUse::Namespace("git".into()));
+        assert!(covers(&git, "SHA256:mine", SshUse::Namespace("git".into())));
+        assert!(!covers(
+            &git,
+            "SHA256:mine",
+            SshUse::Namespace("file".into())
+        ));
+        assert!(!covers(
+            &git,
+            "SHA256:another",
+            SshUse::Namespace("git".into())
+        ));
+
+        let unverified = with("SHA256:mine", SshUse::Unverified);
+        assert!(!covers(&unverified, "SHA256:mine", SshUse::Unverified));
+        assert!(!unverified.may_stand());
+        assert!(saved.may_stand() && git.may_stand());
+
+        assert!(saved.fits(Mode::Sign) && unverified.fits(Mode::Sign));
+        assert!(!saved.fits(Mode::Fill));
+        assert!(!Target::Origin("https://github.com".into()).fits(Mode::Sign));
+        assert!(!with(
+            "SHA256:mine",
+            login("git\u{202E}", "github.com", "SHA256:gh")
+        )
+        .fits(Mode::Sign));
     }
 
     #[test]

@@ -558,6 +558,35 @@ pub mod defaults {
             expires_at_ms: Some(now_ms.saturating_add(i64::from(days).saturating_mul(DAY_MS))),
         }
     }
+
+    /// The SSH agent's baseline rule's id.
+    pub const SSH_SIGN_RULE: &str = "ssh-sign";
+
+    /// The baseline the SSH agent asks under (`ssh`), beside the lockbox's
+    /// own rules and not stored: the one client `client_key` may *ask* to
+    /// sign with any `ssh` item, anywhere. Once is once here: a yes is good
+    /// for the one signature asked for, since a signature is all a grant
+    /// for it ever serves, and another under the same yes would be one
+    /// nobody looked at. A standing rule ("for N days") is what lets the
+    /// next one through.
+    pub fn ssh_signing(client_key: &str) -> Rule {
+        Rule {
+            id: SSH_SIGN_RULE.into(),
+            agents: AgentSelector::Ids(vec![client_key.to_string()]),
+            items: ItemSelector::Kind("ssh".into()),
+            targets: vec![],
+            modes: vec![Mode::Sign],
+            approval: Approval::Ask,
+            ttl_ms: PERSONAL_TTL_MS,
+            max_uses: Some(1),
+            reason_required: false,
+            approvers: None,
+            sidecar_for: None,
+            created_at_ms: 0,
+            created_by: CreatedBy::User,
+            expires_at_ms: None,
+        }
+    }
 }
 
 #[cfg(test)]

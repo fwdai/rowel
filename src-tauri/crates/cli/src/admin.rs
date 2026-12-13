@@ -239,6 +239,7 @@ fn rule_of(add: RuleAdd) -> Result<Rule, Failure> {
                 "token mode is served by the Rowel app only: rowel serve does not mint tokens",
             ))
         }
+        Mode::Sign => return Err(usage("sign mode is the SSH agent's own")),
     };
     let approval = match add.approval.as_deref() {
         None | Some("auto") => Approval::Auto,

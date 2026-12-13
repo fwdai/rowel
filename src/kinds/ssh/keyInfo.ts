@@ -56,6 +56,34 @@ const mpintBits = (blob: Uint8Array, index: number): number | undefined => {
   }
 }
 
+// The algorithms the SSH agent signs with (`rowel_broker::ssh`): RSA is not
+// one, and neither is a key held on a security key.
+const AGENT_SIGNS = new Set([
+  'ssh-ed25519',
+  'ecdsa-sha2-nistp256',
+  'ecdsa-sha2-nistp384',
+  'ecdsa-sha2-nistp521'
+])
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
+
+/**
+ * The public line as git takes a signing key — the algorithm and the key,
+ * the comment left off — when it is one the SSH agent signs with and reads
+ * as a key: the second word is base64 and the blob it holds opens with the
+ * algorithm the first word names. Anything else is `null`: the line is the
+ * user's own text, and what comes back goes into a command to paste.
+ */
+export const signingKey = (line: string): string | null => {
+  const [name = '', blob = ''] = line.trim().split(/\s+/)
+  if (!AGENT_SIGNS.has(name) || !BASE64.test(blob)) return null
+  const bytes = decode(blob)
+  if (!bytes || bytes.length < 4 + name.length) return null
+  const length = new DataView(bytes.buffer).getUint32(0)
+  const named = String.fromCharCode(...bytes.subarray(4, 4 + name.length))
+  return length === name.length && named === name ? `${name} ${blob}` : null
+}
+
 /** The public line taken apart; an empty or unrecognised line yields no type. */
 export const parsePublicKey = (line: string): PublicKeyInfo => {
   const [name = '', blob = '', ...rest] = line.trim().split(/\s+/)

@@ -29,7 +29,9 @@ use crate::store::SqliteStore;
 use crate::{agents, commands, events, session, settings, storage, window, workspace};
 use rowel_broker::agents::host::{self, AgentHost, Change, Unasked};
 use rowel_broker::agents::AgentState;
-use rowel_broker::grant::{Approval, GrantReply, GrantRequest, Mode, ResolveContext, Target};
+use rowel_broker::grant::{
+    Approval, GrantReply, GrantRequest, Mode, ResolveContext, SshUse, Target,
+};
 use rowel_broker::lockbox::{mark_seen, save_failed, save_login_in, totp_in};
 use rowel_broker::policy::defaults;
 use rowel_broker::reference::Reference;
@@ -551,7 +553,8 @@ impl AppHost {
 // --- the grant dialog -------------------------------------------------------------
 
 /// A target as the grant dialog names it: the site of a page, the request
-/// pattern or the command line as the agent wrote it.
+/// pattern or the command line as the agent wrote it, what an SSH signature
+/// is for.
 pub(super) fn ask_target(target: &Target) -> events::AskTarget {
     match target {
         Target::Origin(origin) => events::AskTarget::Origin {
@@ -567,5 +570,25 @@ pub(super) fn ask_target(target: &Target) -> events::AskTarget {
             methods: methods.clone(),
         },
         Target::Command(line) => events::AskTarget::Command { line: line.clone() },
+        Target::Ssh { key, purpose } => {
+            let key = key.clone();
+            match purpose {
+                SshUse::Login {
+                    user,
+                    host,
+                    host_key,
+                } => events::AskTarget::SshLogin {
+                    key,
+                    user: user.clone(),
+                    host: host.clone(),
+                    host_key: host_key.clone(),
+                },
+                SshUse::Namespace(namespace) => events::AskTarget::SshNamespace {
+                    key,
+                    namespace: namespace.clone(),
+                },
+                SshUse::Unverified => events::AskTarget::SshUnverified { key },
+            }
+        }
     }
 }

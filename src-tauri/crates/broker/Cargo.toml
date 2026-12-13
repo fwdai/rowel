@@ -53,6 +53,12 @@ tempfile = { version = "3", optional = true }
 # The `updatedAt` stamp an item takes when its token endpoint rotates its
 # refresh token, written as the app writes it. Already in the locked graph.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+# The SSH agent (`ssh`): the keys an `ssh` item holds, opened with its
+# passphrase when it has one (`encryption`), and the signatures they make,
+# through the `signature` traits ssh-key implements. The core's version and
+# curves, and no RSA (`deny.toml`).
+ssh-key = { version = "0.7.0", default-features = false, features = ["ed25519", "p256", "p384", "p521", "std", "encryption"] }
+signature = { version = "3", default-features = false }
 
 # Where the socket is (`socket`): desktop only, as the app's `browser` module
 # is. `interprocess` is the one API over the Unix socket and the Windows named

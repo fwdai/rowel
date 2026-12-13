@@ -23,6 +23,7 @@ const status = (agents: boolean): BrowserStatus => ({
   enabled: true,
   keepassxcCompat: true,
   agents: { enabled: agents, defaultStandingDays: 7 },
+  sshAgent: { enabled: false, socket: '/tmp/ssh-agent.sock' },
   browsers: [],
   clients: []
 })

@@ -83,6 +83,9 @@ mod secure_store;
 mod session;
 mod settings;
 mod share;
+// The SSH agent's socket, desktop-only like the browser host it sits beside.
+#[cfg(desktop)]
+mod ssh_agent;
 mod state;
 mod storage;
 mod sync;
@@ -472,6 +475,10 @@ pub fn run() {
             commands::browser::browser_set_agents_enabled,
             #[cfg(desktop)]
             commands::browser::browser_set_agents_standing_days,
+            // The SSH agent's switch. Its asks are grant asks
+            // (`agent_grant_respond`).
+            #[cfg(desktop)]
+            commands::browser::browser_set_ssh_agent_enabled,
             #[cfg(desktop)]
             commands::browser::agent_grant_respond,
             #[cfg(desktop)]

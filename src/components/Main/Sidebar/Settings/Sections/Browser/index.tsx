@@ -7,6 +7,7 @@ import {
   browserSetAgentsStandingDays,
   browserSetEnabled,
   browserSetKeepassxcCompat,
+  browserSetSshAgentEnabled,
   browserStatus,
   type BrowserStatus
 } from '@/api/browser'
@@ -21,9 +22,15 @@ import { ExtensionGlyph, LinkGlyph } from '@/components/Main/icons'
 import Browsers from './Browsers'
 import Clients from './Clients'
 import Agents from './Agents'
+import Rules from './Agents/Rules'
+import Grants from './Agents/Grants'
+import SshAgent from './SshAgent'
 
 // Settings › Browser & agents. The status is Rust's, read on the way in and
 // replaced by the answer to every change, so nothing here is kept in a store.
+// The rules and the grants are listed while either switch that asks for them
+// is on — Agents, or the SSH agent's — and not otherwise: with both off
+// nothing answers, so there is nothing to list.
 export default function Browser() {
   const { t } = useTranslation()
   const [status, setStatus] = useState<BrowserStatus | null>(null)
@@ -79,6 +86,7 @@ export default function Browser() {
   const toggleCompat = (enabled: boolean) => change(() => browserSetKeepassxcCompat(enabled))
   const toggleAgents = (enabled: boolean) => change(() => browserSetAgentsEnabled(enabled))
   const setDays = (days: number) => change(() => browserSetAgentsStandingDays(days))
+  const toggleSshAgent = (enabled: boolean) => change(() => browserSetSshAgentEnabled(enabled))
   const forget = (key: string) => change(() => browserForgetClient(key))
   const markDriven = (key: string, driven: boolean) =>
     change(() => browserSetDrivenByAgent(key, driven))
@@ -139,6 +147,13 @@ export default function Browser() {
       {status && (
         <>
           <Agents agents={status.agents} busy={busy} onToggle={toggleAgents} onDays={setDays} />
+          <SshAgent sshAgent={status.sshAgent} busy={busy} onToggle={toggleSshAgent} />
+          {(status.agents.enabled || status.sshAgent.enabled) && (
+            <>
+              <Rules />
+              <Grants />
+            </>
+          )}
           <Browsers browsers={status.browsers} enabled={enabled} />
           <Clients
             clients={status.clients}

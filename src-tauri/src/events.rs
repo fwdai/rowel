@@ -377,7 +377,11 @@ pub fn browser_unlock(app: &AppHandle, id: &str) {
 /// site for a fill (its origin, never the page's path or query), the request
 /// pattern an agent wrote for a header or a body (the mode says which), the
 /// command line for `env` — the one place the value goes, shown verbatim so
-/// the person can read what the child process will be.
+/// the person can read what the child process will be — and for an SSH
+/// signature the key that makes it, by fingerprint, and what it is for: a
+/// sign-in as a user to the host holding `host_key` (`host` is what
+/// `known_hosts` calls that key, or the fingerprint again), a namespace, or
+/// neither that anything vouched for.
 #[cfg(desktop)]
 // Read back only from a Rowel Server's approval (`org::client`), which a
 // phone does not take yet.
@@ -395,6 +399,20 @@ pub enum AskTarget {
     },
     Command {
         line: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SshLogin {
+        key: String,
+        user: String,
+        host: String,
+        host_key: String,
+    },
+    SshNamespace {
+        key: String,
+        namespace: String,
+    },
+    SshUnverified {
+        key: String,
     },
 }
 

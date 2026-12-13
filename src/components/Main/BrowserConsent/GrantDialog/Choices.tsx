@@ -1,6 +1,11 @@
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
-import { MAX_STANDING_DAYS, MIN_STANDING_DAYS, type GrantMode } from '@/api/browser'
+import {
+  MAX_STANDING_DAYS,
+  MIN_STANDING_DAYS,
+  type AskTarget,
+  type GrantMode
+} from '@/api/browser'
 import { cx } from '@/utils/cx'
 import Button from '@/components/elements/Button'
 import { inputClass } from '@/components/elements/formStyles'
@@ -10,18 +15,20 @@ import { clampDays, offersDays } from './days'
  * The answers: this once; for this run, when the request named one (`runHours`
  * is then the most it lasts); for N days (which writes a rule for this
  * client, this item and this place, in this mode), for every mode but the
- * body (`offersDays`); or no. The run is the client's own word, so its note
- * promises no more than what the client marks as the same run, for at most
- * the hours. `days` is editable
+ * body and every place but an unvouched SSH signature (`offersDays`); or no.
+ * The run is the client's own word, so its note promises no more than what
+ * the client marks as the same run, for at most the hours. `days` is editable
  * in place; the field commits a clamped value when it loses focus, and the
  * standing button clamps again on the way out, so Rust is never sent a length
  * it would refuse. The note under the days says what the rule would let
  * through, in the mode's own terms: a fill on a site, a header (or a token
- * in one) to an API, a value to one command line; for the body it says
- * instead that each such grant is asked for.
+ * in one) to an API, a value to one command line, a signature by any program
+ * on the computer; for the body and the unvouched signature it says instead
+ * that each such grant is asked for.
  */
 export default function Choices({
   mode,
+  target,
   several,
   days,
   onDays,
@@ -34,6 +41,7 @@ export default function Choices({
   onDeny
 }: {
   mode: GrantMode
+  target: AskTarget | undefined
   /** A secret ask naming more than one item: the rule would name them all. */
   several: boolean
   days: number
@@ -51,11 +59,15 @@ export default function Choices({
 }) {
   const { t } = useTranslation()
   const daysId = useId()
-  const standing = offersDays(mode)
+  const standing = offersDays(mode, target)
   const standingLabel =
     days === 1 ? t('Allow for 1 day') : t('Allow for {{days}} days', { days })
   const note =
-    mode === 'header' || mode === 'token'
+    mode === 'sign'
+      ? t(
+          'Allowing for days writes a rule: any program on this computer can sign with this key for exactly this, without asking, until then. Remove it any time in Settings › Browser & agents.'
+        )
+      : mode === 'header' || mode === 'token'
       ? several
         ? t(
             'Allowing for days writes a rule: this client sends these items in requests to that place without asking until then. Remove it any time in Settings › Browser & agents.'
@@ -144,9 +156,13 @@ export default function Choices({
         </p>
       ) : (
         <p className="text-sm text-text2" data-testid="agent-grant-asked-each-time">
-          {t(
-            'A secret sent as data is never kept as a rule, so you are asked again once this grant ends.'
-          )}
+          {mode === 'sign'
+            ? t(
+                'Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.'
+              )
+            : t(
+                'A secret sent as data is never kept as a rule, so you are asked again once this grant ends.'
+              )}
         </p>
       )}
     </div>

@@ -1,6 +1,7 @@
 //! The browser extension host's switches: on or off, the extensions let in,
 //! the answer to one asking — and, for agents, the Agents switch, the answer
-//! to a grant ask, and the rules and grants Settings lists.
+//! to a grant ask, and the rules and grants Settings lists; and the SSH
+//! agent's switch beside them.
 
 use serde::Serialize;
 use serde_json::json;
@@ -24,8 +25,18 @@ pub struct BrowserStatus {
     pub enabled: bool,
     pub keepassxc_compat: bool,
     pub agents: AgentsSettings,
+    pub ssh_agent: SshAgentStatus,
     pub browsers: Vec<manifest::Status>,
     pub clients: Vec<Client>,
+}
+
+/// The SSH agent as Settings shows it: its switch, and where an SSH client
+/// finds it (`IdentityAgent`, `SSH_AUTH_SOCK`).
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SshAgentStatus {
+    pub enabled: bool,
+    pub socket: String,
 }
 
 fn status(app: &AppHandle) -> Result<BrowserStatus> {
@@ -35,6 +46,10 @@ fn status(app: &AppHandle) -> Result<BrowserStatus> {
         enabled: host.enabled,
         keepassxc_compat: host.keepassxc_compat,
         agents: host.agents,
+        ssh_agent: SshAgentStatus {
+            enabled: host.ssh_agent.enabled,
+            socket: rowel_broker::socket::ssh_agent_path(&root),
+        },
         browsers: manifest::status(&root, host.keepassxc_compat),
         clients: browser::clients(app),
     })
@@ -92,6 +107,17 @@ pub fn browser_set_agents_standing_days(days: u32, app: AppHandle) -> Result<Bro
         )));
     }
     save(&app, |host| host.agents.default_standing_days = days)?;
+    status(&app)
+}
+
+/// Turn the SSH agent on — listening on its socket from then on — or off,
+/// which drops every connection at its next message. What a change of the
+/// switch does to the session's copy of it, to the ask on screen and to the
+/// listener is the settings write's own business (`settings::set` →
+/// `agents::change_access`, `browser::server::reconcile`).
+#[tauri::command]
+pub fn browser_set_ssh_agent_enabled(enabled: bool, app: AppHandle) -> Result<BrowserStatus> {
+    save(&app, |host| host.ssh_agent.enabled = enabled)?;
     status(&app)
 }
 

@@ -44,6 +44,31 @@ describe('an SSH key, read', () => {
     expect(screen.getByTestId('entry-value-comment')).toHaveTextContent('alice@laptop')
   })
 
+  it('offers the git line that signs with the key, without its comment', () => {
+    read()
+    expect(screen.getByTestId('entry-value-git-signing')).toHaveTextContent(
+      "git config --global user.signingkey 'key::ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDbXJwpmdubb27hkcjffuYYnPiq/v+pAExBAhyMvpB+w'"
+    )
+  })
+
+  it('has no git line for a key the SSH agent does not sign with', () => {
+    read({ ...KEY, publicKey: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ alice@laptop' })
+    expect(screen.queryByTestId('entry-value-git-signing')).toBeNull()
+  })
+
+  // The public line is the user's own text, and the git line is pasted into a
+  // shell: a line that is not a key is offered as no command at all.
+  it.each([
+    'ssh-ed25519 $(id)',
+    'ssh-ed25519 `id` alice@laptop',
+    'ssh-ed25519 AAAA";id;"',
+    'ssh-ed25519 AAAAB3NzaC1yc2EAAAADAQABAAABAQ',
+    'ssh-ed25519'
+  ])('has no git line for a public line that is not a key: %s', publicKey => {
+    read({ ...KEY, publicKey })
+    expect(screen.queryByTestId('entry-value-git-signing')).toBeNull()
+  })
+
   it('keeps the private key sealed until asked, armor showing', async () => {
     read()
     const block = screen.getByTestId('entry-value-privateKey')

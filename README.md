@@ -96,6 +96,7 @@ Down the road there may be a paid option for professional teams that need extra 
 - Browser autofill and passkeys for Chrome, Edge, Brave, Vivaldi and Firefox, plus Safari on macOS ([details](docs/browser-extension.md)). A login can hold several websites, each filled on the whole site, on its exact host only, or never. Passkeys are on by default from extension 0.1.1; an earlier install turns them on in the extension's options. A site that offers passkey autofill gets your Rowel passkey in its sign-in field's list, and on a Mac with Touch ID on, the extension's Unlock button unlocks Rowel without leaving the browser
 - iOS AutoFill for passwords and passkeys, unlocked with Face ID (passkeys need iOS 17 or later)
 - Agents: Claude Code, Codex, Cursor and agentic browsers use your logins and API keys through grants you approve, with a readable audit log in Settings › Health ([details](docs/agents.md)). The agent itself never receives the value; a command you approve to run with a key does, so approve only command lines you would run yourself
+- An SSH agent for `ssh` and git commit signing, off by default: the keys stay in the vault, and every signature is a grant you approve or a rule you wrote ([details](docs/ssh-agent.md))
 - Touch ID, Face ID or Windows Hello unlock
 - Locks itself when you're inactive and clears copied secrets from the clipboard
 - Export to CSV, FIDO CXF, or Bitwarden-compatible JSON, plus encrypted backups, which on desktop can be made automatically once a day into a folder you choose
@@ -112,6 +113,7 @@ Your vault is everything your master password opens. Each lockbox in it is an en
 - [`SECURITY.md`](SECURITY.md): how to report a vulnerability
 - [`docs/browser-extension.md`](docs/browser-extension.md) and [`docs/safari-extension.md`](docs/safari-extension.md): browser autofill
 - [`docs/agents.md`](docs/agents.md) and [`docs/cli.md`](docs/cli.md): AI agents using logins and API keys through grants, and the `rowel` command line tool
+- [`docs/ssh-agent.md`](docs/ssh-agent.md): the SSH agent, whose every signature is a grant
 - [`docs/server-api.md`](docs/server-api.md): the API the app and the command line tool speak to a Rowel Server, the separate product a company runs for its agents' org lockboxes. Your personal vault never touches it
 
 ## Verifying a release

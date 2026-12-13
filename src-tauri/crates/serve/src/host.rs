@@ -865,6 +865,7 @@ impl AgentHost for HeadlessHost {
         held.initialise(AccessState {
             enabled: true,
             lockbox_on,
+            ssh: false,
         });
     }
 

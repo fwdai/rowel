@@ -33,6 +33,7 @@ pub mod policy;
 pub mod protocol;
 pub mod reference;
 pub mod signal;
+pub mod ssh;
 pub mod token;
 pub use signal::{Signal, ROWEL_SIGNAL};
 // Desktop only, as the app's `browser` module is: it is where `interprocess`

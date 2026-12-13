@@ -217,7 +217,7 @@ pub fn request_grant<H: AgentHost>(
     // gets this far, so asking again once the dialog has closed — which is
     // what "ask again shortly" invites — is not counted against the client.
     let asked = host.ask_grant(client, &asking, |held| {
-        held.access_since(asking.access_epoch)?;
+        held.access_since_for(&client.key, asking.access_epoch)?;
         held.rate(&client.key).record_ask(now_ms());
         Ok(())
     });

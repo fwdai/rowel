@@ -1,11 +1,11 @@
-//! One local broker for the CLI, agents and extension proxies. The shared
-//! listener is transport, not authority: every protected operation checks
-//! the stored client kind against the current switches in the broker.
+//! One local broker for the CLI, agents and extension proxies, and beside it
+//! the SSH agent's own socket (`ssh_agent`). A listener is transport, not
+//! authority: every protected operation checks the stored client kind
+//! against the current switches in the broker.
 
 mod lifecycle;
 
 use std::io;
-use std::path::Path;
 use std::sync::Mutex;
 
 use interprocess::local_socket::{prelude::*, Listener};
@@ -15,7 +15,7 @@ use rowel_broker::actions::ClientAccess;
 use rowel_broker::hub::Hub;
 use rowel_broker::server::{bind, serve_stream, Lock};
 
-use self::lifecycle::Runtime;
+use self::lifecycle::{Runtime, Socket};
 use super::AppHost;
 use crate::state::AppState;
 use crate::{settings, storage};
@@ -43,12 +43,17 @@ pub fn reconcile(app: &AppHandle) {
 
     let applied = runtime.apply(
         access,
+        browser.ssh_agent.enabled,
         browser.keepassxc_compat,
         |registration| match registration {
             Some(compat) => super::register_host(&root, compat),
             None => super::unregister_host(&root),
         },
-        || start_shared(&root, app),
+        || Lock::take(&root).map_err(io::Error::other),
+        |socket| match socket {
+            Socket::Shared => listen(bind(&root)?, app, "local-broker", ClientAccess::listening),
+            Socket::Ssh => crate::ssh_agent::listen(&root, app),
+        },
     );
     // Safari is extension-only and best effort. The shared socket may have
     // been started long before the first time autofill is turned on.
@@ -66,12 +71,6 @@ pub fn reconcile(app: &AppHandle) {
     if let Err(e) = applied {
         log::warn!("local broker: could not listen: {e}");
     }
-}
-
-fn start_shared(root: &Path, app: &AppHandle) -> io::Result<Lock> {
-    let lock = Lock::take(root).map_err(io::Error::other)?;
-    listen(bind(root)?, app, "local-broker", ClientAccess::listening)?;
-    Ok(lock)
 }
 
 fn listen(
