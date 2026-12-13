@@ -436,6 +436,55 @@ mod end_to_end {
         assert_eq!(err, REF, "stderr goes through the redactor too");
     }
 
+    /// A stream that hands each write to whoever holds the other end, as it
+    /// is made.
+    struct Sent(std::sync::mpsc::Sender<Vec<u8>>);
+
+    impl Write for Sent {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let _ = self.0.send(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // A child that lives on and answers a line at a time — a stdio MCP
+    // server — is heard while it runs: its reply, shorter than the
+    // redactor's lag, comes through before it exits, and it exits here only
+    // once the reply has been read.
+    #[test]
+    fn a_long_lived_childs_line_comes_through_while_it_runs() {
+        let mut harness = known_sidecar(Mock::unlocked().granting("g9", "stripe", Mode::Env));
+        let dir = tempfile::tempdir().unwrap();
+        let read = dir.path().join("read");
+        let script = format!(
+            "echo '{{\"id\":1}}'; while [ ! -e '{}' ]; do sleep 0.05; done",
+            read.display()
+        );
+        let (sender, lines) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let first = lines.recv_timeout(std::time::Duration::from_secs(10));
+            std::fs::write(read, b"").unwrap();
+            first
+        });
+
+        let code = execute(
+            &stripe_run(Some("g9"), &script),
+            &[],
+            &mut harness.agent,
+            &mut Sent(sender),
+            &mut Vec::new(),
+        );
+        assert_eq!(code, 0);
+        assert_eq!(
+            reader.join().unwrap().as_deref(),
+            Ok(b"{\"id\":1}\n".as_slice())
+        );
+    }
+
     #[test]
     fn a_command_without_placeholders_runs_without_asking() {
         let mut harness = known_sidecar(Mock {
