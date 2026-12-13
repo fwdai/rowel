@@ -32,6 +32,7 @@ use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
 pub struct Mock {
     pub enabled: Cell<bool>,
+    pub extensions_enabled: Cell<bool>,
     pub locked: Cell<bool>,
     pub logins: Vec<Login>,
     /// What `resolve` serves, by (item id, field name as the placeholder
@@ -277,6 +278,7 @@ impl Mock {
     pub fn unlocked() -> Self {
         Self {
             enabled: Cell::new(true),
+            extensions_enabled: Cell::new(true),
             locked: Cell::new(false),
             logins: vec![login("gh", "GitHub", "octocat", "hunter2", Some("123456"))],
             secrets: [
@@ -506,7 +508,13 @@ pub fn login(id: &str, title: &str, username: &str, password: &str, totp: Option
 
 impl Host for Mock {
     fn enabled(&self) -> bool {
-        self.enabled.get()
+        self.enabled.get() && self.client_access().listening()
+    }
+    fn client_access(&self) -> crate::actions::ClientAccess {
+        crate::actions::ClientAccess {
+            extensions: self.extensions_enabled.get(),
+            agents: self.agents_enabled.get(),
+        }
     }
     fn hub(&self) -> &Hub {
         &self.hub

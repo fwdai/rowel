@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { cliInstall, cliStatus, cliUninstall, type CliStatus } from '@/api/browser'
+import {
+  browserStatus,
+  cliInstall,
+  cliStatus,
+  cliUninstall,
+  type CliStatus
+} from '@/api/browser'
 import { describeError } from '@/api/errors'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import Button from '@/components/elements/Button'
@@ -17,13 +23,16 @@ import { SshGlyph } from '@/components/Main/icons'
 // a dev build, until `cargo build -p rowel-cli` puts one beside the binary.
 // Whenever there is a tool its full path is shown, with a copy button: an
 // agent started from the Dock or the Start menu does not read the shell's
-// PATH, so its MCP config names the tool by that path. Desktop only; the
-// caller leaves it out on a phone.
+// PATH, so its MCP config names the tool by that path. The tool reaches the
+// app only while the Agents switch is on (Settings › Browser & agents), so a
+// tool that is here while the switch is off says so. Desktop only; the caller
+// leaves it out on a phone.
 export default function CommandLineTool() {
   const { t } = useTranslation()
   const [status, setStatus] = useState<CliStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [agentsOff, setAgentsOff] = useState(false)
 
   // An install's answer and a late status read must not cross: the newest
   // request is the status as it stands.
@@ -43,6 +52,9 @@ export default function CommandLineTool() {
   )
   useEffect(() => {
     void load(cliStatus)
+    void browserStatus()
+      .then(browser => setAgentsOff(!browser.agents.enabled))
+      .catch(() => undefined)
   }, [load])
 
   const act = (request: () => Promise<CliStatus>) => {
@@ -122,6 +134,11 @@ export default function CommandLineTool() {
               <CopyButton value={path} title={t('Copy')} testid="settings-cli-copy" stay />
             </div>
           </div>
+        )}
+        {path && agentsOff && (
+          <Note testid="settings-cli-agents-off">
+            {t('The rowel command works only while Agents is on in Settings › Browser & agents.')}
+          </Note>
         )}
         {error && (
           <Note tone="bad" testid="settings-cli-error">

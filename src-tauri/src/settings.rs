@@ -74,10 +74,8 @@ impl Default for GeneratorDefaults {
 pub const DEFAULT_STANDING_DAYS: u32 = 7;
 pub const MAX_STANDING_DAYS: u32 = 90;
 
-/// Agents through the browser extension: whether a fill in agent mode may be
-/// a grant at all. Off by default, and so is agent access on every lockbox
-/// (`workspace::agents_enabled`): a user who never turns either on sees
-/// nothing change on the wire.
+/// Agent and sidecar connections, and grants for browser fills in agent
+/// mode. Off by default, as is agent access on each lockbox.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentsSettings {
@@ -95,9 +93,9 @@ impl Default for AgentsSettings {
     }
 }
 
-/// The browser extension host: whether it listens at all. Off until the user
-/// turns it on in Settings, which is also what writes the native messaging
-/// manifests a browser finds the app by. Which extensions may talk to it is
+/// The browser and agent switches share a settings group, not a permission.
+/// `enabled` allows extensions and writes the native messaging manifests
+/// a browser finds the app by. Which extensions may talk to it is
 /// not a preference: that list lives inside each vault (`browser::clients`).
 ///
 /// `keepassxc_compat` also registers under KeePassXC's host name, for the
@@ -109,6 +107,16 @@ pub struct BrowserSettings {
     pub enabled: bool,
     pub keepassxc_compat: bool,
     pub agents: AgentsSettings,
+}
+
+#[cfg(desktop)]
+impl BrowserSettings {
+    pub fn client_access(&self) -> rowel_broker::actions::ClientAccess {
+        rowel_broker::actions::ClientAccess {
+            extensions: self.enabled,
+            agents: self.agents.enabled,
+        }
+    }
 }
 
 impl Default for BrowserSettings {
@@ -325,6 +333,13 @@ pub fn set(app: &AppHandle, patch: &Value) -> Result<Settings> {
     };
     #[cfg(not(desktop))]
     let written = write(app, patch)?;
+    // A group patch may change either switch, even when it did not come
+    // through the dedicated commands. Never bind or register under the
+    // session, agents or settings locks.
+    #[cfg(desktop)]
+    if patch.get("browser").is_some() {
+        crate::browser::server::reconcile(app);
+    }
     if written.autolock_changed {
         crate::autolock::touch(app);
     }
@@ -424,6 +439,21 @@ mod tests {
         use rowel_broker::policy::defaults;
         assert_eq!(DEFAULT_STANDING_DAYS, defaults::DEFAULT_STANDING_DAYS);
         assert_eq!(MAX_STANDING_DAYS, defaults::MAX_STANDING_DAYS);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn persisted_switches_are_independent_on_launch() {
+        for (extensions, agents) in [(false, false), (true, false), (false, true), (true, true)] {
+            let stored: Settings = serde_json::from_value(serde_json::json!({
+                "browser": { "enabled": extensions, "agents": { "enabled": agents } }
+            }))
+            .unwrap();
+            let access = stored.browser.client_access();
+            assert_eq!(access.extensions, extensions);
+            assert_eq!(access.agents, agents);
+            assert_eq!(access.listening(), extensions || agents);
+        }
     }
 
     #[test]
