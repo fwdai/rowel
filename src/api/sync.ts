@@ -13,6 +13,11 @@ export interface SyncStatus {
   configured: boolean
   /** Which one; null exactly when `configured` is false. */
   provider: Provider | null
+  /**
+   * The account by the name the user gave it — a folder's path — while the
+   * vault is unlocked; null for every account that is a sign-in.
+   */
+  account: string | null
   /** A consent flow is out with the browser. */
   pending: boolean
   inProgress: boolean
@@ -84,9 +89,10 @@ export const syncProvider = (sync: SyncStatus): Provider | null =>
  * Start `provider`'s consent flow for the open vault. Returns immediately on
  * every platform: the backend probes the account first and reports on
  * `setup:account:pending`, then one of `setup:account:probed` /
- * `setup:account:error` — the same events the first run and Settings ›
- * Workspaces listen to. A rejection here is an immediate guard failure
- * (another setup step running) and has already been reported as `sync:status`.
+ * `setup:account:error` / `setup:account:cancelled` — the same events the
+ * first run and Settings › Workspaces listen to. A rejection here is an
+ * immediate guard failure (another setup step running) and has already been
+ * reported as `sync:status`.
  *
  * A probe leaves the account's tokens pending and its vaults listed; whether
  * this vault may join the account is then `syncAdoptPending`'s to say.
@@ -97,6 +103,15 @@ export const syncConnect = (provider: Provider): Promise<void> =>
 export const syncDisconnect = (): Promise<void> => call('sync_disconnect')
 
 export const syncNow = (): Promise<void> => call('sync_now')
+
+/**
+ * Ask whether the account moved since the last run here, and sync only if it
+ * did: one look at the pack's revision, no download. For the checks made
+ * without a local change to carry (a timer, the window coming back); a no-op
+ * on a locked or unconnected vault, and the same `sync:status` as any run when
+ * one follows.
+ */
+export const syncCheck = (): Promise<void> => call('sync_check')
 
 /**
  * Keep a vault the account says was deleted: the backend takes the deletion

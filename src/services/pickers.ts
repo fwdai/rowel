@@ -1,6 +1,6 @@
 import { t } from '@/i18n'
 import { describeError } from '@/api/errors'
-import { pickFile, type PickKind } from '@/api/tools'
+import { pickFile, pickFiles, type PickKind } from '@/api/tools'
 import { showNotice } from '@/store'
 
 /**
@@ -18,6 +18,13 @@ export const pickFileToRead = (
   pickFile(kind, label, browse).catch((error: unknown) => {
     showNotice(describeError(error))
     return null
+  })
+
+/** `pickFileToRead` for several files at once: empty for a dismissed dialog. */
+export const pickFilesToRead = (kind: PickKind, label?: string): Promise<string[]> =>
+  pickFiles(kind, label).catch((error: unknown) => {
+    showNotice(describeError(error))
+    return []
   })
 
 /**
@@ -49,3 +56,10 @@ export const pickLockboxBackup = (): Promise<string | null> =>
 
 export const pickImportFile = (): Promise<string | null> =>
   pickFileToRead('import', t('Password exports'))
+
+/**
+ * Pictures of an authenticator's QR codes, for Settings › Import: on a phone
+ * the photo library, where a screenshot lands, with several picked at once.
+ */
+export const pickImportImages = (): Promise<string[]> =>
+  pickFilesToRead('importImages', t('Images'))

@@ -18,6 +18,11 @@ patched; please update before reporting.
 | The latest release | :white_check_mark: |
 | Anything older     | :x:                |
 
+Swifty, the Electron app that Rowel replaced (`v0.6.13` and earlier), is end of
+life: it gets no fixes and no updates. Move to Rowel, which reads Swifty's
+`.swftx` backups. The old `swiftyapp` GitHub name is held by the maintainers, so
+the links and update checks that still point at it cannot be taken over.
+
 ## Reporting a Vulnerability
 
 **Please report privately. Do not open a public issue, PR, or discussion for a

@@ -31,6 +31,10 @@ bun scripts/check-tauri-versions.mjs
 # profile, the Safari extension's against none.
 bun scripts/check-macos-entitlements.mjs
 
+# And prove the gate that keeps those entitlements off the command line tool,
+# with this machine's lipo and codesign, before the build relies on it.
+bash scripts/test-macos-cli-gate.sh
+
 # The Safari extension is built and signed by scripts/build-safari-extension.sh,
 # which `tauri build` runs before bundling (tauri.macos.conf.json). It signs
 # with APPLE_SIGNING_IDENTITY from .env, as Tauri signs the app; without one
@@ -48,7 +52,10 @@ fi
 rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1 || true
 
 echo "Building signed + notarized universal macOS app…"
-bun run tauri build --target universal-apple-darwin
+bash scripts/build-macos-cli.sh
+bun run tauri build --target universal-apple-darwin --config src-tauri/tauri.release.macos.conf.json
+bash scripts/check-macos-cli.sh \
+  src-tauri/target/universal-apple-darwin/release/bundle/macos/Rowel.app/Contents/MacOS/rowel-cli
 
 echo
 echo "Done. Artifacts:"

@@ -156,6 +156,7 @@ describe('sync:status', () => {
     const status = {
       configured: true,
       provider: 'dropbox' as const,
+      account: null,
       pending: false,
       inProgress: false,
       error: 'Drive API 403',

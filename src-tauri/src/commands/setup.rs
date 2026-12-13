@@ -9,8 +9,9 @@
 //!
 //! The connect step reports through events rather than its return value, so the
 //! frontend can render "waiting for the browser" while the flow is out. Exactly
-//! one of `setup:account:probed` / `setup:account:error` follows every
-//! `setup:account:pending` (see [`crate::events`]).
+//! one of `setup:account:probed` / `setup:account:error` /
+//! `setup:account:cancelled` follows every `setup:account:pending` (see
+//! [`crate::events`]).
 //!
 //! That first half is not onboarding's alone. Adding a workspace by restoring
 //! one of the account's other vaults has the same problem — a vault that does
@@ -246,6 +247,12 @@ fn report(app: &AppHandle, attempt: u64, probed: Result<(sync::Tokens, Vec<PackI
                 .is_some_and(|pending| pending.attempt == attempt)
             {
                 *pending = None;
+            }
+            // The user's own "no" (a folder dialog dismissed) is an ending,
+            // not a failure to put in front of them.
+            if matches!(e, Error::Cancelled) {
+                events::setup_account_cancelled(app);
+                return;
             }
             log::warn!("account setup failed: {e}");
             events::setup_account_error(app, &e.to_string());
@@ -1028,5 +1035,6 @@ mod tests {
         assert_eq!(events::SETUP_ACCOUNT_PENDING, "setup:account:pending");
         assert_eq!(events::SETUP_ACCOUNT_PROBED, "setup:account:probed");
         assert_eq!(events::SETUP_ACCOUNT_ERROR, "setup:account:error");
+        assert_eq!(events::SETUP_ACCOUNT_CANCELLED, "setup:account:cancelled");
     }
 }

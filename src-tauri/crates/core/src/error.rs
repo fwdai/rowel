@@ -223,6 +223,12 @@ pub enum Error {
     #[error("the file is not text")]
     FileNotText,
 
+    /// An import of a file another app sealed under its own password (an
+    /// encrypted Aegis vault, a 2FAS backup made with one). Nothing here opens
+    /// it; the user is asked to export again without encryption.
+    #[error("this export is encrypted; export again without encryption")]
+    EncryptedExport,
+
     /// An attachment that would take the vault's files past their budget
     /// (see the app's `commands::attachments`). The file itself may be small.
     #[error("this vault's attachments are at their limit")]
@@ -307,6 +313,7 @@ impl Error {
             Error::PasswordTooShort { .. } => "passwordTooShort",
             Error::FileTooLarge => "fileTooLarge",
             Error::FileNotText => "fileNotText",
+            Error::EncryptedExport => "encryptedExport",
             Error::VaultFull => "vaultFull",
             Error::Io(_) => "io",
             Error::Serde(_) => "serde",

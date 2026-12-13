@@ -1,11 +1,11 @@
 import { useTranslation } from 'react-i18next'
 import { useApp } from '@/store'
 import { syncErrorText, syncProvider } from '@/api/sync'
-import { providerName } from '@/api/provider'
 import { useDates } from '@/hooks/useDates'
 import { cx } from '@/utils/cx'
 import { DiskGlyph } from '@/components/Main/icons'
 import ProviderMark from './ProviderMark'
+import { syncFailedWith, syncedWith } from './providerCopy'
 import Tooltip from './Tooltip'
 
 interface Props {
@@ -23,15 +23,14 @@ export default function SyncIndicator({ side = 'bottom' }: Props) {
   const sync = useApp(state => state.sync)
 
   const provider = syncProvider(sync)
-  const name = provider && providerName(provider)
   const failed = sync.configured && sync.error !== null
-  const title = !name
+  const title = !provider
     ? t('Stored on this device')
     : sync.inProgress
       ? t('Syncing…')
       : failed
-        ? t('{{provider}} sync failed', { provider: name })
-        : t('Synced with {{provider}}', { provider: name })
+        ? syncFailedWith(t, provider)
+        : syncedWith(t, provider)
   const detail = !sync.configured
     ? null
     : failed

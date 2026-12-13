@@ -29,10 +29,11 @@ export const byCreated = (entries: EntryMeta[]): EntryMeta[] =>
     (a, b) => Number(b.favorite) - Number(a.favorite) || madeAt(b) - madeAt(a)
   )
 
-const KIND_RANK = new Map(KINDS.map((kind, rank) => [kind.type, rank]))
+const KIND_RANK = new Map<string, number>(KINDS.map((kind, rank) => [kind.type, rank]))
+
+// Every kind this build does not know ranks after the ones it does, as one.
+const rankOf = (entry: EntryMeta): number => KIND_RANK.get(entry.type) ?? KINDS.length
 
 // Stable, so each section keeps the order the rows came in.
 export const byKind = (entries: EntryMeta[]): EntryMeta[] =>
-  [...entries].sort(
-    (a, b) => (KIND_RANK.get(a.type) ?? 0) - (KIND_RANK.get(b.type) ?? 0)
-  )
+  [...entries].sort((a, b) => rankOf(a) - rankOf(b))

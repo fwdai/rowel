@@ -1,8 +1,10 @@
 import type { EntryMeta } from '@/api/types'
 import { editEntry, openSend, setNoEntry } from '@/store'
+import { isKnownKind } from '@/kinds'
 import Archived from '../../Body/Aside/Show/Archived'
 import MoreMenu from '../../Body/Aside/Show/MoreMenu'
 import { useListTitle } from '../../Body/ListColumn/useListTitle'
+import { useTransferActions } from '../../Transfer/useTransferActions'
 import BackButton from '../BackButton'
 import NavBar from '../NavBar'
 import { HEADER_ACTION } from '../chrome'
@@ -28,6 +30,8 @@ export default function NavRow({
   onDelete: () => void
 }) {
   const from = useListTitle()
+  const known = isKnownKind(entry.type)
+  const transfer = useTransferActions([entry.id])
 
   return (
     <NavBar
@@ -41,11 +45,13 @@ export default function NavRow({
           <Archived entry={entry} className="h-11" />
         ) : (
           // Under the trigger rather than 32px down from its top: the nav row's
-          // button is 44px tall, not 28px.
+          // button is 44px tall, not 28px. An item of a kind this build does
+          // not know has nothing to edit or share, so archiving is all it has.
           <MoreMenu
             onDelete={onDelete}
-            onEdit={() => editEntry()}
-            onShare={() => openSend(entry.id)}
+            onEdit={known ? () => editEntry() : undefined}
+            onShare={known ? () => openSend(entry.id) : undefined}
+            {...(known ? transfer : {})}
             className={HEADER_ACTION}
             menu="right-0 top-full mt-1"
           />

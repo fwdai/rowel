@@ -68,7 +68,8 @@ const DEFAULT_SETTINGS: Settings = {
     excludeSimilarCharacters: false
   },
   shortcuts: {},
-  passwordReentryDays: 14
+  passwordReentryDays: 14,
+  scanFolders: []
 }
 
 let settings: Settings = DEFAULT_SETTINGS
@@ -94,6 +95,7 @@ export const appStatusDefault = (): AppStatus => ({
   sync: {
     configured: false,
     provider: null,
+    account: null,
     pending: false,
     inProgress: false,
     error: null,
@@ -203,6 +205,7 @@ const DEFAULTS: Record<string, Handler> = {
   // sees is the `app_status` it mocks, so a recolour there is the spec's to set.
   workspace_set_color: () => undefined,
   workspace_set_agents: () => undefined,
+  workspace_set_fill: () => undefined,
 
   // First run. The probe's result never comes back through these promises —
   // it arrives as `setup:account:*`, which a spec drives through the store.
@@ -229,12 +232,16 @@ const DEFAULTS: Record<string, Handler> = {
   import_entries: ({ dryRun }) => ({
     total: 0,
     imported: 0,
+    attached: 0,
     skipped: 0,
+    duplicates: 0,
     dryRun: dryRun as boolean,
     errors: [],
     warnings: [],
     entries: []
   }),
+  // Pictures with no authenticator's QR code in them.
+  import_qr_images: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   // The desktop's answers: no other app can hand its data over, so none has,
   // and an import of it finds nothing held. A spec about a transfer answers as
   // an iPhone that received one would.
@@ -244,8 +251,14 @@ const DEFAULTS: Record<string, Handler> = {
     kind: 'other',
     message: 'that transfer is no longer waiting; export from the other app again'
   }),
-  export_entries: () => null,
+  export_entries: () => ({ path: null, skipped: 0 }),
   read_env_file: reject({ kind: 'fileNotText', message: 'the file is not text' }),
+
+  // Items across lockboxes: the others hold nothing a search could find, and
+  // every move or copy lands whole. A spec about either seeds its own answer.
+  other_lockbox_entries: () => [],
+  entries_move: ({ ids }) => ({ done: ids, failed: [] }),
+  entries_copy: ({ ids }) => ({ done: ids, failed: [] }),
 
   import_swftx: () => ({ count: 0, entries: [] }),
   export_vault: () => null,
@@ -304,8 +317,13 @@ const DEFAULTS: Record<string, Handler> = {
   hide_window: () => undefined,
   scan_image: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
   scan_image_bytes: reject({ kind: 'unrecognized', message: 'nothing recognized' }),
+  // A picture with no QR code in it, wherever it came from.
+  scan_otp_qr: () => ({ status: 'none' }),
+  scan_otp_qr_bytes: () => ({ status: 'none' }),
+  scan_otp_qr_clipboard: () => ({ status: 'none' }),
   // The dialog Rust opens: nothing picked unless a test says otherwise.
   pick_file: () => null,
+  pick_files: () => [],
 
   set_settings: ({ patch }) => {
     settings = { ...settings, ...(patch as Partial<Settings>) }
@@ -315,6 +333,7 @@ const DEFAULTS: Record<string, Handler> = {
   sync_connect: () => undefined,
   sync_disconnect: () => undefined,
   sync_now: () => undefined,
+  sync_check: () => undefined,
   // The account taking the open vault (it was empty, or already held this
   // vault); the run it starts reports on `sync:status`, never through this
   // promise. A spec about an account holding other vaults rejects it with
@@ -408,7 +427,16 @@ const DEFAULTS: Record<string, Handler> = {
 
   // Agents on this machine: none Rust knows of, so the group is not drawn. A spec
   // about connecting one seeds the list.
-  local_agents_status: () => []
+  local_agents_status: () => [],
+
+  // Health's "On this computer": a check that finds nothing, and a folder
+  // dialog that is dismissed. A spec about a finding seeds the scan and the
+  // action it is about.
+  plaintext_scan: () => ({ home: '/home/me', findings: [] }),
+  plaintext_move_env: reject({ kind: 'unsupported', message: 'this file was not found by the last check' }),
+  plaintext_reveal: () => undefined,
+  plaintext_add_folder: () => null,
+  plaintext_remove_folder: ({ path }) => settings.scanFolders.filter(folder => folder !== path)
 }
 
 const overrides = new Map<string, Handler>()

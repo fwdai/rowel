@@ -113,7 +113,8 @@ impl fmt::Display for Reference {
 /// The fields of an item of `kind` a grant could cover, by the names the
 /// agent protocol gives them. The kinds are the store's `kind` column, which
 /// is the frontend's `EntryType`: `ssh`, not `sshkey`. A kind with nothing
-/// an agent could be served — a note, an identity — has none.
+/// an agent could be served — a note, an identity, a custom item, a kind
+/// this build does not know — has none.
 pub fn fields_for(kind: &str) -> &'static [&'static str] {
     match kind {
         "login" => &["password", "otp"],
@@ -260,6 +261,9 @@ mod tests {
         assert_eq!(fields_for("env"), ["body"]);
         assert!(fields_for("note").is_empty());
         assert!(fields_for("identity").is_empty());
+        // A custom item's fields are free-form, with nothing to name one by
+        // that every item of the kind shares: it is listed, never served.
+        assert!(fields_for("custom").is_empty());
         assert!(fields_for("").is_empty());
     }
 

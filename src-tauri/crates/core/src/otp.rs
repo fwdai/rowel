@@ -181,6 +181,63 @@ pub fn parse(value: &str) -> Result<OtpParams, OtpError> {
     Ok(params)
 }
 
+/// Parameters read off something other than a stored value — an
+/// authenticator's export — held to what [`parse`] holds a stored one to, the
+/// seed normalised as it would be there. So what an import stores is never a
+/// value the generator later refuses.
+pub fn validated(params: OtpParams) -> Result<OtpParams, OtpError> {
+    if !DIGITS.contains(&params.digits) {
+        return Err(OtpError(format!(
+            "unsupported otp digits: {}",
+            params.digits
+        )));
+    }
+    if !PERIOD.contains(&params.period) {
+        return Err(OtpError(format!(
+            "unsupported otp period: {}",
+            params.period
+        )));
+    }
+    let params = OtpParams {
+        secret: secret(&params.secret)?,
+        ..params
+    };
+    totp(&params)?;
+    Ok(params)
+}
+
+/// Who a code is for, as an enrolment link or an authenticator names it: a
+/// label of `Issuer:account` or of the account alone. Either half is `None`
+/// when it is blank.
+pub fn split_label(label: &str) -> (Option<String>, Option<String>) {
+    let filled = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+    match label.split_once(':') {
+        Some((issuer, account)) => (filled(issuer), filled(account)),
+        None => (None, filled(label)),
+    }
+}
+
+/// The issuer and the account an `otpauth://` URI names: the `issuer`
+/// parameter, or else the label's prefix, and the rest of the label. `(None,
+/// None)` for anything that is not such a URI.
+pub fn issuer_and_account(value: &str) -> (Option<String>, Option<String>) {
+    let Ok(uri) = Url::parse(value.trim()) else {
+        return (None, None);
+    };
+    if !uri.scheme().eq_ignore_ascii_case("otpauth") {
+        return (None, None);
+    }
+    let path = uri.path().trim_start_matches('/');
+    let label = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
+    let (prefix, account) = split_label(&label);
+    let issuer = uri
+        .query_pairs()
+        .find(|(key, _)| key.eq_ignore_ascii_case("issuer"))
+        .map(|(_, value)| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    (issuer.or(prefix), account)
+}
+
 /// The canonical value to store: the bare seed when there is nothing else to
 /// remember, else a minimal URI. No issuer and no label — the entry already
 /// carries both, and the shorter the stored string the less there is to get
@@ -420,6 +477,53 @@ mod tests {
     // green in the field and empty on the dial. Whichever parameter is repeated,
     // and whether or not the copies agree, the link is refused; an `issuer`
     // twice over decides nothing and is let through.
+    #[test]
+    fn names_the_issuer_and_account_a_uri_carries() {
+        let both = |uri: &str| {
+            let (issuer, account) = issuer_and_account(uri);
+            (issuer.unwrap_or_default(), account.unwrap_or_default())
+        };
+        assert_eq!(
+            both(&format!(
+                "otpauth://totp/Acme:alice%2Bgh@acme.io?secret={SEED}"
+            )),
+            ("Acme".into(), "alice+gh@acme.io".into())
+        );
+        assert_eq!(
+            both(&format!(
+                "otpauth://totp/Old%20Name:alice?secret={SEED}&issuer=Acme%20Inc"
+            )),
+            ("Acme Inc".into(), "alice".into())
+        );
+        assert_eq!(
+            both(&format!("otpauth://totp/alice?secret={SEED}")),
+            (String::new(), "alice".into())
+        );
+        assert_eq!(issuer_and_account(SEED), (None, None));
+        assert_eq!(
+            issuer_and_account("https://acme.io/Acme:alice"),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn imported_parameters_are_held_to_what_a_stored_value_is() {
+        let params = |secret: &str, digits, period| OtpParams {
+            secret: secret.into(),
+            digits,
+            period,
+            algorithm: OtpAlgorithm::Sha256,
+        };
+        assert_eq!(
+            validated(params("jbsw y3dp ehpk 3pxp==", 8, 60)).unwrap(),
+            params(SEED, 8, 60)
+        );
+        assert!(validated(params(SEED, 4, 30)).is_err());
+        assert!(validated(params(SEED, 6, 0)).is_err());
+        assert!(validated(params("not-base32!", 6, 30)).is_err());
+        assert!(validated(params("", 6, 30)).is_err());
+    }
+
     #[test]
     fn rejects_a_repeated_parameter_that_decides_the_code() {
         for bad in [

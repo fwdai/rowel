@@ -2,7 +2,8 @@
 //! `category` plus a flat list of typed `fields`; the app's slots are filled by
 //! field *type* (`username`, `password`, `ccNumber`, …), never by label, which
 //! Enpass writes in the user's language. Whatever has no slot travels as a
-//! labelled extra, concealed when Enpass marked it sensitive. Folders are
+//! labelled extra, concealed when Enpass marked it sensitive and otherwise of
+//! the type Enpass gave it (an email, a date, a phone number…). Folders are
 //! nested by `parent_uuid` and become one path tag per folder the item sits in.
 //!
 //! Attachments are not read: an item that has any still imports, and the row
@@ -19,7 +20,10 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 
 use super::{non_empty, rfc3339, EntryKind, ImportResult, ImportedEntry, Importer};
-use crate::models::{ExtraField, PasswordHistoryItem, PASSWORD_HISTORY_CAP};
+use crate::models::{
+    ExtraField, PasswordHistoryItem, Website, FIELD_DATE, FIELD_EMAIL, FIELD_MULTILINE,
+    FIELD_PHONE, FIELD_SECRET, FIELD_TEXT, FIELD_URL, MATCH_SITE, PASSWORD_HISTORY_CAP,
+};
 
 pub struct Enpass;
 
@@ -126,12 +130,28 @@ impl Field {
             )
     }
 
+    // The field's type, where Enpass's own says what the value is. A date is
+    // a date only in the form the type holds, `YYYY-MM-DD`; one whose order
+    // cannot be told (see [`iso_date`]) stays the text it was.
     fn into_extra(self) -> ExtraField {
-        ExtraField {
-            secret: self.is_secret(),
-            label: self.label.unwrap_or_default(),
-            value: self.value.unwrap_or_default(),
+        let field_type = match self.kind.as_deref() {
+            _ if self.is_secret() => FIELD_SECRET,
+            Some("email") => FIELD_EMAIL,
+            Some("url") => FIELD_URL,
+            Some("phone") => FIELD_PHONE,
+            Some("multiline") => FIELD_MULTILINE,
+            Some("date") => FIELD_DATE,
+            _ => FIELD_TEXT,
+        };
+        let label = self.label.unwrap_or_default();
+        let value = self.value.unwrap_or_default();
+        if field_type == FIELD_DATE {
+            return match iso_date(&value) {
+                Some(day) => ExtraField::typed(label, day, FIELD_DATE),
+                None => ExtraField::typed(label, value, FIELD_TEXT),
+            };
         }
+        ExtraField::typed(label, value, field_type)
     }
 }
 
@@ -318,11 +338,13 @@ impl Importer for Enpass {
 }
 
 // The first field of each type fills the slot; a second one of the same type
-// (another website, a security answer typed as a password) stays an extra. A
-// template lists every field whether or not it was filled in, so a blank one
-// is not carried anywhere.
+// (another address, a security answer typed as a password) stays an extra.
+// Every website is the login's, the first one first. A template lists every
+// field whether or not it was filled in, so a blank one is not carried
+// anywhere.
 fn login(mut entry: ImportedEntry, fields: Vec<Field>) -> ImportedEntry {
     entry.kind = EntryKind::Login;
+    let mut websites = Vec::new();
     for field in fields {
         let Some(value) = non_empty(field.value.clone()) else {
             continue;
@@ -331,7 +353,10 @@ fn login(mut entry: ImportedEntry, fields: Vec<Field>) -> ImportedEntry {
             Some("username") => &mut entry.username,
             Some("email") => &mut entry.email,
             Some("password") => &mut entry.password,
-            Some("url") => &mut entry.url,
+            Some("url") => {
+                websites.push(Website::new(value, MATCH_SITE));
+                continue;
+            }
             Some("totp") => &mut entry.otp,
             _ => {
                 entry.extra.push(field.into_extra());
@@ -348,6 +373,7 @@ fn login(mut entry: ImportedEntry, fields: Vec<Field>) -> ImportedEntry {
             entry.password_history = password_history(field.history);
         }
     }
+    entry.set_websites(websites);
     if entry.title.is_empty() {
         entry.title = entry
             .url

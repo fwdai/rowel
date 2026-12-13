@@ -232,6 +232,53 @@ Dropping a file onto the app window while nothing is being edited:
 The Add picker also gets a link under the tiles, next to the scan action:
 **Drop a .env file** on desktop, **Choose a .env file** on mobile.
 
+**From Health, on the desktop.** Health's "On this computer" lists the `.env`
+files a check found under the folders the user listed (see the threat model,
+"Secrets in plain text on this computer"). **Move into Rowel** is done
+entirely in Rust (`plaintext::move_env`) and nothing passes through an editor:
+
+- The item is created first, in the open lockbox. Its body is the file's text
+  whole (a byte order mark at its start is dropped, since the broker does not
+  read past one), its `fileName` is the file's name, and its title is the one
+  a drop of the same file is given (`commands/env.rs`, `propose_title`, the
+  one place a title is proposed: `read_env_file` hands it to the editor).
+- Then the file is replaced by a generated one that `rowel run --env-file`
+  can read: one `NAME=rowel://<vault id>/<item id>/body.NAME` line for each
+  variable the file set, in the order they first appear, and nothing else.
+  The comments, the order of the lines, `export ` prefixes and every value
+  are in the item, not in the file. The file is generated rather than edited
+  in place because `rowel run` takes nothing after an `=` but a bare
+  placeholder, and because a comment may hold a secret.
+- A variable is written as the broker serves it, by its last assignment. One
+  that is already a placeholder keeps it. One the file ends by emptying is
+  left out, so it is unset where the file set it to nothing.
+- Neither the lockbox nor the item is named by name: renaming the lockbox
+  changes the slug it answers to, and two projects with a `.env` in a folder
+  of the same name give two items one title, which then names neither. The
+  lockbox is named by the vault id of its data (`store::identity`), not by
+  its workspace id: that one is a slot on this device, and changes when the
+  lockbox is promoted to primary. A vault from before vault ids existed is
+  named by its slot until it first syncs. The file written is readable by
+  its owner alone.
+- A file is found on any value it holds in plain text, one a later line
+  empties or replaces included.
+- A moved value is served as the file gave it to a dotenv loader, which is
+  how the env editor reads it too (`kinds/env/parse.ts`): in double quotes
+  `\n`, `\"` and `\\` are a newline, a quote and a backslash, and the value
+  ends at its own closing quote. Single-quoted and bare values are taken as
+  written. Nothing is expanded, so a value that names another variable
+  (`${OTHER}`) is served with that text in it. The check, the generated file
+  and the broker read a line by one rule (`rowel_broker::lockbox`,
+  `env_assignment`).
+- A file with a value over several lines, or with a line that is no
+  `NAME=value`, is listed but not moved: `rowel run` reads one line per
+  variable.
+- The confirm sheet shows the shape of the line each variable is left as
+  (`NAME=rowel://…/body.NAME`), and the
+  `rowel run --env-file <path> -- <your command>` line, with a copy button.
+  The path is quoted for a shell (`utils/shellQuote.ts`), so a folder name is
+  never run or expanded when the line is pasted.
+
 ## 7. Compact shell
 
 Below the 420px container fold, rows stack the way `FieldRow` already does:

@@ -75,6 +75,11 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # are already in the locked graph.
 regex = "1"
 strsim = "0.11"
+# QR codes in a picture (`scan::qr`): a one-time code's enrolment link, an
+# authenticator's transfer codes. Pure Rust, for where there is no Vision to
+# read them (Windows, Linux, Android) and for the clipboard's pixels. Fed luma
+# by hand, so without its `image` feature. (MIT OR Apache-2.0) AND ISC.
+rqrr = { version = "0.11", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "rustls-no-provider"] }
 # Every TLS connection the app makes or accepts runs on the aws-lc-rs provider
 # (`sync::install_crypto_provider`). `prefer-post-quantum` puts the hybrid
@@ -144,6 +149,9 @@ dirs = "7"
 # Reading the one agent config that is TOML (`local_agents::servers`), to say
 # whether the agent is connected. Already in the locked graph through Tauri.
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# Walking the folders Health checks for `.env` files (`plaintext::walk`), to a
+# depth cap and without following links. Already in the locked graph.
+walkdir = "2"
 # The browser extension host (`browser`): the protocol's half is the broker
 # crate, and `interprocess` is the one API over the Unix socket and the
 # Windows named pipe the extension's proxy process reaches the app through.
@@ -161,8 +169,10 @@ mdns-sd = { version = "0.22", default-features = false, features = ["logging"] }
 
 # Passkeys through the extension (`browser::passkeys`), where the host is the
 # WebAuthn client: tokio's current-thread runtime drives the authenticator's
-# async traits on the connection's own thread. Already in the locked graph.
-tokio = { version = "1", features = ["rt"] }
+# async traits on the connection's own thread. And the one deadline over a
+# token exchange (`browser::token`), its name lookup included. Already in the
+# locked graph.
+tokio = { version = "1", features = ["rt", "time"] }
 
 # Frameworks that exist on both macOS and iOS: Foundation, LocalAuthentication,
 # Vision and the Keychain.
@@ -180,15 +190,16 @@ objc2-local-authentication = { version = "0.3", features = [
   "block2",
 ] }
 block2 = "0.6"
-# On-device text recognition (VNRecognizeTextRequest) for the image scanner.
-# Only the headers the scanner touches are enabled; `objc2-core-foundation`
-# gates the observation's bounding box, which is what puts lines in reading
-# order.
+# On-device text recognition (VNRecognizeTextRequest) for the image scanner,
+# and the QR codes in a picture (VNDetectBarcodesRequest, `scan::qr_apple`).
+# Only the headers the two touch are enabled; `objc2-core-foundation` gates
+# the observation's bounding box, which is what puts lines in reading order.
 objc2-vision = { version = "0.3.2", default-features = false, features = [
   "std",
   "VNRequest",
   "VNRequestHandler",
   "VNRecognizeTextRequest",
+  "VNDetectBarcodesRequest",
   "VNDetectFaceRectanglesRequest",
   "VNObservation",
   "VNTypes",
@@ -323,7 +334,7 @@ windows = { version = "0.62", features = ["Security_Credentials", "Security_Cred
 keyring = { version = "3", features = ["windows-native"] }
 # The user's PATH the command line tool goes on is a registry value on
 # Windows (`cli::user_path`).
-windows-registry = "0.100"
+windows-registry = "0.101"
 
 [dev-dependencies]
 # The core's test seams (`MemoryVault`, `set_user_version`) for the app's tests.
@@ -344,6 +355,9 @@ webpki-root-certs = "1"
 # The options an Android export opens its document with (`save`), so the host's
 # tests open a file with the same ones.
 tauri-plugin-fs = "2"
+# Draws the QR codes the `scan::qr` tests read back; the bare encoder, no
+# renderers. MIT OR Apache-2.0.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 
 # Desktop-only, as `browser` is: the broker's scripted host and extension
 # (`testing::{Mock, Extension}`) for the socket server's own tests.

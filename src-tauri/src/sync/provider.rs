@@ -28,15 +28,21 @@ pub enum Provider {
     /// signs in to the server once per install (`org::connections`), and the
     /// token file only names which server the lockbox came from.
     RowelServer,
+    /// A folder on this computer the user picked, which something else may
+    /// carry further (Syncthing, a network share, a USB stick, a cloud
+    /// drive's desktop client). No sign-in: the folder's path is the account.
+    /// Desktop only ([`Provider::supported`]).
+    Folder,
 }
 
 impl Provider {
     /// Every provider, in the order a workspace's token files are looked for
     /// and the order the pickers offer them.
-    pub const ALL: [Provider; 4] = [
+    pub const ALL: [Provider; 5] = [
         Provider::GoogleDrive,
         Provider::Dropbox,
         Provider::ICloud,
+        Provider::Folder,
         Provider::RowelServer,
     ];
 
@@ -56,11 +62,26 @@ impl Provider {
 
     /// Whether this build can sync through the provider at all. Google,
     /// Dropbox and the Rowel Server are HTTP and work everywhere; iCloud needs
-    /// Apple's CloudKit and a binary signed for it.
+    /// Apple's CloudKit and a binary signed for it. A folder is picked in the
+    /// desktop's folder dialog, which a phone does not have.
     pub fn supported(self) -> bool {
         match self {
             Provider::GoogleDrive | Provider::Dropbox | Provider::RowelServer => true,
             Provider::ICloud => icloud::supported(),
+            Provider::Folder => cfg!(desktop),
+        }
+    }
+
+    /// Whether the account is something the user named, worth showing beside
+    /// the provider: a folder's path. A grant, the device's iCloud account or
+    /// a server an org lockbox came from is not.
+    pub fn names_its_account(self) -> bool {
+        match self {
+            Provider::Folder => true,
+            Provider::GoogleDrive
+            | Provider::Dropbox
+            | Provider::ICloud
+            | Provider::RowelServer => false,
         }
     }
 
@@ -71,13 +92,28 @@ impl Provider {
         self.oauth().is_some()
     }
 
-    /// The product, as the user knows it: "Google Drive was disconnected…".
+    /// The product, as the user knows it: "Google Drive sync is not
+    /// available…". A folder is no product, and is named in lower case, as
+    /// it sits in a sentence.
     pub fn display_name(self) -> &'static str {
         match self {
             Provider::GoogleDrive => "Google Drive",
             Provider::Dropbox => "Dropbox",
             Provider::ICloud => "iCloud",
             Provider::RowelServer => "Rowel Server",
+            Provider::Folder => "folder",
+        }
+    }
+
+    /// The provider as the subject of a sentence: "Google Drive holds…". A
+    /// folder is no product, so it takes its article: "the sync folder holds…".
+    pub fn subject(self) -> &'static str {
+        match self {
+            Provider::Folder => "the sync folder",
+            Provider::GoogleDrive
+            | Provider::Dropbox
+            | Provider::ICloud
+            | Provider::RowelServer => self.display_name(),
         }
     }
 
@@ -91,6 +127,20 @@ impl Provider {
             Provider::Dropbox => "Dropbox",
             Provider::ICloud => "iCloud",
             Provider::RowelServer => "Rowel Server",
+            Provider::Folder => "folder",
+        }
+    }
+
+    /// The account as the noun a sentence points at: "this Google account…".
+    /// A folder is no account, so it is named as what it is: "this sync
+    /// folder…".
+    pub fn account_phrase(self) -> String {
+        match self {
+            Provider::Folder => "sync folder".into(),
+            Provider::GoogleDrive
+            | Provider::Dropbox
+            | Provider::ICloud
+            | Provider::RowelServer => format!("{} account", self.account_name()),
         }
     }
 
@@ -100,10 +150,11 @@ impl Provider {
     /// open — the packs are CloudKit records — so its adapter never looks a
     /// packs folder up and no copy names one; the root's name stands in. A
     /// Rowel Server has no folders at all — a pack is a resource under its
-    /// lockbox — and the same stand-in applies.
+    /// lockbox — and the same stand-in applies. In a folder it is the `Rowel`
+    /// folder inside the one picked.
     pub fn packs_root_label(self) -> &'static str {
         match self {
-            Provider::GoogleDrive | Provider::ICloud | Provider::RowelServer => {
+            Provider::GoogleDrive | Provider::ICloud | Provider::RowelServer | Provider::Folder => {
                 super::layout::ROOT_FOLDER
             }
             Provider::Dropbox => dropbox::APP_FOLDER,
@@ -124,18 +175,19 @@ impl Provider {
             Provider::Dropbox => storage::DROPBOX_FILE,
             Provider::ICloud => storage::ICLOUD_FILE,
             Provider::RowelServer => storage::ROWEL_SERVER_FILE,
+            Provider::Folder => storage::FOLDER_FILE,
         }
     }
 
     /// The OAuth client the provider's sign-in and token refresh talk to, or
     /// `None` for a provider whose workspaces have no sign-in of their own:
-    /// iCloud, and the Rowel Server, whose sign-in is the install's
-    /// (`org::client`), not a workspace's.
+    /// iCloud, the Rowel Server, whose sign-in is the install's
+    /// (`org::client`), not a workspace's, and a folder, which is picked.
     pub fn oauth(self) -> Option<&'static OAuthConfig> {
         match self {
             Provider::GoogleDrive => Some(&gdrive::OAUTH),
             Provider::Dropbox => Some(&dropbox::OAUTH),
-            Provider::ICloud | Provider::RowelServer => None,
+            Provider::ICloud | Provider::RowelServer | Provider::Folder => None,
         }
     }
 }
@@ -157,6 +209,7 @@ mod tests {
             serde_json::to_value(Provider::RowelServer).unwrap(),
             "rowelServer"
         );
+        assert_eq!(serde_json::to_value(Provider::Folder).unwrap(), "folder");
     }
 
     // Google's file keeps the name it had before there was a choice, so an
@@ -170,6 +223,7 @@ mod tests {
             Provider::RowelServer.token_file_name(),
             "auth/rowel-server.swftx"
         );
+        assert_eq!(Provider::Folder.token_file_name(), "auth/folder.swftx");
     }
 
     #[test]
@@ -177,7 +231,10 @@ mod tests {
         for provider in Provider::ALL {
             match provider.oauth() {
                 Some(config) => assert_eq!(config.provider, provider),
-                None => assert!(matches!(provider, Provider::ICloud | Provider::RowelServer)),
+                None => assert!(matches!(
+                    provider,
+                    Provider::ICloud | Provider::RowelServer | Provider::Folder
+                )),
             }
         }
     }
@@ -204,6 +261,31 @@ mod tests {
     // The server is a provider for every rule that reads a token file, and
     // never one the account pickers offer: an org lockbox is connected from
     // its own Settings section, not pushed into like a drive.
+    // A folder is picked in the desktop's folder dialog: offered there, after
+    // the clouds, and nowhere a phone looks.
+    #[test]
+    fn a_folder_is_offered_on_the_desktop_alone() {
+        assert!(!Provider::Folder.signs_in_with_oauth());
+        assert_eq!(Provider::Folder.supported(), cfg!(desktop));
+        assert_eq!(
+            Provider::available().contains(&Provider::Folder),
+            cfg!(desktop)
+        );
+        assert!(Provider::Folder.names_its_account());
+        assert!(!Provider::GoogleDrive.names_its_account());
+    }
+
+    // A sentence about a cloud names a product and an account; one about a
+    // folder names neither, and still has to read as a sentence.
+    #[test]
+    fn a_folder_is_named_as_a_folder_where_a_cloud_is_named_as_an_account() {
+        assert_eq!(Provider::GoogleDrive.account_phrase(), "Google account");
+        assert_eq!(Provider::Dropbox.account_phrase(), "Dropbox account");
+        assert_eq!(Provider::Folder.account_phrase(), "sync folder");
+        assert_eq!(Provider::GoogleDrive.subject(), "Google Drive");
+        assert_eq!(Provider::Folder.subject(), "the sync folder");
+    }
+
     #[test]
     fn the_server_is_looked_up_but_never_offered() {
         assert!(Provider::ALL.contains(&Provider::RowelServer));

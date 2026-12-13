@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{SecondsFormat, Utc};
@@ -92,6 +92,11 @@ pub struct SyncRun {
     /// RFC 3339 time of the last run of *this workspace* that succeeded in this
     /// process.
     pub last_synced_at: Option<String>,
+    /// The account pack's revision as that run left it, for a check to compare
+    /// the account's against before it asks for a whole run
+    /// (`commands::sync::sync_check`); `None` when the provider gave none.
+    /// Never sent to the frontend.
+    pub seen_revision: Option<String>,
     /// Where this workspace's last transition fell in the process-wide order
     /// ([`SYNC_SEQ`]). Every snapshot carries it, so two of them can be put in
     /// order by whoever holds them.
@@ -121,10 +126,13 @@ impl SyncRun {
 
     /// The snapshot the frontend gets. `configured` is the session's to answer
     /// and `provider` the token file's, so the caller supplies both.
+    /// The account's name is the token file's too, and sealed: the caller
+    /// fills it in where it can (`commands::sync::status`).
     pub fn status(&self, configured: bool, provider: Option<crate::sync::Provider>) -> SyncStatus {
         SyncStatus {
             configured,
             provider,
+            account: None,
             pending: self.pending,
             in_progress: self.in_progress,
             error: self.error.as_ref().map(|e| e.message.clone()),
@@ -172,6 +180,10 @@ pub struct SyncStatus {
     /// Which provider, read off the workspace's token file; `None` (`null`)
     /// whenever `configured` is false.
     pub provider: Option<crate::sync::Provider>,
+    /// The account by its name, where the provider's account is one the user
+    /// named (`Provider::names_its_account`): a folder's path. Read off the
+    /// sealed token file, so only while the lockbox is unlocked.
+    pub account: Option<String>,
     pub pending: bool,
     pub in_progress: bool,
     pub error: Option<String>,
@@ -216,8 +228,13 @@ pub struct AppState {
     //
     // Behind an `Arc` so the claim on it can be a guard the run *owns* for its
     // whole length (`commands::sync::RunClaim`), rather than a flag raised here
-    // and lowered by hand on the thread that happens to end the run.
-    pub syncing: Arc<AtomicBool>,
+    // and lowered by hand on the thread that happens to end the run. It also
+    // says what kind of holder has it (`commands::sync::claim_whole`).
+    pub syncing: Arc<AtomicU8>,
+    /// How many fills are reading the lockboxes beside the session
+    /// (`commands::sync::read_beside`). A holder of `syncing` that may open
+    /// those lockboxes is turned away while this is not zero.
+    pub beside_reads: AtomicUsize,
     /// A run was asked for while `syncing` was held. The run in flight may have
     /// packed before the write that asked, so it is run once more when it ends
     /// (`commands::sync::spawn_run`), rather than leaving that write for the
@@ -297,6 +314,11 @@ pub struct AppState {
     /// by both of its listeners.
     #[cfg(desktop)]
     pub hub: rowel_broker::hub::Hub,
+    /// The roaming pairings of the lockboxes that fill beside the open one,
+    /// read once per session (`browser::beside`). Memory only, dropped as
+    /// every session ends. Taken after `session`, never before it.
+    #[cfg(desktop)]
+    pub roaming_beside: Mutex<crate::browser::beside::RoamingBeside>,
 }
 
 impl AppState {
@@ -331,6 +353,7 @@ impl Default for AppState {
             active_workspace: Mutex::new(crate::workspace::PRIMARY_ID.to_string()),
             workspace_lock: Mutex::default(),
             syncing: Arc::default(),
+            beside_reads: AtomicUsize::default(),
             sync_rerun: AtomicBool::default(),
             sync_generation: Mutex::default(),
             sync_runs: Mutex::default(),
@@ -351,6 +374,8 @@ impl Default for AppState {
             install_id: std::sync::OnceLock::new(),
             #[cfg(desktop)]
             hub: rowel_broker::hub::Hub::default(),
+            #[cfg(desktop)]
+            roaming_beside: Mutex::default(),
         }
     }
 }
@@ -436,6 +461,8 @@ mod tests {
         assert_eq!(connected["provider"], "dropbox");
         assert!(connected.get("inProgress").is_some());
         assert!(connected.get("lastSyncedAt").is_some());
+
+        assert_eq!(connected["account"], serde_json::Value::Null);
 
         let local = serde_json::to_value(run.status(false, None)).unwrap();
         assert_eq!(local["provider"], serde_json::Value::Null);

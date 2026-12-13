@@ -22,7 +22,10 @@ use rowel_core::host::{is_public_suffix, site_matches};
 /// request header, which an API reads as the caller's credential; `body`
 /// puts it in the request's JSON or form body, which an API takes as data
 /// it may store or pass on — the one way an endpoint can hand the value to
-/// someone else — so a grant for one never covers the other.
+/// someone else — so a grant for one never covers the other. `token` puts a
+/// request header's worth of short-lived access token there instead, minted
+/// in the broker from the item's refresh token (`crate::token`), which never
+/// leaves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -47,12 +50,12 @@ impl Mode {
         }
     }
 
-    /// Whether this is a secret mode — `header`, `body`, `env` — rather than
-    /// a site's. A secret request names items that are all needed at once
-    /// and is covered whole or not at all; a site request offers a page's
-    /// logins for one to be picked.
+    /// Whether this is a secret mode — `header`, `body`, `token`, `env` —
+    /// rather than a site's. A secret request names items that are all
+    /// needed at once and is covered whole or not at all; a site request
+    /// offers a page's logins for one to be picked.
     pub fn is_secret(self) -> bool {
-        matches!(self, Mode::Header | Mode::Body | Mode::Env)
+        matches!(self, Mode::Header | Mode::Body | Mode::Token | Mode::Env)
     }
 
     /// Whether a yes in this mode may be kept as a standing rule ("for N
@@ -152,18 +155,17 @@ impl Target {
     /// kind of place the mode is performed at, is written so that it covers
     /// what a dialog shows and no more, and can be shown whole, as it is
     /// ([`Target::unshowable`]). An origin for `fill` and `passkey`; an HTTP
-    /// pattern for `header` and `body` whose host stays inside one
+    /// pattern for `header`, `token` and `body` whose host stays inside one
     /// registrable domain, and which for `body` is one endpoint
     /// ([`http_target_fits`]); a command line for `env` with no bare `*`, so
     /// it covers the line as written and no other ([`command_is_literal`]).
-    /// A `token` mode fits nothing, since nothing serves it yet. The one
-    /// pairing for every ask put to a person, a client's or one a Rowel
-    /// Server routes.
+    /// The one pairing for every ask put to a person, a client's or one a
+    /// Rowel Server routes.
     pub fn fits(&self, mode: Mode) -> bool {
         self.unshowable().is_none()
             && match (self, mode) {
                 (Target::Origin(_), Mode::Fill | Mode::Passkey) => true,
-                (Target::Http { host, path, .. }, Mode::Header | Mode::Body) => {
+                (Target::Http { host, path, .. }, Mode::Header | Mode::Body | Mode::Token) => {
                     http_target_fits(host, path, mode)
                 }
                 (Target::Command(line), Mode::Env) => command_is_literal(line),
@@ -272,6 +274,14 @@ impl ResolveTarget {
             ResolveTarget::Body { .. } => Mode::Body,
             ResolveTarget::Command(_) => Mode::Env,
         }
+    }
+
+    /// Whether a grant in `mode` may serve a value put here: one in the
+    /// place's own mode, or for a header, a `token` grant — the sidecar
+    /// cannot tell the two apart, and is handed the access token minted for
+    /// the item instead of the item's key.
+    pub fn served_under(&self, mode: Mode) -> bool {
+        self.mode() == mode || (self.mode() == Mode::Header && mode == Mode::Token)
     }
 }
 
@@ -394,11 +404,12 @@ pub fn host_pattern_is_bounded(pattern: &str) -> bool {
 /// ([`host_pattern_is_bounded`]) — and, for `body`, one host and one path
 /// with no `*` in either, the one endpoint that receives the value as data,
 /// since only of a named endpoint can a person say whether it keeps or
-/// passes on what it is sent. No other mode is performed at an HTTP target.
+/// passes on what it is sent. A `token` goes in a header and is held to what
+/// a header is. No other mode is performed at an HTTP target.
 pub fn http_target_fits(host: &str, path: &str, mode: Mode) -> bool {
     host_pattern_is_bounded(host)
         && match mode {
-            Mode::Header => true,
+            Mode::Header | Mode::Token => true,
             Mode::Body => !host.contains('*') && !path.contains('*'),
             _ => false,
         }
@@ -1324,10 +1335,44 @@ mod tests {
         assert!(!covers(&body, &send(false)), "a header is not the body");
 
         assert!(!Mode::Body.may_stand());
-        for mode in [Mode::Fill, Mode::Passkey, Mode::Header, Mode::Env] {
+        for mode in [
+            Mode::Fill,
+            Mode::Passkey,
+            Mode::Header,
+            Mode::Token,
+            Mode::Env,
+        ] {
             assert!(mode.may_stand(), "{mode:?}");
         }
         assert!(Mode::Body.is_secret());
+    }
+
+    // A `token` grant is asked for a header's place, held to a header's
+    // patterns, and served where a sidecar puts a value in a header — never
+    // in a body, never in a command's environment.
+    #[test]
+    fn a_token_grant_is_served_in_a_header_and_nowhere_else() {
+        assert!(Mode::Token.is_secret());
+        assert!(http_target_fits("*.stripe.com", "/v1/*", Mode::Token));
+        assert!(!http_target_fits("*.github.io", "/", Mode::Token));
+        assert!(!Target::Command("node deploy.js".into()).fits(Mode::Token));
+        assert!(!Target::Origin("https://github.com".into()).fits(Mode::Token));
+
+        let (host, path, method) = ("graph.example.com", "/v1/me", "GET");
+        let header = ResolveTarget::Http {
+            host: host.into(),
+            path: path.into(),
+            method: method.into(),
+        };
+        let body = ResolveTarget::Body {
+            host: host.into(),
+            path: path.into(),
+            method: method.into(),
+        };
+        let command = ResolveTarget::Command("graph me".into());
+        assert!(header.served_under(Mode::Token) && header.served_under(Mode::Header));
+        assert!(!body.served_under(Mode::Token) && !command.served_under(Mode::Token));
+        assert!(!header.served_under(Mode::Body) && !body.served_under(Mode::Header));
     }
 
     #[test]

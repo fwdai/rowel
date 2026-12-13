@@ -1,12 +1,12 @@
 import { useTranslation } from 'react-i18next'
 import { useApp, openPasswordPrompt, selectWorkspaces } from '@/store'
 import { syncProvider } from '@/api/sync'
-import { providerName } from '@/api/provider'
 import { backupCoverage } from '@/lib/workspace'
 import { nearbyView, syncView } from '@/lib/syncView'
 import { cx } from '@/utils/cx'
 import Button from '@/components/elements/Button'
 import ProviderMark from '@/components/elements/ProviderMark'
+import { syncsThrough } from '@/components/elements/providerCopy'
 import { CARD, HERO_WASH, META } from '@/components/elements/tokens'
 import { DiskGlyph, NearbyGlyph } from '@/components/Main/icons'
 import { useSectionNav, useSubpage } from '../../sectionNav'
@@ -37,7 +37,6 @@ export default function Summary() {
         ? t('On this device only')
         : t(view.message)
 
-  const through = provider && { provider: providerName(provider) }
   const description =
     view.tone === 'bad'
       ? view.detail
@@ -45,10 +44,8 @@ export default function Summary() {
         ? t(
             'Nothing leaves this device, and {{appName}} works fully that way. Keep a backup so a lost device is not a lost vault.'
           )
-        : through
-          ? nearbyOn
-            ? t('Through {{provider}} and nearby devices', through)
-            : t('Through {{provider}}', through)
+        : provider
+          ? syncsThrough(t, provider, nearbyOn)
           : t(
               'Your devices on the same network sync directly while {{appName}} is open and unlocked on both. Nothing leaves your network.'
             )

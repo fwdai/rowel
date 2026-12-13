@@ -1,6 +1,6 @@
 import type { Entry, EntryType } from '@/api/types'
 import type { TKey } from '@/i18n'
-import type { Kind } from './types'
+import type { Kind, KindLook } from './types'
 import login from './login'
 import card from './card'
 import note from './note'
@@ -8,8 +8,11 @@ import identity from './identity'
 import ssh from './ssh'
 import apikey from './apikey'
 import env from './env'
+import unknown from './unknown'
+import { isKnownKind } from './known'
 
-export type { Kind, Glyph } from './types'
+export type { Kind, KindLook, Glyph } from './types'
+export { isKnownKind }
 
 /**
  * Every kind of secret the vault holds, in display order (pickers, filter
@@ -20,7 +23,17 @@ export const KINDS: Kind[] = [login, card, note, identity, ssh, apikey, env]
 
 const BY_TYPE: Record<EntryType, Kind> = { login, card, note, identity, ssh, apikey, env }
 
-export const kindOf = (type: EntryType): Kind => BY_TYPE[type]
+/**
+ * A kind, by its type. A row's type may be one this build does not know, so
+ * for a row this answers only what names the item (`KindLook`) — `unknown`'s
+ * neutral words and glyph where the kind is not one of `KINDS` — and anything
+ * more takes `isKnownKind` first.
+ */
+export function kindOf(type: EntryType): Kind
+export function kindOf(type: string): KindLook
+export function kindOf(type: string): KindLook {
+  return isKnownKind(type) ? BY_TYPE[type] : unknown
+}
 
 /**
  * An entry as the webview's types describe it, from one as Rust sends it.
@@ -31,9 +44,11 @@ export const kindOf = (type: EntryType): Kind => BY_TYPE[type]
  * draft is the list of what that kind is supposed to carry, so it fills the
  * blanks and the rest of the app can read `entry.email.length` as typed.
  * `api/contract.test.ts` checks the drafts cover every field Rust may omit.
+ * An entry of a kind this build does not know has no draft, and is left as it
+ * came.
  */
 export const completeEntry = (entry: Entry): Entry =>
-  ({ ...kindOf(entry.type).defaults, ...entry }) as Entry
+  isKnownKind(entry.type) ? ({ ...kindOf(entry.type).defaults, ...entry } as Entry) : entry
 
 /**
  * "Add a login" / "Add a credit card": the create action, named after the kind

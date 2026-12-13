@@ -93,7 +93,7 @@ fn audit(entries: &[Entry], check_breaches: bool) -> Result<Audit> {
                     breached: breach_count.is_some_and(|n| n > 0),
                     reuse_group,
                     breach_count,
-                    unsecured: e.website.as_deref().is_some_and(sent_in_clear),
+                    unsecured: e.all_websites().iter().any(|w| sent_in_clear(&w.url)),
                 },
             )
         })
@@ -291,6 +291,26 @@ mod tests {
             "password": "correct horse battery staple", "website": "http://example.com"
         }));
         assert!(audit(&[entry, login("2", "Unique2@ab")], false).unwrap()["1"].unsecured);
+    }
+
+    // Any of a login's websites sends the password where it is typed, so one
+    // on plain http flags the login whichever place in the list it has.
+    #[test]
+    fn flags_plain_http_on_any_website_of_a_login() {
+        let with = |second: &str| {
+            entry(json!({
+                "id": "1", "type": "login", "title": "t",
+                "password": "correct horse battery staple",
+                "website": "https://example.com",
+                "websites": [
+                    {"url": "https://example.com", "match": "site"},
+                    {"url": second, "match": "exact"}
+                ]
+            }))
+        };
+        assert!(audit(&[with("http://legacy.example.com")], false).unwrap()["1"].unsecured);
+        assert!(!audit(&[with("https://legacy.example.com")], false).unwrap()["1"].unsecured);
+        assert!(!audit(&[with("http://192.168.1.1")], false).unwrap()["1"].unsecured);
     }
 
     // The webview reads these names; an absent group or count is left out

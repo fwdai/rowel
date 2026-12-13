@@ -25,7 +25,7 @@ export const useHealthRows = (): EntryMeta[][] => {
   const items = useVault(state => state.items)
 
   const runs = useMemo(() => {
-    if (!health || !audit) return NONE
+    if (!health || !audit || filter === 'files') return NONE
     return filter === 'reused' ? reuseClusters(items, audit) : [issueRows(items, audit, filter)]
   }, [health, audit, items, filter])
 

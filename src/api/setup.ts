@@ -29,9 +29,9 @@ export interface RemotePack {
  * Start `provider`'s consent flow *before* there is anything on disk, so the
  * first run can look for data to restore. The outcome never arrives through
  * this promise: it comes back as `setup:account:pending` and then exactly one
- * of `setup:account:probed` / `setup:account:error`. A rejection here is an
- * immediate failure (no OAuth client configured) and is shown the same way an
- * error event is.
+ * of `setup:account:probed` / `setup:account:error` /
+ * `setup:account:cancelled`. A rejection here is an immediate failure (no
+ * OAuth client configured) and is shown the same way an error event is.
  */
 export const setupConnect = (provider: Provider): Promise<void> =>
   call('setup_connect', { provider })

@@ -9,8 +9,10 @@ import {
   initialApp,
   initialUi,
   resetVault,
+  resetPlaintext,
   initialOrg,
-  DEFAULT_PREFS
+  DEFAULT_PREFS,
+  dropOtherLockboxes
 } from '@/store'
 import type { AppStatus } from '@/api/app'
 import type { Entry, EntryMeta } from '@/api/types'
@@ -32,8 +34,11 @@ export const resetStores = () => {
   // The store's own reset, so an audit a previous test left out settles
   // nothing in this one.
   resetVault()
+  resetPlaintext()
   useOrg.setState(initialOrg, true)
   usePrefs.setState(DEFAULT_PREFS)
+  // Through its own drop, so a read a previous test left out lands nowhere.
+  dropOtherLockboxes()
 }
 
 // A promise a test settles by hand, for specs about what happens between the

@@ -156,6 +156,34 @@ release, so the updater sees a version only once you publish it. Integrity is
 enforced by the minisign signature the app verifies against the embedded
 pubkey.
 
+## The macOS command line tool
+
+Tauri signs `externalBin` executables with the app’s entitlements. Those are
+granted by the app’s embedded profile, which the CLI does not have. A valid,
+notarized signature can still yield a SIGKILL before the CLI reaches `main`.
+
+Keep the macOS release on `tauri.release.macos.conf.json`. Both release paths
+build one universal CLI with `scripts/build-macos-cli.sh`. The pre-bundle hook
+signs the Safari extension with its own entitlements and the CLI with **none**
+(Developer ID, hardened runtime and timestamp for both). Tauri copies these
+through `bundle.macOS.files` before signing and notarizing the app with its
+usual profile. Never change nested code after the outer signature is sealed.
+
+`scripts/check-macos-cli.sh` is the gate. It inspects both architectures for
+the release signature and for entitlements, and runs the tool with `--help` on
+the host. It runs three times:
+
+- on the signed input, in the pre-bundle hook, so a CLI macOS would refuse
+  stops the build before anything is bundled, notarized or uploaded;
+- on the bundled CLI, which must be that input byte for byte;
+- in CI, on the `rowel` unpacked from the ZIP, likewise.
+
+A release must pass it as well as notarization of both the app and the CLI
+archive. `scripts/test-macos-cli-gate.sh` proves the entitlement half of the
+gate on fixtures, a clean one it must accept and two it must refuse. Both
+release paths run it before the build, with the `lipo` and `codesign` of the
+machine doing the release, and CI's macOS job runs it too.
+
 ## The macOS provisioning profile
 
 `src-tauri/Entitlements.plist` requests `keychain-access-groups`, which the

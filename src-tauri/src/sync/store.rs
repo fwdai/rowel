@@ -29,7 +29,7 @@ use tauri::async_runtime::block_on;
 use super::account::{Auth, Tokens};
 use super::engine::{Remote, RemoteFile};
 use super::marker::{self, MarkerKey};
-use super::providers::{dropbox, gdrive, icloud, rowel};
+use super::providers::{dropbox, folder, gdrive, icloud, rowel};
 use super::{layout, pack, Provider};
 use crate::error::{Error, Result};
 
@@ -108,6 +108,7 @@ pub enum AnyStore {
     GoogleDrive(gdrive::Store),
     Dropbox(dropbox::Store),
     ICloud(icloud::Store),
+    Folder(folder::Store),
     RowelServer(rowel::Store),
 }
 
@@ -117,6 +118,7 @@ pub fn store_for(auth: Auth) -> AnyStore {
         Provider::GoogleDrive => AnyStore::GoogleDrive(gdrive::Store::new(auth)),
         Provider::Dropbox => AnyStore::Dropbox(dropbox::Store::new(auth)),
         Provider::ICloud => AnyStore::ICloud(icloud::Store::new(auth)),
+        Provider::Folder => AnyStore::Folder(folder::Store::new(auth)),
         Provider::RowelServer => AnyStore::RowelServer(rowel::Store::new(auth)),
     }
 }
@@ -131,6 +133,7 @@ impl AnyStore {
             AnyStore::GoogleDrive(store) => store.into_auth().into_tokens(),
             AnyStore::Dropbox(store) => store.into_auth().into_tokens(),
             AnyStore::ICloud(store) => store.into_auth().into_tokens(),
+            AnyStore::Folder(store) => store.into_auth().and_then(Auth::into_tokens),
             AnyStore::RowelServer(store) => store.into_auth().and_then(Auth::into_tokens),
         }
     }
@@ -142,6 +145,7 @@ impl VaultStore for AnyStore {
             AnyStore::GoogleDrive(store) => store.provider(),
             AnyStore::Dropbox(store) => store.provider(),
             AnyStore::ICloud(store) => store.provider(),
+            AnyStore::Folder(store) => store.provider(),
             AnyStore::RowelServer(store) => store.provider(),
         }
     }
@@ -151,6 +155,7 @@ impl VaultStore for AnyStore {
             AnyStore::GoogleDrive(store) => store.list_vaults().await,
             AnyStore::Dropbox(store) => store.list_vaults().await,
             AnyStore::ICloud(store) => store.list_vaults().await,
+            AnyStore::Folder(store) => store.list_vaults().await,
             AnyStore::RowelServer(store) => store.list_vaults().await,
         }
     }
@@ -160,6 +165,7 @@ impl VaultStore for AnyStore {
             AnyStore::GoogleDrive(store) => store.stat(name).await,
             AnyStore::Dropbox(store) => store.stat(name).await,
             AnyStore::ICloud(store) => store.stat(name).await,
+            AnyStore::Folder(store) => store.stat(name).await,
             AnyStore::RowelServer(store) => store.stat(name).await,
         }
     }
@@ -169,6 +175,7 @@ impl VaultStore for AnyStore {
             AnyStore::GoogleDrive(store) => store.read(handle, max_bytes).await,
             AnyStore::Dropbox(store) => store.read(handle, max_bytes).await,
             AnyStore::ICloud(store) => store.read(handle, max_bytes).await,
+            AnyStore::Folder(store) => store.read(handle, max_bytes).await,
             AnyStore::RowelServer(store) => store.read(handle, max_bytes).await,
         }
     }
@@ -178,6 +185,7 @@ impl VaultStore for AnyStore {
             AnyStore::GoogleDrive(store) => store.create(name, bytes).await,
             AnyStore::Dropbox(store) => store.create(name, bytes).await,
             AnyStore::ICloud(store) => store.create(name, bytes).await,
+            AnyStore::Folder(store) => store.create(name, bytes).await,
             AnyStore::RowelServer(store) => store.create(name, bytes).await,
         }
     }
@@ -187,6 +195,7 @@ impl VaultStore for AnyStore {
             AnyStore::GoogleDrive(store) => store.update(entry, bytes).await,
             AnyStore::Dropbox(store) => store.update(entry, bytes).await,
             AnyStore::ICloud(store) => store.update(entry, bytes).await,
+            AnyStore::Folder(store) => store.update(entry, bytes).await,
             AnyStore::RowelServer(store) => store.update(entry, bytes).await,
         }
     }
@@ -196,6 +205,7 @@ impl VaultStore for AnyStore {
             AnyStore::GoogleDrive(store) => store.delete(handle).await,
             AnyStore::Dropbox(store) => store.delete(handle).await,
             AnyStore::ICloud(store) => store.delete(handle).await,
+            AnyStore::Folder(store) => store.delete(handle).await,
             AnyStore::RowelServer(store) => store.delete(handle).await,
         }
     }
@@ -1292,6 +1302,16 @@ mod tests {
             both_packs_folders_error(Provider::Dropbox),
             "this Dropbox holds both Apps/Rowel/Vaults and Apps/Rowel/Lockboxes; update Rowel \
              on every device, then move the packs into one of them and delete the other"
+        );
+    }
+
+    // A folder is named as one, mid-sentence, with the path under it.
+    #[test]
+    fn the_both_folders_error_names_a_sync_folder() {
+        assert_eq!(
+            both_packs_folders_error(Provider::Folder),
+            "this folder holds both Rowel/Vaults and Rowel/Lockboxes; update Rowel on every \
+             device, then move the packs into one of them and delete the other"
         );
     }
 

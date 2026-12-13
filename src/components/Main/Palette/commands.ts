@@ -9,7 +9,7 @@ import {
   useCurrentEntry
 } from '@/store'
 import type { EntryMeta } from '@/api/types'
-import { KINDS, addLabel, kindOf } from '@/kinds'
+import { KINDS, addLabel, isKnownKind, kindOf } from '@/kinds'
 import { addEntry } from '@/components/Main/AddSecret/add'
 import { t, type TKey } from '@/i18n'
 import { hintOf, type Shortcut, type ShortcutKeys } from '@/lib/shortcuts'
@@ -40,9 +40,10 @@ export interface Command {
 
 // The selected entry's copy chords, listed so they can be found — and run from
 // here, since the palette holds the keyboard while it is up. Only the values
-// its kind carries; none for a tombstone, which has nothing to reveal.
+// its kind carries; none for a tombstone, which has nothing to reveal, nor for
+// an item of a kind this build does not know, which is never revealed.
 const copyCommands = (entry: EntryMeta | null, keys: ShortcutKeys): Command[] => {
-  if (!entry || entry.deletedAt) return []
+  if (!entry || entry.deletedAt || !isKnownKind(entry.type)) return []
   const kind = kindOf(entry.type)
   const offers: { value: EntryValue; label: TKey; key: Shortcut; has: boolean }[] = [
     { value: 'username', label: 'Copy username', key: 'copyUsername', has: !!kind.username },

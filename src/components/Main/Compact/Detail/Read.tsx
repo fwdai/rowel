@@ -1,7 +1,7 @@
 import type { Entry, EntryMeta } from '@/api/types'
 import { setNoEntry } from '@/store'
 import { useBack } from '@/hooks/useBack'
-import { kindOf } from '@/kinds'
+import { isKnownKind, kindOf } from '@/kinds'
 import { cx } from '@/utils/cx'
 import Body from '../../Body/Aside/Show/Body'
 import Eyebrow from '../../Body/Aside/Show/Eyebrow'
@@ -36,7 +36,6 @@ interface Props {
  */
 export default function Read({ entry, revealed }: Props) {
   const { error, remove } = useDelete(entry.id)
-  const kind = kindOf(entry.type)
   // The edge swipe is the nav row's back control, by gesture; Android's Back
   // is the same control, by button.
   const swipe = useSwipeBack(setNoEntry)
@@ -63,7 +62,7 @@ export default function Read({ entry, revealed }: Props) {
             glyph={22}
             className="flex min-w-0 flex-1 items-center gap-3"
           >
-            {kind.eyebrow && (
+            {revealed && kindOf(revealed.type).eyebrow && (
               <Eyebrow entry={entry} revealed={revealed} bare className="mt-0.5 truncate" />
             )}
           </Identity>
@@ -74,8 +73,11 @@ export default function Read({ entry, revealed }: Props) {
       </div>
 
       {/* `reveal_entry` does not serve deleted rows, so a tombstone has no
-          secret to offer and nothing to offer it with. */}
-      {!entry.deletedAt && <PrimaryAction entry={entry} revealed={revealed} />}
+          secret to offer and nothing to offer it with — nor has an item of a
+          kind this build does not know, which is never revealed. */}
+      {!entry.deletedAt && isKnownKind(entry.type) && (
+        <PrimaryAction type={entry.type} revealed={revealed} />
+      )}
       <div {...swipe.edge} />
     </div>
   )

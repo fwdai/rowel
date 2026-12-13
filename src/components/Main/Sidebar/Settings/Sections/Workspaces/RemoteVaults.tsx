@@ -4,7 +4,7 @@ import { useApp, restoreWorkspaceFromAccount } from '@/store'
 import SettingsGroup from '@/components/elements/SettingsGroup'
 import SettingsRow from '@/components/elements/SettingsRow'
 import AccountRestoreForm from '@/components/elements/AccountRestoreForm'
-import { providerName } from '@/api/provider'
+import { inYourAccount } from '@/components/elements/providerCopy'
 import { CloudGlyph } from '@/components/Main/icons'
 
 /**
@@ -40,7 +40,7 @@ export default function RemoteVaults() {
 
   return (
     <SettingsGroup
-      label={t('In your {{provider}} account', { provider: providerName(files[0].provider) })}
+      label={inYourAccount(t, files[0].provider)}
     >
       <SettingsRow
         label={t('Not on this device yet')}

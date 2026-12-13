@@ -51,6 +51,7 @@ export type BackendErrorKind =
   | 'passwordTooShort'
   | 'fileTooLarge'
   | 'fileNotText'
+  | 'encryptedExport'
   | 'vaultFull'
   | 'sealedUnderAnotherKey'
   | 'io'
@@ -197,6 +198,8 @@ export const describeError = (error: unknown): string => {
       return t('This file is too large')
     case 'fileNotText':
       return t('This file is not text')
+    case 'encryptedExport':
+      return t('This export is encrypted. Export again without encryption, then import that file.')
     case 'vaultFull':
       return t("This vault's attachments are at their limit ({{limit}})", { limit: '128 MB' })
     case 'sealedUnderAnotherKey':

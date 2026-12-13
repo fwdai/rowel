@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { exportEntries, type ExportFormat } from '@/api/imports'
+import { exportEntries, type ExportFormat, type ExportResult } from '@/api/imports'
 import { describeError } from '@/api/errors'
 import { useVault } from '@/store'
 import { cx } from '@/utils/cx'
@@ -31,7 +31,7 @@ export default function ExportPane() {
   const passwordId = useId()
   const [password, setPassword] = useState('')
   const [running, setRunning] = useState(false)
-  const [saved, setSaved] = useState<string | null>(null)
+  const [saved, setSaved] = useState<ExportResult | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const run = () => {
@@ -40,9 +40,9 @@ export default function ExportPane() {
     setSaved(null)
     setError(null)
     exportEntries(format, password)
-      .then(path => {
+      .then(result => {
         setPassword('')
-        setSaved(path)
+        setSaved(result)
       })
       .catch((e: unknown) => setError(describeError(e)))
       .finally(() => setRunning(false))
@@ -100,9 +100,16 @@ export default function ExportPane() {
           {error}
         </Note>
       )}
-      {saved && (
+      {saved?.path && (
         <Note tone="good" className="mt-3">
-          {t('Saved to')} {fileName(saved)}
+          {t('Saved to')} {fileName(saved.path)}
+        </Note>
+      )}
+      {saved?.path && saved.skipped > 0 && (
+        <Note testid="settings-export-skipped" className="mt-1">
+          {t('{{count}} items were left out because this format cannot hold them', {
+            count: saved.skipped
+          })}
         </Note>
       )}
     </div>

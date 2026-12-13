@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cx } from '@/utils/cx'
 import type { TKey } from '@/i18n'
@@ -29,6 +29,8 @@ export interface FieldProps {
   type?: string
   maxLength?: number
   placeholder?: string
+  /** Editing only: the box takes the caret as it mounts — a row just added. */
+  autoFocus?: boolean
   prefix?: ReactNode
   /** Trailing controls shown in both modes. */
   actions?: ReactNode
@@ -59,6 +61,12 @@ export interface FieldProps {
    * Picking one writes it as if it had been typed.
    */
   suggestions?: Suggestion[]
+  /**
+   * Editing only: a paste into the box, before it lands — for a field that
+   * takes more than text (a screenshot of a QR code). Text it leaves alone
+   * pastes as usual.
+   */
+  onPaste?: (event: ClipboardEvent<HTMLInputElement>) => void
 }
 
 // One field, both modes. Reading, it is the detail row it has always been:
@@ -74,6 +82,7 @@ export default function Field({
   type = 'text',
   maxLength,
   placeholder,
+  autoFocus,
   prefix,
   actions,
   below,
@@ -81,7 +90,8 @@ export default function Field({
   format,
   suffix,
   check,
-  suggestions
+  suggestions,
+  onPaste
 }: FieldProps) {
   const { t } = useTranslation()
   const { value, set, editing, attempted } = useField(name)
@@ -153,10 +163,12 @@ export default function Field({
               type={type}
               value={shown}
               placeholder={placeholder}
+              autoFocus={autoFocus}
               maxLength={maxLength}
               {...verbatimInput}
               {...suggest.input}
               style={mask}
+              onPaste={onPaste}
               onChange={event => {
                 set(event.target.value)
                 suggest.show()
@@ -201,7 +213,9 @@ export default function Field({
               {masked ? <Mask /> : shown}
             </CopyValue>
             {gloss && (
-              <span className="min-w-0 flex-none truncate text-base leading-6 text-text3 max-md:text-md">
+              <span
+                data-testid={`entry-gloss-${name}`}
+                className="min-w-0 flex-none truncate text-base leading-6 text-text3 max-md:text-md">
                 · {gloss}
               </span>
             )}

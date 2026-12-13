@@ -128,6 +128,16 @@ export function Start() {
   const failed = screen === 'account' && probe === 'error'
   const mood: MascotState = failed ? 'error' : waiting ? 'checking' : 'idle'
 
+  // The account screen is only ever shown over a connect: one that is out,
+  // or one that answered. A probe gone idle under it is a connect the user
+  // closed themselves (the folder dialog, dismissed), so the choice of
+  // provider behind it is where they are again.
+  useEffect(() => {
+    if (screen !== 'account' || probe !== 'idle') return
+    setDirection('back')
+    setStack(current => current.slice(0, -1))
+  }, [screen, probe])
+
   const go = (next: Screen) => {
     setDirection('forward')
     setStack(current => [...current, next])

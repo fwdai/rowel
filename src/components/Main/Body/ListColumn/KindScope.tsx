@@ -1,6 +1,5 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { EntryType } from '@/api/types'
 import { useUi, useVault, setFilterType } from '@/store'
 import { KINDS } from '@/kinds'
 import { GridRailGlyph } from '../../icons'
@@ -11,8 +10,10 @@ export default function KindScope(props: ScopeProps) {
   const { t } = useTranslation()
   const type = useUi(state => state.filterType)
   const items = useVault(state => state.items)
+  // By the row's own type: an item of a kind this build does not know counts
+  // toward All Items and has no option of its own.
   const counts = useMemo(() => {
-    const totals = new Map<EntryType, number>()
+    const totals = new Map<string, number>()
     for (const item of items) totals.set(item.type, (totals.get(item.type) ?? 0) + 1)
     return totals
   }, [items])

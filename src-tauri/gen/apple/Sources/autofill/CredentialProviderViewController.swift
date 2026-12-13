@@ -268,8 +268,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     withSelectedCredential: ASPasswordCredential(user: password.user, password: password.password)
                 )
             } catch AutofillError.NotFound {
-                // Gone, moved to another site, or of a workspace that is not
-                // the open one, since the app last published its identities.
+                // Gone, moved to another site, or in a lockbox the vault no
+                // longer reads, since the app last published its identities.
                 self?.cancel(.credentialIdentityNotFound)
             } catch {
                 self?.model.state = .locked(Unlock.message(for: error))

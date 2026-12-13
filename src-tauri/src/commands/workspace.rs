@@ -29,7 +29,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
@@ -206,7 +205,7 @@ fn land_on_lock_screen(app: &AppHandle) -> Option<UnlockResult> {
 /// switch mid-flight would seal one workspace's account under another's
 /// directory, and the next sync from there would publish into the wrong pack.
 fn guard_sync_idle(state: &AppState) -> Result<()> {
-    if state.syncing.load(Ordering::SeqCst) {
+    if super::sync::claim_held(state) {
         return Err(Error::SyncBusy);
     }
     guard_sync_flows_idle(state)
@@ -348,6 +347,7 @@ pub async fn workspace_create(
             color,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         });
         registry.active = id.clone();
         Ok(())
@@ -409,9 +409,8 @@ fn open_account(app: &AppHandle, state: &AppState) -> Result<Option<(sync::Token
 // is the token file's name's to say: the file itself is what would not read.
 fn account_unreadable_error(provider: sync::Provider) -> String {
     format!(
-        "this workspace's {} account could not be read; disconnect and connect it again, then \
-         retry",
-        provider.account_name()
+        "this workspace's {} could not be read; disconnect and connect it again, then retry",
+        provider.account_phrase()
     )
 }
 
@@ -419,7 +418,7 @@ fn account_unreadable_error(provider: sync::Provider) -> String {
 fn disconnected_mid_restore_error(provider: sync::Provider) -> String {
     format!(
         "{} was disconnected while the vault was downloading; connect again and retry",
-        provider.display_name()
+        provider.subject()
     )
 }
 
@@ -847,6 +846,7 @@ async fn restore_workspace(
                 color: None,
                 agents: false,
                 server: None,
+                fill_when_not_open: true,
             };
             return install_closed(state, &root, workspace, previous_active, previous, &source);
         }
@@ -873,6 +873,7 @@ async fn restore_workspace(
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         });
         registry.active = id.clone();
         Ok(())
@@ -1016,6 +1017,32 @@ pub fn workspace_set_color(
 #[tauri::command]
 pub fn workspace_set_agents(id: String, enabled: bool, app: AppHandle) -> Result<()> {
     workspace::set_agents(&app, &id, enabled)
+}
+
+/// Offer workspace `id`'s logins to the browser extension and iOS AutoFill
+/// while another lockbox is open, or stop. A registry field written under its
+/// lock like the colour (`Workspace::fill_when_not_open`): the browser host
+/// reads the registry on every fill, so the next one follows it, and iOS is
+/// handed its suggestions afresh.
+#[tauri::command]
+pub fn workspace_set_fill(
+    id: String,
+    enabled: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let root = storage::root_dir(&app)?;
+    update_registry(&state, &root, |registry| {
+        let workspace = registry
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == id)
+            .ok_or(Error::NotFound)?;
+        workspace.fill_when_not_open = enabled;
+        Ok(())
+    })?;
+    crate::credential_identities::publish(&app);
+    Ok(())
 }
 
 /// A palette key as the frontend sent it: trimmed, and `None` when blank.
@@ -1667,6 +1694,7 @@ mod tests {
     use super::*;
     use crate::store::{identity, VaultStore};
     use crate::workspace::PRIMARY_ID;
+    use std::sync::atomic::Ordering;
 
     fn store() -> SqliteStore {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1757,6 +1785,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "b2c3".into(),
@@ -1766,6 +1795,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         }
@@ -1920,6 +1950,7 @@ mod tests {
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         };
 
         let refused = install_closed(
@@ -1995,6 +2026,7 @@ mod tests {
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         }
     }
 
@@ -2026,6 +2058,8 @@ mod tests {
             username: None,
             doc_type: None,
             doc_country: None,
+            url_hosts: None,
+            template: None,
         }
     }
 
@@ -2188,6 +2222,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
                 Workspace {
                     id: "b2c3".into(),
@@ -2197,6 +2232,7 @@ mod tests {
                     color: None,
                     agents: false,
                     server: None,
+                    fill_when_not_open: true,
                 },
             ],
         }
@@ -2600,6 +2636,7 @@ mod tests {
             color: None,
             agents: false,
             server: None,
+            fill_when_not_open: true,
         };
         let source = Source::File {
             path: backup.clone(),

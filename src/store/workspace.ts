@@ -21,6 +21,7 @@ import {
   type AppState
 } from './app'
 import { lockSettings } from './ui'
+import { setCurrentEntry, useVault } from './vault'
 
 /**
  * Workspaces are not state of their own: the launch probe reports which exist
@@ -78,6 +79,18 @@ export const switchWorkspace = async (id: string) => {
 // backend has already announced the lock, which routes to the survivor's lock
 // screen by the one path every lock takes. Settings stays pinned while the
 // deletion runs; rejections are the caller's to show under the password field.
+/**
+ * Open item `entryId` of lockbox `id`, which search found there: the switch
+ * as from any lockbox picker, then the item selected — if the switch landed on
+ * that lockbox open and the item is still in it.
+ */
+export const openInLockbox = async (id: string, entryId: string) => {
+  await switchWorkspace(id)
+  const { flow, status } = useApp.getState()
+  if (flow !== 'main' || status?.activeWorkspace !== id) return
+  if (useVault.getState().items.some(entry => entry.id === entryId)) setCurrentEntry(entryId)
+}
+
 export const deleteWorkspace = async (
   id: string,
   password: string,

@@ -146,6 +146,20 @@ impl fmt::Display for Broker {
     }
 }
 
+/// What to check when the app on this machine does not answer.
+pub const APP_HINT: &str = "Open Rowel and turn on Agents in Rowel › Settings › Browser & agents";
+
+/// [`APP_HINT`] when the app is what was tried: it listens only while it
+/// runs with Agents or browser autofill on. Nothing for the broker
+/// `ROWEL_BROKER` names, whose switches are not this machine's.
+pub fn app_hint() -> Option<&'static str> {
+    hint_for(&broker())
+}
+
+fn hint_for(broker: &io::Result<Option<Broker>>) -> Option<&'static str> {
+    matches!(broker, Ok(None)).then_some(APP_HINT)
+}
+
 /// The broker the environment names: `None` with `ROWEL_BROKER` unset or
 /// empty, which is the app.
 pub fn broker() -> io::Result<Option<Broker>> {
@@ -389,6 +403,14 @@ mod tests {
     fn the_variable_unset_or_empty_is_the_app() {
         assert_eq!(broker_from(None).unwrap(), None);
         assert_eq!(broker_from(Some(String::new())).unwrap(), None);
+    }
+
+    #[test]
+    fn only_the_app_on_this_machine_gets_the_hint_about_its_switches() {
+        assert_eq!(hint_for(&broker_from(None)), Some(APP_HINT));
+        let elsewhere = broker_from(Some("wss://broker.example:8443".into()));
+        assert_eq!(hint_for(&elsewhere), None);
+        assert_eq!(hint_for(&broker_from(Some("nonsense".into()))), None);
     }
 
     #[test]

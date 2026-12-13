@@ -5,12 +5,13 @@ import type { useImport } from './useImport'
 import { useExchangeSupported } from './useExchangeSupported'
 import DropZone from './DropZone'
 import Tiles from './Tiles'
+import AuthenticatorTiles from './AuthenticatorTiles'
 import BackupCard from './BackupCard'
 import Result from './Result'
 
 // Bringing secrets in: any export file up top, then the apps we know by name
 // (the popular ones as tiles, the rest behind the last tile's menu), then a
-// backup of our own.
+// backup of our own, then the authenticator apps.
 export default function ImportPane({ flow }: { flow: ReturnType<typeof useImport> }) {
   const { t } = useTranslation()
   const exchange = useExchangeSupported()
@@ -24,7 +25,9 @@ export default function ImportPane({ flow }: { flow: ReturnType<typeof useImport
         ? 'swftx'
         : picked.kind === 'exchangeGuide'
           ? 'apple'
-          : picked.format
+          : picked.kind === 'images'
+            ? 'google'
+            : picked.format
 
   return (
     <>
@@ -45,6 +48,8 @@ export default function ImportPane({ flow }: { flow: ReturnType<typeof useImport
           onBackup={flow.chooseBackup}
         />
       </div>
+      <div className={cx(LABEL, 'mt-7 mb-2')}>{t('Or from an authenticator app')}</div>
+      <AuthenticatorTiles active={active} disabled={flow.running} onFormat={flow.chooseFile} />
       <Result flow={flow} />
       <p className="mt-3 text-sm text-text2">
         {t('Imports are merged. Existing items are never overwritten.')}

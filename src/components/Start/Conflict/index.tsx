@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import Button from '@/components/elements/Button'
 import FoundFileCard from '@/components/elements/FoundFileCard'
 import { selectedRemotePack, useApp } from '@/store'
-import { providerName } from '@/api/provider'
+import { alreadyHasData } from '@/components/elements/providerCopy'
 import StepHeader from '../shared/StepHeader'
 import { COLUMN, ACTIONS } from '../shared/layout'
 import { describeRemotePack } from '@/utils/remotePack'
@@ -30,7 +30,7 @@ export default function Conflict({ onUnlockExisting }: Props) {
       <StepHeader
         eyebrow={t('Hold on')}
         tone="warn"
-        title={t('This {{provider}} already has Rowel data', { provider: providerName(provider) })}
+        title={alreadyHasData(t, provider)}
         body={t(
           "It's sealed with its own master password. Unlock that lockbox here and this device will sync the same data as your others."
         )}

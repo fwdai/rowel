@@ -6,6 +6,7 @@ import Button from './Button'
 import ProviderMark from './ProviderMark'
 import SettingsRow from './SettingsRow'
 import { CARD, LABEL } from './tokens'
+import { providerHint } from './providerCopy'
 
 interface Props {
   onPick: (provider: Provider) => void
@@ -41,6 +42,7 @@ export default function ProviderList({ onPick, testid, listTestid = testid, disa
             key={provider}
             icon={<ProviderMark provider={provider} size={16} />}
             label={providerName(provider)}
+            description={providerHint(t, provider)}
             control={
               <Button
                 variant="pale"

@@ -9,7 +9,8 @@ import Button from '@/components/elements/Button'
 import IconButton from '@/components/elements/IconButton'
 import { useFields } from '@/components/elements/fields'
 import { CloseGlyph, DownloadGlyph } from '@/components/Main/icons'
-import { mergeNewKeys, type IngestedEnv } from '../ingest'
+import type { EnvFile } from '@/api/imports'
+import { mergeNewKeys } from '../ingest'
 import { useEnvIngest } from '../useIngest'
 
 // The import zone's dress, so the two read as the same affordance.
@@ -21,7 +22,7 @@ function PendingPrompt({
   apply,
   close
 }: {
-  file: IngestedEnv
+  file: EnvFile
   apply: (mode: 'replace' | 'merge') => void
   close: () => void
 }) {
@@ -80,11 +81,11 @@ function PendingPrompt({
 export default function DropTarget() {
   const { t } = useTranslation()
   const { entry, set } = useFields()
-  const [pending, setPending] = useState<IngestedEnv | null>(null)
+  const [pending, setPending] = useState<EnvFile | null>(null)
   const body = typeof entry.body === 'string' ? entry.body : ''
   const title = typeof entry.title === 'string' ? entry.title : ''
 
-  const apply = (file: IngestedEnv, mode: 'replace' | 'merge') => {
+  const apply = (file: EnvFile, mode: 'replace' | 'merge') => {
     set?.('body', mode === 'merge' ? mergeNewKeys(body, file.body) : file.body)
     set?.('fileName', file.fileName)
     if (!title.trim()) set?.('title', file.title)

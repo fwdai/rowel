@@ -13,7 +13,8 @@ use crate::cli;
 use crate::error::{Error, Result};
 use crate::local_agents::{self, AgentStatus};
 
-fn home(app: &AppHandle) -> Result<PathBuf> {
+/// The user's home folder.
+pub(super) fn home(app: &AppHandle) -> Result<PathBuf> {
     app.path()
         .home_dir()
         .map_err(|e| Error::Other(e.to_string()))

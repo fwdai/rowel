@@ -7,7 +7,6 @@ import {
   setupAccountSelect,
   switchWorkspaceAccount
 } from '@/store'
-import { providerName } from '@/api/provider'
 import { useForgetAccountOnLeave } from '@/hooks/useForgetAccountOnLeave'
 import SettingsRow from '@/components/elements/SettingsRow'
 import Button from '@/components/elements/Button'
@@ -15,7 +14,7 @@ import AccountRestoreForm from '@/components/elements/AccountRestoreForm'
 import Note from '@/components/elements/Note'
 import ProviderList from '@/components/elements/ProviderList'
 import ProviderMark from '@/components/elements/ProviderMark'
-import { waitingFor } from '@/components/elements/providerCopy'
+import { nothingToRestore, restoreFrom, waitingFor } from '@/components/elements/providerCopy'
 import { CARD } from '@/components/elements/tokens'
 import { CloudGlyph } from '@/components/Main/icons'
 
@@ -34,7 +33,6 @@ import { CloudGlyph } from '@/components/Main/icons'
 export default function RestoreFromAccount() {
   const { t } = useTranslation()
   const account = useApp(state => state.setupAccount)
-  const name = account.provider && { provider: providerName(account.provider) }
 
   // Leaving is backing out, as Cancel is.
   useForgetAccountOnLeave()
@@ -56,7 +54,11 @@ export default function RestoreFromAccount() {
   return (
     <div className={CARD}>
       <SettingsRow
-        label={name ? t('Restore from {{provider}}', name) : t('Restore from a cloud account')}
+        label={
+          account.provider
+            ? restoreFrom(t, account.provider)
+            : t('Restore from a cloud account')
+        }
         icon={
           account.provider ? (
             <ProviderMark provider={account.provider} size={16} />
@@ -86,8 +88,8 @@ export default function RestoreFromAccount() {
         )}
         {account.status === 'empty' && (
           <Note testid="workspace-restore-empty">
-            {name
-              ? t('This {{provider}} account has nothing to restore', name)
+            {account.provider
+              ? nothingToRestore(t, account.provider)
               : t('This account has nothing to restore')}
           </Note>
         )}

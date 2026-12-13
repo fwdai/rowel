@@ -63,6 +63,14 @@ export const workspaceSetAgents = (id: string, enabled: boolean): Promise<void> 
   call('workspace_set_agents', { id, enabled })
 
 /**
+ * Let the browser extension and iOS AutoFill offer a workspace's logins while
+ * another is open, or stop. Kept on this device only, like the colour; the
+ * open workspace always answers whatever this says.
+ */
+export const workspaceSetFill = (id: string, enabled: boolean): Promise<void> =>
+  call('workspace_set_fill', { id, enabled })
+
+/**
  * Remove a workspace's vault from this device. `password` is that workspace's
  * own master password — a locked workspace's key is nowhere in memory, so the
  * backend derives from its descriptor and lets the database answer; a wrong one
@@ -108,8 +116,9 @@ export const workspaceAdoptVaultPassword = (
  * Connect a `provider` account for a workspace that does not exist yet. The
  * onboarding connect with its "no vault here" precondition dropped, so it
  * answers on exactly the same events: `setup:account:pending`, then one of
- * `setup:account:probed` / `setup:account:error`. Nothing comes back through
- * this promise; a rejection is a failure to start at all.
+ * `setup:account:probed` / `setup:account:error` / `setup:account:cancelled`.
+ * Nothing comes back through this promise; a rejection is a failure to start
+ * at all.
  *
  * The tokens it leaves pending are forgotten with `setupDisconnect`, which both
  * flows share.

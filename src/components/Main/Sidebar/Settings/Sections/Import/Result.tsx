@@ -40,7 +40,9 @@ export default function Result({ flow }: { flow: ReturnType<typeof useImport> })
           ? t('From another app')
           : picked.kind === 'exchangeGuide'
             ? t('Apple Passwords')
-            : fileName(picked.path)}
+            : picked.kind === 'images'
+              ? picked.paths.map(fileName).join(', ')
+              : fileName(picked.path)}
       </div>
 
       {picked.kind === 'rowel' ? (
@@ -76,6 +78,12 @@ export default function Result({ flow }: { flow: ReturnType<typeof useImport> })
             <span className="text-sm text-text2">
               {t('Ready to import')}:{' '}
               <strong className="text-text">{preview.total}</strong>
+              {preview.attached > 0 && (
+                <span data-testid="import-attached">
+                  {' '}
+                  · {t('{{count}} codes to add to existing logins', { count: preview.attached })}
+                </span>
+              )}
               {preview.skipped > 0 && (
                 <span className="text-bad">
                   {' '}
@@ -100,6 +108,8 @@ export default function Result({ flow }: { flow: ReturnType<typeof useImport> })
       {result && (
         <Note tone="good">
           {t('Imported')} {result.imported}
+          {result.attached > 0 &&
+            ` · ${t('{{count}} codes added to existing logins', { count: result.attached })}`}
           {result.skipped > 0 && ` · ${t('{{count}} skipped', { count: result.skipped })}`}
         </Note>
       )}
