@@ -1399,7 +1399,9 @@ fn enpass_sorts_other_templates_and_skips_the_trash() {
 // filled by a field's type or English label, in the template's order and of
 // its types, under Enpass's labels; a field Enpass concealed stays concealed,
 // a date is a day, and every other filled-in field follows as it would on a
-// note. A template with no equivalent is still a note.
+// note. An item that holds a password is a login whatever its template — a
+// Wi-Fi network, a database — as it was before there were templates. A
+// template with no equivalent and no password is still a note.
 #[test]
 fn enpass_reads_the_templates_the_app_has_as_its_items() {
     let json = br#"{"items":[
@@ -1414,7 +1416,6 @@ fn enpass_reads_the_templates_the_app_has_as_its_items() {
         {"label":"Routing number","type":"text","value":""},
         {"label":"PIN","type":"pin","value":"1234","sensitive":1},
         {"label":"Login","type":"username","value":"ada"},
-        {"label":"Password","type":"password","value":"pw","sensitive":1},
         {"label":"Website","type":"url","value":"https://lloyds.example"},
         {"label":"Branch phone","type":"phone","value":"+44 20 7626 1500"}]},
       {"category":"computer","template_type":"computer.wifi","title":"Home","fields":[
@@ -1497,22 +1498,16 @@ fn enpass_reads_the_templates_the_app_has_as_its_items() {
             ),
             (None, "Account type", "Savings", FIELD_TEXT, false),
             (None, "Login", "ada", FIELD_TEXT, false),
-            (None, "Password", "pw", FIELD_SECRET, true),
         ]
     );
 
+    // A Wi-Fi network holds a password, so it is the login it has always
+    // come in as, the password in its slot.
     let wifi = &r.entries[1];
-    assert_eq!(wifi.kind, EntryKind::Custom);
-    assert_eq!(wifi.template.as_deref(), Some("wifi"));
-    assert_eq!(
-        rows(&wifi.extra),
-        [
-            (Some("ssid"), "SSID", "home", FIELD_TEXT, false),
-            (Some("password"), "Password", "hunter2", FIELD_SECRET, true),
-            (Some("security"), "Security", "WPA2", FIELD_TEXT, false),
-            (None, "Admin URL", "http://192.168.0.1", FIELD_URL, false),
-        ]
-    );
+    assert_eq!(wifi.kind, EntryKind::Login);
+    assert_eq!(wifi.template, None);
+    assert_eq!(wifi.password.as_deref(), Some("hunter2"));
+    assert_eq!(wifi.url.as_deref(), Some("http://192.168.0.1"));
 
     let licence = &r.entries[2];
     assert_eq!(licence.kind, EntryKind::Custom);
@@ -1547,21 +1542,12 @@ fn enpass_reads_the_templates_the_app_has_as_its_items() {
         ]
     );
 
+    // So does a database.
     let db = &r.entries[3];
-    assert_eq!(db.kind, EntryKind::Custom);
-    assert_eq!(db.template.as_deref(), Some("database"));
-    assert_eq!(
-        rows(&db.extra),
-        [
-            (Some("db_type"), "Type", "PostgreSQL", FIELD_TEXT, false),
-            (Some("host"), "Server", "db.example", FIELD_TEXT, false),
-            (Some("port"), "Port", "5432", FIELD_TEXT, false),
-            (Some("database"), "Database", "app", FIELD_TEXT, false),
-            (Some("username"), "Username", "app", FIELD_TEXT, false),
-            (Some("password"), "Password", "s3cret", FIELD_SECRET, true),
-            (None, "SID", "ORCL", FIELD_TEXT, false),
-        ]
-    );
+    assert_eq!(db.kind, EntryKind::Login);
+    assert_eq!(db.template, None);
+    assert_eq!(db.username.as_deref(), Some("app"));
+    assert_eq!(db.password.as_deref(), Some("s3cret"));
 
     let policy = &r.entries[4];
     assert_eq!(policy.kind, EntryKind::Note);
@@ -2924,26 +2910,15 @@ fn onepux_maps_cards_documents_keys_and_notes() {
     assert_eq!(wifi.kind, EntryKind::Login);
     assert_eq!(wifi.password.as_deref(), Some("hunter2"));
 
-    // A Server is the app's server template; the site the item names has no
-    // key there and is kept after the template's fields.
     let server = &r.entries[7];
-    assert_eq!(server.kind, EntryKind::Custom);
-    assert_eq!(server.template.as_deref(), Some("server"));
-    assert_eq!(server.url, None);
+    assert_eq!(server.kind, EntryKind::Login);
+    assert_eq!(server.url.as_deref(), Some("ssh://box"));
+    assert_eq!(server.username.as_deref(), Some("root"));
+    assert_eq!(server.password.as_deref(), Some("toor"));
+    assert!(server.websites.is_empty());
     assert_eq!(
-        rows(&server.extra),
-        [
-            (
-                Some("host"),
-                "URL",
-                "https://box.example",
-                FIELD_TEXT,
-                false
-            ),
-            (Some("username"), "username", "root", FIELD_TEXT, false),
-            (Some("password"), "password", "toor", FIELD_SECRET, true),
-            (None, "website", "ssh://box", FIELD_TEXT, false),
-        ]
+        server.extra,
+        vec![typed("URL", "https://box.example", FIELD_URL)]
     );
 
     let person = &r.entries[8];
@@ -2978,7 +2953,9 @@ fn onepux_maps_cards_documents_keys_and_notes() {
 // 1Password's titles (the template's label for an untitled one). A field
 // 1Password concealed stays concealed; a date is a day, and a month stays
 // text. Every other field, and the sites the item names, follow as on a note.
-// A category with no equivalent is still a note.
+// An item that holds a password is a login whatever its category — a Wireless
+// Router, a Server, a Database — as it was before there were templates. A
+// category with no equivalent and no password is still a note.
 #[test]
 fn onepux_reads_the_categories_a_template_has_as_its_items() {
     let file = onepux(&one_vault(
@@ -3023,7 +3000,6 @@ fn onepux_reads_the_categories_a_template_has_as_its_items() {
               {"title":"order number","id":"order_number","value":{"string":"42"}}]}]}},
           {"categoryUuid":"115","overview":{"title":"Ledger"},"details":{"sections":[{"fields":[
             {"title":"recovery phrase","id":"recoveryPhrase","value":{"concealed":"abandon ability able"}},
-            {"title":"password","id":"password","value":{"concealed":"pw"}},
             {"title":"wallet address","id":"walletAddress","value":{"string":"bc1qxy"}}]}]}},
           {"categoryUuid":"105","overview":{"title":"Gym"},"details":{"sections":[{"fields":[
             {"title":"group","id":"org_name","value":{"string":"Gym Co"}},
@@ -3122,33 +3098,16 @@ fn onepux_reads_the_categories_a_template_has_as_its_items() {
         ]
     );
 
-    // The network is the template's; the base station is kept beside it.
-    let wifi = &r.entries[1];
-    assert_eq!(wifi.kind, EntryKind::Custom);
-    assert_eq!(wifi.template.as_deref(), Some("wifi"));
-    assert_eq!(
-        rows(&wifi.extra),
-        [
-            (Some("ssid"), "network name", "home", FIELD_TEXT, false),
-            (
-                Some("password"),
-                "wireless network password",
-                "hunter2",
-                FIELD_SECRET,
-                true
-            ),
-            (
-                Some("security"),
-                "wireless security",
-                "wpa2p",
-                FIELD_TEXT,
-                false
-            ),
-            (None, "base station name", "AirPort", FIELD_TEXT, false),
-            (None, "base station password", "admin1", FIELD_SECRET, true),
-            (None, "server / IP address", "10.0.1.1", FIELD_TEXT, false),
-        ]
-    );
+    // A Wireless Router holds a password, so it is the login it has always
+    // come in as: the network's password in the slot, the rest kept beside
+    // it, and no template.
+    let router = &r.entries[1];
+    assert_eq!(router.kind, EntryKind::Login);
+    assert_eq!(router.template, None);
+    assert_eq!(router.password.as_deref(), Some("admin1"));
+    assert!(router
+        .extra
+        .contains(&concealed("wireless network password", "hunter2")));
 
     let licence = &r.entries[2];
     assert_eq!(licence.kind, EntryKind::Custom);
@@ -3232,7 +3191,6 @@ fn onepux_reads_the_categories_a_template_has_as_its_items() {
                 FIELD_TEXT,
                 false
             ),
-            (Some("pin"), "password", "pw", FIELD_SECRET, true),
         ]
     );
 
@@ -3278,50 +3236,19 @@ fn onepux_reads_the_categories_a_template_has_as_its_items() {
         ]
     );
 
+    // A Server and a Database hold a password too, and are logins: their
+    // password in the slot, with its history, and offered where a login is.
     let server = &r.entries[5];
-    assert_eq!(server.kind, EntryKind::Custom);
-    assert_eq!(server.template.as_deref(), Some("server"));
-    assert_eq!(
-        rows(&server.extra),
-        [
-            (Some("host"), "URL", "box.example", FIELD_TEXT, false),
-            (Some("username"), "username", "root", FIELD_TEXT, false),
-            (Some("password"), "password", "toor", FIELD_SECRET, true),
-            (
-                Some("admin_url"),
-                "admin console URL",
-                "https://box.example:8443",
-                FIELD_URL,
-                false
-            ),
-            (None, "admin console username", "admin", FIELD_TEXT, false),
-            (None, "console password", "adminpw", FIELD_SECRET, true),
-            (None, "name", "Hetzner", FIELD_TEXT, false),
-        ]
-    );
+    assert_eq!(server.kind, EntryKind::Login);
+    assert_eq!(server.template, None);
+    assert_eq!(server.username.as_deref(), Some("root"));
+    assert_eq!(server.password.as_deref(), Some("toor"));
 
     let db = &r.entries[6];
-    assert_eq!(db.kind, EntryKind::Custom);
-    assert_eq!(db.template.as_deref(), Some("database"));
-    assert_eq!(
-        rows(&db.extra),
-        [
-            (Some("db_type"), "type", "postgresql", FIELD_TEXT, false),
-            (Some("host"), "server", "db.example", FIELD_TEXT, false),
-            (Some("port"), "port", "5432", FIELD_TEXT, false),
-            (Some("database"), "database", "app", FIELD_TEXT, false),
-            (Some("username"), "username", "app", FIELD_TEXT, false),
-            (Some("password"), "Password", "s3cret", FIELD_SECRET, true),
-            (None, "alias", "prod", FIELD_TEXT, false),
-            (
-                None,
-                "connection options",
-                "sslmode=require",
-                FIELD_TEXT,
-                false
-            ),
-        ]
-    );
+    assert_eq!(db.kind, EntryKind::Login);
+    assert_eq!(db.template, None);
+    assert_eq!(db.username.as_deref(), Some("app"));
+    assert_eq!(db.password.as_deref(), Some("s3cret"));
 
     // A Reward Program has no template: a note, every field kept.
     let miles = &r.entries[7];

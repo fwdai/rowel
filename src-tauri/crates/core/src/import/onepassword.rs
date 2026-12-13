@@ -10,9 +10,10 @@
 //! in English whatever the UI language, never by its `title`. Whatever has no
 //! slot travels as a labelled extra, concealed when 1Password conceals it and
 //! otherwise of the type its kind says (a date, an email, a phone number…).
-//! A category that is one of the app's templates (a bank account, a server…)
-//! is that template's item, its keys filled by field id the same way (see
-//! [`TEMPLATES`]). A login's sites are its websites. Tags come across as tags;
+//! A category that is one of the app's templates (a bank account, a software
+//! license…) is that template's item, its keys filled by field id the same
+//! way (see [`TEMPLATES`]) — unless the item holds a password, which makes it
+//! a login as it does for any category with no kind of its own. A login's sites are its websites. Tags come across as tags;
 //! in an export of more than one vault, the vault's name is a tag too, so the
 //! items keep their homes apart.
 //!
@@ -29,8 +30,7 @@ use serde_json::Value;
 
 use super::{
     lenient_string, non_empty, rfc3339, EntryKind, ImportResult, ImportedEntry, Importer, Template,
-    TemplateKeys, BANK_ACCOUNT, CRYPTO_WALLET, DATABASE, MEMBERSHIP, SERVER, SOFTWARE_LICENSE,
-    WIFI,
+    TemplateKeys, BANK_ACCOUNT, CRYPTO_WALLET, MEMBERSHIP, SOFTWARE_LICENSE,
 };
 use crate::models::{
     ExtraField, PasswordHistoryItem, Website, FIELD_DATE, FIELD_EMAIL, FIELD_MULTILINE,
@@ -545,12 +545,16 @@ impl Importer for Onepux {
                     ("112", _) => api_key(base, fields, site.url),
                     ("114", _) => ssh(base, fields),
                     ("001" | "005", _) => login(base, fields, site),
+                    // An item that holds a password is a login to the site it
+                    // names, whatever its category — a Server, a Database, a
+                    // Wireless Router, and a template's item too: only a login
+                    // keeps the password's history, is offered in the browser
+                    // and to agents, and is checked by Health.
+                    _ if has_password => login(base, fields, site),
                     (_, Some((_, template, keys))) => templated(base, fields, template, keys),
                     // Identity (a person and their addresses), Email Account
-                    // and the rest have no shape of their own here: one that
-                    // holds a password is a login to the site it names, and
-                    // anything else is a note that keeps every field it had.
-                    _ if has_password => login(base, fields, site),
+                    // and the rest have no shape of their own here: a note
+                    // that keeps every field it had.
                     _ => note(base, fields),
                 };
                 // Every site the item names: a login's websites, the one that
@@ -871,8 +875,9 @@ fn ssh(mut entry: ImportedEntry, fields: Vec<Field>) -> ImportedEntry {
 }
 
 /// The categories that are one of the app's templates, and the field id that
-/// fills each of its keys. A field with no key here — a router's base station,
-/// a membership's PIN — is kept after the template's, as on a note.
+/// fills each of its keys. A field with no key here — a membership's PIN — is
+/// kept after the template's, as on a note. Server, Database and Wireless
+/// Router are not here: an item of theirs holds a password, and is a login.
 const TEMPLATES: &[(&str, &Template, TemplateKeys)] = &[
     (
         "101",
@@ -886,15 +891,6 @@ const TEMPLATES: &[(&str, &Template, TemplateKeys)] = &[
             ("routingNo", "routing_number"),
             ("telephonePin", "pin"),
             ("branchPhone", "phone"),
-        ],
-    ),
-    (
-        "109",
-        &WIFI,
-        &[
-            ("network_name", "ssid"),
-            ("wireless_password", "password"),
-            ("wireless_security", "security"),
         ],
     ),
     (
@@ -915,7 +911,6 @@ const TEMPLATES: &[(&str, &Template, TemplateKeys)] = &[
         &[
             ("recoveryPhrase", "recovery_phrase"),
             ("walletAddress", "address"),
-            ("password", "pin"),
         ],
     ),
     (
@@ -928,28 +923,6 @@ const TEMPLATES: &[(&str, &Template, TemplateKeys)] = &[
             ("expiry_date", "expiry_date"),
             ("phone", "phone"),
             ("website", "website"),
-        ],
-    ),
-    (
-        "110",
-        &SERVER,
-        &[
-            ("url", "host"),
-            ("username", "username"),
-            ("password", "password"),
-            ("admin_console_url", "admin_url"),
-        ],
-    ),
-    (
-        "102",
-        &DATABASE,
-        &[
-            ("database_type", "db_type"),
-            ("hostname", "host"),
-            ("port", "port"),
-            ("database", "database"),
-            ("username", "username"),
-            ("password", "password"),
         ],
     ),
 ];

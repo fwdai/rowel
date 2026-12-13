@@ -335,15 +335,6 @@ pub(crate) const BANK_ACCOUNT: Template = Template {
     ],
 };
 
-pub(crate) const WIFI: Template = Template {
-    id: "wifi",
-    fields: &[
-        ("ssid", FIELD_TEXT, "Network name"),
-        ("password", FIELD_SECRET, "Password"),
-        ("security", FIELD_TEXT, "Security"),
-    ],
-};
-
 pub(crate) const SOFTWARE_LICENSE: Template = Template {
     id: "software_license",
     fields: &[
@@ -379,28 +370,6 @@ pub(crate) const MEMBERSHIP: Template = Template {
     ],
 };
 
-pub(crate) const SERVER: Template = Template {
-    id: "server",
-    fields: &[
-        ("host", FIELD_TEXT, "Host"),
-        ("username", FIELD_TEXT, "Username"),
-        ("password", FIELD_SECRET, "Password"),
-        ("admin_url", FIELD_URL, "Admin console"),
-    ],
-};
-
-pub(crate) const DATABASE: Template = Template {
-    id: "database",
-    fields: &[
-        ("db_type", FIELD_TEXT, "Type"),
-        ("host", FIELD_TEXT, "Host"),
-        ("port", FIELD_TEXT, "Port"),
-        ("database", FIELD_TEXT, "Database name"),
-        ("username", FIELD_TEXT, "Username"),
-        ("password", FIELD_SECRET, "Password"),
-    ],
-};
-
 impl Template {
     /// `entry` as an item of this template. `fields` are the source's, each
     /// an extra as the importer keeps one, with the key it fills if any. The
@@ -433,7 +402,7 @@ impl Template {
             }
             let day = chrono::NaiveDate::parse_from_str(&field.value, "%Y-%m-%d").is_ok();
             let field_type = match field_type {
-                _ if field.secret => FIELD_SECRET,
+                _ if field.is_secret() => FIELD_SECRET,
                 FIELD_DATE if !day => FIELD_TEXT,
                 other => other,
             };

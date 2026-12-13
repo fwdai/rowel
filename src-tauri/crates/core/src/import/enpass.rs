@@ -14,9 +14,10 @@
 //! the item is and the English labels say which field is which. A localized
 //! export still comes back as the right document kind, with its fields as
 //! extras rather than in the slots. A template that is one of the app's own (a
-//! bank account, a Wi-Fi network…) is read the same way, by its name and the
-//! English labels, where a field's type does not already say (see
-//! [`TEMPLATES`]).
+//! bank account, a software license) is read the same way, by its name and
+//! the English labels, where a field's type does not already say (see
+//! [`TEMPLATES`]) — unless the item holds a password, which makes it a login
+//! as it does for any template with no kind of its own.
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,7 +25,7 @@ use serde::Deserialize;
 
 use super::{
     non_empty, rfc3339, EntryKind, ImportResult, ImportedEntry, Importer, Template, TemplateKeys,
-    BANK_ACCOUNT, DATABASE, SOFTWARE_LICENSE, WIFI,
+    BANK_ACCOUNT, SOFTWARE_LICENSE,
 };
 use crate::models::{
     ExtraField, PasswordHistoryItem, Website, FIELD_DATE, FIELD_EMAIL, FIELD_MULTILINE,
@@ -290,17 +291,6 @@ const TEMPLATES: &[(&str, &Template, TemplateKeys)] = &[
         ],
     ),
     (
-        "computer.wifi",
-        &WIFI,
-        &[
-            ("ssid", "ssid"),
-            ("network name", "ssid"),
-            ("password", "password"),
-            ("security", "security"),
-            ("security type", "security"),
-        ],
-    ),
-    (
         "license.software",
         &SOFTWARE_LICENSE,
         &[
@@ -311,21 +301,6 @@ const TEMPLATES: &[(&str, &Template, TemplateKeys)] = &[
             ("purchase date", "purchase_date"),
             ("version", "version"),
             ("url", "website"),
-        ],
-    ),
-    (
-        "computer.database",
-        &DATABASE,
-        &[
-            ("type", "db_type"),
-            ("database type", "db_type"),
-            ("server", "host"),
-            ("host", "host"),
-            ("port", "port"),
-            ("database", "database"),
-            ("database name", "database"),
-            ("username", "username"),
-            ("password", "password"),
         ],
     ),
 ];
@@ -389,13 +364,16 @@ impl Importer for Enpass {
                 ("creditcard", ..) => card(base, fields),
                 ("note", ..) => note(base, fields),
                 (_, Some(doc_type), _) => identity(base, fields, doc_type),
+                // An item that holds a password is a login to the site it
+                // names, whatever its template — a Wi-Fi network, a database,
+                // and one of the app's templates too: only a login keeps the
+                // password's history, is offered in the browser and to
+                // agents, and is checked by Health.
+                _ if has_password => login(base, fields),
                 (.., Some((_, template, keys))) => templated(base, fields, template, keys),
                 // Enpass's identity (a person and their addresses), the rest
                 // of finance and computer, and the others have no shape of
-                // their own here: one that holds a password is a login to the
-                // site it names, and anything else is a note that keeps every
-                // field it had.
-                _ if has_password => login(base, fields),
+                // their own here: a note that keeps every field it had.
                 _ => note(base, fields),
             };
             if entry.title.is_empty() {
