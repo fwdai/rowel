@@ -14,12 +14,9 @@ import { VALUE } from '@/components/elements/tokens'
 import { isMobile } from '@/lib/platform'
 import { cx } from '@/utils/cx'
 import Face from '../Face'
-import { parsePublicKey } from '../keyInfo'
+import { parsePublicKey, signingKey } from '../keyInfo'
 import GitSigning from './GitSigning'
 import PrivateBlock from './PrivateBlock'
-
-// The algorithms the SSH agent signs with (see `GitSigning`); RSA is not one.
-const AGENT_SIGNS = new Set(['ED25519', 'ECDSA'])
 
 /**
  * An SSH key as an object, in both modes: the fingerprint plate (see `Face`)
@@ -38,7 +35,8 @@ export default function Fields() {
   const { entry, set } = useFields()
   const editing = !!set
   const publicKey = filled(entry.publicKey) ? entry.publicKey : ''
-  const { comment, type } = parsePublicKey(publicKey)
+  const { comment } = parsePublicKey(publicKey)
+  const signing = signingKey(publicKey)
   const plate = filled(entry.fingerprint)
   const rows = editing || publicKey !== '' || filled(entry.passphrase)
   const more = editing || filled(entry.note) || hasExtra(entry)
@@ -80,11 +78,10 @@ export default function Fields() {
                   )}
                 </FieldRow>
               )}
-              {/* Read only: a line to copy, not a field of the item — and only
-                  on a desktop, which is where the SSH agent runs. */}
-              {!editing && !isMobile && AGENT_SIGNS.has(type) && (
-                <GitSigning publicKey={publicKey} />
-              )}
+              {/* Read only: a line to copy, not a field of the item — only on
+                  a desktop, which is where the SSH agent runs, and only for
+                  a key it signs with. */}
+              {!editing && !isMobile && signing && <GitSigning signingKey={signing} />}
               {/* Whatever the key was protected with elsewhere — we do not
                   encrypt it ourselves, so this is somewhere to keep it, not
                   something we apply. */}

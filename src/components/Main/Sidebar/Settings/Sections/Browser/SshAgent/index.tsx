@@ -49,6 +49,11 @@ export default function SshAgent({
       >
         {sshAgent.enabled && (
           <div className="flex flex-col gap-3">
+            <p className="text-sm text-text2" data-testid="settings-ssh-agent-offers">
+              {t(
+                '{{appName}} offers the Ed25519 and ECDSA keys in the open lockbox. RSA keys are not offered, and no key is offered while {{appName}} is locked.'
+              )}
+            </p>
             <ConfigLine
               caption={t('Add at the top of ~/.ssh/config:')}
               value={`IdentityAgent "${sshAgent.socket}"`}
