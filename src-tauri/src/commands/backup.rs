@@ -41,18 +41,20 @@ fn change(app: &AppHandle, change: impl FnOnce(&mut settings::AutoBackupSettings
     Ok(())
 }
 
-// Ask the OS for the folder backups go to, opened at the one they go to now.
+// Ask the OS for the folder backups go to, opened at the one they go to now
+// when there is one: with none chosen and no default on this system, the
+// dialog opens wherever the OS puts it, and choosing a folder is the way out.
 // A dialog dismissed changes nothing. The folder chosen is where the next
 // backup goes; those already written stay where they are.
 #[tauri::command]
 pub async fn auto_backup_choose_folder(app: AppHandle) -> Result<AutoBackupStatus> {
     super::blocking(move || {
         let current = backup::status(&app)?.folder;
-        let chosen = app
-            .dialog()
-            .file()
-            .set_directory(current)
-            .blocking_pick_folder();
+        let mut dialog = app.dialog().file();
+        if !current.is_empty() {
+            dialog = dialog.set_directory(current);
+        }
+        let chosen = dialog.blocking_pick_folder();
         if let Some(chosen) = chosen {
             let folder = chosen
                 .into_path()

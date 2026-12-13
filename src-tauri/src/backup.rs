@@ -89,7 +89,8 @@ pub struct AutoBackupStatus {
     /// the webview holds the later one, whichever arrived last.
     pub seq: u64,
     pub enabled: bool,
-    /// Where they go, for the row to show.
+    /// Where they go, for the row to show: empty when no folder was chosen
+    /// and the system offers no default one, until one is chosen.
     pub folder: String,
     pub last_at: Option<String>,
     pub failed: Option<Failure>,
@@ -97,25 +98,37 @@ pub struct AutoBackupStatus {
 
 /// Where backups go when no folder was chosen: a "Rowel Backups" folder in the
 /// user's Documents, or in a portable copy's data folder, which travels with
-/// it rather than staying on the machine it ran on.
-pub fn default_folder(app: &AppHandle) -> Result<PathBuf> {
-    let base = match storage::portable_root() {
-        Some(root) => root,
-        None => app
-            .path()
-            .document_dir()
-            .map_err(|e| Error::Other(e.to_string()))?,
-    };
-    Ok(base.join(format!("{APP_NAME} Backups")))
+/// it rather than staying on the machine it ran on. `None` on a system that
+/// offers nowhere ([`default_base`]): no backup is made until a folder is
+/// chosen, and nothing else about automatic backups waits on it.
+pub fn default_folder(app: &AppHandle) -> Option<PathBuf> {
+    let base = default_base(
+        storage::portable_root(),
+        app.path().document_dir().ok(),
+        app.path().home_dir().ok(),
+    )?;
+    Some(base.join(format!("{APP_NAME} Backups")))
+}
+
+// Where the default folder is made: a portable copy's own data folder; else
+// the user's Documents; else their home directory, on a system that names no
+// Documents folder, as a Linux session with none configured does.
+fn default_base(
+    portable: Option<PathBuf>,
+    documents: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    portable.or(documents).or(home)
 }
 
 // The folder backups go to, and whether it is the default one, which is made
 // when it is missing. A folder the user chose is never made: one that has gone
 // is said to have gone, not quietly put back somewhere it no longer belongs.
-fn folder_of(app: &AppHandle, config: &AutoBackupSettings) -> Result<(PathBuf, bool)> {
+// `None` when none was chosen and the system offers no default.
+fn folder_of(app: &AppHandle, config: &AutoBackupSettings) -> Option<(PathBuf, bool)> {
     match &config.folder {
-        Some(folder) => Ok((folder.clone(), false)),
-        None => Ok((default_folder(app)?, true)),
+        Some(folder) => Some((folder.clone(), false)),
+        None => Some((default_folder(app)?, true)),
     }
 }
 
@@ -136,12 +149,14 @@ pub fn changed() {
 pub fn status(app: &AppHandle) -> Result<AutoBackupStatus> {
     let seq = CHANGES.load(Ordering::SeqCst);
     let config = settings::current(app).auto_backup;
-    let (folder, _) = folder_of(app, &config)?;
+    let folder = folder_of(app, &config)
+        .map(|(folder, _)| folder.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let outcome = read_outcome(&storage::workspace_dir(app)?);
     Ok(AutoBackupStatus {
         seq,
         enabled: config.enabled,
-        folder: folder.to_string_lossy().into_owned(),
+        folder,
         last_at: outcome.at,
         failed: outcome.failed,
     })
@@ -212,7 +227,11 @@ fn run(app: &AppHandle) -> Result<()> {
     // copy of that, should the change then roll back, is a backup that opens
     // and whose items do not. The step is waited for ([`step_when_free`]):
     // the unlock that asked for this check is still holding it.
-    let (folder, make) = folder_of(app, &config)?;
+    let Some((folder, make)) = folder_of(app, &config) else {
+        return Err(Error::Other(
+            "no folder was chosen for backups, and this system offers no default one".into(),
+        ));
+    };
     let into = folder.to_string_lossy().into_owned();
     let step = step_when_free(&state)?;
     let (target, digest, tag, pack, key) = {
@@ -504,6 +523,31 @@ mod tests {
             crate::commands::setup::begin_step(&state).is_ok(),
             "and let it go"
         );
+    }
+
+    // The default folder goes in a portable copy's own data folder, else in
+    // Documents, else in the home directory — a Linux session with no
+    // Documents folder configured still has somewhere — and nowhere only
+    // when the system offers none of them.
+    #[test]
+    fn the_default_folder_falls_back_from_documents_to_home() {
+        let (portable, documents, home) = (
+            PathBuf::from("/media/stick/Rowel"),
+            PathBuf::from("/home/me/Documents"),
+            PathBuf::from("/home/me"),
+        );
+        let all = (
+            Some(portable.clone()),
+            Some(documents.clone()),
+            Some(home.clone()),
+        );
+        assert_eq!(
+            default_base(all.0, all.1.clone(), all.2.clone()),
+            Some(portable)
+        );
+        assert_eq!(default_base(None, all.1, all.2.clone()), Some(documents));
+        assert_eq!(default_base(None, None, all.2), Some(home));
+        assert_eq!(default_base(None, None, None), None);
     }
 
     // Once a day, and only for a lockbox that changed since the last one.

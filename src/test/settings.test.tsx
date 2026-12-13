@@ -870,6 +870,22 @@ describe('Settings › sync', () => {
       expect(toggle()).toHaveAttribute('aria-checked', 'true')
     })
 
+    // A system that offers no default folder leaves the row empty, and the
+    // switch and the way to choose one stay where they are: choosing a folder
+    // is the way out.
+    it('keep their controls when there is no folder yet', async () => {
+      mockCommand('auto_backup_status', () => status({ enabled: false, folder: '' }))
+      mockCommand('auto_backup_choose_folder', () =>
+        status({ enabled: false, folder: '/mnt/backups' })
+      )
+      await openBackup()
+
+      expect(await screen.findByTestId('settings-auto-backup-toggle')).toBeInTheDocument()
+      expect(screen.getByTestId('settings-auto-backup-folder')).toBeEmptyDOMElement()
+      await userEvent.click(screen.getByTestId('settings-auto-backup-change'))
+      expect(screen.getByTestId('settings-auto-backup-folder')).toHaveTextContent('/mnt/backups')
+    })
+
     it('say so when a change does not take', async () => {
       mockCommand('auto_backup_set_enabled', () =>
         Promise.reject({ kind: 'other', message: 'no' })

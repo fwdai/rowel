@@ -1704,7 +1704,8 @@ a calendar day while it changes (`backup.rs`). Off by default.
   then.
 - **As private as the folder.** Each file is written owner-only and by
   atomic rename (`storage::atomic_write_private`). The default folder is
-  "Rowel Backups" in the user's Documents, which the OS may itself sync to a
+  "Rowel Backups" in the user's Documents (their home directory on a system
+  that names no Documents folder), which the OS may itself sync to a
   cloud (iCloud Drive's Desktop & Documents, OneDrive's folder backup); a
   portable copy uses its data folder, on the drive it travels with. The folder
   is chosen with the OS dialog opened from Rust and kept in `settings.json`
