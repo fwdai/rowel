@@ -426,15 +426,22 @@ export const saveEntry = async (draft: EntryDraft) => {
   const meta = await inSession(() => saveEntryCmd(buildEntry(draft)))
   if (!meta) return
   setEntries(upsert(useVault.getState().items, meta))
-  // A save always lands somewhere the user can see it: a filter that would
-  // hide the row just written is dropped rather than silently swallowing it.
-  // An edit that drops the tag the Tags view is showing leaves the view too —
-  // it is nothing without its tag.
-  const { filterType, filterTag } = useUi.getState()
+  landOn(meta)
+  scheduleSync()
+}
+
+// A row just written — saved, or made as a copy — always lands somewhere the
+// user can see it, open: a filter or a view that would hide it is left rather
+// than silently swallowing it. A kind filter that is not its kind is dropped.
+// The Tags view without its tag — an edit dropped it — is nothing, and
+// Favorites does not list a row with no star, which a copy never has: both
+// give way to All Items.
+const landOn = (meta: EntryMeta) => {
+  const { view, filterType, filterTag } = useUi.getState()
   if (filterType && filterType !== meta.type) setFilterType(null)
   if (filterTag && !meta.tags.includes(filterTag)) setView('items')
+  if (view === 'favorites' && !meta.favorite) setView('items')
   setCurrentEntry(meta.id)
-  scheduleSync()
 }
 
 // Writes an entry's tags back without an editor — the phone's picker. The
@@ -564,7 +571,7 @@ export const duplicateEntry = async (id: string, title: string): Promise<number>
   if (!duplicated) return 0
   const { entry, attachmentsSkipped } = duplicated
   setEntries(upsert(useVault.getState().items, entry))
-  setCurrentEntry(entry.id)
+  landOn(entry)
   edit(false)
   scheduleSync()
   return attachmentsSkipped

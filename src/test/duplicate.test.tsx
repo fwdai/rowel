@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Main from '@/components/Main'
-import { useVault } from '@/store'
+import { setView, useUi, useVault } from '@/store'
 import { copyTitle } from '@/services/duplicate'
 import { loginEntry, loginMeta, withEntries } from './utils'
 import { calls, mockCommand } from './ipc'
@@ -52,6 +52,25 @@ describe('Duplicate', () => {
       expect.arrayContaining([expect.stringContaining('Google copy')])
     )
     expect(await screen.findByTestId('entry-sheet')).toBeInTheDocument()
+  })
+
+  // A copy has no star, and Favorites lists only starred rows: the copy is
+  // opened where it can be seen, in All Items, rather than in a list that
+  // does not hold it. A kind or tag filter that would hide it gives way too.
+  it('opens the copy in All Items when Favorites would not list it', async () => {
+    duplicated()
+    withEntries([loginMeta({ favorite: true })])
+    render(<Main />)
+    act(() => setView('favorites'))
+    await open('Google')
+    await duplicateFromMenu()
+
+    await waitFor(() => expect(useVault.getState().currentId).toBe('l2'))
+    expect(useUi.getState().view).toBe('items')
+    expect(useVault.getState().editing).toBe(true)
+    expect(rows().map(row => row.textContent)).toEqual(
+      expect.arrayContaining([expect.stringContaining('Google copy')])
+    )
   })
 
   it('numbers the copy when the name is taken', async () => {

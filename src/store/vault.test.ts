@@ -33,6 +33,7 @@ import {
   setupAccountPending,
   initialApp,
   setFilterType,
+  setView,
   lockVault,
   togglePicked,
   pickAll,
@@ -125,6 +126,25 @@ describe('saveEntry', () => {
     const saved = calls('save_entry')[0].entry as Entry
     expect(saved.type === 'login' && saved.passkeys).toEqual(passkeys)
     expect(useVault.getState().items[0]).not.toHaveProperty('passkeys')
+  })
+})
+
+// A new item has no star, so Favorites would not list what was just saved in
+// it: the save lands in All Items, as it does past a kind filter. A starred
+// item edited in Favorites stays there.
+describe('a save in Favorites', () => {
+  it('lands a row Favorites would not list in All Items, and leaves a starred one', async () => {
+    setEntries([{ ...meta('a'), favorite: true }])
+    setView('favorites')
+    mockCommand('save_entry', ({ entry }) => ({ ...toEntryMeta(entry as Entry), favorite: true }))
+    await saveEntry({ id: 'a', type: 'login', title: 'Starred', username: 'u', password: 'p' })
+    expect(useUi.getState().view).toBe('favorites')
+    expect(current()?.id).toBe('a')
+
+    mockCommand('save_entry', ({ entry }) => toEntryMeta(entry as Entry))
+    await saveEntry({ type: 'login', title: 'New', username: 'u', password: 'p' })
+    expect(useUi.getState().view).toBe('items')
+    expect(current()?.title).toBe('New')
   })
 })
 
