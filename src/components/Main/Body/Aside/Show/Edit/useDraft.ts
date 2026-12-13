@@ -4,7 +4,7 @@ import {
   setCurrentEntry,
   setNoEntry,
   saveEntry,
-  setDraftDirty,
+  setDraftPending,
   clearPrefill,
   isModalOpen
 } from '@/store'
@@ -67,11 +67,13 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
   const dirty = useMemo(() => JSON.stringify(model) !== pristineJson, [model, pristineJson])
 
   // Said to the store while this session lasts, for a jump from outside the
-  // editor to ask before it takes the draft away (`openItem`).
+  // editor to ask before it takes the editor away (`openItem`): unsaved
+  // changes, and a save that has not landed yet — it selects its row when it
+  // does, changed or not.
   useEffect(() => {
-    setDraftDirty(dirty)
-    return () => setDraftDirty(false)
-  }, [dirty])
+    setDraftPending(dirty || saving)
+    return () => setDraftPending(false)
+  }, [dirty, saving])
 
   const set = (name: string, value: DraftValue) => {
     setConfirmDiscard(false)

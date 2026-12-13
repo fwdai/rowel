@@ -3,7 +3,8 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Main from '@/components/Main'
 import { editEntry, setView, useUi, usePrefs, useVault } from '@/store'
-import { withEntries, loginEntry, loginMeta } from './utils'
+import type { EntryMeta } from '@/api/types'
+import { deferred, withEntries, loginEntry, loginMeta } from './utils'
 import { mockCommand } from './ipc'
 
 const open = () => userEvent.keyboard('{Meta>}k{/Meta}')
@@ -62,6 +63,42 @@ describe('command palette', () => {
     expect(items.queryByText('Airbnb')).not.toBeInTheDocument()
   })
 
+  // One run of rows for the arrows: the commands a query matches, then the
+  // items it matches, in that order on screen and under the keys.
+  it('runs the arrows from the last command into the first item', async () => {
+    withEntries([
+      loginMeta({ id: 'l1', title: 'Lock codes' }),
+      loginMeta({ id: 'l2', title: 'Airbnb' })
+    ])
+    render(<Main />)
+    await open()
+    await userEvent.keyboard('lock')
+
+    const palette = screen.getByTestId('command-palette')
+    const rows = [...palette.querySelectorAll('[data-testid^="palette-"][role="option"]')]
+    const commands = within(palette).getAllByTestId('palette-item')
+    const items = within(palette).getAllByTestId('palette-entry')
+    expect(commands.map(row => row.textContent)).toEqual(
+      expect.arrayContaining([expect.stringContaining('Lock vault')])
+    )
+    expect(items).toHaveLength(1)
+    expect(items[0]).toHaveTextContent('Lock codes')
+    expect(rows).toEqual([...commands, ...items])
+
+    await userEvent.keyboard('{ArrowDown}'.repeat(commands.length - 1))
+    expect(commands[commands.length - 1]).toHaveAttribute('aria-selected', 'true')
+    await userEvent.keyboard('{ArrowDown}')
+    expect(items[0]).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('command-palette-input')).toHaveAttribute(
+      'aria-activedescendant',
+      items[0].id
+    )
+
+    await userEvent.keyboard('{Enter}')
+    expect(useVault.getState().currentId).toBe('l1')
+    expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument()
+  })
+
   it('lists no more than eight items: the list column shows every match', async () => {
     withEntries(
       Array.from({ length: 12 }, (_, n) => loginMeta({ id: `m${n}`, title: `Mail ${n}` }))
@@ -111,6 +148,34 @@ describe('command palette', () => {
     expect(await screen.findByTestId('notice-toast')).toHaveTextContent(
       'Save or discard your changes before opening another item.'
     )
+  })
+
+  // Save is there to press with nothing typed, and its answer selects the row
+  // it wrote: a jump made while it is out would be undone when it lands, so
+  // it is refused until then.
+  it('does not open an item while a save is still out', async () => {
+    seed()
+    mockCommand('reveal_entry', ({ id }) => loginEntry({ id: id as string }))
+    const answer = deferred<EntryMeta>()
+    mockCommand('save_entry', () => answer.promise)
+    render(<Main />)
+    await userEvent.click(screen.getAllByTestId('entry-item')[0])
+    const saved = useVault.getState().currentId!
+    act(() => editEntry())
+    await waitFor(() => expect(document.querySelector('input[name="title"]')).not.toBeNull())
+    await userEvent.click(screen.getByText('Save'))
+
+    await open()
+    await userEvent.keyboard('visa{Enter}')
+    expect(useVault.getState().currentId).toBe(saved)
+    expect(await screen.findByTestId('notice-toast')).toBeInTheDocument()
+
+    await act(async () => answer.resolve(loginMeta({ id: saved })))
+    expect(useVault.getState().currentId).toBe(saved)
+
+    await open()
+    await userEvent.keyboard('visa{Enter}')
+    expect(useVault.getState().currentId).toBe('c1')
   })
 
   // The same editor with nothing typed is left like any other open item.

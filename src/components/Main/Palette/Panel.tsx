@@ -44,7 +44,8 @@ export default function Panel() {
   const move = (step: number) => setFocus(count === 0 ? 0 : (focused + step + count) % count)
 
   // An item is opened unless the editor behind the palette holds unsaved
-  // changes (`openItem`): the draft stays, and the notice says what to do.
+  // changes or a save still out (`openItem`): the editor stays, and the
+  // notice says what to do.
   const open = (id: string) => {
     if (!openItem(id)) showNotice(t('Save or discard your changes before opening another item.'))
   }
