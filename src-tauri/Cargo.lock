@@ -5142,7 +5142,6 @@ dependencies = [
  "dirs",
  "hex",
  "interprocess",
- "libc",
  "log",
  "p256",
  "passkey-authenticator",
@@ -5157,7 +5156,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
- "windows",
  "windows-registry 0.101.0",
  "zeroize",
 ]

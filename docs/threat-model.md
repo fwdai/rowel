@@ -2803,11 +2803,8 @@ Nothing is registered with launchd or systemd, and nothing sets
 **Who can connect.** Any process running as the user. There is no
 association: the agent protocol has none, and every connection is the same
 built-in client, *SSH on this computer* (`ssh::CLIENT_KEY`, a key no
-association can claim). The dialog and the log add the connecting process's
-name and its parent's (macOS: `LOCAL_PEERPID`; Linux: `SO_PEERCRED` and
-`/proc`; Windows: the client's process id and its executable name, no
-parent). That name is attribution, not a boundary: a program chooses its own
-name.
+association can claim). The connecting process is not named: a program
+chooses its own name, so a name would be attribution and never a boundary.
 
 **What it reads.** The open lockbox's `ssh` items, unsealed for each request
 in the Rust process. Ed25519 and ECDSA (P-256, P-384, P-521) keys are
@@ -2818,8 +2815,7 @@ own passphrase field, only for a sign request: once before anyone is asked,
 so a key that does not open raises no dialog, and again to sign, neither
 time under the session lock. None is held while a person decides. A locked
 vault offers no keys. Outside the data
-directory it reads `~/.ssh/known_hosts` (never writes it) to name a host,
-and the peer's process name as above.
+directory it reads `~/.ssh/known_hosts` (never writes it) to name a host.
 
 **What is released.** A signature, never a key. Adding, removing and locking
 keys, and every other request, are answered with `SSH_AGENT_FAILURE`.
@@ -2857,8 +2853,8 @@ epoch and the audit rows are the ones every grant has. The SSH agent's
 switch is held with the other two in the session's access state and read
 under the locks a grant is decided and settled under: off, the engine
 refuses the client whatever rule stands, and a change of it bumps the epoch
-and settles a dialog on screen as a no. A row's actor is the client named
-with its process, its item the key, and its target `user@host (host key
+and settles a dialog on screen as a no. A row's actor is the client, its
+item the key, and its target `user@host (host key
 fingerprint)`, `namespace <name>` or `unverified`.
 
 **The signature is made under the session lock, after the yes.** The item is
@@ -2875,8 +2871,7 @@ lockbox switch signs nothing.
 - **Any program running as the user can ask.** A standing rule removes the
   dialog for every one of them: a rule for a host lets any program sign in
   there with that key, and a rule for the `git` namespace lets any program
-  sign any commit or tag as the user, without asking. The process name in
-  the dialog can be chosen by the program.
+  sign any commit or tag as the user, without asking.
 - **A host is called what `known_hosts` says.** A key accepted there on
   first use for the wrong server is called by the right one's name, and any
   program running as the user can write a name into that file. The dialog

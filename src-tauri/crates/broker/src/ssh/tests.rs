@@ -338,7 +338,6 @@ fn git_at(host: &str, server: &PrivateKey) -> SshUse {
 /// One connection's worth of messages, answered in turn.
 struct Conn<'h> {
     host: &'h TestHost,
-    client: Client,
     bindings: Bindings,
 }
 
@@ -346,13 +345,12 @@ impl<'h> Conn<'h> {
     fn new(host: &'h TestHost) -> Self {
         Self {
             host,
-            client: client(Some("ssh from git")),
             bindings: Bindings::default(),
         }
     }
 
     fn send(&mut self, body: &[u8]) -> Vec<u8> {
-        answer(self.host, &self.client, &mut self.bindings, body)
+        answer(self.host, &mut self.bindings, body)
     }
 }
 
@@ -394,7 +392,7 @@ fn the_agent_offers_the_keys_it_can_sign_with_and_none_while_sealed() {
 // --- what is signed ----------------------------------------------------------------
 
 // A sign-in to a session the connection bound asks once, naming the host
-// and the user, from the SSH agent's client named for the process; the yes
+// and the user, from the SSH agent's client; the yes
 // is good for that one signature, which verifies. Asked again, the person is
 // asked again. "For N days" writes a rule for this key, this user and this
 // host, and the next sign-in goes through without asking.
@@ -415,10 +413,7 @@ fn a_sign_in_asks_once_for_each_signature_until_a_rule_stands() {
     let login = target(&key, git_at("github.com", &server));
     assert_eq!(
         host.asked(),
-        [(
-            "SSH on this computer (ssh from git)".to_string(),
-            vec![login.clone()]
-        )]
+        [("SSH on this computer".to_string(), vec![login.clone()])]
     );
 
     host.says(Says::Days(7));
@@ -438,7 +433,7 @@ fn a_sign_in_asks_once_for_each_signature_until_a_rule_stands() {
 
     let rows = host.rows();
     let rule = format!(
-        "rule_added SSH on this computer (ssh from git) gh git@github.com ({})",
+        "rule_added SSH on this computer gh git@github.com ({})",
         fingerprint(server.public_key())
     );
     assert!(rows.contains(&rule), "{rows:?}");
@@ -504,7 +499,7 @@ fn a_no_a_forwarded_connection_and_the_switch_off_sign_nothing() {
     let mut wire = Vec::new();
     wire::write_message(&mut wire, &request_identities()).unwrap();
     let mut stream = Duplex(wire.as_slice(), Vec::new());
-    serve(&host, &mut stream, &client(None));
+    serve(&host, &mut stream);
     assert!(stream.1.is_empty(), "no answer with the switch off");
 }
 
@@ -715,8 +710,8 @@ fn openssh_tool(
 // `ssh-keygen -Y sign`/`-Y verify`: the key listed is the lockbox's, and a
 // signature made through the agent — a yes in the dialog — verifies as the
 // git namespace's. Skipped where OpenSSH's tools are not installed. Not on a
-// phone, which is Unix too and has no listener to drive: `server`, `socket`
-// and `peer` are the desktop's.
+// phone, which is Unix too and has no listener to drive: `server` and
+// `socket` are the desktop's.
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 #[test]
 fn openssh_lists_the_key_and_signs_through_the_agent() {
@@ -736,8 +731,7 @@ fn openssh_lists_the_key_and_signs_through_the_agent() {
     std::thread::spawn(move || {
         use interprocess::local_socket::traits::ListenerExt;
         for stream in listener.incoming().flatten() {
-            let client = client(peer::process(&stream).as_deref());
-            serve(&*serving, stream, &client);
+            serve(&*serving, stream);
         }
     });
 
@@ -779,7 +773,7 @@ fn openssh_lists_the_key_and_signs_through_the_agent() {
         String::from_utf8_lossy(&signed.stderr)
     );
     let (who, targets) = host.asked().remove(0);
-    assert!(who.starts_with("SSH on this computer (ssh-keygen"), "{who}");
+    assert_eq!(who, "SSH on this computer");
     assert_eq!(targets, [target(&key, SshUse::Namespace("git".into()))]);
 
     let allowed = files.path().join("allowed_signers");

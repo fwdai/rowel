@@ -510,9 +510,7 @@ fn well_targeted(req: &GrantRequest, client_key: &str) -> bool {
 
 /// The clients a request of `client`'s is decided among: the lockbox's, and
 /// `client` itself when it is the SSH agent's (`ssh::CLIENT_KEY`), which no
-/// lockbox lists — the SSH agent's switch is what lets it in — and whose
-/// name carries the process it asks for, so the dialog and the rows name
-/// that process.
+/// lockbox lists — the SSH agent's switch is what lets it in.
 fn clients_for(store: &SqliteStore, client: &Client) -> Vec<Client> {
     let mut clients = clients_in(store);
     if client.key == ssh::CLIENT_KEY {

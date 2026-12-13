@@ -1042,7 +1042,7 @@ fn only_the_ssh_agents_client_signs_and_it_only_signs() {
         Err(crate::protocol::Code::GrantDenied)
     ));
 
-    let ssh = crate::ssh::client(None);
+    let ssh = crate::ssh::client();
     let filling = GrantRequest {
         client_key: ssh.key.clone(),
         ..run_request("agent", None)

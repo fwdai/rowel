@@ -19,8 +19,6 @@
 mod fixtures;
 mod hosts;
 mod keys;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub mod peer;
 mod purpose;
 mod wire;
 
@@ -53,14 +51,12 @@ pub const CLIENT_NAME: &str = "SSH on this computer";
 /// How long a signature waits for the dialog while another ask holds it.
 const BUSY_WAIT: Duration = Duration::from_secs(60);
 
-/// The SSH agent's client, named for the process that asked (`peer`) when
-/// one is known: `SSH on this computer (ssh from git)`.
-pub fn client(process: Option<&str>) -> Client {
+/// The SSH agent's client: the one every connection to its socket is. The
+/// agent protocol has no association, and any process of the user's may
+/// connect, so there is nobody more particular to name.
+pub fn client() -> Client {
     Client {
-        name: match process {
-            Some(process) => format!("{CLIENT_NAME} ({process})"),
-            None => CLIENT_NAME.to_string(),
-        },
+        name: CLIENT_NAME.to_string(),
         key: CLIENT_KEY.to_string(),
         kind: ClientKind::Agent,
         platform: None,
@@ -89,15 +85,14 @@ pub trait SshHost: AgentHost {
 }
 
 /// Serve one connection until the client hangs up, sends what no agent
-/// takes, or finds the switch off. `client` is [`client`], named for the
-/// process at the other end.
-pub fn serve<H: SshHost>(host: &H, mut stream: impl Read + Write, client: &Client) {
+/// takes, or finds the switch off.
+pub fn serve<H: SshHost>(host: &H, mut stream: impl Read + Write) {
     let mut bindings = Bindings::default();
     while let Ok(Some(body)) = wire::read_message(&mut stream) {
         if !host.ssh_enabled() {
             return;
         }
-        let reply = answer(host, client, &mut bindings, &body);
+        let reply = answer(host, &mut bindings, &body);
         if wire::write_message(&mut stream, &reply).is_err() {
             return;
         }
@@ -105,11 +100,11 @@ pub fn serve<H: SshHost>(host: &H, mut stream: impl Read + Write, client: &Clien
 }
 
 /// The reply to one message.
-fn answer<H: SshHost>(host: &H, client: &Client, bindings: &mut Bindings, body: &[u8]) -> Vec<u8> {
+fn answer<H: SshHost>(host: &H, bindings: &mut Bindings, body: &[u8]) -> Vec<u8> {
     match wire::parse(body) {
         Request::Identities => identities(host),
         Request::Sign { key, data } => {
-            sign(host, client, bindings, &key, &data).unwrap_or_else(wire::failure)
+            sign(host, bindings, &key, &data).unwrap_or_else(wire::failure)
         }
         Request::SessionBind {
             host_key,
@@ -151,13 +146,7 @@ fn identities<H: SshHost>(host: &H) -> Vec<u8> {
 /// kept while a person decides. It is opened with no lock held, here and in
 /// [`signed`]: a key under a passphrase takes a key derivation to open, and
 /// the session lock is what locking the vault waits on.
-fn sign<H: SshHost>(
-    host: &H,
-    client: &Client,
-    bindings: &Bindings,
-    key: &[u8],
-    data: &[u8],
-) -> Option<Vec<u8>> {
+fn sign<H: SshHost>(host: &H, bindings: &Bindings, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     if bindings.forwarding() {
         return None;
     }
@@ -188,16 +177,17 @@ fn sign<H: SshHost>(
         run_id: None,
         reason: None,
     };
-    if !granted(host, client, request) {
+    if !granted(host, request) {
         return None;
     }
     signed(host, session, &item_id, key, data)
 }
 
-/// Whether the grant engine lets `request` through: a grant this client
-/// holds for it, a rule, or the person's yes. An ask another holds the
+/// Whether the grant engine lets `request` through: a grant the SSH agent's
+/// client holds for it, a rule, or the person's yes. An ask another holds the
 /// dialog for is asked again shortly, for up to [`BUSY_WAIT`].
-fn granted<H: SshHost>(host: &H, client: &Client, request: GrantRequest) -> bool {
+fn granted<H: SshHost>(host: &H, request: GrantRequest) -> bool {
+    let client = client();
     let rule = defaults::ssh_signing(CLIENT_KEY);
     let until = Instant::now() + BUSY_WAIT;
     loop {
@@ -206,7 +196,7 @@ fn granted<H: SshHost>(host: &H, client: &Client, request: GrantRequest) -> bool
             host,
             &lockbox,
             std::slice::from_ref(&rule),
-            client,
+            &client,
             request.clone(),
         ) {
             Ok(reply) if matches!(reply.state, State::Active | State::Spent) => return true,

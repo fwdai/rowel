@@ -31,7 +31,7 @@ fn client_of(clients: &[Client], key: &str) -> Option<Client> {
         .iter()
         .find(|c| c.key == key)
         .cloned()
-        .or_else(|| (key == crate::ssh::CLIENT_KEY).then(|| crate::ssh::client(None)))
+        .or_else(|| (key == crate::ssh::CLIENT_KEY).then(crate::ssh::client))
 }
 
 /// The log's word for a client of `kind`.

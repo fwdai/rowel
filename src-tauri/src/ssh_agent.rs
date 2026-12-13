@@ -15,7 +15,7 @@ use interprocess::local_socket::traits::ListenerExt;
 use tauri::AppHandle;
 
 use rowel_broker::server::bind_ssh_agent;
-use rowel_broker::ssh::{self, peer, SshHost};
+use rowel_broker::ssh::{self, SshHost};
 
 use crate::browser::AppHost;
 use crate::{agents, settings, workspace};
@@ -50,10 +50,7 @@ pub fn listen(root: &Path, app: &AppHandle) -> io::Result<()> {
                 let app = app.clone();
                 let served = std::thread::Builder::new()
                     .name("ssh-agent-connection".into())
-                    .spawn(move || {
-                        let client = ssh::client(peer::process(&stream).as_deref());
-                        ssh::serve(&AppHost(app), stream, &client);
-                    });
+                    .spawn(move || ssh::serve(&AppHost(app), stream));
                 if let Err(e) = served {
                     log::warn!("ssh agent: could not serve a connection: {e}");
                 }

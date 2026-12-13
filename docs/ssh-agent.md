@@ -93,10 +93,9 @@ for:
   that sent no proof of the server. Rowel cannot say what it is for, so it is
   asked for every time and never offered for days.
 
-Under the title it names the program that asked, as
-`SSH on this computer (ssh from git)`: the process and, on macOS and Linux,
-the one that started it. That is what the program calls itself, not proof of
-what it is.
+Under the title it says who asked: `SSH on this computer`. Rowel does not
+name the program, since any program running as you can connect and call
+itself anything.
 
 - **Allow once**: one signature.
 - **Allow for N days**: one signature now, and a rule: any program on this
