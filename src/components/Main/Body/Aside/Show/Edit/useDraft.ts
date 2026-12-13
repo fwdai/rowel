@@ -75,12 +75,12 @@ export function useDraft(type: EntryType, revealed: Entry | null): Draft {
 
   // Said to the store while this session lasts, for a jump from outside the
   // editor to ask before it takes the editor away (`openItem`): unsaved
-  // changes, and a save that has not landed yet — it selects its row when it
-  // does, changed or not.
+  // changes, and a save that has not landed yet — asked for or out with the
+  // backend — since it selects its row when it does, changed or not.
   useEffect(() => {
-    setDraftPending(dirty || saving)
+    setDraftPending(dirty || saveAsked || saving)
     return () => setDraftPending(false)
-  }, [dirty, saving])
+  }, [dirty, saveAsked, saving])
 
   const set = (name: string, value: DraftValue) => {
     setConfirmDiscard(false)
