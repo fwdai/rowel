@@ -8,6 +8,11 @@ export type AutoBackupFailure = 'folderMissing' | 'folderUnwritable' | 'failed'
  * they go to, and how the open lockbox's last one went.
  */
 export interface AutoBackupStatus {
+  /**
+   * Which state of things this is: it moves with every change to the rest, so
+   * of two answers the later one is kept (`newer`), whichever arrived last.
+   */
+  seq: number
   enabled: boolean
   folder: string
   /** When the last one was written (RFC3339); null before the first. */

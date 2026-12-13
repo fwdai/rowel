@@ -13,7 +13,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Local, NaiveDate};
@@ -78,6 +78,9 @@ pub enum Failure {
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoBackupStatus {
+    /// Which state of things this is ([`CHANGES`]), so that of two answers
+    /// the webview holds the later one, whichever arrived last.
+    pub seq: u64,
     pub enabled: bool,
     /// Where they go, for the row to show.
     pub folder: String,
@@ -109,12 +112,27 @@ fn folder_of(app: &AppHandle, config: &AutoBackupSettings) -> Result<(PathBuf, b
     }
 }
 
-/// The settings and the open lockbox's outcome, as the row shows them.
+/// Moved by every change to what [`status`] says: the settings written, a
+/// try noted beside the vault. A command's answer and the event a check
+/// emits are two routes for the same facts, and an answer read before a
+/// backup landed can arrive after the event that announced it.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// What [`status`] says has changed.
+pub fn changed() {
+    CHANGES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The settings and the open lockbox's outcome, as the row shows them. The
+/// number is read before the facts, so a change landing between the two
+/// leaves this answer numbered below the one that announces the change.
 pub fn status(app: &AppHandle) -> Result<AutoBackupStatus> {
+    let seq = CHANGES.load(Ordering::SeqCst);
     let config = settings::current(app).auto_backup;
     let (folder, _) = folder_of(app, &config)?;
     let outcome = read_outcome(&storage::workspace_dir(app)?);
     Ok(AutoBackupStatus {
+        seq,
         enabled: config.enabled,
         folder: folder.to_string_lossy().into_owned(),
         last_at: outcome.at,
@@ -177,9 +195,16 @@ fn run(app: &AppHandle) -> Result<()> {
     // everywhere: what is packed is the session's, under the descriptor and
     // name of the lockbox that is open. One a backup cannot be made of (an org
     // lockbox, one predating descriptors) is not due.
+    //
+    // Under the setup step, which a password change holds from its first
+    // write to its last: a change finishing between the descriptor being read
+    // and the session's key being taken would pair the old descriptor with
+    // the new key, in a backup neither password opens. A check that finds
+    // the step taken makes no backup this time and looks again at the next.
     let (folder, make) = folder_of(app, &config)?;
     let into = folder.to_string_lossy().into_owned();
     let (target, digest, tag, pack, key) = {
+        let _step = crate::commands::setup::begin_step(&state)?;
         let _paths = state.workspace_lock.lock().unwrap();
         let active = workspace::active_id(app);
         let target = backup_target(&root, &Registry::load(&root), &active, None, |_| true)?;
@@ -241,6 +266,7 @@ fn run(app: &AppHandle) -> Result<()> {
                 },
             };
             write_outcome(&dir, &outcome)?;
+            changed();
             // An automatic backup is a backup: "last saved" counts it.
             if outcome.failed.is_none() {
                 workspace::record_backup_in(&root, &id, &at)?;
@@ -409,6 +435,23 @@ mod tests {
             folder: Some(FOLDER.into()),
             tag: Some(TAG.into()),
             failed: None,
+        }
+    }
+
+    // The descriptor a backup is headed with and the key its database is
+    // sealed under are read in one go, under the step a password change
+    // holds: taken before either is read, it keeps a change from finishing
+    // between the two and leaving a backup neither password opens.
+    #[test]
+    fn the_descriptor_and_the_key_are_read_under_the_setup_step() {
+        use crate::session::lock_scope::body_of;
+        let body = body_of(include_str!("backup.rs"), "fn run(");
+        let step = body.find("begin_step(").expect("run takes the step");
+        for read in ["backup_target(", "session.key()", "pack_open("] {
+            let at = body
+                .find(read)
+                .unwrap_or_else(|| panic!("run calls {read}"));
+            assert!(step < at, "{read} is read under the step");
         }
     }
 

@@ -781,6 +781,7 @@ describe('Settings › sync', () => {
 
   describe('automatic backups', () => {
     const status = (over: Partial<AutoBackupStatus> = {}): AutoBackupStatus => ({
+      seq: 0,
       enabled: true,
       folder: '/Users/me/Documents/Rowel Backups',
       lastAt: null,
@@ -845,6 +846,27 @@ describe('Settings › sync', () => {
         'The last automatic backup failed: the folder cannot be written to.'
       )
       expect(calls('app_status')).toHaveLength(2)
+    })
+
+    // Turning backups on starts a check, and the check's event can land
+    // before the command's own answer, which was read before the backup was
+    // made: the later status is the one kept, whichever arrived last.
+    it('keep the later status when an older answer arrives after a newer event', async () => {
+      const answer = deferred<AutoBackupStatus>()
+      mockCommand('auto_backup_set_enabled', () => answer.promise)
+      await openBackup()
+      await userEvent.click(await screen.findByTestId('settings-auto-backup-toggle'))
+
+      act(() => emitEvent(EVENTS.backupAuto, status({ seq: 2, lastAt: daysAgo(1) })))
+      expect(screen.getByTestId('settings-auto-backup-last')).toHaveTextContent(
+        'Last automatic backup 1 day ago'
+      )
+
+      await act(async () => answer.resolve(status({ seq: 1 })))
+      expect(screen.getByTestId('settings-auto-backup-last')).toHaveTextContent(
+        'Last automatic backup 1 day ago'
+      )
+      expect(toggle()).toHaveAttribute('aria-checked', 'true')
     })
 
     it('say so when a change does not take', async () => {

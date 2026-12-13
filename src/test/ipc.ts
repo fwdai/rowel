@@ -30,6 +30,7 @@ const meta = (id: string, type = 'login', title = '', favorite = false) => ({
 const session = { entries: [], syncConfigured: false }
 
 const autoBackup = (enabled: boolean) => ({
+  seq: 0,
   enabled,
   folder: '/Users/me/Documents/Rowel Backups',
   lastAt: null,
