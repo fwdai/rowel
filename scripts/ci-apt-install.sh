@@ -10,12 +10,23 @@
 # Packages are verified against the Ubuntu archive key either way. That branch
 # can go once the image is fixed.
 #
+# The image also lists sources nothing here is installed from
+# (packages.microsoft.com), and one of them refusing an update fails
+# `apt-get update` as a whole, though apt has refreshed every source that
+# answered. So a failed update is a warning, and the install is what fails the
+# job when it is Ubuntu's own lists that are missing.
+#
 # NEEDRESTART_SUSPEND keeps apt from running needrestart after the install. On
 # a hosted runner it restarts services the job depends on (systemd-networkd
 # among them), and a job can stall there until its timeout cancels it.
 set -euo pipefail
 
-sudo apt-get update
+update() {
+  sudo apt-get update ||
+    echo "::warning::apt-get update failed for a source; installing from the ones that answered"
+}
+
+update
 
 if ! apt-cache policy | grep -q 'ubuntu\.com/ubuntu'; then
   echo "::warning::apt lists no Ubuntu archive (actions/runner-images#15501); restoring ubuntu.sources"
@@ -39,7 +50,7 @@ Suites: ${VERSION_CODENAME}-security
 Components: main universe restricted multiverse
 ${signed_by}
 SOURCES
-  sudo apt-get update
+  update
 fi
 
 sudo NEEDRESTART_SUSPEND=1 apt-get install -y "$@"
