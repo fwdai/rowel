@@ -230,8 +230,10 @@ jobs:
     # edit to the CLI gate's scripts alone changes nothing the Rust, iOS and
     # Safari steps check, so each of those runs only when its own inputs
     # changed (or could not be told), and that run is the gate's test alone.
+    # The name must not start with RUST or CARGO: rust-cache hashes every
+    # variable that does into its key, and this job would lose its cache.
     env:
-      RUST_CHANGED: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust == 'true' }}
+      SOURCES_CHANGED: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,7 +250,7 @@ jobs:
       # otherwise, and a dropped privacy manifest is not an error at all — App
       # Store Connect just rejects the submission by email days later.
       - name: Validate the iOS app metadata
-        if: env.RUST_CHANGED == 'true'
+        if: env.SOURCES_CHANGED == 'true'
         run: |
           set -euo pipefail
           plutil -lint \
@@ -263,22 +265,22 @@ jobs:
       # Parses the committed project.pbxproj and proves the scheme the release
       # build names still exists.
       - name: Validate the Xcode project
-        if: env.RUST_CHANGED == 'true'
+        if: env.SOURCES_CHANGED == 'true'
         run: xcodebuild -list -project src-tauri/gen/apple/rowel.xcodeproj
 
       - uses: ./.github/actions/rust-setup
-        if: env.RUST_CHANGED == 'true'
+        if: env.SOURCES_CHANGED == 'true'
         with:
           targets: aarch64-apple-ios-sim
           nextest: 'true'
 
       - name: Clippy
-        if: env.RUST_CHANGED == 'true'
+        if: env.SOURCES_CHANGED == 'true'
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Build
-        if: env.RUST_CHANGED == 'true'
+        if: env.SOURCES_CHANGED == 'true'
         working-directory: src-tauri
         run: cargo build --locked
 
@@ -288,14 +290,14 @@ jobs:
       # tests touches the real secure store: the one that would
       # (`crates/cli/tests/serve.rs`) is ignored off Linux.
       - name: Test the CLI, broker and core
-        if: env.RUST_CHANGED == 'true'
+        if: env.SOURCES_CHANGED == 'true'
         working-directory: src-tauri
         run: |
           cargo nextest run --locked --profile ci -p rowel-core -p rowel-broker -p rowel-cli
           cargo nextest run --locked --profile ci -p rowel --lib cli::
 
       - name: Clippy (iOS simulator)
-        if: env.RUST_CHANGED == 'true'
+        if: env.SOURCES_CHANGED == 'true'
         working-directory: src-tauri
         run: cargo clippy --target aarch64-apple-ios-sim --all-targets -- -D warnings
 
@@ -304,7 +306,7 @@ jobs:
       # aborts the extension at its first Rust call. A doc-comment edit
       # (114c3458) and a uniffi bump (#563) each shipped one.
       - name: AutoFill UniFFI bindings are current
-        if: env.RUST_CHANGED == 'true'
+        if: env.SOURCES_CHANGED == 'true'
         run: |
           set -euo pipefail
           sh src-tauri/crates/autofill/bindgen.sh
@@ -321,7 +323,7 @@ jobs:
       # target runs the real HostConnection against a fake app on a Unix socket.
       # Ad-hoc signed; nothing here needs the web extension or a certificate.
       - name: Test the Safari relay
-        if: env.RUST_CHANGED == 'true'
+        if: env.SOURCES_CHANGED == 'true'
         run: >-
           xcodebuild test
           -project src-tauri/gen/safari/rowel_safari.xcodeproj
