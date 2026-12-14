@@ -67,5 +67,13 @@ if ! entitlement com.apple.developer.icloud-container-identifiers | grep -qxE "[
   echo "error: $(basename "$APP_DIR") in the IPA is not signed with the iCloud container $CONTAINER." >&2
   exit 1
 fi
+# The export writes the environment, Production for App Store Connect. The
+# macOS app is signed for the same one (src-tauri/Entitlements.plist); an IPA
+# on Development would sync with no released build of either.
+ENVIRONMENT=$(entitlement com.apple.developer.icloud-container-environment)
+if [[ $ENVIRONMENT != Production ]]; then
+  echo "error: $(basename "$APP_DIR") in the IPA is signed for the iCloud environment '${ENVIRONMENT:-none}', not Production." >&2
+  exit 1
+fi
 
 echo "check-ipa-entitlements: app and AutoFill extension carry their entitlements"

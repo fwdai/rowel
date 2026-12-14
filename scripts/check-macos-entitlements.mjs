@@ -243,6 +243,22 @@ if (Object.keys(safariGated).length > 0) {
 }
 
 const entitlements = readEntitlements(entitlementsPath, 'Entitlements.plist')
+
+// CloudKit opens the database the signature names, and a signature that names
+// none gets Development: a database no App Store iOS build ever sees. Xcode's
+// export writes the key for the iOS app; for this one the file is all codesign
+// is given. The profile check below cannot catch its absence, only a value the
+// profile does not grant.
+const ICLOUD_SERVICES = 'com.apple.developer.icloud-services'
+const ICLOUD_ENVIRONMENT = 'com.apple.developer.icloud-container-environment'
+if (ICLOUD_SERVICES in entitlements && entitlements[ICLOUD_ENVIRONMENT] !== 'Production') {
+  fail(
+    `Entitlements.plist asks for "${ICLOUD_SERVICES}" but "${ICLOUD_ENVIRONMENT}" is ` +
+      `${JSON.stringify(entitlements[ICLOUD_ENVIRONMENT]) ?? 'missing'}, not "Production".\n` +
+      `  The app would sync to CloudKit's Development environment, where no App Store ` +
+      `iOS build can see what it writes. See docs/releasing.md.`,
+  )
+}
 const gatedValues = gatedRequests(entitlements, 'app')
 const requestedGated = Object.keys(gatedValues)
 

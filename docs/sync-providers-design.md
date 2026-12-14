@@ -620,6 +620,12 @@ ID profile must grant them, which it does only once the App ID has the iCloud
 capability — `check-macos-entitlements.mjs` fails the release until then. The
 AutoFill and Safari extensions do not sync and do not get them.
 
+Both apps must also be signed for the same CloudKit environment,
+`com.apple.developer.icloud-container-environment = Production`: Development
+and Production are two databases, and a signature that names neither is given
+Development. Xcode's export writes it for iOS; the macOS file lists it
+(`docs/releasing.md`), and both release checks refuse anything else.
+
 ### 9.5 Not done
 
 - Shares: none through iCloud, like Dropbox (the link format has no provider

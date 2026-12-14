@@ -67,6 +67,15 @@
   an application ID". Both are profile-gated (the SIGKILL table above shows
   application-identifier alone killing the alpha, before any profile), and the
   profile grants both as exact values, which the check script compares.
+
+  com.apple.developer.icloud-container-environment says which of the container's
+  two databases CloudKit opens. Xcode writes it into what it exports — it is why
+  the App Store iOS build is on Production — and nothing writes it here, so it
+  has to be listed. A signature without it is given the Development environment
+  (cloudd logs the container as `iCloud.app.rowel:Sandbox`): the app syncs with
+  other Macs and with nothing the iOS app has written. Profile-gated like the
+  rest, and the Developer ID profile grants Production only;
+  check-macos-entitlements.mjs refuses a file that asks for CloudKit without it.
 -->
 <plist version="1.0">
   <dict>
@@ -90,5 +99,7 @@
     <array>
       <string>CloudKit</string>
     </array>
+    <key>com.apple.developer.icloud-container-environment</key>
+    <string>Production</string>
   </dict>
 </plist>
