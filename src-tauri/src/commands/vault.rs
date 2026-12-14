@@ -589,7 +589,7 @@ pub(crate) fn pack_open(
     let recovery = crate::recovery::held(
         &crate::recovery::path_in(&target.dir),
         &sealed_under,
-        vault_key,
+        &vault_key,
     );
     let scratch = storage::sync_scratch_dir_in(&target.dir);
     Ok(move || {

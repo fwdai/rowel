@@ -194,7 +194,7 @@ fn prepare(app: &AppHandle, target_id: &str, epoch: Epoch) -> Result<(Held, Ciph
     let dir = target_of(&root, &Registry::load(&root), &active, target_id)?;
     let session = state.session.lock().unwrap();
     session.store_at(epoch)?;
-    let from = Ciphers::of(session.key()?);
+    let from = Ciphers::of(&session.key()?);
     let material = state
         .keyring
         .lock()

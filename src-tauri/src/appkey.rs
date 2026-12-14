@@ -30,25 +30,28 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{self, VaultKey};
 use crate::error::{Error, Result};
+use crate::keyslots::HeldKey;
 use crate::state::AppState;
 use crate::storage;
 use crate::workspace::{self, Registry, PRIMARY_ID};
 
-/// The keys of every workspace the app has open, by workspace id.
+/// The keys of every workspace the app has open, by workspace id. Held in
+/// the locked region (`crate::keyslots`), in the same slot as the session's
+/// when it holds the same workspace's key; what reads one out gets a scrubbed
+/// copy for the one use.
 #[derive(Default)]
 pub struct Keyring {
-    keys: HashMap<String, Zeroizing<Vec<u8>>>,
+    keys: HashMap<String, HeldKey>,
 }
 
 impl Keyring {
     pub fn insert(&mut self, id: &str, material: &[u8]) {
-        self.keys
-            .insert(id.to_string(), Zeroizing::new(material.to_vec()));
+        self.keys.insert(id.to_string(), HeldKey::new(material));
     }
 
     /// A scrubbed copy of one workspace's key material.
     pub fn get(&self, id: &str) -> Option<Zeroizing<Vec<u8>>> {
-        self.keys.get(id).cloned()
+        self.keys.get(id).and_then(copy_of)
     }
 
     pub fn has(&self, id: &str) -> bool {
@@ -56,7 +59,7 @@ impl Keyring {
     }
 
     pub fn remove(&mut self, id: &str) -> Option<Zeroizing<Vec<u8>>> {
-        self.keys.remove(id)
+        self.keys.remove(id).as_ref().and_then(copy_of)
     }
 
     /// Drop every key. Says whether there was anything to drop, so a lock can
@@ -82,7 +85,9 @@ impl Keyring {
     /// of the old one was still running, and that proof must not win.
     pub fn accepts_app_key(&self, app_key: &[u8]) -> bool {
         match self.keys.get(PRIMARY_ID) {
-            Some(current) => bool::from(current.ct_eq(app_key)),
+            Some(current) => {
+                copy_of(current).is_some_and(|current| bool::from(current.ct_eq(app_key)))
+            }
             None => true,
         }
     }
@@ -91,7 +96,7 @@ impl Keyring {
     pub fn all(&self) -> Vec<(String, Zeroizing<Vec<u8>>)> {
         self.keys
             .iter()
-            .map(|(id, material)| (id.clone(), material.clone()))
+            .filter_map(|(id, key)| Some((id.clone(), copy_of(key)?)))
             .collect()
     }
 
@@ -100,9 +105,23 @@ impl Keyring {
         self.keys
             .iter()
             .filter(|(id, _)| id.as_str() != PRIMARY_ID)
-            .map(|(id, material)| (id.clone(), material.clone()))
+            .filter_map(|(id, key)| Some((id.clone(), copy_of(key)?)))
             .collect()
     }
+}
+
+#[cfg(all(test, desktop))]
+impl Keyring {
+    pub fn held_for_test(&self, id: &str) -> Option<HeldKey> {
+        self.keys.get(id).cloned()
+    }
+}
+
+// A key the region will not unseal reads as one the ring does not hold: the
+// failure is logged where it happens (`HeldKey::material`), and the caller
+// then does what it does for a workspace that is not open.
+fn copy_of(key: &HeldKey) -> Option<Zeroizing<Vec<u8>>> {
+    key.material().ok()
 }
 
 // --- the sidecar ---------------------------------------------------------------

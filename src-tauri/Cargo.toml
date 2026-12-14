@@ -142,6 +142,11 @@ tauri-plugin-webdriver = "0.2"
 # predicate). None of these support a mobile target.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"
+# The locked, sealed region the app's resident keys live in (`keyslots`).
+# Pinned to the exact release: an update to what holds the vault key is a
+# reviewed change of its own. Its only dependencies are `libc` and `winapi`,
+# both already in the locked graph.
+memsafe = "=1.0.5"
 # Without `rustls-tls`, which would turn on rustls's ring provider beside
 # aws-lc-rs. The updater's client is still reqwest over rustls (the
 # `rustls-no-provider` above), on the provider `run()` installs before the
