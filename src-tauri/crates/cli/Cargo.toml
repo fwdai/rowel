@@ -23,6 +23,12 @@ path = "src/main.rs"
 [lib]
 name = "rowel_cli"
 
+# For `build.rs`: the crate tauri-build makes the app's version resource with,
+# and the JSON the app's name and version are read from.
+[build-dependencies]
+tauri-winres = "0.3"
+serde_json = "1"
+
 # Desktop only, as the broker's `socket` is: on a phone the crate is empty
 # (`src/lib.rs`) and links none of this.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]

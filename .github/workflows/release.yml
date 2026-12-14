@@ -33,7 +33,16 @@
 #                                                       time (src-tauri/src/sync/providers/dropbox/oauth.rs)
 #   GOOGLE_API_KEY                                      Drive API key for receiving shared secrets, baked
 #                                                       in at compile time (src-tauri/src/share/remote.rs)
-# Windows installers are not code-signed (no certificate). macOS is signed and notarized.
+#   SIGNPATH_API_TOKEN                                  API token of the SignPath CI user, a Submitter on the
+#                                                       signing policies of the SignPath project `rowel`
+#                                                       (Windows Authenticode)
+# and one variable, on the `release` environment like the secrets:
+#   SIGNPATH_SIGNING_POLICY_SLUG                        the SignPath policy the Windows leg signs under:
+#                                                       `release-signing`, or `test-signing` to try the
+#                                                       pipeline with the self-signed test certificate.
+#                                                       Unset, the Windows build ships unsigned.
+# macOS is signed and notarized. Windows is Authenticode-signed by SignPath, which
+# holds the certificate (docs/releasing.md). Linux packages are not signed.
 #
 # Before the build starts, the Tauri CLI checks that every @tauri-apps/* npm
 # package and its Rust crate share a major.minor; a mismatch fails all three
@@ -60,6 +69,12 @@ jobs:
       contents: write # create/update the GitHub release + upload assets
       id-token: write # OIDC token for SLSA build-provenance attestation (T-CI-4)
       attestations: write # record the provenance attestation
+      actions: read # SignPath reads this run and its artifacts to verify where a file was built
+    env:
+      # The Authenticode steps run on the Windows leg, once a policy is named.
+      SIGN_WINDOWS: ${{ matrix.platform == 'windows-latest' && vars.SIGNPATH_SIGNING_POLICY_SLUG != '' }}
+      # The SignPath organization the project `rowel` is in. An identifier, not a secret.
+      SIGNPATH_ORGANIZATION_ID: c935cee1-c8ad-408e-9d00-0e727f64a83b
     strategy:
       fail-fast: false
       matrix:
@@ -273,14 +288,154 @@ jobs:
           echo "$ENT" | grep -q "com.apple.security.app-sandbox" || { echo "::error::extension is not sandboxed"; exit 1; }
           echo "$ENT" | grep -q "UFBL3F444A.app.rowel.desktop" || { echo "::error::extension is not in the app group"; exit 1; }
 
+      # --- Authenticode (Windows) -----------------------------------------
+      # SignPath holds the certificate and signs only what this run stored as
+      # a workflow artifact, which is how it knows a file was built here, from
+      # this repository. It cannot reach inside an NSIS installer, so there
+      # are two requests: the two executables, then the installer rebuilt
+      # around them. A policy with an approval process holds each request
+      # until it is approved on app.signpath.io, for up to an hour.
+      #
+      # The build above has already put an unsigned installer on the draft
+      # and described it in latest.json. The signed one replaces it under the
+      # same name, and the `checksums` job below points latest.json at the
+      # replacement once every leg is done.
+      - name: Stage the executables for signing
+        if: env.SIGN_WINDOWS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p signpath/unsigned
+          cp src-tauri/target/release/rowel.exe src-tauri/target/release/rowel-cli.exe signpath/unsigned/
+
+      - name: Upload the unsigned executables
+        if: env.SIGN_WINDOWS == 'true'
+        id: unsigned-executables
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned-executables
+          path: signpath/unsigned/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the executables
+        if: env.SIGN_WINDOWS == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: rowel
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: executables
+          github-artifact-id: ${{ steps.unsigned-executables.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signpath/signed
+
+      # `tauri bundle` packs what is already built. The first bundling marked
+      # rowel.exe as coming from an NSIS installer, which the updater reads,
+      # and the signature covers that mark; --no-binary-patching keeps this
+      # bundling from rewriting the file, which would break the signature.
+      # The sidecar goes back to both places it is read from: the bundler
+      # takes it from binaries/, the archive below from target/.
+      - name: Rebuild the installer around the signed executables
+        if: env.SIGN_WINDOWS == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cp signpath/signed/rowel.exe src-tauri/target/release/rowel.exe
+          cp signpath/signed/rowel-cli.exe src-tauri/target/release/rowel-cli.exe
+          cp signpath/signed/rowel-cli.exe src-tauri/binaries/rowel-cli-x86_64-pc-windows-msvc.exe
+          rm -f "${{ matrix.bundlePath }}"/nsis/*-setup.exe*
+          bun run tauri bundle --bundles nsis --config src-tauri/tauri.release.conf.json --no-binary-patching
+          mkdir -p signpath/unsigned-installer
+          cp "${{ matrix.bundlePath }}"/nsis/*-setup.exe signpath/unsigned-installer/
+
+      - name: Upload the unsigned installer
+        if: env.SIGN_WINDOWS == 'true'
+        id: unsigned-installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned-installer
+          path: signpath/unsigned-installer/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the installer
+        if: env.SIGN_WINDOWS == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: rowel
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signpath/signed-installer
+
+      # Authenticode changed the installer's bytes, so the updater signature
+      # made while bundling no longer matches: sign it again, bound to the
+      # version as `tauri build` binds it.
+      - name: Sign the signed installer for the updater
+        if: env.SIGN_WINDOWS == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          VERSION=$(jq -r .version src-tauri/tauri.conf.json)
+          INSTALLER="${{ matrix.bundlePath }}/nsis/Rowel_${VERSION}_x64-setup.exe"
+          cp "signpath/signed-installer/Rowel_${VERSION}_x64-setup.exe" "$INSTALLER"
+          bun run tauri signer sign --app-version "$VERSION" "$INSTALLER"
+
+      # Nothing replaces the draft's installer unless every file is signed and
+      # still the file that was signed. A test certificate chains to no
+      # trusted root, so its status is not `Valid`; an executable the second
+      # bundling rewrote would be `HashMismatch`.
+      - name: Check the Authenticode signatures
+        if: env.SIGN_WINDOWS == 'true'
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem "${{ matrix.bundlePath }}/nsis/*-setup.exe") + @(Get-Item `
+            src-tauri/target/release/rowel.exe, `
+            src-tauri/target/release/rowel-cli.exe, `
+            src-tauri/binaries/rowel-cli-x86_64-pc-windows-msvc.exe)
+          $failed = $false
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature $file.FullName
+            "{0}: {1}, {2}" -f $file.Name, $signature.Status, $signature.SignerCertificate.Subject
+            if ($signature.Status -in 'NotSigned', 'HashMismatch') {
+              Write-Output "::error::$($file.Name) is $($signature.Status)"
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Replace the installer on the draft with the signed one
+        if: env.SIGN_WINDOWS == 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(jq -r .version src-tauri/tauri.conf.json)
+          INSTALLER="${{ matrix.bundlePath }}/nsis/Rowel_${VERSION}_x64-setup.exe"
+          gh release upload "v$VERSION" "$INSTALLER" "$INSTALLER.sig" --clobber
+
       # --- The command line tool on its own ------------------------------
       # For a box without the app (docs/serve.md): the sidecar this job just
       # bundled, packed as `rowel`. macOS takes it out of the signed app, so
       # the archive holds the Developer ID-signed, hardened universal binary
       # signed before bundling, and submits the zip for notarization: a bare
       # binary cannot be stapled, so Gatekeeper looks its ticket up online.
-      # Windows packs the exe the installer carries, unsigned like it. Linux's
-      # are built in the `cli` job below, on an older Ubuntu.
+      # Windows packs the exe the installer carries, signed as it is there.
+      # Linux's are built in the `cli` job below, on an older Ubuntu.
       - name: Pack the command line tool
         if: matrix.platform != 'ubuntu-latest'
         shell: bash
@@ -313,7 +468,7 @@ jobs:
           ls -l extra-assets
 
       # --- The portable copy (Windows) ------------------------------------
-      # The executable the installer carries, unsigned like it, beside a
+      # The executable the installer carries, signed as it is there, beside a
       # `data` folder. The folder is what makes a copy portable
       # (`rowel_core::layout::portable_root`), so it ships with a file in it:
       # an empty folder is the first thing an unpacker drops, and the app
@@ -595,7 +750,8 @@ jobs:
 
   # One SHA256SUMS over everything a user downloads to run without an
   # installer: the command line tool's archives and the extension packages.
-  # Read back from the draft, so it sums exactly what was uploaded.
+  # Read back from the draft, so it sums exactly what was uploaded. As the
+  # last job, it also settles the Windows installer's entry in latest.json.
   checksums:
     needs: [release, cli]
     runs-on: ubuntu-latest
@@ -621,3 +777,39 @@ jobs:
           [ "$(wc -l < SHA256SUMS)" -eq 6 ] \
             || { echo "::error::expected 4 command line archives and 2 extension packages"; exit 1; }
           gh release upload "$TAG" SHA256SUMS --clobber
+
+      # latest.json names the Windows installer by its asset id and carries
+      # its updater signature. tauri-action wrote both for the installer it
+      # uploaded; when the Windows leg replaces that with the
+      # Authenticode-signed one, the asset has a new id and a new signature.
+      # This reads both back from the draft and writes them into the Windows
+      # entries. It runs here, after every leg, because each leg rewrites
+      # latest.json; when nothing was replaced it writes nothing.
+      - name: Point latest.json at the Windows installer on the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(jq -r .version src-tauri/tauri.conf.json)
+          TAG="v$VERSION"
+          INSTALLER="Rowel_${VERSION}_x64-setup.exe"
+          mkdir manifest
+          gh release download "$TAG" --dir manifest --pattern latest.json --pattern "$INSTALLER.sig"
+          URL=$(gh release view "$TAG" --json assets \
+            --jq ".assets[] | select(.name == \"$INSTALLER\") | .apiUrl")
+          case "$URL" in
+            https://api.github.com/repos/*/releases/assets/*) ;;
+            *) echo "::error::no asset URL for $INSTALLER on the draft $TAG (got '$URL')"; exit 1 ;;
+          esac
+          if [ "$(jq -r '.platforms["windows-x86_64"].url' manifest/latest.json)" = "$URL" ]; then
+            echo "latest.json already names the installer on the draft."
+            exit 0
+          fi
+          jq --arg url "$URL" --rawfile signature "manifest/$INSTALLER.sig" '
+            .platforms |= with_entries(
+              if .key | startswith("windows-")
+              then .value += {url: $url, signature: ($signature | rtrimstr("\n"))}
+              else . end)
+          ' manifest/latest.json > latest.json
+          jq '.platforms | with_entries(select(.key | startswith("windows-")))' latest.json
+          gh release upload "$TAG" latest.json --clobber
