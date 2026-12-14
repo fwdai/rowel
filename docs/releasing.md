@@ -240,13 +240,30 @@ update the group in `Entitlements.plist` too.
 ### iCloud sync: the App ID capability and the CloudKit schema
 
 `Entitlements.plist` also asks for `com.apple.developer.icloud-services`
-(`CloudKit`) and `com.apple.developer.icloud-container-identifiers`
-(`iCloud.app.rowel`), which iCloud sync runs on
-(`src-tauri/src/sync/providers/icloud`). Both are profile-gated exactly like
+(`CloudKit`), `com.apple.developer.icloud-container-identifiers`
+(`iCloud.app.rowel`) and `com.apple.developer.icloud-container-environment`
+(`Production`), which iCloud sync runs on
+(`src-tauri/src/sync/providers/icloud`). All three are profile-gated exactly like
 `keychain-access-groups`, so the profile has to grant them — and a profile only
 does once the App ID has the capability. The check script fails the build until
 then, with "profile does not grant …", which is the intended outcome: a build
 that asked for them without a grant would be SIGKILLed at launch.
+
+The environment key is the one nothing else would miss. The profile granting
+`Production` is not the app asking for it: CloudKit reads the signature, and a
+signature without the key is given the **Development** environment. Xcode's
+export writes the key into the iOS app; Tauri hands `Entitlements.plist` to
+`codesign` as it is. Releases up to 1.2.3 shipped without it, so a Mac synced
+with other Macs and never with an App Store iPhone (#843), with no error on
+either side. The check script refuses a file that asks
+for CloudKit without `Production`, and `check-ipa-entitlements.sh` refuses an
+IPA signed for anything else. To see which environment a running build is on:
+
+```sh
+/usr/bin/log stream --debug --predicate 'process == "cloudd"' | grep --line-buffered rowel
+```
+
+then sync; `iCloud.app.rowel:Sandbox` is Development.
 
 One-time, in the Developer portal, before regenerating the profile:
 
@@ -264,9 +281,11 @@ One-time, in the Developer portal, before regenerating the profile:
    with fields `pack` (Asset) and `size` (Int64), and an index on
    `recordName` marked *Queryable* (the listing is a `TRUEPREDICATE` query on
    the type and CloudKit refuses it without that index). Then *Deploy Schema
-   Changes…* to Production. Builds signed for distribution talk to Production;
-   nothing synced from Xcode is visible to them, and a type that was never
-   deployed makes every run fail with "did not find record type".
+   Changes…* to Production. Released builds talk to Production; nothing
+   synced from Xcode is visible to them, and a type that was never deployed
+   makes every run fail with "did not find record type". Do not reset the
+   Development environment: Macs on 1.2.3 and earlier keep their packs there
+   until they update.
 
 Until all four are done, a signed macOS build does not launch at all if the
 entitlements are in and the profile is not, and a build without the
