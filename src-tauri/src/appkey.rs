@@ -110,7 +110,7 @@ impl Keyring {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 impl Keyring {
     pub fn held_for_test(&self, id: &str) -> Option<HeldKey> {
         self.keys.get(id).cloned()

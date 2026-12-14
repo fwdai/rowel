@@ -119,7 +119,7 @@ impl Resident {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 impl Session {
     pub fn held_for_test(&self) -> Option<&HeldKey> {
         self.key.as_ref().map(|resident| &resident.material)
@@ -1274,6 +1274,10 @@ mod epoch_tests {
     #[test]
     fn the_session_and_the_ring_hold_one_locked_copy_of_a_key() {
         crate::keyslots::reserve();
+        if !crate::keyslots::is_reserved() {
+            eprintln!("skipped: this system will not lock memory");
+            return;
+        }
         let state = AppState::default();
         let dir = tempfile::tempdir().unwrap();
         let key = key("shared");

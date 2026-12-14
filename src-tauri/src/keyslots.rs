@@ -89,26 +89,29 @@ impl HeldKey {
     }
 
     /// Whether this is held in the locked region rather than on the heap.
-    #[cfg(test)]
+    #[cfg(all(test, desktop))]
     pub fn is_locked(&self) -> bool {
         match &self.0 {
-            #[cfg(desktop)]
             Inner::Locked(_) => true,
             Inner::Heap(_) => false,
         }
     }
 
     /// Whether `self` and `other` are one copy of the key.
-    #[cfg(test)]
+    #[cfg(all(test, desktop))]
     pub fn shares(&self, other: &HeldKey) -> bool {
         match (&self.0, &other.0) {
-            #[cfg(desktop)]
             (Inner::Locked(a), Inner::Locked(b)) => Arc::ptr_eq(a, b),
             (Inner::Heap(a), Inner::Heap(b)) => Arc::ptr_eq(a, b),
-            #[cfg(desktop)]
             _ => false,
         }
     }
+}
+
+/// Whether [`reserve`] got its region.
+#[cfg(all(test, desktop))]
+pub fn is_reserved() -> bool {
+    desktop::is_reserved()
 }
 
 #[cfg(desktop)]
@@ -141,6 +144,11 @@ mod desktop {
             }
             Err(error) => log::warn!("keys stay on the heap, open to swap: {error}"),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_reserved() -> bool {
+        REGION.get().is_some()
     }
 
     pub(super) fn hold(material: &[u8]) -> Option<Arc<Slot>> {
@@ -299,11 +307,12 @@ mod desktop {
         Ok(())
     }
 
+    /// A region of its own for one test, or `None` where the system will not
+    /// lock one (an `RLIMIT_MEMLOCK` of zero, say).
     #[cfg(test)]
-    pub(super) fn region_for_test() -> &'static Mutex<Region> {
-        Box::leak(Box::new(Mutex::new(
-            Region::new().expect("a locked region"),
-        )))
+    pub(super) fn region_for_test() -> Option<&'static Mutex<Region>> {
+        let region = Region::new().ok()?;
+        Some(Box::leak(Box::new(Mutex::new(region))))
     }
 
     #[cfg(test)]
@@ -324,13 +333,26 @@ mod tests {
     use super::desktop::{hold_in, occupied, raw_slot, region_for_test};
     use super::*;
 
+    // The tests that need locked memory run where the system grants it. Where
+    // it does not, the app holds its keys on the heap, which the last test
+    // covers, so these have nothing to check and say so.
+    fn region() -> Option<&'static std::sync::Mutex<desktop::Region>> {
+        let region = region_for_test();
+        if region.is_none() {
+            eprintln!("skipped: this system will not lock memory");
+        }
+        region
+    }
+
     fn held(region: &'static std::sync::Mutex<desktop::Region>, material: &[u8]) -> HeldKey {
         HeldKey(Inner::Locked(hold_in(region, material).expect("a slot")))
     }
 
     #[test]
     fn a_held_key_reads_back_as_it_was_written() {
-        let region = region_for_test();
+        let Some(region) = region() else {
+            return;
+        };
         let key = held(region, &[7; 32]);
         assert!(key.is_locked());
         assert_eq!(&**key.material().unwrap(), &[7; 32]);
@@ -338,7 +360,9 @@ mod tests {
 
     #[test]
     fn the_same_key_held_twice_is_one_slot() {
-        let region = region_for_test();
+        let Some(region) = region() else {
+            return;
+        };
         let session = held(region, &[1; 32]);
         let keyring = held(region, &[1; 32]);
         assert!(session.shares(&keyring));
@@ -350,7 +374,9 @@ mod tests {
 
     #[test]
     fn a_slot_is_wiped_and_freed_with_its_last_holder() {
-        let region = region_for_test();
+        let Some(region) = region() else {
+            return;
+        };
         let first = held(region, &[3; 32]);
         let second = first.clone();
         drop(first);
@@ -366,7 +392,9 @@ mod tests {
 
     #[test]
     fn a_full_region_or_a_long_key_is_left_to_the_heap() {
-        let region = region_for_test();
+        let Some(region) = region() else {
+            return;
+        };
         let held: Vec<_> = (0..SLOTS)
             .map(|i| hold_in(region, &(i as u64).to_le_bytes()).expect("a slot"))
             .collect();
