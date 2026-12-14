@@ -63,7 +63,7 @@ impl Ocr for WindowsOcr {
 
         let mut lines = Vec::new();
         for line in recognized.Lines().map_err(failed)? {
-            let text = line.Text().map_err(failed)?.to_string();
+            let text = line.Text().map_err(failed)?.to_string_lossy();
             if !text.trim().is_empty() {
                 lines.push(text);
             }
