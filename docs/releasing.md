@@ -33,15 +33,20 @@ What the draft holds:
 
 - **Workflow:** `.github/workflows/release.yml`: one matrix job per platform
   (`release`), then `cli` for the two Linux archives, `checksums` for
-  `SHA256SUMS` and `attach-sbom` for the SBOMs, which wait for it because it
-  creates the draft. `sbom` generates the SBOMs alongside.
+  `SHA256SUMS` and the signed Windows installer's entry in `latest.json`, and
+  `attach-sbom` for the SBOMs, which wait for it because it creates the draft.
+  `sbom` generates the SBOMs alongside.
 - **macOS:** `universal-apple-darwin` (one binary for Apple Silicon + Intel),
   signed with the Developer ID Application cert (team `UFBL3F444A`), notarized
   and stapled by `tauri-apps/tauri-action`. The command line archive is
   notarized separately with `notarytool`; a bare binary cannot be stapled, so
   Gatekeeper checks it online.
-- **Windows:** NSIS `-setup.exe` only, not code-signed (no certificate), and
-  neither is the command line `rowel.exe`. The MSI bundler is skipped while
+- **Windows:** NSIS `-setup.exe` only, Authenticode-signed by
+  [SignPath](https://app.signpath.io), which holds the certificate (one-time
+  setup, step 4). `rowel.exe`, the command line tool and the installer are
+  each signed, so the portable copy and the command line archive carry signed
+  executables too; the uninstaller NSIS generates is not. With no signing
+  policy named, the build ships unsigned. The MSI bundler is skipped while
   versions carry a pre-release suffix such as `1.0.0-alpha.1`; WiX only
   accepts numeric pre-release identifiers.
 - **Linux:** `.deb`, `.rpm` and `.AppImage`, unsigned.
@@ -143,7 +148,67 @@ environment** → `release`, if no run has created it yet):
    `GOOGLE_OAUTH_IOS_CLIENT_ID`) are read by the same two jobs only, and can
    move with them.
 
-### 4. Update endpoint
+### 4. Windows code signing (SignPath)
+
+The Windows certificate's private key stays in SignPath. The Windows leg
+uploads what it built as a workflow artifact and asks SignPath to sign it;
+SignPath checks with GitHub that the artifact came from a run of this
+repository before it does. In the SignPath organization
+`c935cee1-c8ad-408e-9d00-0e727f64a83b`, project `rowel`:
+
+1. **Trusted build system:** *GitHub.com*, linked to the project, with the
+   [SignPath GitHub App](https://github.com/apps/signpath) installed on
+   `fwdai/rowel`.
+2. **Artifact configurations**, under these slugs. A workflow artifact arrives
+   as a zip, so both start at `<zip-file>`. `product-name` makes SignPath
+   refuse a file that does not name the product, which SignPath Foundation
+   requires of everything signed with its certificate. The app's and the
+   installer's come from `productName` in `tauri.conf.json`, the command line
+   tool's from `src-tauri/crates/cli/build.rs`, which reads the same file.
+
+   `executables`:
+
+   ```xml
+   <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+     <zip-file>
+       <pe-file path="rowel.exe" product-name="Rowel"><authenticode-sign/></pe-file>
+       <pe-file path="rowel-cli.exe" product-name="Rowel"><authenticode-sign/></pe-file>
+     </zip-file>
+   </artifact-configuration>
+   ```
+
+   `installer`:
+
+   ```xml
+   <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+     <zip-file>
+       <pe-file path="Rowel_*_x64-setup.exe" product-name="Rowel"><authenticode-sign/></pe-file>
+     </zip-file>
+   </artifact-configuration>
+   ```
+
+3. **Signing policies:** `test-signing` (the self-signed test certificate) and
+   `release-signing` (the certificate users' machines trust). On
+   `release-signing`, verify the origin and allow the branch `main` only.
+4. **CI user:** create one, add it as a Submitter on both policies, and store
+   its API token as the secret `SIGNPATH_API_TOKEN` on the `release`
+   environment.
+5. **Which policy a release signs under** is the variable
+   `SIGNPATH_SIGNING_POLICY_SLUG` on the `release` environment. Leave it unset
+   and the Windows build ships unsigned; `test-signing` runs the whole
+   pipeline with a certificate no machine trusts, which is for trying it, not
+   for publishing; `release-signing` is the one to release with.
+
+There are two signing requests per release: the executables, then the
+installer rebuilt around them, because SignPath cannot sign files inside an
+NSIS installer. A policy with an approval process holds each request until it
+is approved on app.signpath.io, and the workflow waits up to an hour for each.
+
+The signed installer replaces the unsigned one `tauri-action` had already put
+on the draft, with a new updater signature, since Authenticode changes the
+file. The `checksums` job then points `latest.json` at it.
+
+### 5. Update endpoint
 
 The repo is public, so the updater reads straight from GitHub Releases:
 
@@ -340,8 +405,13 @@ how the current profile was made.
    this workflow creates the draft release, and the iOS run only attaches its
    IPA to a draft that already exists.
 4. Wait for every job: the three platform jobs and `sbom`, then the two Linux
-   `cli` jobs and `attach-sbom`, then `checksums`. Together they fill one
-   **draft** release
+   `cli` jobs and `attach-sbom`, then `checksums`. The Windows job stops
+   twice for a SignPath signing request; when the policy has an approval
+   process, approve each on app.signpath.io within the hour (one-time setup,
+   step 4). Do not publish before `checksums` is green: until it has run,
+   `latest.json` still describes the unsigned installer the signed one
+   replaced, and Windows installs cannot update.
+   Together the jobs fill one **draft** release
    `Rowel v<version>` with the assets in the table above. The Linux job
    replaces the placeholder body with GitHub's auto-generated release notes.
 5. **Smoke-test the draft's assets** on at least one machine per platform:
@@ -420,7 +490,11 @@ startup. Required capabilities live in `src-tauri/capabilities/desktop.json`
 
 ## Known limitations
 
-- Windows installers are unsigned; SmartScreen will warn on first launch.
+- A Windows build made with no signing policy, or under `test-signing`, shows
+  an unknown publisher, and SmartScreen warns on first launch. A newly issued
+  certificate can still draw that warning until it has built reputation.
+- The Windows uninstaller is not signed: NSIS generates it while it builds the
+  installer, where SignPath cannot reach.
 - **Always launch the signed build before publishing the draft release.**
   Notarization does not check entitlements against a provisioning profile, so a
   bundle can pass signing, notarization and Gatekeeper and still be incapable of
