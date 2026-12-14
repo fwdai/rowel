@@ -108,6 +108,14 @@ private = { ignore = true }
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# Crates the app shares with Tauri and moves only together with it. Their
+# Dependabot majors are ignored (.github/dependabot.yml), so a second version
+# in the graph means Tauri has moved on: the PR that brings it fails here, and
+# takes the app's bump and the ignore's removal with it.
+deny = [
+  { crate = "windows", deny-multiple-versions = true, reason = "the app moves with tauri, tao and wry: bump windows in this PR and lift its Dependabot ignore" },
+  { crate = "zbus", deny-multiple-versions = true, reason = "the app moves with tauri-plugin-opener and -single-instance: bump zbus (oslock::logind, async in zbus 6) in this PR and lift its Dependabot ignore" },
+]
 
 [sources]
 # Only crates.io is trusted; a git source needs an explicit allow-git entry.
