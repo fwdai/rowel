@@ -110,12 +110,18 @@ updates:
       # Drop once a later libc or num_threads release builds for iOS again.
       - dependency-name: libc
         versions: ['0.2.190']
-      # zbus 6 removes the blocking API oslock::logind is built on, and
-      # tauri-plugin-opener and -single-instance still pull zbus 5, so a lone
-      # bump is an async rewrite and two zbus stacks in the Linux build. Lift
-      # when those plugins move to zbus 6, and move with them.
+      # Crates the app shares with Tauri: a lone major bump compiles two
+      # versions side by side, so the app moves only together with Tauri.
+      # deny.toml bans a second version of each, which fails the Tauri PR that
+      # moves on; bump the app in that PR and drop the entry here.
+      # zbus: tauri-plugin-opener and -single-instance. zbus 6 also removes the
+      # blocking API oslock::logind is built on, so the bump makes it async.
       - dependency-name: zbus
         update-types: ['version-update:semver-major']
+      # windows: tauri, tao and wry. Below 1.0 Dependabot calls a breaking
+      # bump (0.62 -> 0.101) minor, so minors are ignored too; patches pass.
+      - dependency-name: windows
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
 
   # Browser extension — extension/package.json + package-lock.json. A fork of
   # KeePassXC-Browser with dev-only tooling, so one monthly PR is enough.
