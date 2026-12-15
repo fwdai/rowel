@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes } from 'react'
 import { useTranslation } from 'react-i18next'
 import { issueOf, type IssueKind, type Tone } from '@/health/issues'
 import { cx } from '@/utils/cx'
-import { TONE_INK } from '@/components/elements/tokens'
+import { ROW_LABEL, TONE_DOT, TONE_INK } from '@/components/elements/tokens'
 import { ChevronDownGlyph, ShieldAlertGlyph } from '@/components/Main/icons'
 
 interface Props {
@@ -25,13 +25,27 @@ export default function Summary({ kinds, tone, open, toggle }: Props) {
       type="button"
       data-testid="entry-issues-toggle"
       {...toggle}
-      className="group flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left focus-visible:-outline-offset-2 max-md:px-4 max-md:py-3"
+      className="group flex w-full cursor-pointer items-center gap-2.5 py-2.5 text-left max-md:py-3"
     >
       <ShieldAlertGlyph className={cx('flex-none', TONE_INK[tone])} />
-      <span className="flex-none text-base font-medium text-text">{t('Password issues')}</span>
+      <span className={cx('flex-none', ROW_LABEL)}>{t('Password issues')}</span>
       {!open && (
-        <span data-testid="entry-issues-names" className="min-w-0 truncate text-sm text-text2">
-          {kinds.map(kind => t(issueOf(kind).title)).join(' · ')}
+        <span
+          data-testid="entry-issues-names"
+          className="flex min-w-0 flex-wrap items-center gap-x-3 text-base text-text"
+        >
+          {kinds.map(kind => {
+            const issue = issueOf(kind)
+            return (
+              <span key={kind} className="flex items-center gap-1.5">
+                <span
+                  aria-hidden
+                  className={cx('h-1.5 w-1.5 flex-none rounded-full', TONE_DOT[issue.tone])}
+                />
+                {t(issue.title)}
+              </span>
+            )
+          })}
         </span>
       )}
       <ChevronDownGlyph

@@ -131,7 +131,11 @@ describe('the item’s issue banner', () => {
   it('is one line until asked, naming the issues and offering no fix', async () => {
     open('mail')
     expect(await toggle()).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.getByTestId('entry-issues-names')).toHaveTextContent('Breached · Reused · Weak')
+    expect(
+      within(screen.getByTestId('entry-issues-names'))
+        .getAllByText(/./)
+        .map(name => name.textContent)
+    ).toEqual(['Breached', 'Reused', 'Weak'])
     expect(screen.queryByRole('listitem')).not.toBeInTheDocument()
     expect(screen.queryByTestId('entry-issue-generate')).not.toBeInTheDocument()
 
