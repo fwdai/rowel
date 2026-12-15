@@ -117,7 +117,7 @@ describe('an item of a kind this build does not know', () => {
     expect(titles()).toEqual(['Family car'])
     await open('Family car')
     // The issue is said; its fixes take the editor, which the item has none of.
-    expect(await screen.findByTestId('entry-issues')).toBeInTheDocument()
+    expect(await screen.findByTestId('entry-issue-weak')).toBeInTheDocument()
     expect(screen.queryByTestId('entry-issue-generate')).not.toBeInTheDocument()
     await expectReadOnly()
   })

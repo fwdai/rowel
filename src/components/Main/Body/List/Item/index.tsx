@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { StarGlyph } from '../../../icons'
 import { stampOf } from '../order'
 import Flag from './Flag'
+import Mark from './Mark'
 import { ROW_BOX, RowLayoutContext } from './layout'
 import { issuesOf } from '@/health/issues'
 import { META } from '@/components/elements/tokens'
@@ -42,8 +43,12 @@ export default function Item({ entry, onClick, issues = false }: Props) {
   // password during a row render (see src/hooks/useStrength.ts). Elsewhere a
   // row wears only its most urgent issue, as a single badge.
   const kinds = issuesOf(useVault(state => state.audit?.[entry.id]))
-  const shown = issues ? kinds : kinds.slice(0, 1)
-  const flag = shown.length > 0 ? shown.map(kind => <Flag key={kind} kind={kind} />) : undefined
+  const flag =
+    kinds.length === 0 ? undefined : issues ? (
+      kinds.map(kind => <Flag key={kind} kind={kind} />)
+    ) : (
+      <Mark kinds={kinds} />
+    )
 
   // A tombstone's one useful stamp is when it went, and it needs the word: "3d"
   // alone would read as "edited 3 days ago" exactly like every live row.

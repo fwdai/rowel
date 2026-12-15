@@ -517,6 +517,8 @@ describe('compact shell', () => {
     await userEvent.click(screen.getByText('Google'))
     const banner = within(screen.getByTestId('entry-screen')).getByTestId('entry-issues')
     expect(banner).toHaveAccessibleName('Password issues')
+    expect(within(banner).getByTestId('entry-issues-names')).toHaveTextContent('Weak')
+    await userEvent.click(within(banner).getByTestId('entry-issues-toggle'))
     expect(within(banner).getByTestId('entry-issue-weak')).toHaveTextContent('Weak')
     expect(within(banner).getByTestId('entry-issue-generate')).toBeInTheDocument()
     // Where to change it is in the secrets, so that one waits for them.
@@ -529,6 +531,7 @@ describe('compact shell', () => {
     render(<Main />)
 
     await userEvent.click(screen.getByText('Google'))
+    await userEvent.click(screen.getByTestId('entry-issues-toggle'))
     expect(await screen.findByTestId('entry-issue-website')).toBeInTheDocument()
     await userEvent.click(screen.getByTestId('entry-issue-generate'))
 
@@ -1260,6 +1263,7 @@ describe('Health on the phone', () => {
     setView('favorites')
     setCurrentEntry('mail')
     render(<Main />)
+    await userEvent.click(await screen.findByTestId('entry-issues-toggle'))
     await userEvent.click(await screen.findByRole('button', { name: 'Shop' }))
 
     expect(useUi.getState()).toMatchObject({ view: 'health', healthFilter: 'reused' })

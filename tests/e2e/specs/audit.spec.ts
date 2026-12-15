@@ -79,6 +79,21 @@ async function rowTitles(): Promise<string[]> {
   return titles;
 }
 
+/**
+ * An item's issue notice is one line until pressed: unfold it to its lines and
+ * fixes. Waits for a folded one first, so that pressed right after a move to
+ * another item it is that item's notice and not the one being left.
+ */
+async function unfoldIssues(): Promise<void> {
+  await waitFor("entry-issues-toggle");
+  const toggle = $('[data-testid="entry-issues-toggle"]');
+  await browser.waitUntil(async () => (await toggle.getAttribute("aria-expanded")) === "false", {
+    timeout: 10_000,
+    timeoutMsg: "the issue notice never showed folded",
+  });
+  await toggle.click();
+}
+
 /** Leave Health for the entry list, then select a login by its title. */
 async function selectLogin(title: string): Promise<void> {
   await waitFor("view-items");
@@ -179,12 +194,14 @@ describe("lockbox health", () => {
     // The reused line names the other login, and opens it where it stands:
     // All Items lists it.
     await selectLogin(REUSED_A);
-    await waitFor("entry-issues");
+    await unfoldIssues();
     await expect($('[data-testid="entry-issue-reused"]')).toHaveText(
       expect.stringContaining(REUSED_B),
     );
     await expect($('[data-testid="entry-issue-breached"]')).not.toBeExisting();
     await $('[data-testid="entry-issue-sibling"]').click();
+    // The other login opens with its own notice, folded like any item's.
+    await unfoldIssues();
     await browser.waitUntil(
       async () =>
         (await $('[data-testid="entry-issue-reused"]').getText()).includes(REUSED_A),
@@ -195,6 +212,7 @@ describe("lockbox health", () => {
     // "Generate new password" is the edit, with the generator already over the
     // password row. Discarded here: the next case fixes the logins itself.
     await selectLogin(WEAK_ONE);
+    await unfoldIssues();
     await waitFor("entry-issue-weak");
     await $('[data-testid="entry-issue-generate"]').click();
     await waitFor("entry-sheet");
@@ -219,7 +237,7 @@ describe("lockbox health", () => {
       reverse: true,
       timeout: 10_000,
     });
-    await waitFor("entry-issue-weak");
+    await waitFor("entry-issues");
   });
 
   it("drops the counts and lifts the score once the entries are fixed", async () => {

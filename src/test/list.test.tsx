@@ -58,7 +58,9 @@ describe('Entry list', () => {
     expect(screen.getByText('01/12/2024')).toBeInTheDocument()
   })
 
-  it('flags weak and reused entries from the audit already in the store', () => {
+  // A flagged row says so with one quiet mark, named for a screen reader; the
+  // words are not on the row.
+  it('marks weak and reused entries from the audit already in the store', () => {
     const audit: Audit = {
       fresh: { score: 0, isWeak: true, isRepeating: false, breached: false },
       yday: { score: 2, isWeak: false, isRepeating: true, breached: false }
@@ -66,19 +68,39 @@ describe('Entry list', () => {
     seed(audit)
     render(<ListColumn />)
 
-    expect(screen.getByText('weak')).toBeInTheDocument()
-    expect(screen.getByText('reused')).toBeInTheDocument()
-    // Only the two audited entries carry a chip.
+    expect(screen.getByRole('img', { name: 'Password issues: Weak' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Password issues: Reused' })).toBeInTheDocument()
+    expect(screen.queryByText('weak')).not.toBeInTheDocument()
+    // Only the two audited entries carry a mark.
+    expect(screen.getAllByTestId('entry-item-issues')).toHaveLength(2)
     expect(screen.getAllByTestId('entry-item')).toHaveLength(4)
   })
 
-  // One badge a row, the most urgent issue: a breach outranks a weak password.
-  it('flags a breached entry as breached, in the bad ink', () => {
+  // One mark a row, in the tone of the most urgent issue: a breach outranks a
+  // weak password.
+  it('marks a breached entry in the bad ink, and names every issue it has', () => {
     seed({ week: { score: 1, isWeak: true, isRepeating: false, breached: true, breachCount: 3 } })
     render(<ListColumn />)
 
-    expect(screen.getByText('breached')).toHaveClass('text-bad')
-    expect(screen.queryByText('weak')).not.toBeInTheDocument()
+    const mark = screen.getByRole('img', { name: 'Password issues: Breached and Weak' })
+    expect(mark).toHaveClass('text-bad')
+    expect(mark).toHaveAttribute('data-tone', 'bad')
+  })
+
+  it('says what each issue is in a card under the pointer', async () => {
+    seed({ week: { score: 1, isWeak: true, isRepeating: false, breached: true, breachCount: 3 } })
+    render(<ListColumn />)
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+
+    await userEvent.hover(screen.getByTestId('entry-item-issues'))
+    const card = await screen.findByRole('tooltip', { hidden: true })
+    expect(within(card).getAllByRole('listitem', { hidden: true }).map(row => row.textContent)).toEqual([
+      'BreachedFound in known data leaks',
+      'WeakEasy to guess'
+    ])
+
+    await userEvent.unhover(screen.getByTestId('entry-item-issues'))
+    await waitFor(() => expect(screen.queryByRole('tooltip', { hidden: true })).not.toBeInTheDocument())
   })
 
   it('swaps the glyph for the site favicon once it resolves, one fetch per host', async () => {

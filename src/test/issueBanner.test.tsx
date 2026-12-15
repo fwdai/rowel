@@ -77,6 +77,9 @@ const rewritten = (id: string, updatedAt = '2030-01-01T00:00:00.000Z', rows = EN
   rows.map(row => (row.id === id ? { ...row, updatedAt } : row))
 
 const banner = () => screen.queryByTestId('entry-issues')
+const toggle = () => screen.findByTestId('entry-issues-toggle')
+// The notice is one line until pressed; the lines and the fixes are under it.
+const unfold = async () => userEvent.click(await toggle())
 const siblings = () => screen.queryAllByTestId('entry-issue-sibling').map(link => link.textContent)
 const field = (name: string) => document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!
 
@@ -125,8 +128,50 @@ describe('the item’s issue banner', () => {
     expect(banner()).not.toBeInTheDocument()
   })
 
+  it('is one line until asked, naming the issues and offering no fix', async () => {
+    open('mail')
+    expect(await toggle()).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByTestId('entry-issues-names')).toHaveTextContent('Breached · Reused · Weak')
+    expect(screen.queryByRole('listitem')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('entry-issue-generate')).not.toBeInTheDocument()
+
+    await unfold()
+    const pressed = await toggle()
+    expect(pressed).toHaveAttribute('aria-expanded', 'true')
+    expect(document.getElementById(pressed.getAttribute('aria-controls')!)).toContainElement(
+      screen.getByRole('list')
+    )
+    expect(screen.queryByTestId('entry-issues-names')).not.toBeInTheDocument()
+    expect(screen.getByTestId('entry-issue-generate')).toBeInTheDocument()
+
+    await unfold()
+    expect(screen.queryByTestId('entry-issue-generate')).not.toBeInTheDocument()
+  })
+
+  it('folds again for the next item', async () => {
+    open('mail')
+    await unfold()
+
+    act(() => setCurrentEntry('chase'))
+    await screen.findByRole('heading', { name: 'Chase' })
+    expect(await toggle()).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByTestId('entry-issues-names')).toHaveTextContent('Breached')
+  })
+
+  it('is unfolded from the start in Health, where the issues are what the item is open for', async () => {
+    withEntries(ENTRIES, AUDIT)
+    setView('health')
+    setCurrentEntry('mail')
+    render(<Main />)
+
+    expect(await toggle()).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('entry-issue-breached')).toBeInTheDocument()
+    expect(screen.getByTestId('entry-issue-generate')).toBeInTheDocument()
+  })
+
   it('is a labelled region with a line per issue, most urgent first, each named in words', async () => {
     open('mail')
+    await unfold()
     const region = await screen.findByRole('region', { name: 'Password issues' })
     const lines = within(region).getAllByRole('listitem')
     expect(lines.map(line => line.dataset.testid)).toEqual([
@@ -148,12 +193,14 @@ describe('the item’s issue banner', () => {
 
   it('wears the warning tone without a breach', async () => {
     open('forum')
+    await unfold()
     expect(await screen.findByTestId('entry-issues')).toHaveAttribute('data-tone', 'warn')
     expect(screen.queryByTestId('entry-issue-breached')).not.toBeInTheDocument()
   })
 
   it('says how often the password leaked, in the locale’s figures and the singular for one', async () => {
     open('mail')
+    await unfold()
     expect(await screen.findByTestId('entry-issue-breached')).toHaveTextContent(
       'This password has appeared in data leaks 3,861,511 times. Attackers try leaked passwords first — change it now.'
     )
@@ -165,6 +212,7 @@ describe('the item’s issue banner', () => {
 
     act(() => setCurrentEntry('chase'))
     await screen.findByRole('heading', { name: 'Chase' })
+    await unfold()
     expect(screen.getByTestId('entry-issue-breached')).toHaveTextContent(
       'appeared in data leaks 1 time.'
     )
@@ -172,6 +220,7 @@ describe('the item’s issue banner', () => {
 
   it('names the other items that share the password', async () => {
     open('mail')
+    await unfold()
     expect(await screen.findByTestId('entry-issue-reused')).toHaveTextContent(
       'Also the password for GitHub and Netflix.'
     )
@@ -190,6 +239,7 @@ describe('the item’s issue banner', () => {
     ])
 
     open('A1', audit, entries)
+    await unfold()
     expect(await screen.findByTestId('entry-issue-reused')).toHaveTextContent(
       'Also the password for B1, C1, and D1.'
     )
@@ -197,6 +247,7 @@ describe('the item’s issue banner', () => {
 
     act(() => setCurrentEntry('A2'))
     await screen.findByRole('heading', { name: 'A2' })
+    await unfold()
     expect(siblings()).toEqual(['B2', 'C2'])
     expect(screen.getByTestId('entry-issue-more')).toHaveTextContent('2 more items')
     expect(screen.getByTestId('entry-issue-reused')).toHaveTextContent(
@@ -206,11 +257,13 @@ describe('the item’s issue banner', () => {
 
   it('opens a sibling where it stands when the list shows it', async () => {
     open('mail')
+    await unfold()
     await userEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
 
     expect(useVault.getState().currentId).toBe('github')
     expect(useUi.getState().view).toBe('items')
     expect(await screen.findByRole('heading', { name: 'GitHub' })).toBeInTheDocument()
+    await unfold()
     expect(siblings()).toEqual(['Mail', 'Netflix'])
   })
 
@@ -219,6 +272,7 @@ describe('the item’s issue banner', () => {
     setView('favorites')
     setCurrentEntry('mail')
     render(<Main />)
+    await unfold()
     await userEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
 
     expect(useUi.getState()).toMatchObject({ view: 'health', healthFilter: 'reused' })
@@ -235,6 +289,7 @@ describe('the item’s issue banner', () => {
   it('does the same for a sibling a search has hidden', async () => {
     open('mail')
     act(() => setFilterQuery('Mail'))
+    await unfold()
     await userEvent.click(await screen.findByRole('button', { name: 'Netflix' }))
 
     expect(useUi.getState()).toMatchObject({ view: 'health', healthFilter: 'reused' })
@@ -243,6 +298,7 @@ describe('the item’s issue banner', () => {
 
   it('opens the editor with the generator over the password, and saves through it', async () => {
     open('mail')
+    await unfold()
     await userEvent.click(await screen.findByTestId('entry-issue-generate'))
 
     expect(useVault.getState().editing).toBe(true)
@@ -261,6 +317,7 @@ describe('the item’s issue banner', () => {
 
   it('asks for the generator once: a plain edit afterwards opens none', async () => {
     open('mail')
+    await unfold()
     await userEvent.click(await screen.findByTestId('entry-issue-generate'))
     expect(await screen.findByTestId('generator-dialog')).toBeInTheDocument()
     await userEvent.keyboard('{Escape}')
@@ -274,11 +331,13 @@ describe('the item’s issue banner', () => {
 
   it('opens the website through the opener the website row uses, when there is one', async () => {
     open('mail')
+    await unfold()
     await userEvent.click(await screen.findByTestId('entry-issue-website'))
     expect(openUrl).toHaveBeenCalledWith('https://google.com/')
 
     act(() => setCurrentEntry('forum'))
     await screen.findByRole('heading', { name: 'Forum' })
+    await unfold()
     expect(screen.getByTestId('entry-issue-generate')).toBeInTheDocument()
     expect(screen.queryByTestId('entry-issue-website')).not.toBeInTheDocument()
   })
@@ -288,6 +347,7 @@ describe('the item’s issue banner', () => {
   it('offers the editor, not a new password, when only the website is unsecured', async () => {
     open('bank', { ...AUDIT, bank: item({ breachCount: 0, unsecured: true }) })
 
+    await unfold()
     const line = await screen.findByTestId('entry-issue-unsecured')
     expect(line).toHaveTextContent('Unsecured')
     expect(line).toHaveTextContent('http://')
@@ -300,6 +360,7 @@ describe('the item’s issue banner', () => {
 
   it('says a password changed here is not changed on the site', async () => {
     open('forum')
+    await unfold()
     expect(await screen.findByTestId('entry-issue-hint')).toHaveTextContent(
       'Changing it here doesn’t change it on the website. Update it there too.'
     )
@@ -310,6 +371,7 @@ describe('the item’s issue banner', () => {
     mockCommand('get_audit', () => audit.promise)
     mockCommand('save_entry', restamped)
     open('forum')
+    await unfold()
     await userEvent.click(await screen.findByTestId('entry-issue-generate'))
     await userEvent.click(await screen.findByTestId('generator-use-button'))
     await userEvent.click(screen.getByTestId('save-entry-button'))
@@ -392,6 +454,7 @@ describe('the item’s issue banner', () => {
   it('names only the holders still known to share the password', async () => {
     mockCommand('get_audit', () => deferred<Audit>().promise)
     open('mail')
+    await unfold()
     expect(await screen.findByTestId('entry-issue-reused')).toHaveTextContent(
       'Also the password for GitHub and Netflix.'
     )
@@ -410,6 +473,7 @@ describe('the item’s issue banner', () => {
 
   it('keeps “How we check” to the item it was opened on', async () => {
     open('mail')
+    await unfold()
     const explain = await screen.findByTestId('entry-issue-explain')
     expect(explain).toHaveTextContent('How we check')
     expect(explain).toHaveAttribute('aria-expanded', 'false')
@@ -423,6 +487,7 @@ describe('the item’s issue banner', () => {
 
     act(() => setCurrentEntry('chase'))
     await screen.findByRole('heading', { name: 'Chase' })
+    await unfold()
     expect(screen.getByTestId('entry-issue-explain')).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByTestId('entry-issue-explainer')).not.toBeInTheDocument()
   })

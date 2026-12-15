@@ -11,10 +11,15 @@ import {
   useHover,
   useInteractions
 } from '@floating-ui/react'
+import { cx } from '@/utils/cx'
+import { POPOVER } from './tokens'
 
 // Kept clear of the window's edges, so a panel pushed back inside does not sit
 // flush against the frame.
 const EDGE = 8
+
+const LABEL = 'whitespace-nowrap rounded-sm bg-text px-2.5 py-1 text-base text-detail shadow-float'
+const CARD = `${POPOVER} px-3 py-2.5 text-sm`
 
 interface Props {
   content: ReactNode
@@ -26,9 +31,15 @@ interface Props {
    * to stay inside the window, so a trigger near an edge needs nothing extra.
    */
   side?: 'top' | 'bottom' | 'left' | 'right'
+  /**
+   * A panel for content with a layout of its own — a few lines, a short list —
+   * on the popover's solid ground, where the default is a one-line label on an
+   * inked slab.
+   */
+  card?: boolean
 }
 
-export default function Tooltip({ content, children, side = 'bottom' }: Props) {
+export default function Tooltip({ content, children, side = 'bottom', card = false }: Props) {
   const [open, setOpen] = useState(false)
   const {
     refs: { setReference, setFloating },
@@ -66,7 +77,7 @@ export default function Tooltip({ content, children, side = 'bottom' }: Props) {
             style={floatingStyles}
             role="tooltip"
             aria-hidden="true"
-            className="pointer-events-none z-50 w-max whitespace-nowrap rounded-sm bg-text px-2.5 py-1 text-base text-detail shadow-float animate-pop"
+            className={cx('pointer-events-none z-50 w-max animate-pop', card ? CARD : LABEL)}
             {...getFloatingProps()}
           >
             {content}

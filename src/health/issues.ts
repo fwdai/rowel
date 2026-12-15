@@ -21,6 +21,8 @@ export interface Issue {
   title: TKey
   /** What the issue is: it reads true under the title whether or not any was found. */
   meaning: TKey
+  /** The meaning in a few words, for beside the title where there is a line at most. */
+  brief: TKey
   /** What to do about it, said only where there is one to do it to. */
   advice: TKey
   /**
@@ -55,6 +57,7 @@ export const ISSUES: readonly Issue[] = [
     // Off, or the lookup failed: the audit gives no count either way.
     unanswered: item => item.breachCount === undefined,
     title: 'Breached',
+    brief: 'Found in known data leaks',
     meaning:
       'The password itself appears in known data leaks. That doesn’t mean the account was hacked, but attackers try leaked passwords first.',
     advice: 'Change it now.',
@@ -68,6 +71,7 @@ export const ISSUES: readonly Issue[] = [
     tone: 'warn',
     has: item => item.isRepeating,
     title: 'Reused',
+    brief: 'Used for more than one account',
     meaning:
       'The same password protects more than one account. If one site leaks it, the others open with it.',
     advice: 'Give each account its own.',
@@ -80,6 +84,7 @@ export const ISSUES: readonly Issue[] = [
     tone: 'warn',
     has: item => item.isWeak,
     title: 'Weak',
+    brief: 'Easy to guess',
     meaning: 'Short or predictable enough for software to guess.',
     advice: 'Replace it with a generated one.',
     start: 'Start with the {{count}} weak passwords',
@@ -90,6 +95,7 @@ export const ISSUES: readonly Issue[] = [
     tone: 'warn',
     has: item => !!item.unsecured,
     title: 'Unsecured',
+    brief: 'Sent unencrypted over http://',
     meaning:
       'The website address starts with http://, so the password travels unencrypted and anyone on the network can read it.',
     advice: 'Change the address to https:// if the site supports it.',
