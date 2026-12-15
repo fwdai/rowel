@@ -6,7 +6,7 @@ import { useDisclosure } from '@/hooks/useDisclosure'
 import { isKnownKind } from '@/kinds'
 import { useUi } from '@/store'
 import { cx } from '@/utils/cx'
-import { CARD } from '@/components/elements/tokens'
+import { CARD_QUIET } from '@/components/elements/tokens'
 import Actions from './Actions'
 import Breached from './Breached'
 import Line from './Line'
@@ -20,8 +20,8 @@ import { useIssues } from './useIssues'
 // as a state of the item and not one more set of rows. The bad ink only while
 // the password is breached.
 const WASH: Record<Tone, string> = {
-  bad: 'bg-[radial-gradient(120%_140%_at_0%_0%,color-mix(in_srgb,var(--c-bad)_12%,transparent),transparent_55%)]',
-  warn: 'bg-[radial-gradient(120%_140%_at_0%_0%,color-mix(in_srgb,var(--c-warn)_12%,transparent),transparent_55%)]'
+  bad: 'bg-[radial-gradient(120%_140%_at_0%_0%,color-mix(in_srgb,var(--c-bad)_8%,transparent),transparent_55%)]',
+  warn: 'bg-[radial-gradient(120%_140%_at_0%_0%,color-mix(in_srgb,var(--c-warn)_8%,transparent),transparent_55%)]'
 }
 
 // The lines with more to say than the issue's own words: how often the
@@ -64,7 +64,7 @@ export default function Issues({ entry, revealed }: Props) {
       aria-label={t('Password issues')}
       data-testid="entry-issues"
       data-tone={tone}
-      className={cx(CARD, WASH[tone], 'mt-5')}
+      className={cx(CARD_QUIET, WASH[tone], 'mt-5')}
     >
       <Summary kinds={kinds} tone={tone} open={lines.open} toggle={lines.toggle} />
       {lines.open && (

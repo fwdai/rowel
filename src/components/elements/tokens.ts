@@ -6,6 +6,12 @@ import type { CSSProperties } from 'react'
 export const CARD =
   'overflow-hidden rounded-lg border border-line bg-card shadow-card max-md:rounded-xl'
 
+// The card's quiet cousin, for what is said beside the content rather than
+// being it (an item's issue notice): the pane's own ground inside a hairline,
+// resting on a soft shadow instead of lifting off the pane.
+export const CARD_QUIET =
+  'overflow-hidden rounded-lg border border-line shadow-card-quiet max-md:rounded-xl'
+
 // The same card with its overflow open, for one whose rows hang a menu past
 // its edge (the language picker, a workspace's ⋯). Its rows paint no ground of
 // their own, so nothing needs the corner clip.
