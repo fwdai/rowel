@@ -81,4 +81,32 @@ describe('download icons', () => {
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'))
     expect(useUi.getState().notice).toBe('Could not save. Please try again.')
   })
+
+  // Two flips before the first is answered, neither kept: Rust never left
+  // "on", so that is what the switch has to end on.
+  it('ends on what Rust holds when two saves in a row both fail', async () => {
+    const failures: (() => void)[] = []
+    mockCommand(
+      'set_settings',
+      () =>
+        new Promise((_, reject) => {
+          failures.push(() => reject({ kind: 'io', message: 'disk full' }))
+        })
+    )
+    render(<IconsGroup />)
+    const toggle = screen.getByTestId('settings-fetch-icons-toggle')
+
+    await userEvent.click(toggle)
+    await userEvent.click(toggle)
+    // Each save is answered as it is asked for, however many are out at once.
+    for (let answered = 0; answered < 2; answered += 1) {
+      await waitFor(() => expect(failures.length).toBeGreaterThan(answered))
+      failures[answered]()
+    }
+
+    await waitFor(() => expect(calls('set_settings')).toHaveLength(2))
+    await waitFor(() => expect(useUi.getState().notice).not.toBeNull())
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+  })
 })

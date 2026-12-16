@@ -378,11 +378,19 @@ export const clearSession = () => {
 // A write Rust did not keep is not left looking as if it had been: Rust goes
 // on acting on the value it holds, and a switch that reads off while icons are
 // still being downloaded says the opposite of what is happening. The switch
-// goes back and says so, unless it has been moved again since.
+// goes back to where it stood and says so.
+//
+// One write at a time, each started when the one before has been answered:
+// where the switch stood is then the value Rust holds, kept or put back by
+// that answer, which is what makes it the value to go back to. Two writes out
+// together would each take the other's unanswered guess for it.
+let fetchIconsWritten: Promise<void> = Promise.resolve()
+
 export const setFetchIcons = (on: boolean) => {
-  void writePref('fetchIcons', on).then(kept => {
-    if (!kept) {
-      if (usePrefs.getState().fetchIcons === on) usePrefs.setState({ fetchIcons: !on })
+  fetchIconsWritten = fetchIconsWritten.then(async () => {
+    const held = usePrefs.getState().fetchIcons
+    if (!(await writePref('fetchIcons', on))) {
+      usePrefs.setState({ fetchIcons: held })
       showNotice(t('Could not save. Please try again.'))
       return
     }
