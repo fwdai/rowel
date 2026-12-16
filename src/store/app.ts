@@ -378,26 +378,42 @@ export const clearSession = () => {
 // A write Rust did not keep is not left looking as if it had been: Rust goes
 // on acting on the value it holds, and a switch that reads off while icons are
 // still being downloaded says the opposite of what is happening. The switch
-// goes back to where it stood and says so.
+// goes back to that value and says so.
 //
-// One write at a time, each started when the one before has been answered:
-// where the switch stood is then the value Rust holds, kept or put back by
-// that answer, which is what makes it the value to go back to. Two writes out
-// together would each take the other's unanswered guess for it.
-let fetchIconsWritten: Promise<void> = Promise.resolve()
+// The switch itself moves at once, every time. The writes behind it go out
+// one at a time, each for the choice as it stands when the one before has
+// been answered, until Rust holds it — so what Rust holds is always known,
+// which two writes out together would each have to guess at, and a flip made
+// while a write is out is neither lost nor shown late.
+let iconsWanted = true
+let iconsSaving = false
 
 export const setFetchIcons = (on: boolean) => {
-  fetchIconsWritten = fetchIconsWritten.then(async () => {
-    const held = usePrefs.getState().fetchIcons
-    if (!(await writePref('fetchIcons', on))) {
-      usePrefs.setState({ fetchIcons: held })
+  // What Rust holds, when nothing is being written.
+  const held = usePrefs.getState().fetchIcons
+  iconsWanted = on
+  usePrefs.setState({ fetchIcons: on })
+  if (!iconsSaving) void saveFetchIcons(held)
+}
+
+const saveFetchIcons = async (held: boolean) => {
+  iconsSaving = true
+  while (iconsWanted !== held) {
+    const want = iconsWanted
+    if (!(await writePref('fetchIcons', want))) {
+      iconsWanted = held
       showNotice(t('Could not save. Please try again.'))
-      return
+      break
     }
-    if (!on) return
-    refreshFavicons()
-    refreshEmblems()
-  })
+    held = want
+    if (want) {
+      refreshFavicons()
+      refreshEmblems()
+    }
+  }
+  // Over the last answer, which showed the choice it was written for.
+  usePrefs.setState({ fetchIcons: held })
+  iconsSaving = false
 }
 
 /**

@@ -82,31 +82,84 @@ describe('download icons', () => {
     expect(useUi.getState().notice).toBe('Could not save. Please try again.')
   })
 
-  // Two flips before the first is answered, neither kept: Rust never left
-  // "on", so that is what the switch has to end on.
-  it('ends on what Rust holds when two saves in a row both fail', async () => {
-    const failures: (() => void)[] = []
-    mockCommand(
-      'set_settings',
-      () =>
-        new Promise((_, reject) => {
-          failures.push(() => reject({ kind: 'io', message: 'disk full' }))
-        })
-    )
-    render(<IconsGroup />)
-    const toggle = screen.getByTestId('settings-fetch-icons-toggle')
-
-    await userEvent.click(toggle)
-    await userEvent.click(toggle)
-    // Each save is answered as it is asked for, however many are out at once.
-    for (let answered = 0; answered < 2; answered += 1) {
-      await waitFor(() => expect(failures.length).toBeGreaterThan(answered))
-      failures[answered]()
+  // The switch is the choice, which is the user's at once; the saves behind
+  // it are Rust's to answer, one at a time.
+  describe('flipped again while a save is out', () => {
+    // Every save waits here until the test answers it.
+    const saves: { keep: () => void; fail: () => void }[] = []
+    const holdSaves = () => {
+      saves.length = 0
+      mockCommand(
+        'set_settings',
+        ({ patch }) =>
+          new Promise((resolve, reject) => {
+            saves.push({
+              keep: () => resolve({ ...DEFAULT_PREFS, ...(patch as object) }),
+              fail: () => reject({ kind: 'io', message: 'disk full' })
+            })
+          })
+      )
     }
+    const settled = () => new Promise(resolve => setTimeout(resolve, 0))
 
-    await waitFor(() => expect(calls('set_settings')).toHaveLength(2))
-    await waitFor(() => expect(useUi.getState().notice).not.toBeNull())
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    it('moves at every flip and saves the choice it was left on', async () => {
+      holdSaves()
+      render(<IconsGroup />)
+      const toggle = screen.getByTestId('settings-fetch-icons-toggle')
+
+      await userEvent.click(toggle)
+      expect(toggle).toHaveAttribute('aria-checked', 'false')
+      await userEvent.click(toggle)
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
+      expect(calls('set_settings')).toEqual([{ patch: { fetchIcons: false } }])
+
+      saves[0].keep()
+      await waitFor(() => expect(saves).toHaveLength(2))
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
+      saves[1].keep()
+      await settled()
+
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
+      expect(calls('set_settings')).toEqual([
+        { patch: { fetchIcons: false } },
+        { patch: { fetchIcons: true } }
+      ])
+    })
+
+    it('saves nothing more when it is flipped back to what the save out is for', async () => {
+      holdSaves()
+      render(<IconsGroup />)
+      const toggle = screen.getByTestId('settings-fetch-icons-toggle')
+
+      await userEvent.click(toggle)
+      await userEvent.click(toggle)
+      await userEvent.click(toggle)
+      expect(toggle).toHaveAttribute('aria-checked', 'false')
+
+      saves[0].keep()
+      await settled()
+
+      expect(toggle).toHaveAttribute('aria-checked', 'false')
+      expect(calls('set_settings')).toHaveLength(1)
+    })
+
+    // Rust never left "on", so that is what the switch has to end on.
+    it('ends on what Rust holds when the save out fails', async () => {
+      holdSaves()
+      render(<IconsGroup />)
+      const toggle = screen.getByTestId('settings-fetch-icons-toggle')
+
+      await userEvent.click(toggle)
+      await userEvent.click(toggle)
+      await userEvent.click(toggle)
+      expect(toggle).toHaveAttribute('aria-checked', 'false')
+
+      saves[0].fail()
+      await waitFor(() => expect(useUi.getState().notice).not.toBeNull())
+      await settled()
+
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
+      expect(calls('set_settings')).toHaveLength(1)
+    })
   })
 })
