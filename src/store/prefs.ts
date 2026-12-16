@@ -163,13 +163,15 @@ export const setPref = <K extends keyof Settings>(key: K, value: Settings[K]): v
 
 /**
  * `setPref`, for the caller whose next step depends on Rust holding the new
- * value (`setFetchIcons`): settles once the write has been answered, whether
- * it was kept or not.
+ * value (`setFetchIcons`): settles once the write has been answered, with
+ * whether Rust kept it. A write it did not keep leaves the optimistic value in
+ * place here as `setPref` does; what a preference Rust enforces should show
+ * instead is its caller's to decide.
  */
 export const writePref = <K extends keyof Settings>(
   key: K,
   value: Settings[K]
-): Promise<void> => {
+): Promise<boolean> => {
   const write = ++latestWrite
   inFlight.set(key, { write, value })
   usePrefs.setState({ [key]: value } as Pick<Settings, K>)
@@ -180,8 +182,9 @@ export const writePref = <K extends keyof Settings>(
           sanitize({ ...usePrefs.getState(), ...merged, ...pendingOverlay(write) }),
           true
         )
+      return true
     })
-    .catch(() => {})
+    .catch(() => false)
     .finally(() => {
       // Only this write's own entry: a newer write to the same key has
       // replaced it and is still owed an answer.

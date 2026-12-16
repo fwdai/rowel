@@ -13,7 +13,8 @@ import { refreshFavicons, resetFavicons } from '@/hooks/useFavicon'
 import { setEntries, resetVault } from './vault'
 import { dropOtherLockboxes } from './across'
 import { isMobile } from '@/lib/platform'
-import { focusSearch, openPasswordConfirm, openSettings, resetUi } from './ui'
+import { t } from '@/i18n'
+import { focusSearch, openPasswordConfirm, openSettings, resetUi, showNotice } from './ui'
 import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs, writePref } from './prefs'
 import { resetPlaintext } from './plaintext'
 
@@ -373,8 +374,18 @@ export const clearSession = () => {
 // only once Rust holds the new value, or the asking would be answered by the
 // old one. Switched off, nothing is withdrawn: the icons already shown are the
 // cached ones, which stay.
+//
+// A write Rust did not keep is not left looking as if it had been: Rust goes
+// on acting on the value it holds, and a switch that reads off while icons are
+// still being downloaded says the opposite of what is happening. The switch
+// goes back and says so, unless it has been moved again since.
 export const setFetchIcons = (on: boolean) => {
-  void writePref('fetchIcons', on).then(() => {
+  void writePref('fetchIcons', on).then(kept => {
+    if (!kept) {
+      if (usePrefs.getState().fetchIcons === on) usePrefs.setState({ fetchIcons: !on })
+      showNotice(t('Could not save. Please try again.'))
+      return
+    }
     if (!on) return
     refreshFavicons()
     refreshEmblems()

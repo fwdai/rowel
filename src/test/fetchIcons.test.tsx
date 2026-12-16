@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import IconsGroup from '@/components/Main/Sidebar/Settings/Sections/Security/IconsGroup'
 import { resetFavicons, useFavicon } from '@/hooks/useFavicon'
-import { hydratePrefs, DEFAULT_PREFS } from '@/store'
+import { hydratePrefs, useUi, DEFAULT_PREFS } from '@/store'
 import { calls, mockCommand } from './ipc'
 
 const ICON = 'data:image/png;base64,AAAA'
@@ -67,5 +67,18 @@ describe('download icons', () => {
 
     expect(screen.getByTestId('icon')).toBeInTheDocument()
     expect(calls('fetch_favicon')).toHaveLength(1)
+  })
+
+  // Rust enforces the setting and keeps the old value when the write fails,
+  // so a switch left reading off would be saying downloads had stopped.
+  it('goes back, and says so, when switching it off could not be saved', async () => {
+    mockCommand('set_settings', () => Promise.reject({ kind: 'io', message: 'disk full' }))
+    render(<IconsGroup />)
+    const toggle = screen.getByTestId('settings-fetch-icons-toggle')
+
+    await userEvent.click(toggle)
+
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'))
+    expect(useUi.getState().notice).toBe('Could not save. Please try again.')
   })
 })

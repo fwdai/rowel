@@ -68,8 +68,13 @@ pub async fn fetch(app: &AppHandle, country: &str, epoch: Epoch) -> Result<Optio
     let allowed = || may_fetch(app, epoch);
     // Not asked for at all while nothing may be fetched: a check that was
     // never made must not count as the one made this [`RECHECK`].
+    //
+    // And not adopted unless they still may be once the check is back:
+    // adopting a new set empties the cache, and "Download icons" going off
+    // during the check would leave the emblems already held with nothing to
+    // replace them.
     if allowed() {
-        if let Some(set) = current_set(&allowed).await {
+        if let Some(set) = current_set(&allowed).await.filter(|_| allowed()) {
             with_session(app, |session| adopt_set(session, epoch, &set));
         }
     }
