@@ -9,3 +9,5 @@ export const useFavicon = favicons.useImage
 // Test seam and session end: the cache is module-level so it outlives
 // per-test stores and would otherwise outlive the vault it was filled from.
 export const resetFavicons = favicons.reset
+
+export const refreshFavicons = favicons.refresh

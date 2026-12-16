@@ -5,7 +5,9 @@ import { useEffect, useSyncExternalStore } from 'react'
  * call per key per session (the backend caches in the vault), fanned out to
  * all of them. The hook returns the data: URI, or null while loading and after
  * a miss — callers fall back to a glyph either way. `reset` empties it, for
- * when the session that filled it ends.
+ * when the session that filled it ends. `refresh` empties it and has every
+ * component showing a key ask again, for when the backend's answers have
+ * changed under a session that goes on.
  *
  * A lookup still in flight when it is reset belongs to the session that ended:
  * each one remembers the generation it was asked in, and an answer from an
@@ -17,6 +19,8 @@ export function imageLookup(fetchImage: (key: string) => Promise<string | null>)
   const pending = new Set<string>()
   const listeners = new Set<() => void>()
   let generation = 0
+  // Bumped by `refresh` alone: what sends a mounted component back to ask.
+  let round = 0
 
   const subscribe = (listener: () => void) => {
     listeners.add(listener)
@@ -41,9 +45,10 @@ export function imageLookup(fetchImage: (key: string) => Promise<string | null>)
 
   const useImage = (key?: string): string | null => {
     const image = useSyncExternalStore(subscribe, () => (key ? (cache.get(key) ?? null) : null))
+    const asked = useSyncExternalStore(subscribe, () => round)
     useEffect(() => {
       if (key) lookup(key)
-    }, [key])
+    }, [key, asked])
     return image
   }
 
@@ -53,5 +58,11 @@ export function imageLookup(fetchImage: (key: string) => Promise<string | null>)
     pending.clear()
   }
 
-  return { useImage, reset }
+  const refresh = () => {
+    reset()
+    round += 1
+    listeners.forEach(listener => listener())
+  }
+
+  return { useImage, reset, refresh }
 }

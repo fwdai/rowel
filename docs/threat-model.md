@@ -148,7 +148,8 @@ Each of these is described in the section named.
 - **Two requests reveal something about the vault's contents.** A favicon
   lookup contacts each saved website's host (a URL field's too, once its
   item is open) and any host that site names for its icon or redirects to, and a passport item fetches its cover emblem
-  from `rowel.app` by issuing country.
+  from `rowel.app` by issuing country. Both are on by default; "Download
+  icons" in Settings › Security turns both off.
   ([Outside hosts](#outside-hosts))
 - **Platform gaps.** On macOS 15.4 and later a screen capture can include
   the window despite its request to be left out. On Windows a program
@@ -166,8 +167,8 @@ makes the request, over HTTPS.
 | Host | When | What it receives |
 | --- | --- | --- |
 | `github.com` and the hosts it redirects release downloads to | Desktop: two seconds after launch, and on a manual update check | A request for `latest.json`, then for the signed update: at once with "Install updates automatically" on (the default), otherwise only when the user chooses Install. Nothing about the vault. |
-| The host of each saved website (an API key's base URL and a URL field among them), and any public HTTPS host that site's page names for its icon or redirects to (a CDN, for example) | While unlocked, once per saved host per lockbox; a miss is cached for 7 days. No setting turns it off. | A request for the page, then for an icon, with the User-Agent `Rowel-Password-Manager`. Never sent to an IP literal, a local-only name or an address that is not public. |
-| `rowel.app` | While unlocked, when a passport item is drawn: the emblem set's `version.json` at most every 6 hours, and one emblem per issuing country, then cached in the lockbox | The issuing country's three-letter code, in the URL path |
+| The host of each saved website (an API key's base URL and a URL field among them), and any public HTTPS host that site's page names for its icon or redirects to (a CDN, for example) | While unlocked and with "Download icons" on in Settings › Security (the default), once per saved host per lockbox; a miss is cached for 7 days. | A request for the page, then for an icon, with the User-Agent `Rowel-Password-Manager`. Never sent to an IP literal, a local-only name or an address that is not public. |
+| `rowel.app` | While unlocked and with "Download icons" on in Settings › Security (the default), when a passport item is drawn: the emblem set's `version.json` at most every 6 hours, and one emblem per issuing country, then cached in the lockbox | The issuing country's three-letter code, in the URL path |
 | `api.pwnedpasswords.com` | Only with Breach monitoring on in Settings › Health (off by default), each time the audit runs | The first 5 hex characters of each distinct password's SHA-1 hash, with response padding requested |
 | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` | Only when a lockbox is connected to Google Drive, a share is made, or a share link is opened | OAuth sign-in and token refresh, encrypted packs, encrypted shares. Opening a share sends the file id and a public API key. |
 | `www.dropbox.com`, `api.dropboxapi.com`, `content.dropboxapi.com` | Only when a lockbox is connected to Dropbox | OAuth sign-in and token refresh, encrypted packs |
@@ -1785,11 +1786,18 @@ where its icon is, so a lookup can contact other hosts.
 - Raster image types only. A remote SVG is refused.
 - A lock during a lookup ends it. Results, misses included, are cached in
   the lockbox.
+- Only with "Download icons" on in Settings › Security, which it is by
+  default. Off, no request is made: an icon already cached in the lockbox is
+  still shown, a host without one shows a glyph, and no miss is recorded.
+  Switching it off during a lookup ends the lookup, as a lock does. The
+  setting is per device and is checked in the Rust core
+  (`favicon::may_fetch`), before every request.
 
 **Passport emblems** (`emblem.rs`). A passport item's cover shows the issuing
 country's emblem, fetched from `rowel.app/assets/passport/emblems/`. The
 request tells that host the issuing country. It is made only while unlocked
-and once per country per lockbox, then cached in the lockbox. The set's
+and with "Download icons" on, the switch the favicons are under, and once per
+country per lockbox, then cached in the lockbox. The set's
 `version.json` is read at most every 6 hours; it is the same for everyone.
 Only an SVG of one fixed shape (a `viewBox` and even-odd paths) is accepted.
 

@@ -192,6 +192,12 @@ pub struct Settings {
     /// capture the window. Off by default, which asks the system to leave
     /// the window out of them (`window::content_protected`).
     pub allow_screenshots: bool,
+    /// Fetch the images that come from outside the device: each saved
+    /// website's icon from that site, and a passport's emblem from the app's
+    /// website. On by default. Off, neither request is made and only what the
+    /// lockbox already caches is shown (`favicon::may_fetch`, which every such
+    /// request is asked against).
+    pub fetch_icons: bool,
     pub generator: GeneratorDefaults,
     pub browser: BrowserSettings,
     /// Desktop: the keyboard shortcuts moved off their default key, by action,
@@ -227,6 +233,7 @@ impl Default for Settings {
             hide_on_copy: false,
             auto_update: true,
             allow_screenshots: false,
+            fetch_icons: true,
             generator: GeneratorDefaults::default(),
             browser: BrowserSettings::default(),
             shortcuts: BTreeMap::new(),
@@ -675,6 +682,19 @@ mod tests {
         assert!(!off.auto_update);
         let later = merge(&off, &serde_json::json!({ "theme": "dark" })).unwrap();
         assert!(!later.auto_update);
+    }
+
+    // A file from before the setting existed keeps fetching icons, which is
+    // all it ever did; turning it off survives a later, unrelated patch.
+    #[test]
+    fn an_older_file_reads_fetch_icons_as_on() {
+        let stored: Settings = serde_json::from_str(r#"{"breachCheck":true}"#).unwrap();
+        assert!(stored.fetch_icons);
+
+        let off = merge(&stored, &serde_json::json!({ "fetchIcons": false })).unwrap();
+        assert!(!off.fetch_icons);
+        let later = merge(&off, &serde_json::json!({ "theme": "dark" })).unwrap();
+        assert!(!later.fetch_icons);
     }
 
     #[test]

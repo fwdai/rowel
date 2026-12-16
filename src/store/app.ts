@@ -8,13 +8,14 @@ import type { RemotePack } from '@/api/setup'
 import { syncNow, syncProvider, type SyncStatus } from '@/api/sync'
 import type { NearbyStatus } from '@/api/nearby'
 import { checkForUpdate, type UpdateCheckResult } from '@/api/autoUpdate'
-import { resetEmblems } from '@/hooks/useEmblem'
-import { resetFavicons } from '@/hooks/useFavicon'
+import { refreshEmblems, resetEmblems } from '@/hooks/useEmblem'
+import { refreshFavicons, resetFavicons } from '@/hooks/useFavicon'
 import { setEntries, resetVault } from './vault'
 import { dropOtherLockboxes } from './across'
 import { isMobile } from '@/lib/platform'
-import { focusSearch, openPasswordConfirm, openSettings, resetUi } from './ui'
-import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs } from './prefs'
+import { t } from '@/i18n'
+import { focusSearch, openPasswordConfirm, openSettings, resetUi, showNotice } from './ui'
+import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs, writePref } from './prefs'
 import { resetPlaintext } from './plaintext'
 
 /**
@@ -365,6 +366,54 @@ export const clearSession = () => {
   resetEmblems()
   cancelScheduledSync()
   useApp.setState(state => ({ remoteVaults: [], locks: state.locks + 1 }))
+}
+
+// "Download icons" is honoured by Rust, which answers a lookup from the
+// lockbox's cache alone while it is off. Switched on, everything on screen
+// asks again, since what it was told while off is no longer the answer — but
+// only once Rust holds the new value, or the asking would be answered by the
+// old one. Switched off, nothing is withdrawn: the icons already shown are the
+// cached ones, which stay.
+//
+// A write Rust did not keep is not left looking as if it had been: Rust goes
+// on acting on the value it holds, and a switch that reads off while icons are
+// still being downloaded says the opposite of what is happening. The switch
+// goes back to that value and says so.
+//
+// The switch itself moves at once, every time. The writes behind it go out
+// one at a time, each for the choice as it stands when the one before has
+// been answered, until Rust holds it — so what Rust holds is always known,
+// which two writes out together would each have to guess at, and a flip made
+// while a write is out is neither lost nor shown late.
+let iconsWanted = true
+let iconsSaving = false
+
+export const setFetchIcons = (on: boolean) => {
+  // What Rust holds, when nothing is being written.
+  const held = usePrefs.getState().fetchIcons
+  iconsWanted = on
+  usePrefs.setState({ fetchIcons: on })
+  if (!iconsSaving) void saveFetchIcons(held)
+}
+
+const saveFetchIcons = async (held: boolean) => {
+  iconsSaving = true
+  while (iconsWanted !== held) {
+    const want = iconsWanted
+    if (!(await writePref('fetchIcons', want))) {
+      iconsWanted = held
+      showNotice(t('Could not save. Please try again.'))
+      break
+    }
+    held = want
+    if (want) {
+      refreshFavicons()
+      refreshEmblems()
+    }
+  }
+  // Over the last answer, which showed the choice it was written for.
+  usePrefs.setState({ fetchIcons: held })
+  iconsSaving = false
 }
 
 /**
