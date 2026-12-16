@@ -81,6 +81,7 @@ import {
   Settings2,
   Shapes,
   Share2,
+  ShieldAlert,
   ShieldCheck,
   Smartphone,
   SquareAsterisk,
@@ -265,6 +266,8 @@ export const CameraGlyph = glyph(Camera, 16)
 // The generator, as a row (the palette's command, the Add picker's action).
 export const GeneratorGlyph = glyph(SquareAsterisk, 16)
 export const ShieldGlyph = glyph(ShieldCheck, 16)
+// Health's shield with something to say: an item the audit flagged.
+export const ShieldAlertGlyph = glyph(ShieldAlert, 16)
 export const GlobeGlyph = glyph(Globe, 16)
 export const ActivityGlyph = glyph(Activity, 16)
 // Settings › Lockboxes: one sealed container among several in the vault.

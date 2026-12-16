@@ -5,9 +5,10 @@ import { useId, useState } from 'react'
  * "How we check" among a row's verbs, the explainer under them. `toggle` is
  * spread on the button, which then says whether the panel is open and which
  * one it is; `id` goes on the panel, which is rendered only while `open`.
+ * Shut until pressed, unless it `starts` open.
  */
-export const useDisclosure = () => {
-  const [open, setOpen] = useState(false)
+export const useDisclosure = (starts = false) => {
+  const [open, setOpen] = useState(starts)
   const id = useId()
   return {
     open,
