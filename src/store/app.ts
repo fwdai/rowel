@@ -8,13 +8,13 @@ import type { RemotePack } from '@/api/setup'
 import { syncNow, syncProvider, type SyncStatus } from '@/api/sync'
 import type { NearbyStatus } from '@/api/nearby'
 import { checkForUpdate, type UpdateCheckResult } from '@/api/autoUpdate'
-import { resetEmblems } from '@/hooks/useEmblem'
-import { resetFavicons } from '@/hooks/useFavicon'
+import { refreshEmblems, resetEmblems } from '@/hooks/useEmblem'
+import { refreshFavicons, resetFavicons } from '@/hooks/useFavicon'
 import { setEntries, resetVault } from './vault'
 import { dropOtherLockboxes } from './across'
 import { isMobile } from '@/lib/platform'
 import { focusSearch, openPasswordConfirm, openSettings, resetUi } from './ui'
-import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs } from './prefs'
+import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs, writePref } from './prefs'
 import { resetPlaintext } from './plaintext'
 
 /**
@@ -365,6 +365,20 @@ export const clearSession = () => {
   resetEmblems()
   cancelScheduledSync()
   useApp.setState(state => ({ remoteVaults: [], locks: state.locks + 1 }))
+}
+
+// "Download icons" is honoured by Rust, which answers a lookup from the
+// lockbox's cache alone while it is off. Switched on, everything on screen
+// asks again, since what it was told while off is no longer the answer — but
+// only once Rust holds the new value, or the asking would be answered by the
+// old one. Switched off, nothing is withdrawn: the icons already shown are the
+// cached ones, which stay.
+export const setFetchIcons = (on: boolean) => {
+  void writePref('fetchIcons', on).then(() => {
+    if (!on) return
+    refreshFavicons()
+    refreshEmblems()
+  })
 }
 
 /**

@@ -59,6 +59,12 @@ export interface Settings {
    * window out of screen captures (never in a debug build).
    */
   allowScreenshots: boolean
+  /**
+   * On by default: website icons are fetched from each saved site and passport
+   * emblems from the app's website. Off, Rust makes neither request and
+   * answers from the lockbox's cache alone.
+   */
+  fetchIcons: boolean
   dateFormat: DateFormat
   /** An explicit language choice; null means "follow the OS". */
   locale: string | null

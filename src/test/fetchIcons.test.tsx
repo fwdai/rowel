@@ -1,0 +1,71 @@
+import { describe, it, expect, beforeEach } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import IconsGroup from '@/components/Main/Sidebar/Settings/Sections/Security/IconsGroup'
+import { resetFavicons, useFavicon } from '@/hooks/useFavicon'
+import { hydratePrefs, DEFAULT_PREFS } from '@/store'
+import { calls, mockCommand } from './ipc'
+
+const ICON = 'data:image/png;base64,AAAA'
+
+// What a list row does with its host: the icon, or nothing until there is one.
+const Row = () => {
+  const icon = useFavicon('example.com')
+  return icon ? <img src={icon} alt="" data-testid="icon" /> : null
+}
+
+beforeEach(resetFavicons)
+
+// "Download icons": on by default. Rust is what stops the requests, so all the
+// switch does here is save the choice — and, turned back on, send whatever is
+// on screen to ask again.
+describe('download icons', () => {
+  it('is a switch, on by default, that is saved when flipped', async () => {
+    render(<IconsGroup />)
+    const toggle = screen.getByTestId('settings-fetch-icons-toggle')
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    expect(calls('set_settings')).toContainEqual({ patch: { fetchIcons: false } })
+  })
+
+  it('asks again for the icons on screen once it is switched back on', async () => {
+    hydratePrefs({ ...DEFAULT_PREFS, fetchIcons: false })
+    // Off, the backend answers from its cache alone: nothing for this host.
+    mockCommand('fetch_favicon', () => null)
+    render(
+      <>
+        <IconsGroup />
+        <Row />
+      </>
+    )
+    await waitFor(() => expect(calls('fetch_favicon')).toHaveLength(1))
+    expect(screen.queryByTestId('icon')).not.toBeInTheDocument()
+
+    mockCommand('fetch_favicon', () => ICON)
+    await userEvent.click(screen.getByTestId('settings-fetch-icons-toggle'))
+
+    expect(await screen.findByTestId('icon')).toHaveAttribute('src', ICON)
+    expect(calls('fetch_favicon')).toHaveLength(2)
+  })
+
+  it('leaves the icons on screen alone when it is switched off', async () => {
+    mockCommand('fetch_favicon', () => ICON)
+    render(
+      <>
+        <IconsGroup />
+        <Row />
+      </>
+    )
+    await screen.findByTestId('icon')
+
+    await userEvent.click(screen.getByTestId('settings-fetch-icons-toggle'))
+    await waitFor(() =>
+      expect(calls('set_settings')).toContainEqual({ patch: { fetchIcons: false } })
+    )
+
+    expect(screen.getByTestId('icon')).toBeInTheDocument()
+    expect(calls('fetch_favicon')).toHaveLength(1)
+  })
+})

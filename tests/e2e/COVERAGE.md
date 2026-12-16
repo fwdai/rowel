@@ -81,7 +81,7 @@ These are not gaps in the suite; the coverage lives elsewhere and belongs there.
 | Updater | Talks to the release endpoint and stages a signed bundle. | `api/autoUpdate.test.ts` against a mocked plugin; `updateCheck.test.tsx` and `updateToast.test.tsx` for the "Install updates automatically" setting and the install prompt. |
 | Keeping the window out of screen captures | Applied by release builds alone, on macOS and Windows; the suite drives a debug build on Linux, and what a capture shows is the OS's to decide. | `window` and `settings` Rust tests for the release-only gate and the "Allow screenshots" setting; `screenCapture.test.tsx` for the switch. |
 | HIBP breach check | Network call to the k-anonymity range API. | `hibp` Rust unit tests; the audit spec runs with the breach check off. |
-| Site favicons | Fetches from each entry's own host. | E2E asserts only the **glyph fallback**; fetching/caching is covered in `favicon` Rust tests. |
+| Site favicons | Fetches from each entry's own host. | E2E asserts only the **glyph fallback**; fetching/caching is covered in `favicon` Rust tests, and the "Download icons" switch in `fetchIcons.test.tsx`. |
 
 ---
 

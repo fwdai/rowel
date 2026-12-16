@@ -9,6 +9,11 @@
 //! it. Misses are cached with a TTL so offline launches and dead hosts don't
 //! retry on every run.
 //!
+//! A lookup still tells each host, and whoever carries the traffic, that this
+//! device asked about it. "Download icons" in Settings › Security
+//! (`Settings::fetch_icons`) turns that off: no request is made, and only the
+//! icons already cached are shown. See [`may_fetch`].
+//!
 //! The result crosses IPC as a `data:` URI, which keeps the webview CSP's
 //! `img-src 'self' data:` intact. Remote SVG is refused outright — an SVG is
 //! a script container, not an image.
@@ -67,6 +72,10 @@ const SAFE_TYPES: [&str; 6] = [
 // no vault at all. A lock that lands before the result is written costs the
 // cache entry, not the icon: the caller is answered either way, and the next
 // unlocked lookup re-fetches it.
+//
+// With "Download icons" off the cache is still read, so an icon fetched earlier
+// is shown, and nothing else happens: no request, and no miss recorded for a
+// host that was never asked.
 pub async fn fetch(app: &AppHandle, host: &str, epoch: Epoch) -> Result<Option<String>> {
     let Some(host) = safe_host(host) else {
         return Ok(None);
@@ -76,22 +85,33 @@ pub async fn fetch(app: &AppHandle, host: &str, epoch: Epoch) -> Result<Option<S
     }) {
         return Ok(cached);
     }
-    let allowed = || {
+    let allowed = || may_fetch(app, epoch);
+    let found = lookup(&host, &allowed).await;
+    if allowed() {
         with_session(app, |session| {
+            cache(
+                session,
+                ImageCache::Favicons,
+                &host,
+                epoch,
+                found.as_deref(),
+            )
+        });
+    }
+    Ok(found)
+}
+
+// Whether a request may go out on behalf of the session `epoch` was read from:
+// that session is still the unlocked one, and "Download icons" is on. Asked
+// before every request, so a lock or a switch-off that lands mid-lookup ends
+// it at the next step, and once more before the answer is cached, so a lookup
+// that was cut short is not recorded as a host with no icon. The emblem fetch
+// (`crate::emblem`) is held to the same gate.
+pub(crate) fn may_fetch(app: &AppHandle, epoch: Epoch) -> bool {
+    crate::settings::current(app).fetch_icons
+        && with_session(app, |session| {
             session.is_unlocked() && session.epoch() == epoch
         })
-    };
-    let found = lookup(&host, &allowed).await;
-    with_session(app, |session| {
-        cache(
-            session,
-            ImageCache::Favicons,
-            &host,
-            epoch,
-            found.as_deref(),
-        )
-    });
-    Ok(found)
 }
 
 // The session mutex, held for the length of one memory read or DB call and no
@@ -591,6 +611,21 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    // What a lock and "Download icons" going off both come to: the gate says
+    // no, so the lookup ends with no icon — asked before the page and before
+    // the fallback, and neither is sent for. Nothing here reaches the
+    // resolver, so the test needs no network to say so.
+    #[tokio::test]
+    async fn a_lookup_that_is_not_allowed_asks_for_nothing() {
+        let asked = std::cell::Cell::new(0);
+        let refused = || {
+            asked.set(asked.get() + 1);
+            false
+        };
+        assert_eq!(lookup("example.com", &refused).await, None);
+        assert_eq!(asked.get(), 2);
     }
 
     #[test]

@@ -16,10 +16,11 @@
 //!
 //! Privacy: a favicon is fetched from the host its entry already points at, so
 //! the request tells that host nothing new. This one tells our website a
-//! passport's issuing country — asked only while the vault is unlocked, once per
-//! country per workspace and set, and cached in the vault's SQLCipher database
-//! (the `emblems` table) so the countries are not spelled out in file names
-//! beside it.
+//! passport's issuing country — asked only while the vault is unlocked and
+//! "Download icons" is on (Settings › Security), once per country per
+//! workspace and set, and cached in the vault's SQLCipher database (the
+//! `emblems` table) so the countries are not spelled out in file names beside
+//! it.
 //!
 //! An SVG can carry script, which is why the favicon fetch refuses one. These
 //! come from one host and in one shape — a `viewBox` and even-odd paths, nothing
@@ -35,7 +36,7 @@ use url::Url;
 
 use crate::app::WEBSITE;
 use crate::error::Result;
-use crate::favicon::{cache, cached, data_uri, fetch_typed, with_session};
+use crate::favicon::{cache, cached, data_uri, fetch_typed, may_fetch, with_session};
 use crate::session::{Epoch, Session};
 use crate::store::ImageCache;
 
@@ -57,20 +58,20 @@ type Checked = Option<(Option<String>, Instant)>;
 static CHECKED: OnceLock<Mutex<Checked>> = OnceLock::new();
 
 /// The emblem for `country` (ISO 3166-1 alpha-3) as a data: URI, or None when
-/// there is none. Gated, cached and cut short by a lock exactly as
-/// `favicon::fetch` is — see there.
+/// there is none. Gated, cached and cut short by a lock or by "Download icons"
+/// going off exactly as `favicon::fetch` is — see there.
 pub async fn fetch(app: &AppHandle, country: &str, epoch: Epoch) -> Result<Option<String>> {
     // The code is a path segment and the cache's key: three capitals or nothing.
     if country.len() != 3 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
         return Ok(None);
     }
-    let allowed = || {
-        with_session(app, |session| {
-            session.is_unlocked() && session.epoch() == epoch
-        })
-    };
-    if let Some(set) = current_set(&allowed).await {
-        with_session(app, |session| adopt_set(session, epoch, &set));
+    let allowed = || may_fetch(app, epoch);
+    // Not asked for at all while nothing may be fetched: a check that was
+    // never made must not count as the one made this [`RECHECK`].
+    if allowed() {
+        if let Some(set) = current_set(&allowed).await {
+            with_session(app, |session| adopt_set(session, epoch, &set));
+        }
     }
     if let Some(cached) = with_session(app, |session| {
         cached(session, ImageCache::Emblems, country, epoch)
@@ -81,15 +82,17 @@ pub async fn fetch(app: &AppHandle, country: &str, epoch: Epoch) -> Result<Optio
         Some((_, body)) if is_emblem(&body) => Some(data_uri(SVG, &body)),
         _ => None,
     };
-    with_session(app, |session| {
-        cache(
-            session,
-            ImageCache::Emblems,
-            country,
-            epoch,
-            found.as_deref(),
-        )
-    });
+    if allowed() {
+        with_session(app, |session| {
+            cache(
+                session,
+                ImageCache::Emblems,
+                country,
+                epoch,
+                found.as_deref(),
+            )
+        });
+    }
     Ok(found)
 }
 

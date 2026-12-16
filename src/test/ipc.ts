@@ -60,6 +60,7 @@ const DEFAULT_SETTINGS: Settings = {
   hideOnCopy: false,
   autoUpdate: true,
   allowScreenshots: false,
+  fetchIcons: true,
   dateFormat: 'MM/DD/YYYY',
   sort: 'recent',
   theme: 'light',

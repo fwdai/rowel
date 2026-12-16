@@ -48,6 +48,7 @@ export const DEFAULT_PREFS: Settings = {
   hideOnCopy: false,
   autoUpdate: true,
   allowScreenshots: false,
+  fetchIcons: true,
   dateFormat: 'MM/DD/YYYY',
   locale: null,
   generator: {
@@ -95,6 +96,8 @@ const sanitize = (raw: Partial<Settings>): Settings => {
     // On unless the file says off: a file from before the setting has no key.
     autoUpdate: raw.autoUpdate !== false,
     allowScreenshots: raw.allowScreenshots === true,
+    // On unless the file says off, as `autoUpdate` is.
+    fetchIcons: raw.fetchIcons !== false,
     dateFormat: DATE_FORMATS.includes(raw.dateFormat as DateFormat)
       ? (raw.dateFormat as DateFormat)
       : DEFAULT_PREFS.dateFormat,
@@ -155,10 +158,22 @@ const pendingOverlay = (except: number): Partial<Settings> =>
   )
 
 export const setPref = <K extends keyof Settings>(key: K, value: Settings[K]): void => {
+  void writePref(key, value)
+}
+
+/**
+ * `setPref`, for the caller whose next step depends on Rust holding the new
+ * value (`setFetchIcons`): settles once the write has been answered, whether
+ * it was kept or not.
+ */
+export const writePref = <K extends keyof Settings>(
+  key: K,
+  value: Settings[K]
+): Promise<void> => {
   const write = ++latestWrite
   inFlight.set(key, { write, value })
   usePrefs.setState({ [key]: value } as Pick<Settings, K>)
-  setSettings({ [key]: value } as Partial<Settings>)
+  return setSettings({ [key]: value } as Partial<Settings>)
     .then(merged => {
       if (write === latestWrite)
         usePrefs.setState(

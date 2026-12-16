@@ -7,6 +7,7 @@ import SessionGroup from './SessionGroup'
 import GeneratorGroup from './GeneratorGroup'
 import RecoveryKit from './RecoveryKit'
 import ScreenCaptureGroup from './ScreenCaptureGroup'
+import IconsGroup from './IconsGroup'
 
 export default function Security() {
   const { t } = useTranslation()
@@ -21,6 +22,7 @@ export default function Security() {
       <RecoveryKit />
       <SessionGroup />
       <ScreenCaptureGroup />
+      <IconsGroup />
       <GeneratorGroup />
     </>
   )
