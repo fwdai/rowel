@@ -10,6 +10,12 @@
 # Packages are verified against the Ubuntu archive key either way. That branch
 # can go once the image is fixed.
 #
+# "Lists no Ubuntu archive" is read off the release's origin (`o=Ubuntu`), not
+# off a host name: a healthy runner's source is a mirror list
+# (`mirror+file:/etc/apt/apt-mirrors.txt`), which names no host at all. That
+# source is left alone. It has just answered in full, from a mirror beside the
+# runner, and archive.ubuntu.com in its place is slower and can be mid-sync.
+#
 # The image also lists sources nothing here is installed from
 # (packages.microsoft.com), and one of them refusing an update fails
 # `apt-get update` as a whole, though apt has refreshed every source that
@@ -28,7 +34,7 @@ update() {
 
 update
 
-if ! apt-cache policy | grep -q 'ubuntu\.com/ubuntu'; then
+if ! apt-cache policy | grep -q 'o=Ubuntu,'; then
   echo "::warning::apt lists no Ubuntu archive (actions/runner-images#15501); restoring ubuntu.sources"
   # shellcheck disable=SC1091
   . /etc/os-release
