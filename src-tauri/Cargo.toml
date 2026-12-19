@@ -161,7 +161,7 @@ dirs = "7"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 # Walking the folders Health checks for `.env` files (`plaintext::walk`), to a
 # depth cap and without following links. Already in the locked graph.
-walkdir = "2"
+walkdir = "3"
 # The browser extension host (`browser`): the protocol's half is the broker
 # crate, and `interprocess` is the one API over the Unix socket and the
 # Windows named pipe the extension's proxy process reaches the app through.
