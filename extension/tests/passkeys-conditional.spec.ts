@@ -333,6 +333,24 @@ test.describe('Passkeys in the field\'s dropdown', () => {
         await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
     });
 
+    test('A key whose field the page took focus from and gave it back is not a key in it', async ({ page }) => {
+        await open(page, true, true);
+        await request(page);
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
+        await page.evaluate(() => {
+            const field = document.getElementById('username');
+            field.addEventListener('keydown', () => {
+                document.getElementById('other').focus();
+                field.focus();
+            });
+        });
+
+        await page.keyboard.press('Escape');
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+        expect(await rows(page)).toEqual([]);
+    });
+
     test('A key that closes the dropdown does not open it again', async ({ page }) => {
         await open(page, true);
         await request(page);

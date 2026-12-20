@@ -214,11 +214,14 @@
         pressed = ev.isTrusted ? ev.target : undefined;
     }, true);
 
-    // Focus that leaves the field takes the person with it: the page can
-    // bring focus back, not them.
+    // Focus that leaves the field takes the person with it, and the key
+    // they have down there: the page can bring focus back, not them.
     document.addEventListener('focusout', (ev) => {
         if (ev.target === attended) {
             attended = undefined;
+        }
+        if (ev.target === pressed) {
+            pressed = undefined;
         }
     }, true);
 
