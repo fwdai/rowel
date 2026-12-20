@@ -190,8 +190,7 @@ test.describe('Passkeys in the field\'s dropdown', () => {
     test('An answer that comes before the content scripts are up is drawn once they are', async ({ page }) => {
         await open(page, true);
         await page.evaluate(({ settings, entry }) => {
-            // As at document_start: the page focused its field and nothing
-            // is known of Rowel yet.
+            // As at document_start: nothing is known of Rowel yet.
             kpxc.databaseState = DatabaseState.DISCONNECTED;
             Object.assign(browserStub.replies, {
                 get_status: { keePassXCAvailable: true, databaseClosed: false },
@@ -199,8 +198,8 @@ test.describe('Passkeys in the field\'s dropdown', () => {
                 load_settings: { ...settings, autoRetrieveCredentials: true },
                 retrieve_credentials: [ entry ]
             });
-            document.getElementById('username').focus();
         }, { settings: SETTINGS, entry: ENTRY });
+        await page.click('#username');
         await request(page);
         expect(await rows(page)).toEqual([]);
 
@@ -282,6 +281,39 @@ test.describe('Passkeys in the field\'s dropdown', () => {
         await page.click('#username');
         expect(await rows(page)).toEqual([]);
         expect(await outcome(page)).toBe('pending');
+    });
+
+    test('A field the page focused itself opens nothing until the person presses a key in it', async ({ page }) => {
+        await open(page, true, true);
+        await holdAnswer(page);
+        await request(page);
+        await page.evaluate(() => document.getElementById('username').focus());
+        await answerHeld(page, true);
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+        expect(await rows(page)).toEqual([]);
+
+        await page.keyboard.press('Shift');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
+    });
+
+    test('A key that closes the dropdown does not open it again', async ({ page }) => {
+        await open(page, true);
+        await request(page);
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW ]);
+
+        await page.keyboard.press('Escape');
+        expect(await rows(page)).toEqual([]);
+        await page.keyboard.press('a');
+        expect(await rows(page)).toEqual([]);
+    });
+
+    test('A saved login leaves the field\'s autocomplete, its webauthn token included, until the person presses in it', async ({ page }) => {
+        await open(page, false, true);
+        expect(await page.getAttribute('#username', 'autocomplete')).toBe('username webauthn');
+
+        await page.click('#username');
+        expect(await page.getAttribute('#username', 'autocomplete')).toBe('off');
     });
 
     test('A script\'s focus or click is not the person\'s: nothing is picked for them', async ({ page }) => {

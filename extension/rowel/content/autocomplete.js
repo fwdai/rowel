@@ -54,7 +54,14 @@ class Autocomplete {
             input.addEventListener('click', e => this.click(e));
             input.addEventListener('keydown', e => this.keyDown(e));
             input.addEventListener('keyup', e => this.keyUp(e));
-            input.setAttribute('autocomplete', 'off');
+
+            // Rowel: the browser's own suggestions go off as the person
+            // presses in the field, where upstream turns them off here. This
+            // runs on a site with a saved login and no other, and the page
+            // can read the attribute.
+            const quiet = e => e.isTrusted && input.setAttribute('autocomplete', 'off');
+            input.addEventListener('pointerdown', quiet);
+            input.addEventListener('keydown', quiet);
             this.autocompleteList.push(input);
         }
 

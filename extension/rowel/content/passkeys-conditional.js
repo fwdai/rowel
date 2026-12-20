@@ -8,10 +8,10 @@
  * The page script (content/passkeys.js) hands the request here as
  * `rowel-passkeys-conditional` ({ id, rpId }) and waits for
  * `rowel-passkeys-conditional-response` ({ id, picked }). When Rowel holds a
- * passkey for the rpId (`passkeys_has`, background/rowel-actions.js),
- * focusing a webauthn field shows a passkey row above the page's logins;
- * picking it answers `picked: true`, and the page goes on to upstream's
- * passkey sign-in, Rowel's dialog included. Otherwise — Rowel locked, not
+ * passkey for the rpId (`passkeys_has`, background/rowel-actions.js), a
+ * webauthn field the person clicks or presses a key in shows a passkey row
+ * above the page's logins; picking it answers `picked: true`, and the page
+ * goes on to upstream's passkey sign-in, Rowel's dialog included. Otherwise — Rowel locked, not
  * connected, without a passkey for the site, in agent mode — `picked: false`
  * gives the request to the browser, as upstream does. A login picked instead
  * fills as ever and leaves the request waiting. The page's abort
@@ -19,9 +19,14 @@
  *
  * The row is drawn from the request, the field that has focus and the
  * other content scripts' state, by `sync` alone, which runs whenever one of
- * them changes: the host's answer, the request's end, the person's focus or
- * click, the content scripts coming up. So it does not matter which came
+ * them changes: the host's answer, the request's end, the person's click
+ * or key, the content scripts coming up. So it does not matter which came
  * first, and a dropdown already open gains or loses the row in place.
+ *
+ * Focus alone opens nothing. A page can put focus in a field itself, with a
+ * focusin as trusted as the person's, and an open dropdown is one it can
+ * tell from none, and measure: it would learn, unasked, that Rowel holds a
+ * passkey for it and how many logins.
  *
  * Loaded at document_start after passkeys-utils.js, so it hears a request a
  * page makes before the other content scripts are in. It reaches the
@@ -37,6 +42,9 @@
     // said it holds a passkey for it.
     let request = null;
     let installed = false;
+
+    // What the person last clicked or pressed a key in.
+    let attended;
 
     // Upstream's dropdown turns `autocomplete` off on the fields it takes
     // (Autocomplete.create), and the token goes with it: those are kept,
@@ -140,8 +148,9 @@
     };
 
     // The dropdown brought in line with the request. It opens with the row
-    // on the webauthn field that has focus, and one already open is drawn
-    // again when the row it shows is not the row it should.
+    // on the webauthn field that has focus once the person is in it, and one
+    // already open is drawn again when the row it shows is not the row it
+    // should.
     const sync = function() {
         const menu = dropdown();
         if (!menu) {
@@ -152,7 +161,7 @@
         }
 
         const field = document.activeElement;
-        if (offered(field) && menu.input !== field) {
+        if (field === attended && offered(field) && menu.input !== field) {
             menu.create(field, false, menu.autoSubmit, menu.useCompactMode, menu.showGroup, menu.afterFillSort);
             place(menu, field);
             menu.showList(field);
@@ -176,18 +185,28 @@
         answer(id, true);
     };
 
+    // A click opens the dropdown each time, as upstream's does. A key opens
+    // it once, as the person's first in the field, so a dropdown they closed
+    // stays closed while they type on. On the key's release: upstream's own
+    // keydown has by then had the ArrowDown that opens the dropdown itself.
     const person = function(ev) {
-        if (ev.isTrusted) {
+        if (!ev.isTrusted) {
+            return;
+        }
+
+        const arrived = attended !== ev.target;
+        attended = ev.target;
+        if (arrived || ev.type === 'click') {
             sync();
         }
     };
 
-    document.addEventListener('focusin', person, true);
     document.addEventListener('click', person, true);
+    document.addEventListener('keyup', person, true);
 
     // The other content scripts are in, with the database state and the
     // page's logins: a passkey the host answered for before then, on a field
-    // the page focused itself, is drawn now.
+    // the person is already in, is drawn now.
     document.addEventListener('rowel-content-ready', () => sync());
 
     document.addEventListener('rowel-passkeys-conditional', async (ev) => {

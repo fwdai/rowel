@@ -336,19 +336,22 @@ its own passkey there:
   the page claims, and the background asks the host (`has-passkey`, a yes or a
   no, for the asking frame's origin). Not in agent mode, not with passkeys
   off, not from a frame whose origin is not the top page's.
-- With a yes, focusing a webauthn field (a trusted focus or click) shows the
+- With a yes, a webauthn field the person clicks or presses a key in shows the
   username dropdown (`kpxcUserAutocomplete`) with a **Sign in with a passkey**
   row, the rpId under it, above the page's logins. Picking it (a trusted click,
   or Enter on it) answers the page, whose request then goes on as upstream's
   passkey sign-in: Rowel's dialog asks and picks the account. Picking a login
-  fills it as ever, and the request keeps waiting.
+  fills it as ever, and the request keeps waiting. Focus alone opens nothing:
+  a page can focus its own field, with a `focusin` as trusted as a person's,
+  and it can tell an open dropdown from none and measure its height, so it
+  would learn unasked that Rowel holds a passkey for it and how many logins.
 - The row is drawn in one place (`sync`), from the request, the field that
   has focus and the other content scripts' state, whenever one of them
   changes. So the order does not matter: a yes that comes after the person is
   in the field opens the dropdown there, one that comes after the dropdown is
   open puts the row above its logins, and the request's end takes the row out
   and leaves the logins. A yes that comes before the other content scripts
-  are in, for a field the page focused itself, is drawn when upstream's
+  are in, for a field the person is already in, is drawn when upstream's
   `initContentScript` has the database state and the page's logins, which it
   says with the `rowel-content-ready` event (a Rowel line).
 - With a no — Rowel not running or locked, no passkey for the site, a host
@@ -361,7 +364,10 @@ its own passkey there:
 
 The dropdown's `autocomplete="off"` (upstream's `Autocomplete.create`) hides
 the token from the field, so the content script remembers the fields that had
-it. Tests: `tests/passkeys-conditional.html` with
+it. Upstream sets it as it takes the field, which it does only on a site with
+a saved login, where the page can read it; a Rowel line sets it at the
+person's first press in the field instead (a trusted `pointerdown` or
+`keydown`). Tests: `tests/passkeys-conditional.html` with
 `tests/passkeys-conditional.spec.ts`, which drives the fixture with real
 clicks, and `tests/rowel-actions.spec.ts` for the background's side.
 
@@ -510,7 +516,7 @@ surface, and each file has a set way to resolve it:
 | `rowel/options/options.html` | Take upstream's markup and re-apply the Rowel links, the hidden Updates card, the removed store links, the debug-info labels, the `rowel.css` link, and the rail sidebar block: the `.rowel-brand` `h1`, `nav-link` without `text-light`/`text-white`, the toggler without `navbar-dark`, the footer credit without `small text-muted` |
 | `rowel/options/options.css` | Take upstream's and re-apply the Rowel rules: page-title `h2`, `span.menu-item`, `footer`, `.card`/`.card-header`, the `.sidebar` block through `.navbar-toggler-icon`, and the three media queries at the end (mobile sheet, 240px rail from lg) |
 | `rowel/options/getting_started.html`, `getting_started.css`, `options/shortcuts.html`, `shortcuts.css` | Take upstream's and re-apply the Rowel links, the `rowel.css` link, the `.rowel-brand` row (above the welcome `h2`; in place of the logo `<img>` in `.conf-title`), `rowel-ghost` on the Reset buttons, and the Rowel card rules in the two CSS files |
-| `rowel/content/autocomplete.js`, `content/banner.js`, `content/custom-fields-banner.js`, `content/ui.js` | Take upstream's, then keep the `createStylesheet('css/rowel.css')` line and its `shadowRoot.append(rowelStyleSheet)` after the other sheets, in `ui.js` the `initColorTheme(notification)` call so notifications follow the chosen theme like the other surfaces, and the agent-mode gate: `if (kpxcAgentMode.isOn()) { return; }` at the top of `kpxcBanner.create`, `\|\| kpxcAgentMode.isOn()` in the first `if` of `kpxcCustomLoginFieldsBanner.create` |
+| `rowel/content/autocomplete.js`, `content/banner.js`, `content/custom-fields-banner.js`, `content/ui.js` | Take upstream's, then keep the `createStylesheet('css/rowel.css')` line and its `shadowRoot.append(rowelStyleSheet)` after the other sheets, in `ui.js` the `initColorTheme(notification)` call so notifications follow the chosen theme like the other surfaces, in `autocomplete.js` the `quiet` listeners in `Autocomplete.create` in place of upstream's `input.setAttribute('autocomplete', 'off')`, and the agent-mode gate: `if (kpxcAgentMode.isOn()) { return; }` at the top of `kpxcBanner.create`, `\|\| kpxcAgentMode.isOn()` in the first `if` of `kpxcCustomLoginFieldsBanner.create` |
 | `eslint.config.mjs` | Keep the `grants` and `kpxcAgentMode` globals |
 | `tests/tests.html` | Keep `<script defer src="../content/agent-mode.js">` after `fill.js`, as in the manifests |
 | `rowel/css/define.css` | Keep ours (the field-picker chips are restyled in place, since `rowel.css` only overrides the other in-page sheets). If upstream added a class, add it with the same `color-mix` wash and 2px edge |
