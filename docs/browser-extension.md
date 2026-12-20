@@ -345,6 +345,9 @@ its own passkey there:
   a page can focus its own field, with a `focusin` as trusted as a person's,
   and it can tell an open dropdown from none and measure its height, so it
   would learn unasked that Rowel holds a passkey for it and how many logins.
+  A key counts when it went down and came up in the field, since the page can
+  move focus between the two, and the person is in the field only until focus
+  leaves it: focus the page brings back is not theirs.
 - The row is drawn in one place (`sync`), from the request, the field that
   has focus and the other content scripts' state, whenever one of them
   changes. So the order does not matter: a yes that comes after the person is

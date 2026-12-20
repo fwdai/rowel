@@ -43,8 +43,10 @@
     let request = null;
     let installed = false;
 
-    // What the person last clicked or pressed a key in.
+    // What the person last clicked or pressed a key in, while focus stays
+    // there, and what the key now down went down in.
     let attended;
+    let pressed;
 
     // Upstream's dropdown turns `autocomplete` off on the fields it takes
     // (Autocomplete.create), and the token goes with it: those are kept,
@@ -163,6 +165,9 @@
         const field = document.activeElement;
         if (field === attended && offered(field) && menu.input !== field) {
             menu.create(field, false, menu.autoSubmit, menu.useCompactMode, menu.showGroup, menu.afterFillSort);
+            // The press that brought the person here came before `create`
+            // was listening for one.
+            field.setAttribute('autocomplete', 'off');
             place(menu, field);
             menu.showList(field);
         } else if (menu.input && Boolean(drawnRow(menu)) !== offered(menu.input)) {
@@ -189,8 +194,10 @@
     // it once, as the person's first in the field, so a dropdown they closed
     // stays closed while they type on. On the key's release: upstream's own
     // keydown has by then had the ArrowDown that opens the dropdown itself.
+    // A key is in the field when it went down there too: the page can move
+    // focus between the two.
     const person = function(ev) {
-        if (!ev.isTrusted) {
+        if (!ev.isTrusted || (ev.type === 'keyup' && ev.target !== pressed)) {
             return;
         }
 
@@ -203,6 +210,17 @@
 
     document.addEventListener('click', person, true);
     document.addEventListener('keyup', person, true);
+    document.addEventListener('keydown', (ev) => {
+        pressed = ev.isTrusted ? ev.target : undefined;
+    }, true);
+
+    // Focus that leaves the field takes the person with it: the page can
+    // bring focus back, not them.
+    document.addEventListener('focusout', (ev) => {
+        if (ev.target === attended) {
+            attended = undefined;
+        }
+    }, true);
 
     // The other content scripts are in, with the database state and the
     // page's logins: a passkey the host answered for before then, on a field

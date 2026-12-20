@@ -51,17 +51,18 @@ class Autocomplete {
         this.useCompactMode = useCompactMode;
 
         if (!this.autocompleteList.includes(input)) {
-            input.addEventListener('click', e => this.click(e));
-            input.addEventListener('keydown', e => this.keyDown(e));
-            input.addEventListener('keyup', e => this.keyUp(e));
-
             // Rowel: the browser's own suggestions go off as the person
             // presses in the field, where upstream turns them off here. This
             // runs on a site with a saved login and no other, and the page
-            // can read the attribute.
+            // can read the attribute. Ahead of keyDown, which stops the keys
+            // it takes from reaching a later listener.
             const quiet = e => e.isTrusted && input.setAttribute('autocomplete', 'off');
             input.addEventListener('pointerdown', quiet);
             input.addEventListener('keydown', quiet);
+
+            input.addEventListener('click', e => this.click(e));
+            input.addEventListener('keydown', e => this.keyDown(e));
+            input.addEventListener('keyup', e => this.keyUp(e));
             this.autocompleteList.push(input);
         }
 

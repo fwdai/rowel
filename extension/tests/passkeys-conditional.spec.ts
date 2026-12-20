@@ -296,6 +296,43 @@ test.describe('Passkeys in the field\'s dropdown', () => {
         await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
     });
 
+    test('A field the person has left is not theirs when the page focuses it again', async ({ page }) => {
+        await open(page, true, true);
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ 'login-1' ]);
+        await page.keyboard.press('Escape');
+
+        await page.evaluate(() => {
+            document.getElementById('other').focus();
+            document.getElementById('username').focus();
+        });
+        await holdAnswer(page);
+        await request(page);
+        await answerHeld(page, true);
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+        expect(await rows(page)).toEqual([]);
+
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
+    });
+
+    test('A key that went down in another field is not a key in the one the page moved focus to', async ({ page }) => {
+        await open(page, true, true);
+        await request(page);
+        await page.click('#other');
+        await page.evaluate(() => {
+            document.getElementById('other').addEventListener('keydown', () => document.getElementById('username').focus());
+        });
+
+        await page.keyboard.press('Shift');
+        expect(await page.evaluate(() => document.activeElement.id)).toBe('username');
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+        expect(await rows(page)).toEqual([]);
+
+        await page.keyboard.press('Shift');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
+    });
+
     test('A key that closes the dropdown does not open it again', async ({ page }) => {
         await open(page, true);
         await request(page);
@@ -313,6 +350,24 @@ test.describe('Passkeys in the field\'s dropdown', () => {
         expect(await page.getAttribute('#username', 'autocomplete')).toBe('username webauthn');
 
         await page.click('#username');
+        expect(await page.getAttribute('#username', 'autocomplete')).toBe('off');
+    });
+
+    test('ArrowDown, which opens the dropdown, turns the field\'s autocomplete off', async ({ page }) => {
+        await open(page, false, true);
+        await page.evaluate(() => document.getElementById('username').focus());
+
+        await page.keyboard.press('ArrowDown');
+        await expect.poll(() => rows(page)).toEqual([ 'login-1' ]);
+        expect(await page.getAttribute('#username', 'autocomplete')).toBe('off');
+    });
+
+    test('The passkey row\'s dropdown turns the field\'s autocomplete off as it opens', async ({ page }) => {
+        await open(page, true);
+        await request(page);
+
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW ]);
         expect(await page.getAttribute('#username', 'autocomplete')).toBe('off');
     });
 
