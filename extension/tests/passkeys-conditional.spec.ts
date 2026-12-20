@@ -316,6 +316,29 @@ test.describe('Passkeys in the field\'s dropdown', () => {
         await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
     });
 
+    test('The page cannot keep a field the person has left as theirs by stopping its events', async ({ page }) => {
+        await open(page, true, true);
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ 'login-1' ]);
+        await page.keyboard.press('Escape');
+
+        await page.evaluate(() => {
+            for (const type of [ 'focusout', 'keydown', 'keyup', 'click' ]) {
+                window.addEventListener(type, ev => ev.stopImmediatePropagation(), true);
+            }
+            document.getElementById('other').focus();
+            document.getElementById('username').focus();
+        });
+        await holdAnswer(page);
+        await request(page);
+        await answerHeld(page, true);
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+        expect(await rows(page)).toEqual([]);
+
+        await page.click('#username');
+        await expect.poll(() => rows(page)).toEqual([ PASSKEY_ROW, 'login-1' ]);
+    });
+
     test('A key that went down in another field is not a key in the one the page moved focus to', async ({ page }) => {
         await open(page, true, true);
         await request(page);

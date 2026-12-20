@@ -208,15 +208,17 @@
         }
     };
 
-    document.addEventListener('click', person, true);
-    document.addEventListener('keyup', person, true);
-    document.addEventListener('keydown', (ev) => {
+    // On the window, capturing, and from document_start: first on every
+    // event's path, ahead of any listener of the page's that could stop it.
+    window.addEventListener('click', person, true);
+    window.addEventListener('keyup', person, true);
+    window.addEventListener('keydown', (ev) => {
         pressed = ev.isTrusted ? ev.target : undefined;
     }, true);
 
     // Focus that leaves the field takes the person with it, and the key
     // they have down there: the page can bring focus back, not them.
-    document.addEventListener('focusout', (ev) => {
+    window.addEventListener('focusout', (ev) => {
         if (ev.target === attended) {
             attended = undefined;
         }
