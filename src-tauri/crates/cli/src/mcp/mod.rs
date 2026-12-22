@@ -691,7 +691,8 @@ mod tests {
 
     // A place the dialog could not show whole and as it is — a multi-line
     // or invisible-character command line, one too long to read through, a
-    // path or a site with a bidirectional override — the app would refuse to
+    // path or a site with a bidirectional override, a path that leads
+    // elsewhere than it reads — the app would refuse to
     // ask about; the agent hears so as invalid arguments, with why and what
     // to do, and the app is not asked.
     #[test]
@@ -730,6 +731,20 @@ mod tests {
                     format!("https://api.stripe.com/{}", "x".repeat(max)),
                 ),
                 "target is longer than the 2000 characters",
+            ),
+            (
+                secret(
+                    "header",
+                    "GET https://api.stripe.com/v1/public/..%2Fadmin".into(),
+                ),
+                "target has a `.` or `..` segment in its path",
+            ),
+            (
+                secret(
+                    "body",
+                    "POST https://api.stripe.com/v1/public/..;/admin".into(),
+                ),
+                "target has a `.` or `..` segment in its path",
             ),
             (
                 call(

@@ -2757,6 +2757,18 @@ address wildcard is refused before it is asked, `rowel admin rules add`
 refuses to write one, and an approval a Rowel Server routes with one is not
 shown to the person.
 
+**Path patterns** (`grant::has_dot_segment`). A path in an HTTP grant or rule
+is a glob over the path as sent. A path with a `.` or `..` segment matches no
+grant and no rule, and no request may name one, however the segment is
+spelled: the path is percent-decoded until it stops changing, a backslash is
+read as a slash, and a segment is cut at `;`, `?` or `#` before it is
+compared. So a grant for `/v1/public/*` does not cover
+`/v1/public/..%2Fcharges`, which a server that decodes first takes for
+`/v1/charges`. The broker makes the check at every release, whatever the
+sidecar normalised. An encoded slash without a dot segment is allowed, since
+APIs take names with slashes in them that way. What is left is under
+[residual risks](#residual-risks-with-agents).
+
 **Release.** The value is released by one protocol action, `resolve`, that
 only a client of kind `sidecar` may send, under the same switches and locks
 as a fill, for a grant that is active in the open lockbox and covers that
@@ -3099,6 +3111,15 @@ live socket, and no two brokers write one lockbox under one install id.
   vault locked during the exchange, leaves the item holding a dead key. So
   does an edit of the item opened before a rotation and saved after it: the
   editor saves the whole item, the key it was opened with included.
+- **A server that reads a request its own way.** A path pattern is held to
+  the path as sent. Dot segments are refused in every common spelling, but a
+  server can still act on another path than the one it was sent: one that
+  cuts the decoded path at `%3F`, `%23` or `%00` drops what a pattern with
+  text after its `*` (`/v1/*/public`) was meant to require, one that takes
+  overlong UTF-8 (`%c0%ae`) or `%u002e` for a dot walks up, and one that
+  honours `X-Original-URL` or `X-HTTP-Method-Override` takes the path or the
+  method from a header the agent wrote. None of these is refused: `%3F` and
+  `%23` occur in real names (`C%23`), and the rest are quirks of one server.
 - **An older `rowel proxy`.** A proxy built before `body` mode names every
   resolve as a header's and is not held to the place. The command line ships
   with the app (on macOS and Linux, as a link to its binary), so the two are

@@ -456,6 +456,17 @@ X-Rowel-Grant: <grant id from rowel_request_secret>
   its parent, so `*.amazonaws.com` never matches `bucket.s3.amazonaws.com` or
   an EC2 host. Name such a host exactly. An IP address has no subdomains.
   A `body` grant names one host and one path, with no `*` in either.
+- **The path** is matched as it is sent, without the query: a `*` runs over
+  any characters, `/` included. A `..` or `%2e%2e` segment is collapsed first,
+  so the grant is checked against the path it leads to. One that only a server
+  would collapse is refused (`400`), because the server would act on another
+  path than the one checked: a `.` or `..` segment that shows once the path is
+  percent-decoded as many times as it goes, a backslash is read as a slash and
+  a segment is cut at a `;`, `?` or `#` (`..%2F`, `..%5C`, `%252e%252e/`,
+  `..;/`). A grant asked for such a path is refused before anyone is asked. An
+  encoded slash with no dot segment is sent and matched as written, so
+  GitLab's `/api/v4/projects/group%2Fproject/…` and npm's `/@scope%2Fname`
+  work.
 - **How a value is written** depends on where it lands, decided once per
   request from the content type: as is in a header; JSON-escaped in a JSON
   body (a placeholder in a JSON document is always inside a string, and the
@@ -539,7 +550,7 @@ placeholder when one is at fault and never a value:
 
 | status | `error` | when |
 | --- | --- | --- |
-| 400 | `bad_request` | a path not of the form `/https/<host>/<path>`, `/http/` without `--allow-http` or to a host not on this machine, a placeholder in the URL |
+| 400 | `bad_request` | a path not of the form `/https/<host>/<path>`, `/http/` without `--allow-http` or to a host not on this machine, a placeholder in the URL, an encoded `.` or `..` segment in the path |
 | 400 | `no_placeholder` | nothing in the headers or the JSON or form body to put a value in |
 | 400 | `bad_header` | a resolved value that cannot be sent as a header |
 | 403 | `no_grant` | no `X-Rowel-Grant` |
