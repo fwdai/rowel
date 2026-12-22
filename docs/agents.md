@@ -234,6 +234,9 @@ it is given. A host written as `*.example.com` stands for the subdomains of
 that one site and never reaches past it: Rowel refuses to ask about `*.com`,
 `*.github.io` or any other suffix under which anyone can register a name, and
 a `*.amazonaws.com` grant does not reach a bucket under `s3.amazonaws.com`.
+A path with a `..` in it, plain or encoded (`/v1/public/..%2Fcharges`), is
+never asked about either, and no grant covers one in a request: it reads as
+one place and a server may take it for another.
 
 ## SSH keys
 

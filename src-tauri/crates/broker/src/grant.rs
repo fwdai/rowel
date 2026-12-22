@@ -257,7 +257,8 @@ impl Target {
     /// and each method; the origin; an SSH user and host, or namespace —
     /// holds a character that hides text
     /// ([`hides_text`]), or they come to more than [`MAX_TARGET_CHARS`]
-    /// characters together. An origin is held to the characters and not to
+    /// characters together, or the path of an HTTP pattern reads as one
+    /// place and leads to another ([`has_dot_segment`]). An origin is held to the characters and not to
     /// the length: the extension in agent mode names the page's whole URL, as
     /// long as its query makes it, while the dialog shows only its site.
     pub fn unshowable(&self) -> Option<Unshowable> {
@@ -289,6 +290,9 @@ impl Target {
             .find(|&c| hides_text(c))
         {
             return Some(Unshowable::Hidden(c));
+        }
+        if matches!(self, Target::Http { path, .. } if has_dot_segment(path)) {
+            return Some(Unshowable::DotSegment);
         }
         let chars: usize = texts.iter().map(|t| t.chars().count()).sum();
         (!matches!(self, Target::Origin(_)) && chars > MAX_TARGET_CHARS)
@@ -518,6 +522,8 @@ pub enum Unshowable {
     TooLong,
     /// Holds this character, which hides text ([`hides_text`]).
     Hidden(char),
+    /// Its path has a `.` or `..` segment ([`has_dot_segment`]).
+    DotSegment,
 }
 
 impl std::fmt::Display for Unshowable {
@@ -531,6 +537,10 @@ impl std::fmt::Display for Unshowable {
                 f,
                 "holds U+{:04X}, a control character or an invisible or bidirectional formatting character, which an approval dialog cannot show as it is",
                 u32::from(*c)
+            ),
+            Unshowable::DotSegment => write!(
+                f,
+                "has a `.` or `..` segment in its path, plain or encoded (as in `..%2F`, `%252e%252e/` or `..;/`), which a server may read as another path: write the path it leads to instead"
             ),
         }
     }
@@ -629,15 +639,47 @@ fn command_pattern(pattern: &str) -> Vec<Option<u8>> {
     tokens
 }
 
-/// Whether `path` has a `.` or `..` segment, written or percent-encoded: a
-/// path an HTTP client would collapse before sending, so the one a grant was
-/// checked against would not be the one the value went to. Such a probe
-/// matches no grant; the proxy sends and asks for the collapsed path.
-fn has_dot_segment(path: &str) -> bool {
-    path.split('/').any(|segment| {
-        let segment = segment.to_ascii_lowercase().replace("%2e", ".");
-        segment == "." || segment == ".."
-    })
+/// Whether `path` has a `.` or `..` segment by any reading a client, a proxy
+/// or a server on the way may give it: percent-decoded as many times as it
+/// goes, a backslash taken for a slash, and a segment ending at a `;`, whose
+/// parameters some servers drop, or at a decoded `?` or `#`, where one that
+/// parses the decoded path again cuts it. Such a path is checked as one place
+/// and acted on as another — `/v1/public/..%2Fcharges` is under
+/// `/v1/public/*` as text and is `/v1/charges` to a server that decodes
+/// before it resolves dot segments — so it matches no grant and no rule, and
+/// no request may name it.
+///
+/// The dot segment is what is refused, not the encoding: an encoded slash
+/// alone is how APIs take a name with a slash in it as one segment (GitLab's
+/// `group%2Fproject`), and without a `..` the decoded path still begins with
+/// everything a pattern says before its first `*`.
+pub fn has_dot_segment(path: &str) -> bool {
+    fully_decoded(path)
+        .split(|b| matches!(b, b'/' | b'\\'))
+        .any(|segment| {
+            let name = segment.split(|b| matches!(b, b';' | b'?' | b'#')).next();
+            matches!(name, Some(b"." | b".."))
+        })
+}
+
+/// `text` percent-decoded until nothing in it decodes further, in one pass:
+/// an escape is replaced as soon as its last digit is there, so a byte it
+/// decodes to can itself complete another (`%252e` is `%2e` is `.`). A `%`
+/// with no two hex digits after it stays as it is.
+fn fully_decoded(text: &str) -> Vec<u8> {
+    let hex = |b: u8| char::from(b).to_digit(16);
+    let mut decoded = Vec::with_capacity(text.len());
+    for byte in text.bytes() {
+        decoded.push(byte);
+        while let [.., b'%', high, low] = decoded[..] {
+            let (Some(high), Some(low)) = (hex(high), hex(low)) else {
+                break;
+            };
+            decoded.truncate(decoded.len() - 3);
+            decoded.push((high * 16 + low) as u8);
+        }
+    }
+    decoded
 }
 
 /// The walk behind both globs, over a pattern whose `None`s are wildcards.
@@ -1392,6 +1434,90 @@ mod tests {
             "/v1/public/./prices",
         ] {
             assert!(!public.matches(&probe(dotted)), "{dotted}");
+        }
+    }
+
+    // A server that decodes the path once more than its client did, reads a
+    // backslash as a slash, drops a segment's parameters or splits the
+    // decoded text as a URL again walks up from each of these, so none is
+    // covered, and no request may name one.
+    #[test]
+    fn a_dot_segment_is_refused_however_it_is_spelled() {
+        for spelled in [
+            "..%2Fcharges",
+            "..%2fcharges",
+            "%2e%2e%2fcharges",
+            "%2E%2E%2Fcharges",
+            ".%2Fprices",
+            "a%2F..%2F..%2Fcharges",
+            "..%5ccharges",
+            "..\\charges",
+            "%252e%252e%252fcharges",
+            "%25252e%25252e%25252fcharges",
+            "%%32e%%32e/charges",
+            "..;/charges",
+            "..;x=y/charges",
+            "%2e%2e%3b/charges",
+            "..%3Bx%2Fy/charges",
+            "..%3F",
+            "..%23",
+            "..%2F",
+            "x/..",
+        ] {
+            let path = format!("/v1/public/{spelled}");
+            assert!(!http("/v1/public/*").matches(&get(&path)), "{path}");
+            assert_eq!(
+                http(&path).unshowable(),
+                Some(Unshowable::DotSegment),
+                "{path}"
+            );
+            for mode in [Mode::Header, Mode::Token, Mode::Body] {
+                assert!(!http(&path).fits(mode), "{path}");
+            }
+        }
+    }
+
+    // Deliberate: an encoded slash is how GitLab, npm and Cloud Storage take
+    // a name with a slash in it as one segment, and with no dot segment it
+    // cannot lead out of what a pattern covers.
+    #[test]
+    fn an_encoded_slash_without_a_dot_segment_is_covered_as_written() {
+        for (pattern, path) in [
+            ("/v1/public/*", "/v1/public/a%2Fb"),
+            ("/v1/public/*", "/v1/public/a%5Cb"),
+            ("/v1/public/*", "/v1/public/a%252Fb"),
+            ("/v1/public/*", "/v1/public/v1.2/x..y"),
+            ("/v1/public/*", "/v1/public/a%2eb"),
+            ("/v1/public/*", "/v1/public/..."),
+            ("/v1/public/*", "/v1/public/.well-known/x;v=.."),
+            ("/v1/public/*", "/v1/public/100%/%zz/%2"),
+            ("/v1/public/*", "/v1/public/%ff%00"),
+            (
+                "/api/v4/projects/group%2Fproject/*",
+                "/api/v4/projects/group%2Fproject/repository/files/src%2Fmain.rs",
+            ),
+            ("/@scope%2Fname", "/@scope%2Fname"),
+        ] {
+            assert!(http(pattern).matches(&get(path)), "{path}");
+            assert!(http(pattern).fits(Mode::Header), "{pattern}");
+            assert!(http(path).fits(Mode::Header), "{path}");
+        }
+        assert!(!http("/v1/public/*").matches(&get("/v1%2Fpublic/x")));
+    }
+
+    fn http(path: &str) -> Target {
+        Target::Http {
+            host: "api.example.com".into(),
+            path: path.into(),
+            methods: vec![],
+        }
+    }
+
+    fn get(path: &str) -> Probe<'_> {
+        Probe::Http {
+            host: "api.example.com",
+            path,
+            method: "GET",
         }
     }
 
