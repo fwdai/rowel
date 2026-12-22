@@ -33,6 +33,8 @@ use zeroize::Zeroizing;
 
 use crate::agent::Broker;
 use crate::authority::authority;
+use crate::command;
+use crate::pin::{self, Place};
 
 /// A value shorter than this is not matched at all: a needle of a few bytes
 /// would redact ordinary text — a short password that is also a word — and
@@ -260,7 +262,16 @@ pub fn execute(
             }
         };
         let grant = args.grant.as_deref().unwrap_or_default();
-        let ctx = ResolveContext { target };
+        // Measured where this runs, which has to be where the command ran:
+        // the host compares it with what the grant was given for. A line
+        // that cannot be measured is still the host's to refuse.
+        let pin = args
+            .command
+            .as_deref()
+            .and_then(command::words)
+            .and_then(|argv| pin::measure(&argv, &Place::current()).ok())
+            .map(|measured| measured.pin);
+        let ctx = ResolveContext { target, pin };
         for (n, text) in args.refs.iter().enumerate() {
             // Named by position, never echoed: a value pasted where a
             // placeholder belongs would land on stderr.

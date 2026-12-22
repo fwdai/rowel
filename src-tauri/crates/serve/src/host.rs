@@ -896,7 +896,18 @@ impl AgentHost for HeadlessHost {
             client_name: asking.client_name.clone(),
             client_kind: client.kind,
             mode: asking.grant.modes.first().copied().unwrap_or(Mode::Fill),
-            targets: asking.grant.targets.iter().map(target_text).collect(),
+            targets: asking
+                .grant
+                .targets
+                .iter()
+                .map(|target| match &asking.grant.pin {
+                    // A command, with the program it runs and the folder.
+                    Some(pin) => {
+                        format!("{} ({} in {})", target_text(target), pin.program, pin.cwd)
+                    }
+                    None => target_text(target),
+                })
+                .collect(),
             reason: asking.grant.reason.clone(),
             candidates: asking
                 .candidates

@@ -294,7 +294,7 @@ fn target_of(target: &events::AskTarget) -> Target {
             path: path.clone(),
             methods: methods.clone(),
         },
-        events::AskTarget::Command { line } => Target::Command(line.clone()),
+        events::AskTarget::Command { line, .. } => Target::Command(line.clone()),
         events::AskTarget::SshLogin {
             key,
             user,

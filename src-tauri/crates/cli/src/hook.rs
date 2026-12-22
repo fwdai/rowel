@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 
 use crate::agent::Broker;
 use crate::command;
+use crate::pin::{self, Place};
 use crate::redact::Redactor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,8 +156,19 @@ pub fn post(event: &Value, platform: Platform, broker: &mut dyn Broker) -> Optio
         other => serde_json::to_string(other).ok()?,
     };
 
+    // Measured in the folder the event says the command ran in. A command
+    // that is no longer what the grant was given for — it rewrote a file its
+    // line names, or its `PATH` is not this hook's — is refused its values
+    // here, and its output goes unchecked.
+    let mut place = Place::current();
+    if let Some(cwd) = event.get("cwd").and_then(Value::as_str) {
+        place = place.in_dir(cwd);
+    }
     let ctx = ResolveContext {
         target: ResolveTarget::Command(command::line(&invocation.argv)),
+        pin: pin::measure(&invocation.argv, &place)
+            .ok()
+            .map(|measured| measured.pin),
     };
     let released: Vec<(Zeroizing<String>, String)> = invocation
         .placeholders
@@ -485,6 +497,7 @@ mod end_to_end {
                 item: "stripe".into(),
                 mode: Mode::Env,
                 targets: vec![],
+                pin: None,
                 state: State::Active,
                 uses: 0,
                 served_to: None,

@@ -21,6 +21,7 @@ use super::CALL_BUDGET;
 use crate::agent::{decided, AgentError, Broker, Budget, GrantAsk, UNANSWERED};
 use crate::authority::authority;
 use crate::command;
+use crate::pin::{self, Place};
 
 pub const REQUEST_LOGIN: &str = "rowel_request_login";
 pub const REQUEST_SECRET: &str = "rowel_request_secret";
@@ -77,7 +78,8 @@ pub fn list() -> Value {
                 "properties": {
                     "ref": text("The secret's placeholder, e.g. rowel://work/stripe/apiKey"),
                     "mode": { "type": "string", "enum": ["header", "token", "body", "env"], "description": "env: one command's environment; header: an HTTP request header through rowel proxy; token: a short-lived access token minted from the API key, in an HTTP request header through rowel proxy; body: the JSON or form body of requests to one endpoint through rowel proxy, for an API that takes the secret as data" },
-                    "target": text("For env, the full command line that will run, exactly as you will run it, on one line and at most 2000 characters (put a longer or multi-line script in a file); for header and token, [METHOD[,METHOD] ]https://host/path, e.g. \"GET,POST https://api.stripe.com/v1/*\"; for body, the one endpoint, e.g. \"POST https://oauth2.googleapis.com/token\""),
+                    "target": text("For env, the full command line that will run, exactly as you will run it, on one line and at most 2000 characters (put a longer or multi-line script in a file), its program by full path if this server does not find it; for header and token, [METHOD[,METHOD] ]https://host/path, e.g. \"GET,POST https://api.stripe.com/v1/*\"; for body, the one endpoint, e.g. \"POST https://oauth2.googleapis.com/token\""),
+                    "cwd": text("For env, the folder you will run the command in, as an absolute path (optional; this server's own folder when left out). The user is shown it with the program the command runs, and the grant holds for that folder, that program and the files named on the line as they are now"),
                     "reason": text("Why you need it, shown to the user (optional)"),
                 },
                 "required": ["ref", "mode", "target"],
@@ -159,6 +161,7 @@ fn request_login(
         reason: optional(args, "reason")?,
         items: ItemSelector::Lockbox,
         targets: vec![target],
+        pin: None,
         modes: vec![Mode::Fill],
     };
     Ok(granted(decided(broker, &ask, budget)?))
@@ -188,6 +191,7 @@ fn request_secret(
         }
     };
     let target = required(args, "target")?.trim();
+    let mut pin = None;
     let target = match mode {
         Mode::Header | Mode::Token | Mode::Body => {
             let target = http_target(target).ok_or_else(|| {
@@ -218,6 +222,13 @@ fn request_secret(
             if let Some(message) = command::refusal(&line) {
                 return Err(ToolError::invalid(message));
             }
+            let mut place = Place::current();
+            if let Some(cwd) = optional(args, "cwd")? {
+                place = place.in_dir(cwd);
+            }
+            let argv = command::words(&line).unwrap_or_default();
+            let measured = pin::measure(&argv, &place).map_err(ToolError::invalid)?;
+            pin = Some(measured.pin);
             Target::Command(line)
         }
     };
@@ -225,12 +236,19 @@ fn request_secret(
         reason: optional(args, "reason")?,
         items: ItemSelector::Ids(vec![reference.item.clone()]),
         targets: vec![target],
+        pin,
         modes: vec![mode],
     };
     let mut result = granted(decided(broker, &ask, budget)?);
     if result["state"] == "active" {
         if let Some(grant_id) = result["grantId"].as_str() {
-            let hint = use_hint(grant_id, &reference, mode, &ask.targets[0]);
+            let mut hint = use_hint(grant_id, &reference, mode, &ask.targets[0]);
+            if let Some(pin) = &ask.pin {
+                hint.push_str(&format!(
+                    " Run it in {}. The grant is for {} there, and is refused when `rowel run` finds another program or folder, or a file named on the line has changed since: ask again then.",
+                    pin.cwd, pin.program
+                ));
+            }
             result["use"] = located(hint, std::env::current_exe().ok().as_deref()).into();
         }
     }

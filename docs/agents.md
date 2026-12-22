@@ -184,12 +184,12 @@ slug; the exact rules and the field names per kind are in
 [`docs/cli.md`](./cli.md#placeholders).
 
 - **For one command**: `rowel run --env STRIPE_KEY=rowel://work/stripe/apiKey -- stripe balance retrieve`
-  asks you to allow that exact command line, runs it with the value in its
-  environment only, and passes its output through a redactor that replaces
-  the value with the placeholder. The agent's shell never has the value.
-  **Allow once** is one run of the command: running it again asks again.
-  **Allow for this run** is every run of that line in the agent's session, for
-  at most 8 hours; when `rowel run` asks for itself, as it does above, it is
+  asks you to allow that exact command, in that folder, runs it with the value
+  in its environment only, and passes its output through a redactor that
+  replaces the value with the placeholder. The agent's shell never has the
+  value. **Allow once** is one run of the command: running it again asks again.
+  **Allow for this run** is every run of that command in the agent's session,
+  for at most 8 hours; when `rowel run` asks for itself, as it does above, it is
   the session, so that answer too is one run. See
   [`rowel run`](./cli.md#rowel-run).
 - **For an API**: run `rowel proxy` and point the SDK's base URL at
@@ -229,16 +229,26 @@ slug; the exact rules and the field names per kind are in
 Either way the dialog shows the exact place the secret goes: the full command
 line, or the host, path and methods and whether the value goes in a header or
 the body, or a token minted from it in a header. The command line is shown
-whole, wrapped, with the answers after it; Rowel refuses to ask about one longer than 2,000 characters or holding a
-newline, a tab or an invisible or bidirectional formatting character, which
-could make it read other than it runs, and the agent is told to put such a
-script in a file. **Allow for N days** writes a rule for exactly that place, and a rule
-for a header never covers the body. A command in `env` mode always asks unless
-a rule names its full command line, because the command itself can print what
-it is given. A host written as `*.example.com` stands for the subdomains of
-that one site and never reaches past it: Rowel refuses to ask about `*.com`,
-`*.github.io` or any other suffix under which anyone can register a name, and
-a `*.amazonaws.com` grant does not reach a bucket under `s3.amazonaws.com`.
+whole, wrapped, with the answers after it; Rowel refuses to ask about one longer
+than 2,000 characters or holding a newline, a tab or an invisible or
+bidirectional formatting character, which could make it read other than it runs,
+and the agent is told to put such a script in a file. Under the line are the
+folder it runs in and the program it runs, as a full path. Rowel checks both
+each time the value is asked for, along with the contents of the program and of
+every file the line names (`deploy.sh` in `sh deploy.sh`), and of the
+interpreter when the program is a script (`node` for `#!/usr/bin/env node`): if
+any of them differs from what you allowed, a rule does not apply and you are
+asked again, and a grant you already gave is refused. So expect one more dialog
+after you update a tool or edit a script. **Allow for N days** writes a rule for
+exactly that place, and a rule for a header never covers the body. A rule for a
+command written before Rowel checked this names only the line: it stays in the
+list until it ends or you remove it, and you are asked again. A command in `env`
+mode always asks unless a rule names its full command line, because the command
+itself can print what it is given. A host written as `*.example.com` stands for
+the subdomains of that one site and never reaches past it: Rowel refuses to ask
+about `*.com`, `*.github.io` or any other suffix under which anyone can register
+a name, and a `*.amazonaws.com` grant does not reach a bucket under
+`s3.amazonaws.com`.
 A path with a `..` in it, plain or encoded (`/v1/public/..%2Fcharges`), is
 never asked about either, and no grant covers one in a request: it reads as
 one place and a server may take it for another.
@@ -328,10 +338,18 @@ section. In short:
   grant id, which is good only for the item, place and mode you approved, and
   only until the grant ends.
 - **`env` mode is the weakest.** The command you approve receives the real
-  value and can print, store or send it, and a script the line names can still
-  be changed between your yes and the run. Approve only command lines you would
-  type yourself, and read a "for N days" rule as "this exact command, without
-  asking, until then".
+  value and can print, store or send it. Approve only command lines you would
+  type yourself, and read a "for N days" rule as "this exact command, in this
+  folder, without asking, until then".
+- **A command is checked as far as its own line goes.** Rowel compares the
+  folder, the program, the interpreter its `#!` line names when it is a
+  script, and the files named on the line. It does not check what
+  those load (an imported module, the `package.json` script behind `npm run`,
+  a Makefile, a script inside `sh -c '…'`), which other programs they start,
+  or the environment variables the agent sets, such as `NODE_OPTIONS`,
+  `PYTHONPATH` or `PATH`. An agent that can edit your project can change all
+  of those. For a script that will hold a real key, prefer one that does its
+  work itself, and be sparing with "for N days" on `npm run` and `make`.
 - **A secret sent as data is the API's to keep.** In the body of a request
   the value is data: an endpoint that stores or relays what it is sent (a
   mail, a message, a gist, a webhook) can hand it to someone else. Approve a

@@ -1,14 +1,13 @@
 import { useTranslation } from 'react-i18next'
 import type { AgentGrantAsk } from '@/api/browser'
+import CommandTarget from './CommandTarget'
 
 /**
  * What would happen if the user says yes, in one line per mode — and, for a
- * command, the line itself verbatim in a block, since that is the one process
- * the value goes to and the person should read what it is before allowing.
- * The block wraps anywhere and keeps every space, so no part of the line runs
- * out of sight sideways and a run of padding shows as the gap it is; it grows
- * with the line, which Rust bounds, and the dialog's body scrolls past it to
- * the answers. For a request it says where in the request the value goes,
+ * command, the command itself (`CommandTarget`), since that is the one process
+ * the value goes to and the person should read what it is before allowing: it
+ * grows with the line, which Rust bounds, and the dialog's body scrolls past
+ * it to the answers. For a request it says where in the request the value goes,
  * since that is what the grant covers: a header, which the API reads as the
  * caller's credential, or the body, which it takes as data it may keep or pass
  * on. For a token it says what goes in the header instead: a short-lived
@@ -32,12 +31,7 @@ export default function Target({ ask }: { ask: AgentGrantAsk }) {
             'The value goes into the environment of that one command only, and its output is checked for it.'
           )}
         </p>
-        <pre
-          className="mt-3 rounded-md bg-field px-3 py-2 font-mono text-sm text-text whitespace-break-spaces wrap-anywhere"
-          data-testid="agent-grant-command"
-        >
-          {target?.kind === 'command' ? target.line : ''}
-        </pre>
+        {target?.kind === 'command' && <CommandTarget target={target} />}
       </>
     )
   }

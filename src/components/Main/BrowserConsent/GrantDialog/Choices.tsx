@@ -22,9 +22,9 @@ import { clampDays, offersDays } from './days'
  * standing button clamps again on the way out, so Rust is never sent a length
  * it would refuse. The note under the days says what the rule would let
  * through, in the mode's own terms: a fill on a site, a header (or a token
- * in one) to an API, a value to one command line, a signature by any program
- * on the computer; for the body and the unvouched signature it says instead
- * that each such grant is asked for.
+ * in one) to an API, a value to one command while it stays the same, a
+ * signature by any program on the computer; for the body and the unvouched
+ * signature it says instead that each such grant is asked for.
  */
 export default function Choices({
   mode,
@@ -78,10 +78,10 @@ export default function Choices({
       : mode === 'env'
         ? several
           ? t(
-              'Allowing for days writes a rule: this client gives these items to exactly that command line without asking until then. Remove it any time in Settings › Browser & agents.'
+              'Allowing for days writes a rule: this client gives these items to exactly this command in this folder without asking until then, and asks again if the program or a file named on the line changes. Remove it any time in Settings › Browser & agents.'
             )
           : t(
-              'Allowing for days writes a rule: this client gives this item to exactly that command line without asking until then. Remove it any time in Settings › Browser & agents.'
+              'Allowing for days writes a rule: this client gives this item to exactly this command in this folder without asking until then, and asks again if the program or a file named on the line changes. Remove it any time in Settings › Browser & agents.'
             )
         : t(
             'Allowing for days writes a rule: this client fills this login on this site without asking until then. Remove it any time in Settings › Browser & agents.'

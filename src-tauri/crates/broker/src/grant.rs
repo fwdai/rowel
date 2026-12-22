@@ -111,7 +111,9 @@ pub enum Target {
         methods: Vec<String>,
     },
     /// `env`: a glob over the *full* command line, never `argv[0]` alone, so a
-    /// rule for `node deploy.js*` says nothing about `node -e …`.
+    /// rule for `node deploy.js*` says nothing about `node -e …`. A line is
+    /// text: which program it runs, where and with what in its files is
+    /// beside it, in a [`Pin`].
     Command(String),
     /// `sign`: the SSH key that signs, by its `SHA256:…` fingerprint, and
     /// what its signature is for ([`SshUse`]). The key is named itself, not
@@ -284,19 +286,16 @@ impl Target {
                 SshUse::Unverified => vec![key],
             },
         };
-        if let Some(c) = texts
-            .iter()
-            .flat_map(|t| t.chars())
-            .find(|&c| hides_text(c))
-        {
-            return Some(Unshowable::Hidden(c));
+        if let Some(hidden) = hidden_in(&texts) {
+            return Some(hidden);
         }
         if matches!(self, Target::Http { path, .. } if has_dot_segment(path)) {
             return Some(Unshowable::DotSegment);
         }
-        let chars: usize = texts.iter().map(|t| t.chars().count()).sum();
-        (!matches!(self, Target::Origin(_)) && chars > MAX_TARGET_CHARS)
-            .then_some(Unshowable::TooLong)
+        match self {
+            Target::Origin(_) => None,
+            _ => too_long(&texts),
+        }
     }
 
     /// The concrete places a *request's* target stands for when policy is
@@ -380,11 +379,62 @@ impl ResolveTarget {
 }
 
 /// What a sidecar says beside the placeholder it resolves: where the value
-/// is going.
+/// is going, and for a command, what it found the command to be a moment
+/// before it runs it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolveContext {
     pub target: ResolveTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
+}
+
+/// What a command line comes to on this machine: the folder it runs in, the
+/// program its first word is there, and what is in the files it names. The
+/// line alone says none of it, and whoever starts the command chooses the
+/// folder and the `PATH` and can write the files, so a yes to the line is
+/// kept to the pin it was asked with.
+///
+/// The command line tool measures it (`rowel_cli::pin`), when a grant is
+/// asked for and again right before the command runs, and the broker compares
+/// ([`pin_holds`]). A pin in a request is only the asker's word, which costs
+/// nothing: the value is released on the sidecar's own measurement, so a
+/// request that named another folder or program than the real one is good for
+/// nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pin {
+    /// The working directory, absolute and with its links resolved.
+    pub cwd: String,
+    /// The file the program is, absolute and with its links resolved.
+    pub program: String,
+    /// SHA-256, in hex, over the program's bytes, the path it was found at
+    /// and the bytes of every file the line names. Compared, never read.
+    pub digest: String,
+}
+
+impl Pin {
+    /// Why a dialog could not show the folder and the program whole and as
+    /// they are ([`Target::unshowable`]), or `None` when it can.
+    pub fn unshowable(&self) -> Option<Unshowable> {
+        let texts = [self.cwd.as_str(), self.program.as_str()];
+        hidden_in(&texts).or_else(|| too_long(&texts))
+    }
+
+    /// Whether a request may carry this pin: the dialog can show it, and the
+    /// digest is one, so nothing else is stored under that name.
+    pub fn fits(&self) -> bool {
+        self.unshowable().is_none()
+            && self.digest.len() == 64
+            && self.digest.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
+/// Whether what is allowed for `pinned` covers a command `measured` now: the
+/// same folder, program and contents. What an operator's rule allowed for a
+/// line alone is held to none.
+pub fn pin_holds(pinned: Option<&Pin>, measured: Option<&Pin>) -> bool {
+    pinned.is_none_or(|pin| measured == Some(pin))
 }
 
 /// `*.example.com` is the subdomains of `example.com`, not the apex: a rule
@@ -544,6 +594,21 @@ impl std::fmt::Display for Unshowable {
             ),
         }
     }
+}
+
+/// The first character of `texts` that hides text ([`hides_text`]).
+fn hidden_in(texts: &[&str]) -> Option<Unshowable> {
+    texts
+        .iter()
+        .flat_map(|t| t.chars())
+        .find(|&c| hides_text(c))
+        .map(Unshowable::Hidden)
+}
+
+/// Whether `texts` come to more than [`MAX_TARGET_CHARS`] together.
+fn too_long(texts: &[&str]) -> Option<Unshowable> {
+    let chars: usize = texts.iter().map(|t| t.chars().count()).sum();
+    (chars > MAX_TARGET_CHARS).then_some(Unshowable::TooLong)
 }
 
 /// Whether `c` hides text where it stands, so that a line holding it reads
@@ -768,6 +833,10 @@ pub struct GrantRequest {
     pub acting_for: Option<String>,
     pub items: ItemSelector,
     pub targets: Vec<Target>,
+    /// What the command line comes to: every `env` request has one, and no
+    /// other does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
     pub modes: Vec<Mode>,
     pub run_id: Option<String>,
     pub reason: Option<String>,
@@ -797,6 +866,11 @@ pub struct Grant {
     pub acting_for: Option<String>,
     pub items: ItemSelector,
     pub targets: Vec<Target>,
+    /// What the command has to be when a value is resolved ([`pin_holds`]).
+    /// Absent on one an operator's rule allowed for a line alone, and on every
+    /// grant that is not for a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
     pub modes: Vec<Mode>,
     pub approval: Approval,
     pub reason_required: bool,
@@ -851,6 +925,7 @@ impl Grant {
             acting_for: req.acting_for,
             items: req.items,
             targets: req.targets,
+            pin: req.pin,
             modes: req.modes,
             approval: terms.approval,
             reason_required: terms.reason_required,
@@ -1002,9 +1077,18 @@ mod tests {
             acting_for: None,
             items: ItemSelector::Ids(vec!["gh".into()]),
             targets: vec![Target::Origin("https://github.com".into())],
+            pin: None,
             modes: vec![Mode::Fill],
             run_id: None,
             reason: None,
+        }
+    }
+
+    fn pin() -> Pin {
+        Pin {
+            cwd: "/work/shop".into(),
+            program: "/bin/sh".into(),
+            digest: "0".repeat(64),
         }
     }
 
@@ -1443,6 +1527,54 @@ mod tests {
         let spoofed = Target::Origin("https://github.com\u{202E}moc.live".into());
         assert_eq!(spoofed.unshowable(), Some(Unshowable::Hidden('\u{202E}')));
         assert!(!spoofed.fits(Mode::Fill));
+    }
+
+    // A pin holds for the same folder, program and contents, each of them;
+    // what was allowed for a line alone is held to none.
+    #[test]
+    fn a_pin_holds_for_the_same_folder_program_and_contents_alone() {
+        let pinned = pin();
+        assert!(pin_holds(Some(&pinned), Some(&pin())));
+        assert!(!pin_holds(Some(&pinned), None));
+        for other in [
+            Pin {
+                cwd: "/tmp".into(),
+                ..pin()
+            },
+            Pin {
+                program: "/tmp/sh".into(),
+                ..pin()
+            },
+            Pin {
+                digest: "1".repeat(64),
+                ..pin()
+            },
+        ] {
+            assert!(!pin_holds(Some(&pinned), Some(&other)), "{other:?}");
+        }
+        assert!(pin_holds(None, None) && pin_holds(None, Some(&pinned)));
+    }
+
+    // The folder and the program are shown beside the line, so they are held
+    // to what the line is held to.
+    #[test]
+    fn a_pin_a_dialog_could_not_show_or_with_no_digest_does_not_fit() {
+        assert!(pin().fits());
+        let hidden = Pin {
+            cwd: "/work/\u{202E}pohs".into(),
+            ..pin()
+        };
+        assert_eq!(hidden.unshowable(), Some(Unshowable::Hidden('\u{202E}')));
+        let long = Pin {
+            program: "x".repeat(MAX_TARGET_CHARS),
+            ..pin()
+        };
+        assert_eq!(long.unshowable(), Some(Unshowable::TooLong));
+        for digest in ["", "abc", &"g".repeat(64), &"0".repeat(65)] {
+            let digest = digest.to_string();
+            assert!(!Pin { digest, ..pin() }.fits());
+        }
+        assert!(!hidden.fits() && !long.fits());
     }
 
     #[test]
@@ -1983,6 +2115,7 @@ mod tests {
                     path: "/v1/balance".into(),
                     method: "GET".into(),
                 },
+                pin: None,
             },
             ResolveContext {
                 target: ResolveTarget::Body {
@@ -1990,15 +2123,25 @@ mod tests {
                     path: "/token".into(),
                     method: "POST".into(),
                 },
+                pin: None,
             },
             ResolveContext {
                 target: ResolveTarget::Command("stripe balance retrieve".into()),
+                pin: None,
+            },
+            ResolveContext {
+                target: ResolveTarget::Command("sh deploy.sh".into()),
+                pin: Some(pin()),
             },
         ];
         let wire = serde_json::json!([
             { "target": { "http": { "host": "api.stripe.com", "path": "/v1/balance", "method": "GET" } } },
             { "target": { "body": { "host": "oauth2.googleapis.com", "path": "/token", "method": "POST" } } },
             { "target": { "command": "stripe balance retrieve" } },
+            {
+                "target": { "command": "sh deploy.sh" },
+                "pin": { "cwd": "/work/shop", "program": "/bin/sh", "digest": "0".repeat(64) },
+            },
         ]);
         assert_eq!(serde_json::to_value(&contexts).unwrap(), wire);
         assert_eq!(

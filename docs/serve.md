@@ -202,7 +202,10 @@ broker.
   no bucket under `s3.amazonaws.com`), whatever the file says. The floors of
   spec `03` hold whatever the rule says:
   cards and identities are stepped up, passkeys always ask, and `env` asks
-  unless the rule names the full command line. Every rule here is the
+  unless the rule names the full command line. A `command` rule here is for
+  the line wherever it runs and whatever its files hold; one a person writes
+  with `rowel approve --days` is also held to the folder, the program and the
+  files the line names ([`docs/cli.md`](./cli.md#rowel-run)). Every rule here is the
   operator's: `createdBy` reads as `{ "admin": "config" }` whatever the file
   says. The engine evaluates the baseline (any agent, any item, any target,
   `ask`, 15 minutes), then these, then the lockbox's own rules — the ones
@@ -245,7 +248,8 @@ rowel approve <id> --deny
 A grant ask marked stepped up prompts for the master password. `--days N`
 writes a standing rule into the lockbox, as the app's "for N days" does; an
 ask in `body` mode is announced as data the API may keep or pass on and is
-never kept as a rule, so `--days` is not offered for it and is refused.
+never kept as a rule, so `--days` is not offered for it and is refused, as it
+is for a command from a client too old to say which program it runs.
 `--run` is the app's "for this run", offered (`[--days N | --run]`) only when
 the request named a run: further requests the agent marks as the same run are
 served under the grant for at most 8 hours.

@@ -253,6 +253,7 @@ fn rule_of(add: RuleAdd) -> Result<Rule, Failure> {
         agents,
         items,
         targets: vec![target],
+        pin: None,
         modes: vec![mode],
         approval,
         ttl_ms: add.ttl_minutes.unwrap_or(DEFAULT_TTL_MINUTES) as i64 * MINUTE_MS,

@@ -81,6 +81,7 @@ fn stripe_rule(agent: &str, approval: Approval) -> Rule {
             path: "/v1/*".into(),
             methods: vec![],
         }],
+        pin: None,
         modes: vec![Mode::Header],
         approval,
         ttl_ms: 15 * 60 * 1000,
@@ -123,6 +124,7 @@ fn env_request(items: &[&str], line: &str) -> Value {
         "runId": "run-2",
         "items": { "ids": items },
         "targets": [{ "command": line }],
+        "pin": { "cwd": "/work/shop", "program": "/usr/bin/node", "digest": "0".repeat(64) },
         "modes": ["env"],
     })
 }

@@ -173,6 +173,7 @@ fn sign<H: SshHost>(host: &H, bindings: &Bindings, key: &[u8], data: &[u8]) -> O
             key: fingerprint(&public),
             purpose,
         }],
+        pin: None,
         modes: vec![Mode::Sign],
         run_id: None,
         reason: None,

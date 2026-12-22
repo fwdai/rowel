@@ -14,7 +14,7 @@ use rowel_core::store::{identity, EntryMeta, SqliteStore, VaultStore};
 use crate::actions::{self, Client, ClientKind, VisibleRef};
 use crate::audit::{Draft, Event};
 use crate::grant::{
-    Approval, CandidateItem, Grant, GrantReply, GrantRequest, ItemSelector, Mode, Probe,
+    pin_holds, Approval, CandidateItem, Grant, GrantReply, GrantRequest, ItemSelector, Mode, Probe,
     ResolveContext, State, Target, VisibleItem,
 };
 use crate::lockbox::{
@@ -285,11 +285,13 @@ pub fn decide(
     // to admit every item asked for ([`admits_all`]), where a page's grant
     // need only admit one of the page's logins. A grant answered for a run
     // serves that run alone, and a command's grant a run has claimed serves
-    // no further request ([`Grant::serves_run`]).
+    // no further request ([`Grant::serves_run`]). One for a command serves
+    // the command it was given for ([`pin_holds`]).
     let reusable = held.grants.iter_mut().find(|g| {
         g.client_key == client_key
             && g.is_active(now)
             && g.serves_run(req.run_id.as_deref())
+            && pin_holds(g.pin.as_ref(), req.pin.as_ref())
             && req.modes.iter().all(|m| g.modes.contains(m))
             && probes
                 .iter()
@@ -347,6 +349,11 @@ pub fn decide(
                 .map(|c| c.item.id.clone())
                 .collect(),
         );
+        // Nobody is asked, so the grant is as wide as the rule: one an
+        // operator wrote for a line alone holds the command to that line.
+        if grant.approval == Approval::Auto && rule.pin.is_none() {
+            grant.pin = None;
+        }
     }
     let candidates: Vec<Candidate> = candidates
         .into_iter()
@@ -499,6 +506,8 @@ fn is_secret(modes: &[Mode]) -> bool {
 /// writes covers exactly what the person was shown. A rule stored for a
 /// place no request may name any longer is kept and listed, and answers
 /// nothing: the request for it is refused here, before any rule is read.
+/// A command is asked for with what it is pinned to, which is shown too and
+/// held to the same ([`crate::grant::Pin::fits`]); nothing else has a pin.
 /// `sign` is the SSH agent's client's (`client_key`), and that client asks
 /// for nothing else: the SSH agent's switch is all that lets it in
 /// ([`clients_for`]), so it is held to the one mode the switch is about.
@@ -506,7 +515,11 @@ fn well_targeted(req: &GrantRequest, client_key: &str) -> bool {
     let ([target], [mode]) = (req.targets.as_slice(), req.modes.as_slice()) else {
         return false;
     };
-    target.fits(*mode) && (*mode == Mode::Sign) == (client_key == ssh::CLIENT_KEY)
+    let pinned = match &req.pin {
+        Some(pin) => *mode == Mode::Env && pin.fits(),
+        None => *mode != Mode::Env,
+    };
+    target.fits(*mode) && pinned && (*mode == Mode::Sign) == (client_key == ssh::CLIENT_KEY)
 }
 
 /// The clients a request of `client`'s is decided among: the lockbox's, and
@@ -660,9 +673,10 @@ pub fn settle(
 /// login picked at the site — not the page, since the rule outlives this
 /// visit. For a secret grant it is every item the request named and the
 /// request's one target, so a standing `env` rule names the full command
-/// line and lifts the floor for that line alone, and answers the whole
-/// request next time (`policy::evaluate`). For a signature it is the key and
-/// what it signed for: the user at the host, or the namespace.
+/// line and what it was pinned to, lifts the floor for that command alone,
+/// and answers the whole request next time (`policy::evaluate`). For a
+/// signature it is the key and what it signed for: the user at the host, or
+/// the namespace.
 /// `standing_for` takes one item, so it is given the first and the whole
 /// list put in its place; a settled
 /// grant has one target, one mode and at least one item ([`well_targeted`],
@@ -683,6 +697,7 @@ fn standing_rule(client_key: &str, grant: &Grant, days: u32, now: i64) -> policy
         .unwrap_or(Target::Command(String::new()));
     let mut rule = defaults::standing_for(client_key, &first_id, target, mode, days, now);
     rule.items = grant.items.clone();
+    rule.pin = grant.pin.clone();
     rule
 }
 
@@ -907,7 +922,9 @@ pub enum Resolution {
 /// one of its modes the target is served under
 /// ([`crate::grant::ResolveTarget::served_under`]) — `header` or `token` for a
 /// value the sidecar puts in a request header, `body` for one it puts in the
-/// body, which a grant asked for in the other covers nowhere. A command's
+/// body, which a grant asked for in the other covers nowhere — and a command
+/// must be, as the sidecar measured it for this very resolve, what the grant
+/// was given for ([`pin_holds`]). A command's
 /// grant good for one run ([`Grant::is_single_run`]) is claimed by the first
 /// run served under it, and refused to every other. Only then is
 /// the payload unsealed and the field read, and a field that is absent or
@@ -1092,7 +1109,8 @@ pub fn refuse_unmintable(
 
 /// What every release to a sidecar checks first, under the locks, and in
 /// this order ([`resolved`]): the switches; the grant by id, active, in the
-/// open lockbox the placeholder names, and not another run's; the item and a field its kind has;
+/// open lockbox the placeholder names, for the command it was given for, and
+/// not another run's; the item and a field its kind has;
 /// the mode of the grant's the place is served under, covering the item
 /// there — and for `token`, a placeholder for the item's key, the one field
 /// that mints. Then the item, unsealed. Every no is `GrantDenied`.
@@ -1115,6 +1133,7 @@ fn releasable(
     if !grant.is_active(now)
         || grant.lockbox_id != lockbox.id
         || !lockbox.is_named(store, &reference.lockbox)
+        || !pin_holds(grant.pin.as_ref(), rctx.pin.as_ref())
         || !grant.admits_run(asked.run_id)
     {
         return Err(Code::GrantDenied);

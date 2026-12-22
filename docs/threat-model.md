@@ -2666,14 +2666,13 @@ and asks for a grant in one of four modes, naming one place.
 
 | Mode | The value goes | The place named |
 | --- | --- | --- |
-| `env` | Into one child process's environment | The full command line |
+| `env` | Into one child process's environment | The full command line, the folder it runs in and the program it runs |
 | `header` | Into an HTTP request header | Host, path and methods |
 | `token` | Nowhere: a short-lived access token the app mints from it goes into an HTTP request header | Host, path and methods |
 | `body` | Into an HTTP request's JSON or form body | One endpoint: host and path with no `*` |
 
 The dialog shows that place. The person allows once, allows for N days (a
-rule for exactly that command line or request pattern, in that mode), or
-denies.
+rule for exactly that command or request pattern, in that mode), or denies.
 
 **The place must be showable whole and as it is** (`grant::Target::fits`).
 
@@ -2696,6 +2695,53 @@ denies.
 **`env` always asks unless a rule names the full line**, because a child
 process can print what it is given. A rule for `node deploy.js*` does not
 match `node -e …`.
+
+**A command is held to what it was, not only to its text** (`grant::Pin`).
+The agent chooses the folder and the `PATH` a command starts with and can
+write the files it names, so the same line can be another command a moment
+later. An `env` request therefore carries a pin:
+
+- the working directory, with its links resolved;
+- the file the program is, looked up on the `PATH` by `rowel` itself, with
+  its links resolved;
+- a SHA-256 over the program's bytes, the path it was found at, and the
+  bytes of every regular file an argument names, or names after its first
+  `=`. In `sh deploy.sh` that is the script as well as the shell;
+- in the same digest, when the program is itself a script, the interpreter
+  its `#!` line names: its bytes and the path it is found at. For
+  `#!/usr/bin/env node` that is `env` and the `node` it finds on the `PATH`
+  the command starts with, and `env` is known by the name its links lead to
+  as well as the one it is found under. That is one step, and those two
+  shapes: a line that gives `env` more than a name is refused, and the agent
+  is told to put the interpreter on the command line. Windows reads no `#!`
+  lines, so there is nothing to follow there.
+
+How the pin is used:
+
+- The command line tool measures it (`rowel_cli::pin`): the MCP server when
+  it asks, and `rowel run` when it asks and again right before it resolves.
+  `rowel run` then starts the very path it measured, in the folder it
+  measured, without looking the name up again.
+- The broker compares, never the tool (`grant::pin_holds`). A standing rule
+  whose pin differs does not apply, so the request is asked again. A held
+  grant whose pin differs refuses the resolve, so a script rewritten while
+  the dialog was up gets nothing.
+- The pin in a request is only the asker's word. A false one gains nothing:
+  the value is released on the pin the sidecar measured.
+- The folder and the program are held to the same rules for being shown as
+  the line.
+- A rule a dialog wrote before there were pins is kept and listed, and
+  answers nothing: its line is asked for again. An `env` request with no pin
+  is refused.
+- An operator's rule (`rowel serve`'s config, or a Rowel Server's) names a
+  line and is for that line, wherever it runs and whatever its files hold.
+
+A code signature is not checked in its place. It says who built a program,
+not which script it runs: an interpreter is validly signed whatever it is
+given, scripts carry no signature, much of what Homebrew, npm and cargo
+install is signed ad hoc or not at all, and Linux has no equivalent. The
+cost of a digest is one more ask after a tool is updated. What a pin does
+not cover is under [Residual risks](#residual-risks-with-agents).
 
 **`header` and `body` are separate**, because where the value goes decides
 who ends up with it. An API reads a header as the caller's credential. It
@@ -2794,12 +2840,14 @@ writes the arguments of `rowel run` and can start it as often as it likes.
 - A claimed grant is never handed to another request; that request goes to
   policy. A standing rule issues a grant per run without asking, so what it
   allows is any number of runs of its line until it expires.
-- The claim says nothing about what the command does. A script the line names
-  can be rewritten between the yes and the run it allows.
+- The claim says nothing about what the command is. That is the pin's, above:
+  a script the line names that is rewritten between the yes and the run is
+  refused the value.
 
 **The sidecars.**
 
-- **`rowel run`** sets the value in one child's environment and passes the
+- **`rowel run`** measures the command, resolves under what it measured, and
+  starts that program. It sets the value in one child's environment and passes the
   child's output through a redactor that replaces the value and its common
   encodings (base64 in both alphabets, percent-encoding, JSON escaping) with
   the placeholder. The redactor holds back the last bytes it read, one fewer
@@ -2821,7 +2869,8 @@ writes the arguments of `rowel run` and can start it as often as it likes.
   agent's shell runs it, and checks a command's output for a value released
   under a grant for the agent's session. Under a grant good for one run it is
   refused the value, the run being over, and the check is `rowel run`'s own
-  redactor.
+  redactor. The check measures the command again, so it is also skipped for a
+  command that changed a file its own line names.
 
 ### The command line's keys
 
@@ -3113,8 +3162,30 @@ live socket, and no two brokers write one lockbox under one install id.
   and on Safari the deletion does not run.
 - **The child process in `env` mode.** It holds the value and can print,
   store or send it. Policy floors the mode to `ask`, a standing rule names
-  the full command line, and the redactor is a second net. This is the
-  weakest mode. It exists for tools that accept a key no other way.
+  the full command line, folder and program, and the redactor is a second
+  net. This is the weakest mode. It exists for tools that accept a key no
+  other way.
+- **What a pinned command loads.** The pin covers the program and the files
+  its line names, and an agent that can write to the workspace can change
+  the rest. That includes a module a script imports, the `package.json`
+  script behind `npm run`, a `Makefile`, a folder given as an argument, a
+  name an interpreter completes (`node deploy` for `deploy.js`), and a
+  script named inside another argument (`sh -c './deploy.sh'`). It also
+  includes any program the command starts in turn, such as the `node` in
+  `env node deploy.js` or one a script calls by name. That one is found on
+  the agent's `PATH`, so a false `node` there still receives the value. Only
+  the `#!` line of the command's own program is followed, one step, and only `env`
+  under its own name, or a link to it, is known to look on the `PATH`: a
+  copy of `env` under another name, or any other interpreter that starts a
+  second program by name, is pinned itself and what it starts is not.
+- **The environment a command starts in.** The child inherits what the agent
+  gave `rowel run`. `NODE_OPTIONS`, `BASH_ENV`, `PYTHONPATH`, `LD_PRELOAD`,
+  `DYLD_INSERT_LIBRARIES` and their like make an unchanged program run other
+  code. Nothing is measured or removed, and the dialog says the environment
+  is not checked.
+- **Between the measurement and the run.** The files are read, the value is
+  resolved, and then the system opens the program again. An agent that
+  replaces a file inside those milliseconds is not caught.
 - **The redactor.** It catches the value as is and in the encodings listed
   above. A value transformed any other way passes. Values shorter than six
   bytes are never matched, since a needle that short would redact ordinary

@@ -605,9 +605,16 @@ mod tests {
         assert_eq!(request.modes, vec![Mode::Token]);
     }
 
+    /// A program every machine the tests run on has, as a command line names
+    /// it: this one.
+    fn this_program() -> String {
+        crate::command::quote(std::env::current_exe().unwrap().to_str().unwrap())
+    }
+
     #[test]
     fn an_env_secret_is_requested_at_the_command_line_and_the_hint_is_the_run_command() {
         let mut harness = known_agent(GrantAnswer::Active("stripe".into()));
+        let program = this_program();
         let replies = served(
             &mut harness,
             &[call(
@@ -615,28 +622,75 @@ mod tests {
                 json!({
                     "ref": "rowel://lb/stripe/apiKey",
                     "mode": "env",
-                    "target": "stripe balance retrieve --live --memo \"a b\"",
+                    "target": format!("{program} balance retrieve --live --memo \"a b\""),
                 }),
             )],
         );
         let (result, is_error) = tool_result(&replies[0]);
         assert!(!is_error, "{result}");
         assert_eq!(result["state"], "active");
-        assert!(result["use"].as_str().unwrap().starts_with(
-            "rowel run --grant grant-1 --env NAME=rowel://lb/stripe/apiKey -- stripe balance retrieve --live --memo 'a b'"
-        ));
+        assert!(result["use"].as_str().unwrap().starts_with(&format!(
+            "rowel run --grant grant-1 --env NAME=rowel://lb/stripe/apiKey -- {program} balance retrieve --live --memo 'a b'"
+        )));
         let connection = harness.host();
         let requests = connection.host().grant_requests.borrow();
         let (_, request) = &requests[0];
         assert_eq!(request.items, ItemSelector::Ids(vec!["stripe".into()]));
         assert_eq!(
             request.targets,
-            vec![Target::Command(
-                "stripe balance retrieve --live --memo 'a b'".into()
-            )],
+            vec![Target::Command(format!(
+                "{program} balance retrieve --live --memo 'a b'"
+            ))],
             "written as `rowel run` will name the line"
         );
         assert_eq!(request.modes, vec![Mode::Env]);
+    }
+
+    // The ask carries what the command is in the folder the agent named, and
+    // the hint says so; a program that is not found, or a folder that is not
+    // there, is the agent's to put right, and nobody is asked.
+    #[test]
+    fn an_env_secret_is_asked_for_with_the_folder_and_the_program() {
+        let mut harness = known_agent(GrantAnswer::Active("stripe".into()));
+        let dir = tempfile::tempdir().unwrap();
+        let ask = |target: &str, cwd: &std::path::Path| {
+            call(
+                tools::REQUEST_SECRET,
+                json!({ "ref": "rowel://lb/stripe/apiKey", "mode": "env", "target": target, "cwd": cwd }),
+            )
+        };
+        let program = this_program();
+        let replies = served(
+            &mut harness,
+            &[
+                ask(&program, dir.path()),
+                ask("no-such-program-here", dir.path()),
+                ask(&program, &dir.path().join("gone")),
+            ],
+        );
+        let (result, is_error) = tool_result(&replies[0]);
+        assert!(!is_error, "{result}");
+        {
+            let connection = harness.host();
+            let requests = connection.host().grant_requests.borrow();
+            assert_eq!(requests.len(), 1);
+            let pin = requests[0].1.pin.as_ref().expect("a pin");
+            let hint = result["use"].as_str().unwrap();
+            assert!(hint.contains(&format!("Run it in {}", pin.cwd)), "{hint}");
+            assert_eq!(
+                std::path::Path::new(&pin.cwd).canonicalize().unwrap(),
+                dir.path().canonicalize().unwrap()
+            );
+        }
+        for (reply, why) in replies[1..]
+            .iter()
+            .zip(["name it by its full path", "could not be opened"])
+        {
+            let (result, is_error) = tool_result(reply);
+            assert!(is_error);
+            assert_eq!(result["error"], "invalid_arguments");
+            assert!(result["message"].as_str().unwrap().contains(why));
+        }
     }
 
     #[test]

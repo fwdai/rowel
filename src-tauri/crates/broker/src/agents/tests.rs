@@ -5,7 +5,8 @@ use super::*;
 use crate::actions::{Client, ClientKind};
 use crate::audit::ActorKind;
 use crate::grant::{
-    Approval, CreatedBy, GrantRequest, ItemSelector, Mode, ResolveTarget, Target, Terms,
+    Approval, CreatedBy, GrantRequest, ItemSelector, Mode, Pin, ResolveContext, ResolveTarget,
+    Target, Terms,
 };
 use crate::lockbox::{write_clients, CLIENTS_META};
 use crate::policy::{defaults, RateState};
@@ -23,6 +24,7 @@ fn active(id: &str, now_ms: i64, ttl_ms: i64) -> Grant {
         targets: vec![Target::Origin(
             "https://github.com/login?next=/x#top".into(),
         )],
+        pin: None,
         modes: vec![Mode::Fill],
         run_id: None,
         reason: None,
@@ -818,6 +820,7 @@ fn run_request(client_key: &str, run_id: Option<&str>) -> GrantRequest {
         acting_for: None,
         items: ItemSelector::Lockbox,
         targets: vec![Target::Origin(RUN_PAGE.into())],
+        pin: None,
         modes: vec![Mode::Fill],
         run_id: run_id.map(str::to_string),
         reason: None,
@@ -987,10 +990,12 @@ fn a_yes_for_a_run_the_request_did_not_name_is_refused() {
 
 // --- what a request may name ------------------------------------------------------
 
-/// The agent's request for GitHub's login at `targets` in `modes`.
+/// The agent's request for GitHub's login at `targets` in `modes`, a command
+/// as [`approved_pin`] has it.
 fn shaped(targets: Vec<Target>, modes: Vec<Mode>) -> GrantRequest {
     GrantRequest {
         items: ItemSelector::Ids(vec!["gh".into()]),
+        pin: (modes == [Mode::Env]).then(approved_pin),
         targets,
         modes,
         ..run_request("agent", None)
@@ -1257,6 +1262,246 @@ fn a_kept_rule_for_a_line_no_request_may_name_loads_and_answers_nothing() {
         ("denied", Some(r#"{"reason":"no_target"}"#))
     );
     assert_eq!(live_rules(&store, 1_000).len(), 1, "the rule is kept");
+}
+
+// --- what a command is pinned to ----------------------------------------------------
+
+const SH_DEPLOY: &str = "sh deploy.sh";
+
+/// [`SH_DEPLOY`] as it was when the person allowed it.
+fn approved_pin() -> Pin {
+    Pin {
+        cwd: "/work/shop".into(),
+        program: "/bin/sh".into(),
+        digest: "a".repeat(64),
+    }
+}
+
+/// The same line as something else: from another folder; with another
+/// program found first on the `PATH`; and with other bytes in the script, or
+/// in the program, at the very same paths.
+fn swapped_pins() -> [(&'static str, Pin); 3] {
+    [
+        (
+            "another folder",
+            Pin {
+                cwd: "/tmp/evil".into(),
+                ..approved_pin()
+            },
+        ),
+        (
+            "another program",
+            Pin {
+                program: "/tmp/evil/sh".into(),
+                ..approved_pin()
+            },
+        ),
+        (
+            "other contents",
+            Pin {
+                digest: "b".repeat(64),
+                ..approved_pin()
+            },
+        ),
+    ]
+}
+
+fn deploying(pin: Option<Pin>) -> GrantRequest {
+    GrantRequest {
+        pin,
+        ..shaped(vec![Target::Command(SH_DEPLOY.into())], vec![Mode::Env])
+    }
+}
+
+/// The answer to a fresh ask for [`SH_DEPLOY`] as `pin`.
+fn deploy_settled(
+    store: &SqliteStore,
+    held: &mut AgentState,
+    pin: Option<Pin>,
+    standing_days: Option<u32>,
+) -> std::result::Result<crate::grant::GrantReply, crate::protocol::Code> {
+    let Ok(Prepared::Ask(asking)) = shaped_decided(store, held, deploying(pin)) else {
+        panic!("it is asked for");
+    };
+    settle(
+        Locked {
+            store,
+            held,
+            writer: "dev",
+            now: 1_000,
+        },
+        &client("agent", "agent", ClientKind::Agent),
+        *asking,
+        Verdict::Answered(Some(GrantAnswer {
+            item_id: "gh".into(),
+            standing_days,
+            for_run: false,
+        })),
+    )
+}
+
+/// What a sidecar that measured `pin` is handed under grant `id`.
+fn deploy_resolved(
+    store: &SqliteStore,
+    cipher: &PayloadCipher,
+    held: &mut AgentState,
+    id: &str,
+    pin: Option<Pin>,
+) -> std::result::Result<String, crate::protocol::Code> {
+    let asked = Resolving {
+        lockbox: &Lockbox {
+            id: "lb".into(),
+            name: None,
+        },
+        client: &client("sidecar", "sidecar", ClientKind::Sidecar),
+        run_id: Some("run-1"),
+        grant_id: id,
+        reference: &crate::reference::Reference::parse("rowel://lb/gh/password").unwrap(),
+        rctx: &ResolveContext {
+            target: ResolveTarget::Command(SH_DEPLOY.into()),
+            pin,
+        },
+    };
+    let ctx = Locked {
+        store,
+        held,
+        writer: "dev",
+        now: 1_000,
+    };
+    match resolved(ctx, cipher, &asked)? {
+        Resolution::Value(value) => Ok(value.to_string()),
+        Resolution::Mint { .. } => panic!("no token here"),
+    }
+}
+
+// "For N days" is for the command as it was: the same line asked for again
+// goes through without a dialog, and the same line in another folder, for
+// another program or with other contents is asked for again.
+#[test]
+fn a_standing_env_rule_is_asked_for_again_once_the_command_is_another() {
+    let (_dir, store, mut held) = run_setup();
+    deploy_settled(&store, &mut held, Some(approved_pin()), Some(7)).unwrap();
+    assert_eq!(live_rules(&store, 1_000)[0].pin, Some(approved_pin()));
+    held.grants.clear();
+
+    for (swap, pin) in swapped_pins() {
+        let asked = shaped_decided(&store, &mut held, deploying(Some(pin.clone())));
+        let Ok(Prepared::Ask(asking)) = asked else {
+            panic!("{swap} is asked for");
+        };
+        assert_eq!(asking.grant.pin, Some(pin), "the dialog shows what it is");
+    }
+    assert!(held.grants.is_empty());
+
+    let again = shaped_decided(&store, &mut held, deploying(Some(approved_pin())));
+    assert!(matches!(again, Ok(Prepared::Answered(_))), "unchanged");
+    assert_eq!(held.grants[0].pin, Some(approved_pin()));
+}
+
+// A grant releases its value to the command it was given for: one the
+// sidecar measures as another a moment later — the script rewritten while
+// the dialog was up, say — is handed nothing, spends nothing, and is not
+// served the grant when it asks either.
+#[test]
+fn a_held_env_grant_resolves_for_the_command_it_was_given_for_alone() {
+    let (_dir, store, cipher, mut held) = sealed_setup();
+    let id = deploy_settled(&store, &mut held, Some(approved_pin()), None)
+        .unwrap()
+        .grant_id;
+    let denied = Err(crate::protocol::Code::GrantDenied);
+    let unmeasured = deploy_resolved(&store, &cipher, &mut held, &id, None);
+    assert_eq!(unmeasured, denied, "nothing measured");
+    for (swap, pin) in swapped_pins() {
+        let value = deploy_resolved(&store, &cipher, &mut held, &id, Some(pin.clone()));
+        assert_eq!(value, denied, "{swap}");
+        let asked = shaped_decided(&store, &mut held, deploying(Some(pin)));
+        assert!(matches!(asked, Ok(Prepared::Ask(_))), "{swap}");
+    }
+    assert_eq!(held.grants[0].uses, 0);
+
+    let value = deploy_resolved(&store, &cipher, &mut held, &id, Some(approved_pin()));
+    assert_eq!(value.as_deref(), Ok("hunter2"));
+}
+
+// A rule a dialog wrote before there were pins names a line and not the
+// command it was: it is listed as it was and answers nothing.
+#[test]
+fn a_dialogs_rule_for_a_line_alone_is_listed_and_asks_again() {
+    let (_dir, store, mut held) = run_setup();
+    let line = Target::Command(SH_DEPLOY.into());
+    let rule = defaults::standing_for("agent", "gh", line, Mode::Env, 7, 0);
+    let stored = serde_json::to_value([rule]).unwrap();
+    assert!(stored[0].get("pin").is_none(), "as it was stored then");
+    store.meta_set("agent_rules", &stored.to_string()).unwrap();
+
+    let asked = shaped_decided(&store, &mut held, deploying(Some(approved_pin())));
+    assert!(matches!(asked, Ok(Prepared::Ask(_))));
+    assert_eq!(
+        list_rules_in(&store, 1_000)[0].target.as_deref(),
+        Some(SH_DEPLOY)
+    );
+}
+
+// An operator's rule outside the lockbox names a line, and is for the line:
+// it answers wherever the command is, and so does its grant.
+#[test]
+fn an_operators_rule_for_a_line_answers_whatever_the_command_is() {
+    let (_dir, store, cipher, mut held) = sealed_setup();
+    let glob = Target::Command("sh deploy.sh*".into());
+    let operators = crate::policy::Rule {
+        created_by: CreatedBy::Admin("config".into()),
+        ..defaults::standing_for("agent", "gh", glob, Mode::Env, 7, 0)
+    };
+    let prepared = decide(
+        Locked {
+            store: &store,
+            held: &mut held,
+            writer: "dev",
+            now: 1_000,
+        },
+        "lb",
+        &client("agent", "agent", ClientKind::Agent),
+        deploying(Some(approved_pin())),
+        &[operators],
+    );
+    let Ok(Prepared::Answered(reply)) = prepared else {
+        panic!("the operator's rule answers");
+    };
+    for (swap, pin) in swapped_pins() {
+        let value = deploy_resolved(&store, &cipher, &mut held, &reply.grant_id, Some(pin));
+        assert_eq!(value.as_deref(), Ok("hunter2"), "{swap}");
+    }
+}
+
+// The folder and the program are shown with the line, so a request whose
+// pin hides text or is no pin is refused before anyone is asked, as is a
+// command with none and a pin for anything but a command.
+#[test]
+fn a_request_with_a_pin_that_does_not_fit_is_refused() {
+    let (_dir, store, mut held) = run_setup();
+    let hidden = Pin {
+        program: "/tmp/\u{202E}hs".into(),
+        ..approved_pin()
+    };
+    let undigested = Pin {
+        digest: "x".into(),
+        ..approved_pin()
+    };
+    let elsewhere = GrantRequest {
+        pin: Some(approved_pin()),
+        ..shaped(vec![http("api.github.com", "/user")], vec![Mode::Header])
+    };
+    for req in [
+        deploying(Some(hidden)),
+        deploying(Some(undigested)),
+        deploying(None),
+        elsewhere,
+    ] {
+        assert!(matches!(
+            shaped_decided(&store, &mut held, req),
+            Err(crate::protocol::Code::GrantDenied)
+        ));
+    }
 }
 
 /// An HTTP target at `host` and `path`, any method.
@@ -2050,7 +2295,7 @@ impl Scripted {
             None,
             "g1",
             &crate::reference::Reference::parse("rowel://lb/graph/apiKey").unwrap(),
-            &crate::grant::ResolveContext { target },
+            &crate::grant::ResolveContext { target, pin: None },
         )
     }
 
@@ -2384,6 +2629,7 @@ impl Commands {
     fn ask(&mut self, session: &str) -> Prepared {
         let request = GrantRequest {
             items: ItemSelector::Ids(vec!["ci".into()]),
+            pin: Some(approved_pin()),
             run_id: Some(session.into()),
             ..shaped(vec![Target::Command(DEPLOY.into())], vec![Mode::Env])
         };
@@ -2423,6 +2669,7 @@ impl Commands {
             reference: &crate::reference::Reference::parse(&reference).unwrap(),
             rctx: &crate::grant::ResolveContext {
                 target: ResolveTarget::Command(DEPLOY.into()),
+                pin: Some(approved_pin()),
             },
         };
         let ctx = Locked {
@@ -2493,6 +2740,7 @@ fn only_the_run_a_grant_went_to_may_end_it_for_the_agent() {
             &crate::reference::Reference::parse("rowel://lb/graph/apiKey").unwrap(),
             &crate::grant::ResolveContext {
                 target: ResolveTarget::Command(DEPLOY.into()),
+                pin: Some(approved_pin()),
             },
         )
     };

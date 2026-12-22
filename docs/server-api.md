@@ -444,7 +444,12 @@ verify is `AssociationFailed`; the server never falls back to asking a person.
 Everything after association is the broker's protocol as `docs/cli.md`
 describes it — `request-grant`, `wait-grant`, `resolve` from the sidecar —
 with the approval, when a rule asks for one, routed to a member's app through
-the stream above.
+the stream above. An `env` `request-grant` carries `"pin": { "cwd", "program",
+"digest" }` beside `targets`, and a `resolve` for a command the same beside
+`context.target`: the folder, the program's resolved path and a SHA-256 in hex
+the command line tool measured (`rowel_broker::grant::Pin`). An `env` request
+without one is refused, and a grant that has one is served only for an equal
+one.
 
 `WS <origin>/v1/extension` ❌ is the same channel for a remote browser's
 extension, let in by a one-time enrollment code minted for a fill grant.

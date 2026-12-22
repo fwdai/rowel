@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
 use super::grant::{
-    hides_text, GrantReply, GrantRequest, ItemSelector, Mode, ResolveContext, State, Target,
+    hides_text, GrantReply, GrantRequest, ItemSelector, Mode, Pin, ResolveContext, State, Target,
 };
 use super::hub::Hub;
 use super::passkeys::{self, Assertion, Registration};
@@ -685,6 +685,7 @@ impl<H: Host> Connection<H> {
                         acting_for: None,
                         items: ItemSelector::Ids(logins.iter().map(|l| l.id.clone()).collect()),
                         targets: vec![Target::Origin(url.to_string())],
+                        pin: None,
                         modes: vec![Mode::Fill],
                         run_id: None,
                         reason: None,
@@ -872,6 +873,12 @@ impl<H: Host> Connection<H> {
                 let items: ItemSelector = field_of(message, "items").ok_or(Code::GrantDenied)?;
                 let targets: Vec<Target> = field_of(message, "targets").ok_or(Code::GrantDenied)?;
                 let modes: Vec<Mode> = field_of(message, "modes").ok_or(Code::GrantDenied)?;
+                // Only an `env` request has one. One that does not read is
+                // refused rather than taken for absent.
+                let pin: Option<Pin> = match message.get("pin") {
+                    None | Some(Value::Null) => None,
+                    Some(_) => Some(field_of(message, "pin").ok_or(Code::GrantDenied)?),
+                };
                 if targets.is_empty() || modes.is_empty() {
                     return Err(Code::GrantDenied.into());
                 }
@@ -881,6 +888,7 @@ impl<H: Host> Connection<H> {
                     acting_for: None,
                     items,
                     targets,
+                    pin,
                     modes,
                     run_id: (!run_id.is_empty()).then(|| run_id.to_string()),
                     reason: (!reason.is_empty()).then_some(reason),
