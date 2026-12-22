@@ -373,8 +373,10 @@ pub trait Host {
     fn wait_grant(&self, client: &Client, id: &str, timeout_ms: u64) -> Result<GrantReply, Code>;
     /// The state of grant `id`, `uses` filled. Only for the grant's own client.
     fn grant_status(&self, client: &Client, id: &str) -> Result<GrantReply, Code>;
-    /// The client is done with grant `id`: revoke it and sign out of its sites.
-    fn end_grant(&self, client: &Client, id: &str) -> Result<(), Code>;
+    /// The client is done with grant `id`: revoke it and sign out of its
+    /// sites. Its own grant, or the one its run `run_id` was the one run of
+    /// ([`Grant::claimed_by_run`](super::grant::Grant::claimed_by_run)).
+    fn end_grant(&self, client: &Client, id: &str, run_id: Option<&str>) -> Result<(), Code>;
     /// The client withdraws the grant request of its run `run_id` that is
     /// still waiting on a person — whoever asked it stopped waiting — from a
     /// connection of its own, the one that asked being blocked on the answer.
@@ -425,7 +427,9 @@ pub trait Host {
     /// the grant is active, was issued in the lockbox `reference` names and
     /// the open one, admits the item, covers the target in the mode the
     /// target implies ([`ResolveTarget::mode`](super::grant::ResolveTarget::mode)),
-    /// and that the field exists on the item; a yes is a use, counted and
+    /// that `run_id`, the sidecar's own run, is one the grant admits
+    /// ([`Grant::admits_run`](super::grant::Grant::admits_run)), and that the
+    /// field exists on the item; a yes is a use, counted and
     /// written as a `used` row. Everything that is not a yes is `GrantDenied`
     /// (or `GrantExpired` from `Grant::use_once`), whatever the reason: a
     /// grant id is a capability, and why it did not work is not for whoever
@@ -434,6 +438,7 @@ pub trait Host {
     fn resolve(
         &self,
         _client: &Client,
+        _run_id: Option<&str>,
         _grant_id: &str,
         _reference: &Reference,
         _ctx: &ResolveContext,
@@ -911,7 +916,7 @@ impl<H: Host> Connection<H> {
             "end-grant" => {
                 let client = self.admit(action, message)?;
                 let grant_id = grant_id_of(message)?;
-                self.host.end_grant(&client, grant_id)?;
+                self.host.end_grant(&client, grant_id, run_id_of(message))?;
                 Ok(params(json!({ "ok": true })))
             }
             // Sent on a second connection while the first waits on the ask:
@@ -919,9 +924,7 @@ impl<H: Host> Connection<H> {
             // come down, and the first hears how its ask ended.
             "withdraw-request" => {
                 let client = self.admit(action, message)?;
-                let run_id = Some(str_of(message, "runId"))
-                    .filter(|id| !id.is_empty() && id.chars().count() <= MAX_RUN_ID_CHARS)
-                    .ok_or(Code::NoValidUuidProvided)?;
+                let run_id = run_id_of(message).ok_or(Code::NoValidUuidProvided)?;
                 self.host.withdraw_request(&client, run_id);
                 Ok(params(json!({ "ok": true })))
             }
@@ -935,14 +938,18 @@ impl<H: Host> Connection<H> {
             // the host answers under the grant. A `ref` or `context` that
             // does not read is `GrantDenied`, the same word as a grant that
             // does not cover it: the grant id is a capability, and a request
-            // under one is not told which part of it was wrong.
+            // under one is not told which part of it was wrong. A `runId` that
+            // does not read is no run at all, which a grant good for one run
+            // does not serve.
             "resolve" => {
                 let client = self.admit(action, message)?;
                 let grant_id = grant_id_of(message)?;
                 let reference =
                     Reference::parse(str_of(message, "ref")).ok_or(Code::GrantDenied)?;
                 let ctx: ResolveContext = field_of(message, "context").ok_or(Code::GrantDenied)?;
-                let value = self.host.resolve(&client, grant_id, &reference, &ctx)?;
+                let value =
+                    self.host
+                        .resolve(&client, run_id_of(message), grant_id, &reference, &ctx)?;
                 // From here the value lives in a `serde_json::Value`: the
                 // sealed reply is built in memory and leaves through the
                 // connection's buffers, the same ones that carry a fill's
@@ -1189,6 +1196,13 @@ fn grant_id_of(message: &Map<String, Value>) -> Result<&str, Code> {
     Some(str_of(message, "grantId"))
         .filter(|id| !id.is_empty())
         .ok_or(Code::NoValidUuidProvided)
+}
+
+/// The `runId` the message carries, or `None` when it names none a host would
+/// keep: absent, empty, or longer than an id is.
+fn run_id_of(message: &Map<String, Value>) -> Option<&str> {
+    Some(str_of(message, "runId"))
+        .filter(|id| !id.is_empty() && id.chars().count() <= MAX_RUN_ID_CHARS)
 }
 
 /// A typed field of the message, or `None` when it is absent or not of that

@@ -557,7 +557,8 @@ impl<T: Transport> Agent<T> {
         )
     }
 
-    /// The run id every grant request of this process carries.
+    /// The run id every grant request, resolve and end of this process
+    /// carries.
     pub fn run_id(&self) -> &str {
         &self.run_id
     }
@@ -708,7 +709,10 @@ impl<T: Transport + Send + 'static> Broker for Agent<T> {
     }
 
     fn end_grant(&mut self, grant_id: &str) -> Result<Map<String, Value>, AgentError> {
-        self.call("end-grant", json!({ "grantId": grant_id }))
+        self.call(
+            "end-grant",
+            json!({ "grantId": grant_id, "runId": self.run_id }),
+        )
     }
 
     fn list_visible(&mut self) -> Result<Map<String, Value>, AgentError> {
@@ -725,6 +729,7 @@ impl<T: Transport + Send + 'static> Broker for Agent<T> {
         ctx: &ResolveContext,
     ) -> Result<Zeroizing<String>, AgentError> {
         let message = json!({
+            "runId": self.run_id,
             "grantId": grant_id,
             "ref": reference.to_string(),
             "context": ctx,

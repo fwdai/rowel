@@ -2,7 +2,7 @@
 //! `Location` the upstream answers addressed back through the proxy.
 
 use http::{Method, StatusCode};
-use rowel_broker::grant::ResolveTarget;
+use rowel_broker::grant::{has_dot_segment, ResolveTarget, Unshowable};
 use rowel_core::host::is_loopback_host;
 
 use super::placeholder::carries_placeholder;
@@ -77,9 +77,14 @@ pub(super) fn upstream_of(uri: &http::Uri, allow_http: bool) -> Result<Upstream,
     // The URL as it will be sent: parsing collapses dot segments (`..`,
     // `%2e%2e`), and the grant is checked against that path, never the one
     // written — or `/v1/public/%2e%2e/charges` would pass a grant for
-    // `/v1/public/*` and reach `/v1/charges`.
+    // `/v1/public/*` and reach `/v1/charges`. A dot segment the parser does
+    // not see (`..%2F`, `..;/`) would be sent as it is, for a server to
+    // collapse: no grant covers such a path, and the agent hears why here.
     let url =
         reqwest::Url::parse(&url).map_err(|_| bad("the path must be /https/<host>/<path>"))?;
+    if has_dot_segment(url.path()) {
+        return Err(bad(&format!("the URL {}", Unshowable::DotSegment)));
+    }
     // In the clear only to this machine, where nobody sits on the way: a
     // grant for any other host is used over TLS or not at all. The host
     // checked is the one connected to, as parsed.
@@ -188,6 +193,42 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    // What the URL parser leaves in the path for a server to collapse is
+    // refused, saying so; an encoded slash with no dot segment is sent as
+    // written, since that is how an API takes a name with a slash in it.
+    #[test]
+    fn a_dot_segment_the_url_parser_does_not_collapse_is_refused_and_named() {
+        for dotted in [
+            "..%2Fcharges",
+            "%2e%2e%2fcharges",
+            "..%5ccharges",
+            "%252e%252e/charges",
+            "..;x=y/charges",
+        ] {
+            let uri = format!("/https/api.stripe.com/v1/public/{dotted}");
+            let refusal = upstream_of(&uri.parse().unwrap(), false).unwrap_err();
+            assert_eq!(
+                (refusal.status, refusal.error.as_str()),
+                (StatusCode::BAD_REQUEST, "bad_request"),
+                "{dotted}"
+            );
+            assert!(
+                refusal
+                    .message
+                    .starts_with("the URL has a `.` or `..` segment"),
+                "{}",
+                refusal.message
+            );
+        }
+        let uri = "/https/gitlab.com/api/v4/projects/group%2Fproject/issues?q=..%2Fx";
+        let up = upstream_of(&uri.parse().unwrap(), false).unwrap();
+        assert_eq!(up.path, "/api/v4/projects/group%2Fproject/issues");
+        assert_eq!(
+            up.url,
+            "https://gitlab.com/api/v4/projects/group%2Fproject/issues?q=..%2Fx"
+        );
     }
 
     // With the flag, `/http/` still reaches this machine only: a value for

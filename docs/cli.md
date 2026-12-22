@@ -246,7 +246,7 @@ the sidecar.
 | tool | asks for | returns |
 | --- | --- | --- |
 | `rowel_request_login { site, reason? }` | to sign in to `site` with one of the user's logins (`site` is an origin or a URL; only its origin is sent); the call waits for the user's answer | the grant: `grantId`, `state` (`active` or `pending`), `expiresAtMs`, `retryAfterMs` when pending because the dialog was busy (and then no `grantId`), `items` as `{ id, title, username }` |
-| `rowel_request_secret { ref, mode, target, cwd?, reason? }` | to use the secret `ref` names (a placeholder) in `mode` `env` — `target` is the full command line, exactly as it will run, and `cwd` the folder it will run in (the server's own when left out) — or `header` — `target` is `[METHOD[,METHOD] ]https://host/path-glob`, e.g. `GET,POST https://api.stripe.com/v1/*`, never a query string, and a host may start with `*.` only above one registrable domain (`*.stripe.com`, never `*.com` or `*.github.io`) — or `token` — `target` as for `header` — or `body` — `target` is the one endpoint that takes the secret as data, `[METHOD ]https://host/path` with no `*`, e.g. `POST https://oauth2.googleapis.com/token`; the call waits for the user's answer | the grant as above, plus `use`: the one line that uses it — for env, `rowel run --grant <id> --env NAME=<ref> -- <command>`; for header, token and body, the `X-Rowel-Grant: <id>` header and the placeholder to send through `rowel proxy`, and where in the request it goes |
+| `rowel_request_secret { ref, mode, target, cwd?, reason? }` | to use the secret `ref` names (a placeholder) in `mode` `env` — `target` is the full command line, exactly as it will run, and `cwd` the folder it will run in (the server's own when left out) — or `header` — `target` is `[METHOD[,METHOD] ]https://host/path-glob`, e.g. `GET,POST https://api.stripe.com/v1/*`, never a query string, and a host may start with `*.` only above one registrable domain (`*.stripe.com`, never `*.com` or `*.github.io`) — or `token` — `target` as for `header` — or `body` — `target` is the one endpoint that takes the secret as data, `[METHOD ]https://host/path` with no `*`, e.g. `POST https://oauth2.googleapis.com/token`; the call waits for the user's answer | the grant as above, plus `use`: the one line that uses it — for env, `rowel run --grant <id> --env NAME=<ref> -- <command>`, good for one run; for header, token and body, the `X-Rowel-Grant: <id>` header and the placeholder to send through `rowel proxy`, and where in the request it goes |
 | `rowel_wait { grant_id }` | the state of a grant left `pending` without a `retryAfterMs` (an approval routed to someone else); the desktop app answers at once, a server holds the call while the approval is routed; call again while it is still pending | the grant as it stands |
 | `rowel_list_visible {}` | what the user has made visible to this agent | `items` as `{ ref, title, kind, fields }` |
 | `rowel_end { grant_id }` | to end a grant; a sign-in grant also signs the browser out of the site | `{ ok: true }` |
@@ -273,6 +273,10 @@ saying what is missing (`TokenNotSetUp`), and `rowel serve` refuses token
 mode outright (`TokenUnsupported`).
 The agent gets the grant id and the line to run; the value goes to the sidecar
 that runs it — `rowel run` for env, `rowel proxy` for header, token and body.
+An `env` grant is good for one run of the command, so the agent requests it
+again before each further run: the user is asked again, unless a standing rule
+names the line or they allowed it for the agent's session. Grants for the other
+modes last their 15 minutes, for any number of requests.
 The line names the command `rowel`, and says after it where that program
 is: the full path of the binary serving the call. An agent whose shell does
 not find `rowel` on its `PATH` runs it by that path. The path is given as it
@@ -405,8 +409,15 @@ and exit 1. A command line Rowel would not ask about (above) is a usage
 mistake, said on stderr with what to do instead, exit 2, before anything is
 asked. The grant is for this one command, so it is ended as soon as
 every value is resolved, before the command starts: nothing after that needs
-it, and a signal or a kill cannot leave it open. A `--grant` you bring — from `rowel_request_secret`, say — is
-used and left alone.
+it, and a signal or a kill cannot leave it open.
+
+A `--grant` you bring — from `rowel_request_secret`, say — is good for one run
+too. Each `rowel run` is a run of its own, naming itself to the app by an id it
+makes up as it starts; the first to resolve a value claims the grant, resolves
+as many as its command needs, and ends it. Any other `rowel run` under the same
+id is refused, whatever it asks for. The exception is a grant the user allowed
+for the agent's session (**Allow for this run**), which serves every run of the
+line for at most 8 hours and is left alone.
 
 Every placeholder is then resolved under the grant for this command; one
 the grant does not cover is named on stderr (never its value) and exit 1. The
@@ -497,6 +508,17 @@ X-Rowel-Grant: <grant id from rowel_request_secret>
   its parent, so `*.amazonaws.com` never matches `bucket.s3.amazonaws.com` or
   an EC2 host. Name such a host exactly. An IP address has no subdomains.
   A `body` grant names one host and one path, with no `*` in either.
+- **The path** is matched as it is sent, without the query: a `*` runs over
+  any characters, `/` included. A `..` or `%2e%2e` segment is collapsed first,
+  so the grant is checked against the path it leads to. One that only a server
+  would collapse is refused (`400`), because the server would act on another
+  path than the one checked: a `.` or `..` segment that shows once the path is
+  percent-decoded as many times as it goes, a backslash is read as a slash and
+  a segment is cut at a `;`, `?` or `#` (`..%2F`, `..%5C`, `%252e%252e/`,
+  `..;/`). A grant asked for such a path is refused before anyone is asked. An
+  encoded slash with no dot segment is sent and matched as written, so
+  GitLab's `/api/v4/projects/group%2Fproject/…` and npm's `/@scope%2Fname`
+  work.
 - **How a value is written** depends on where it lands, decided once per
   request from the content type: as is in a header; JSON-escaped in a JSON
   body (a placeholder in a JSON document is always inside a string, and the
@@ -580,7 +602,7 @@ placeholder when one is at fault and never a value:
 
 | status | `error` | when |
 | --- | --- | --- |
-| 400 | `bad_request` | a path not of the form `/https/<host>/<path>`, `/http/` without `--allow-http` or to a host not on this machine, a placeholder in the URL |
+| 400 | `bad_request` | a path not of the form `/https/<host>/<path>`, `/http/` without `--allow-http` or to a host not on this machine, a placeholder in the URL, an encoded `.` or `..` segment in the path |
 | 400 | `no_placeholder` | nothing in the headers or the JSON or form body to put a value in |
 | 400 | `bad_header` | a resolved value that cannot be sent as a header |
 | 403 | `no_grant` | no `X-Rowel-Grant` |
@@ -602,7 +624,9 @@ The redactor as a filter: stdin to stdout. Its values come the only
 legitimate way, by resolving each `--ref` under the grant at the place the
 grant names (`--command` for an env grant, `--http GET api.stripe.com/v1/balance`
 for a header grant; `--http` resolves for a request header, so a body grant
-releases nothing to it). With no `--ref` it copies.
+releases nothing to it). It is a run of its own, so it is refused an env grant
+a `rowel run` has used, and uses up one that none has. With no `--ref` it
+copies.
 
 The redactor replaces every occurrence of a released value with its
 placeholder, in the value's exact bytes and in the forms a program commonly
@@ -648,7 +672,11 @@ says it outright.
   tool's output scanned for the values. A hit ends the grant (a refusal is
   ignored: the grant may be an agent's, which only it can end) and adds a
   line of context for the agent saying a secret released under grant `<id>`
-  appeared in the output and the grant was ended — never the value. No
+  appeared in the output and the grant was ended — never the value. This
+  checks grants the user allowed for the agent's session: one good for a
+  single run is over once that run has its values, so the hook is served none
+  and says nothing, and what checks that run's output is `rowel run`'s own
+  redactor. No
   grant in the command (`rowel run` asked for and ended its own), no
   placeholders, or no hit: nothing. The file of `--env-file` is not read by
   the hook. The command is measured again in the folder the event names

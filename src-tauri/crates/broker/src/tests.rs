@@ -618,8 +618,8 @@ impl Host for Recording {
     fn grant_status(&self, client: &Client, id: &str) -> Result<GrantReply, Code> {
         self.inner.grant_status(client, id)
     }
-    fn end_grant(&self, client: &Client, id: &str) -> Result<(), Code> {
-        self.inner.end_grant(client, id)
+    fn end_grant(&self, client: &Client, id: &str, run_id: Option<&str>) -> Result<(), Code> {
+        self.inner.end_grant(client, id, run_id)
     }
     fn visible_items(
         &self,
@@ -654,11 +654,12 @@ impl Host for Recording {
     fn resolve(
         &self,
         client: &Client,
+        run_id: Option<&str>,
         grant_id: &str,
         reference: &Reference,
         ctx: &ResolveContext,
     ) -> Result<Zeroizing<String>, Code> {
-        self.inner.resolve(client, grant_id, reference, ctx)
+        self.inner.resolve(client, run_id, grant_id, reference, ctx)
     }
 }
 
@@ -2642,6 +2643,7 @@ fn a_sidecar_resolves_an_env_grant_at_the_command_line_it_names() {
         &mut connection,
         "resolve",
         json!({
+            "runId": "run-1",
             "grantId": "g1",
             "ref": stripe_ref(),
             "context": { "target": { "command": "stripe balance retrieve --live" } },
@@ -2661,6 +2663,7 @@ fn a_sidecar_resolves_an_env_grant_at_the_command_line_it_names() {
             &mut connection,
             "resolve",
             json!({
+                "runId": "run-1",
                 "grantId": "g2",
                 "ref": gh_ref(field),
                 "context": { "target": { "command": "gh auth login" } },
@@ -2669,6 +2672,30 @@ fn a_sidecar_resolves_an_env_grant_at_the_command_line_it_names() {
         assert_eq!(response["value"], value, "{field}");
     }
     assert_eq!(uses_of(&connection, "g2"), 2);
+
+    // The grant is the first run's now. Another run is refused, and so is a
+    // resolve that names no run, or names one longer than a run id is; and
+    // only the run it went to may end it, being no grant of the sidecar's.
+    let long = "r".repeat(65);
+    for run in [json!("run-2"), json!(null), json!(""), json!(long)] {
+        let resolve = json!({
+            "runId": run,
+            "grantId": "g2",
+            "ref": gh_ref("password"),
+            "context": { "target": { "command": "gh auth login" } },
+        });
+        let refused = extension.send(&mut connection, "resolve", resolve);
+        assert_eq!(error_code(&refused), Code::GrantDenied as u8, "{run}");
+        let end = json!({ "runId": run, "grantId": "g2" });
+        let refused = extension.send(&mut connection, "end-grant", end);
+        assert_eq!(error_code(&refused), Code::GrantDenied as u8, "{run}");
+    }
+    assert_eq!(uses_of(&connection, "g2"), 2);
+    let end = json!({ "runId": "run-1", "grantId": "g2" });
+    assert_eq!(
+        extension.send(&mut connection, "end-grant", end)["ok"],
+        true
+    );
 }
 
 // The verb is the sidecar's alone: an agent — the model-facing surface — and

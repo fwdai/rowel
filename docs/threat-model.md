@@ -2545,7 +2545,8 @@ touch.
 
 **The dialog.** The person answers one of:
 
-- **Allow once.**
+- **Allow once.** The rule's 15-minute window, and for a command a single run
+  in it (**One run of a command**, below).
 - **Allow for this run.** Further requests carrying the same run id are
   allowed for at most 8 hours. The run id is the agent's own claim, so the
   8-hour cap is what bounds an agent that lies about it.
@@ -2805,11 +2806,45 @@ address wildcard is refused before it is asked, `rowel admin rules add`
 refuses to write one, and an approval a Rowel Server routes with one is not
 shown to the person.
 
+**Path patterns** (`grant::has_dot_segment`). A path in an HTTP grant or rule
+is a glob over the path as sent. A path with a `.` or `..` segment matches no
+grant and no rule, and no request may name one, however the segment is
+spelled: the path is percent-decoded until it stops changing, a backslash is
+read as a slash, and a segment is cut at `;`, `?` or `#` before it is
+compared. So a grant for `/v1/public/*` does not cover
+`/v1/public/..%2Fcharges`, which a server that decodes first takes for
+`/v1/charges`. The broker makes the check at every release, whatever the
+sidecar normalised. An encoded slash without a dot segment is allowed, since
+APIs take names with slashes in them that way. What is left is under
+[residual risks](#residual-risks-with-agents).
+
 **Release.** The value is released by one protocol action, `resolve`, that
 only a client of kind `sidecar` may send, under the same switches and locks
 as a fill, for a grant that is active in the open lockbox and covers that
 item at that place in that mode. Each resolve is a counted use and an audit
 row naming the sidecar, the field and the place, never the value.
+
+**One run of a command.** An `env` grant is good for one run, whether a person
+or a standing rule allowed it, unless it was answered *for this run*, which
+means the agent's session. The adversary is the agent: it holds the grant id,
+writes the arguments of `rowel run` and can start it as often as it likes.
+
+- A run is one `rowel` process, by the random id it makes as it starts and
+  sends with every `resolve`. The first run served under the grant claims it
+  (`Grant::served_to`), in the same step as the use's audit row, and every
+  other run is refused, whatever field it asks for. The run keeps the grant
+  for all its placeholders, so a command may take several values.
+- The host enforces this, so it does not rest on `rowel run` ending the grant,
+  which it does once it has its values. A `resolve` that names no run is
+  refused under such a grant.
+- The run id is the sidecar's word: a stolen sidecar key can name the same run
+  twice. The agent has no such key.
+- A claimed grant is never handed to another request; that request goes to
+  policy. A standing rule issues a grant per run without asking, so what it
+  allows is any number of runs of its line until it expires.
+- The claim says nothing about what the command is. That is the pin's, above:
+  a script the line names that is rewritten between the yes and the run is
+  refused the value.
 
 **The sidecars.**
 
@@ -2833,9 +2868,11 @@ row naming the sidecar, the field and the place, never the value.
   names, since whoever starts the proxy chooses its environment. It redacts
   the response.
 - **`rowel hook`** rewrites `NAME=rowel://… cmd` into `rowel run` before the
-  agent's shell runs it, and ends a grant whose value appears in a command's
-  output. The check after a command measures it again, so it is skipped for
-  a command that changed a file its own line names.
+  agent's shell runs it, and checks a command's output for a value released
+  under a grant for the agent's session. Under a grant good for one run it is
+  refused the value, the run being over, and the check is `rowel run`'s own
+  redactor. The check measures the command again, so it is also skipped for a
+  command that changed a file its own line names.
 
 ### The command line's keys
 
@@ -2860,7 +2897,8 @@ model-facing surface never holds it.
 - **The grant id is a bearer capability** between agent and sidecar: 128
   random bits bound to one lockbox, one item set, one place and one mode for
   15 minutes. A process that reads it can resolve what the person allowed,
-  and only while the grant is active.
+  and only while the grant is active; a command's, only until a run has
+  claimed it.
 
 ### The SSH agent
 
@@ -3172,6 +3210,15 @@ live socket, and no two brokers write one lockbox under one install id.
   vault locked during the exchange, leaves the item holding a dead key. So
   does an edit of the item opened before a rotation and saved after it: the
   editor saves the whole item, the key it was opened with included.
+- **A server that reads a request its own way.** A path pattern is held to
+  the path as sent. Dot segments are refused in every common spelling, but a
+  server can still act on another path than the one it was sent: one that
+  cuts the decoded path at `%3F`, `%23` or `%00` drops what a pattern with
+  text after its `*` (`/v1/*/public`) was meant to require, one that takes
+  overlong UTF-8 (`%c0%ae`) or `%u002e` for a dot walks up, and one that
+  honours `X-Original-URL` or `X-HTTP-Method-Override` takes the path or the
+  method from a header the agent wrote. None of these is refused: `%3F` and
+  `%23` occur in real names (`C%23`), and the rest are quirks of one server.
 - **An older `rowel proxy`.** A proxy built before `body` mode names every
   resolve as a header's and is not held to the place. The command line ships
   with the app (on macOS and Linux, as a link to its binary), so the two are

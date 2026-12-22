@@ -555,6 +555,44 @@ async fn a_placeholder_in_the_url_is_refused_before_anything_is_resolved() {
     assert_eq!(proxy.uses(), 0);
 }
 
+// The host is never asked, so the agent reads what is wrong with the path
+// rather than a grant that does not cover it; an encoded slash that leads
+// nowhere else goes out as it was written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_with_an_encoded_dot_segment_is_refused_before_anything_is_resolved() {
+    let proxy = proxy(granting_stripe).await;
+    let get = |path: &str| {
+        proxy
+            .client
+            .get(proxy.url(path))
+            .header("authorization", format!("Bearer {REF}"))
+            .header(GRANT_HEADER, GRANT)
+            .send()
+    };
+    for path in [
+        "/v1/public/..%2Fcharges",
+        "/v1/public/%252e%252e%252fcharges",
+        "/v1/public/..;/charges",
+    ] {
+        let response = get(path).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"], "bad_request");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("`..` segment"), "{message}");
+    }
+    assert_eq!(proxy.uses(), 0);
+    assert!(proxy.seen.lock().unwrap().is_empty());
+
+    let response = get("/projects/group%2Fproject/issues").await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(proxy.uses(), 1);
+    assert_eq!(
+        proxy.last_seen()["path"],
+        "/projects/group%2Fproject/issues"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_grant_header_or_an_unknown_grant_is_forbidden_without_a_value() {
     let proxy = proxy(granting_stripe).await;

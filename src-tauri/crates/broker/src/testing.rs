@@ -138,6 +138,15 @@ pub struct MockGrant {
     pub state: State,
     pub uses: u32,
     pub served_to: Option<String>,
+    /// Answered for the run: an `env` grant that serves more than one.
+    pub for_run: bool,
+}
+
+impl MockGrant {
+    /// `Grant::is_single_run`, as the scripted host sees it.
+    fn is_single_run(&self) -> bool {
+        self.mode == Mode::Env && !self.for_run
+    }
 }
 
 /// How the scripted host answers `request_grant`.
@@ -390,6 +399,7 @@ impl Mock {
                 state: State::Active,
                 uses: 0,
                 served_to: None,
+                for_run: false,
             },
         );
         self
@@ -692,6 +702,7 @@ impl Host for Mock {
                         state: State::Active,
                         uses: 0,
                         served_to: None,
+                        for_run: false,
                     },
                 );
                 let items = self.visible_item(item).into_iter().collect();
@@ -705,11 +716,17 @@ impl Host for Mock {
     fn grant_status(&self, client: &Client, id: &str) -> Result<GrantReply, Code> {
         self.status_of(client, id)
     }
-    fn end_grant(&self, client: &Client, id: &str) -> Result<(), Code> {
+    // The client's own grant, or the one its run claimed.
+    fn end_grant(&self, client: &Client, id: &str, run_id: Option<&str>) -> Result<(), Code> {
         let mut grants = self.grants.borrow_mut();
         let grant = grants
             .get_mut(id)
-            .filter(|grant| grant.client_key == client.key)
+            .filter(|grant| {
+                grant.client_key == client.key
+                    || (grant.is_single_run()
+                        && run_id.is_some()
+                        && grant.served_to.as_deref() == run_id)
+            })
             .ok_or(Code::GrantDenied)?;
         grant.state = State::Revoked;
         self.ended.borrow_mut().push(id.to_string());
@@ -806,11 +823,13 @@ impl Host for Mock {
     // grant exists — anyone's, the id being the capability — and is active,
     // in this lockbox, for this item, in a mode the target is served under,
     // at this target (or anywhere), and the item has the field. A `token`
-    // grant is served the item's access token, and only for its key. A yes
-    // is a use.
+    // grant is served the item's access token, and only for its key. An `env`
+    // grant not answered for the run is claimed by the first run served under
+    // it. A yes is a use.
     fn resolve(
         &self,
         _client: &Client,
+        run_id: Option<&str>,
         grant_id: &str,
         reference: &Reference,
         ctx: &ResolveContext,
@@ -824,7 +843,9 @@ impl Host for Mock {
             && ctx.target.served_under(grant.mode)
             && pin_holds(grant.pin.as_ref(), ctx.pin.as_ref())
             && (grant.targets.is_empty() || grant.targets.iter().any(|t| t.matches(&probe)));
-        if !covered {
+        let admitted = !grant.is_single_run()
+            || run_id.is_some_and(|run| grant.served_to.as_deref().is_none_or(|by| by == run));
+        if !covered || !admitted {
             return Err(Code::GrantDenied);
         }
         let secret = self
@@ -841,6 +862,9 @@ impl Host for Mock {
         };
         if self.audit_fails.get() {
             return Err(Code::AuditUnavailable);
+        }
+        if grant.is_single_run() {
+            grant.served_to = run_id.map(String::from);
         }
         grant.uses += 1;
         Ok(Zeroizing::new(value.clone()))

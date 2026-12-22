@@ -138,8 +138,11 @@ pub fn pre(event: &Value, platform: Platform, program: &str) -> Option<Value> {
 /// -- cmd args…` command, every placeholder is resolved under that grant at
 /// that command line and the tool's output scanned for the values; a hit
 /// ends the grant (a refusal is ignored: the grant may be an agent's, which
-/// only it can end) and tells the agent. A command without `--grant` was a
-/// grant `rowel run` asked for and ended itself.
+/// only it can end) and tells the agent. Only a grant answered for the
+/// agent's run still resolves here: one good for a single run went to the
+/// `rowel run` the hook comes after, whose output its redactor has been
+/// through, and there is nothing to scan for. A command without `--grant`
+/// was a grant `rowel run` asked for and ended itself.
 pub fn post(event: &Value, platform: Platform, broker: &mut dyn Broker) -> Option<Value> {
     let tool_input = shell_event(event, platform)?;
     let line = tool_input.get("command")?.as_str()?;
@@ -483,7 +486,8 @@ mod end_to_end {
     use super::*;
     use crate::testing::{known_sidecar, Harness, SIDECAR_KEY};
 
-    /// A sidecar whose own env grant `g1` for the Stripe key is in force.
+    /// A sidecar whose own env grant `g1` for the Stripe key is in force,
+    /// answered for the run.
     fn with_own_grant() -> Harness {
         let mock = Mock::unlocked();
         mock.grants.borrow_mut().insert(
@@ -497,6 +501,7 @@ mod end_to_end {
                 state: State::Active,
                 uses: 0,
                 served_to: None,
+                for_run: true,
             },
         );
         known_sidecar(mock)
@@ -596,6 +601,25 @@ mod end_to_end {
                 "{platform:?}"
             );
         }
+    }
+
+    // A grant good for one run went to the `rowel run` whose output this is:
+    // the hook, a run of its own, is served no value and says nothing.
+    #[test]
+    fn a_grant_the_command_used_up_leaves_the_post_hook_nothing_to_say() {
+        let mut harness = with_own_grant();
+        {
+            let connection = harness.host();
+            let mut grants = connection.host().grants.borrow_mut();
+            let grant = grants.get_mut("g1").unwrap();
+            (grant.for_run, grant.served_to) = (false, Some("the run".into()));
+        }
+        let event = post_event(Platform::ClaudeCode, RUN, "sk_test_mock\n");
+        assert_eq!(
+            hooked(&mut harness, Phase::Post, Platform::ClaudeCode, &event),
+            None
+        );
+        assert_eq!(harness.host().host().grants.borrow()["g1"].uses, 0);
     }
 
     #[test]

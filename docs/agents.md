@@ -187,7 +187,11 @@ slug; the exact rules and the field names per kind are in
   asks you to allow that exact command, in that folder, runs it with the value
   in its environment only, and passes its output through a redactor that
   replaces the value with the placeholder. The agent's shell never has the
-  value. See [`rowel run`](./cli.md#rowel-run).
+  value. **Allow once** is one run of the command: running it again asks again.
+  **Allow for this run** is every run of that command in the agent's session,
+  for at most 8 hours; when `rowel run` asks for itself, as it does above, it is
+  the session, so that answer too is one run. See
+  [`rowel run`](./cli.md#rowel-run).
 - **For an API**: run `rowel proxy` and point the SDK's base URL at
   `http://127.0.0.1:7400/https/api.stripe.com`. The agent sends the
   placeholder where the key would go and the grant id in an `X-Rowel-Grant`
@@ -217,8 +221,9 @@ slug; the exact rules and the field names per kind are in
   token URL or client ID is refused, saying so.
 - **Hooks**: with `rowel hook pre` and `rowel hook post` configured as the
   agent's shell hooks, a command the agent writes as `STRIPE_KEY=rowel://… cmd`
-  is rewritten into the `rowel run` form before it runs, and a command whose
-  output shows a released value ends its grant. The configuration for each
+  is rewritten into the `rowel run` form before it runs, and output that shows
+  a value released for the agent's session is pointed out to the agent. The
+  configuration for each
   platform is in [`rowel hook`](./cli.md#rowel-hook).
 
 Either way the dialog shows the exact place the secret goes: the full command
@@ -244,6 +249,9 @@ the subdomains of that one site and never reaches past it: Rowel refuses to ask
 about `*.com`, `*.github.io` or any other suffix under which anyone can register
 a name, and a `*.amazonaws.com` grant does not reach a bucket under
 `s3.amazonaws.com`.
+A path with a `..` in it, plain or encoded (`/v1/public/..%2Fcharges`), is
+never asked about either, and no grant covers one in a request: it reads as
+one place and a server may take it for another.
 
 ## SSH keys
 

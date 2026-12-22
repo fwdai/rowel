@@ -1264,9 +1264,9 @@ fn a_kept_rule_for_a_line_no_request_may_name_loads_and_answers_nothing() {
 
 // --- what a command is pinned to ----------------------------------------------------
 
-const DEPLOY: &str = "sh deploy.sh";
+const SH_DEPLOY: &str = "sh deploy.sh";
 
-/// [`DEPLOY`] as it was when the person allowed it.
+/// [`SH_DEPLOY`] as it was when the person allowed it.
 fn approved_pin() -> Pin {
     Pin {
         cwd: "/work/shop".into(),
@@ -1307,11 +1307,11 @@ fn swapped_pins() -> [(&'static str, Pin); 3] {
 fn deploying(pin: Option<Pin>) -> GrantRequest {
     GrantRequest {
         pin,
-        ..shaped(vec![Target::Command(DEPLOY.into())], vec![Mode::Env])
+        ..shaped(vec![Target::Command(SH_DEPLOY.into())], vec![Mode::Env])
     }
 }
 
-/// The answer to a fresh ask for [`DEPLOY`] as `pin`.
+/// The answer to a fresh ask for [`SH_DEPLOY`] as `pin`.
 fn deploy_settled(
     store: &SqliteStore,
     held: &mut AgentState,
@@ -1352,10 +1352,11 @@ fn deploy_resolved(
             name: None,
         },
         client: &client("sidecar", "sidecar", ClientKind::Sidecar),
+        run_id: Some("run-1"),
         grant_id: id,
         reference: &crate::reference::Reference::parse("rowel://lb/gh/password").unwrap(),
         rctx: &ResolveContext {
-            target: ResolveTarget::Command(DEPLOY.into()),
+            target: ResolveTarget::Command(SH_DEPLOY.into()),
             pin,
         },
     };
@@ -1438,7 +1439,7 @@ fn a_held_env_grant_resolves_for_the_command_it_was_given_for_alone() {
 #[test]
 fn a_dialogs_rule_for_a_line_alone_is_listed_and_asks_again() {
     let (_dir, store, mut held) = run_setup();
-    let line = Target::Command(DEPLOY.into());
+    let line = Target::Command(SH_DEPLOY.into());
     let rule = defaults::standing_for("agent", "gh", line, Mode::Env, 7, 0);
     let stored = serde_json::to_value([rule]).unwrap();
     assert!(stored[0].get("pin").is_none(), "as it was stored then");
@@ -1450,7 +1451,7 @@ fn a_dialogs_rule_for_a_line_alone_is_listed_and_asks_again() {
     }
     assert_eq!(
         list_rules_in(&store, 1_000)[0].target.as_deref(),
-        Some(DEPLOY)
+        Some(SH_DEPLOY)
     );
 }
 
@@ -2320,6 +2321,7 @@ impl Scripted {
                 name: None,
             },
             &client("sidecar", "sidecar", ClientKind::Sidecar),
+            None,
             "g1",
             &crate::reference::Reference::parse("rowel://lb/graph/apiKey").unwrap(),
             &crate::grant::ResolveContext { target, pin: None },
@@ -2605,4 +2607,253 @@ fn a_token_ask_for_an_item_that_cannot_mint_is_refused_before_it_goes_up() {
     let (_dir, scripted, reply) = ask(graph_key());
     assert_eq!(reply.unwrap().state, State::Active);
     assert_eq!(scripted.agents().grants[0].modes, [Mode::Token]);
+}
+
+// --- one run of a command -----------------------------------------------------------------
+
+const DEPLOY: &str = "node deploy.js";
+
+/// The open lockbox with an env file of two keys in it, and what a coding
+/// agent's session and the `rowel run`s it starts do there.
+struct Commands {
+    _dir: tempfile::TempDir,
+    store: SqliteStore,
+    cipher: PayloadCipher,
+    held: AgentState,
+}
+
+impl Commands {
+    fn new() -> Self {
+        let (dir, store, cipher, held) = sealed_setup();
+        crate::testing::seed(
+            &store,
+            &cipher,
+            &rowel_core::models::Entry {
+                id: "ci".into(),
+                kind: "env".into(),
+                title: "CI".into(),
+                body: Some("A=one\nB=two\n".into()),
+                ..Default::default()
+            },
+        );
+        Self {
+            _dir: dir,
+            store,
+            cipher,
+            held,
+        }
+    }
+
+    fn locked(&mut self) -> Locked<'_> {
+        Locked {
+            store: &self.store,
+            held: &mut self.held,
+            writer: "dev",
+            now: 1_000,
+        }
+    }
+
+    /// The agent asks, in its session `session`, to use the env file for
+    /// [`DEPLOY`].
+    fn ask(&mut self, session: &str) -> Prepared {
+        let request = GrantRequest {
+            items: ItemSelector::Ids(vec!["ci".into()]),
+            pin: Some(approved_pin()),
+            run_id: Some(session.into()),
+            ..shaped(vec![Target::Command(DEPLOY.into())], vec![Mode::Env])
+        };
+        let agent = client("agent", "agent", ClientKind::Agent);
+        decide(self.locked(), "lb", &agent, request, &[]).unwrap()
+    }
+
+    /// The grant the session `s1` is given when the person answers `yes`.
+    fn granted(&mut self, yes: GrantAnswer) -> String {
+        let Prepared::Ask(asking) = self.ask("s1") else {
+            panic!("the baseline asks")
+        };
+        let agent = client("agent", "agent", ClientKind::Agent);
+        let answer = Verdict::Answered(Some(yes));
+        settle(self.locked(), &agent, *asking, answer)
+            .unwrap()
+            .grant_id
+    }
+
+    /// What the `rowel run` naming itself `run` is served for `key` of the
+    /// env file under grant `id`.
+    fn resolve(
+        &mut self,
+        run: Option<&str>,
+        id: &str,
+        key: &str,
+    ) -> std::result::Result<String, crate::protocol::Code> {
+        let reference = format!("rowel://lb/ci/body.{key}");
+        let asked = Resolving {
+            lockbox: &Lockbox {
+                id: "lb".into(),
+                name: None,
+            },
+            client: &client("sidecar", "sidecar", ClientKind::Sidecar),
+            run_id: run,
+            grant_id: id,
+            reference: &crate::reference::Reference::parse(&reference).unwrap(),
+            rctx: &crate::grant::ResolveContext {
+                target: ResolveTarget::Command(DEPLOY.into()),
+                pin: Some(approved_pin()),
+            },
+        };
+        let ctx = Locked {
+            store: &self.store,
+            held: &mut self.held,
+            writer: "dev",
+            now: 1_000,
+        };
+        match resolved(ctx, &self.cipher, &asked)? {
+            Resolution::Value(value) => Ok(value.to_string()),
+            Resolution::Mint { .. } => panic!("no token grant here"),
+        }
+    }
+}
+
+fn yes_once() -> GrantAnswer {
+    GrantAnswer {
+        item_id: "ci".into(),
+        standing_days: None,
+        for_run: false,
+    }
+}
+
+const DENIED: crate::protocol::Code = crate::protocol::Code::GrantDenied;
+
+// One yes is one run: the run that resolves first has every placeholder it
+// needs, and the next one is refused at the same line, for the value the
+// first had and for another key of the same item, and counts nothing.
+#[test]
+fn a_yes_once_for_a_command_serves_every_value_of_one_run_and_no_second_run() {
+    let mut commands = Commands::new();
+    let id = commands.granted(yes_once());
+    assert_eq!(commands.resolve(Some("r1"), &id, "A").as_deref(), Ok("one"));
+    assert_eq!(commands.resolve(Some("r2"), &id, "A"), Err(DENIED));
+    assert_eq!(commands.resolve(Some("r2"), &id, "B"), Err(DENIED));
+    assert_eq!(commands.resolve(Some("r1"), &id, "B").as_deref(), Ok("two"));
+    assert_eq!(commands.held.find_mut(&id).unwrap().uses, 2);
+}
+
+// A resolve that names no run could be any run's, so it is served nothing
+// under such a grant, claimed or not, and claims nothing.
+#[test]
+fn a_resolve_naming_no_run_is_refused_under_a_grant_good_for_one() {
+    let mut commands = Commands::new();
+    let id = commands.granted(yes_once());
+    assert_eq!(commands.resolve(None, &id, "A"), Err(DENIED));
+    assert_eq!(commands.resolve(Some("r1"), &id, "A").as_deref(), Ok("one"));
+    assert_eq!(commands.resolve(None, &id, "A"), Err(DENIED));
+}
+
+// The run a grant went to may end it, though the grant is the agent's: it is
+// over once its values are out. A run it did not go to may not, before or
+// after, and nor may any run end a grant answered for the session.
+#[test]
+fn only_the_run_a_grant_went_to_may_end_it_for_the_agent() {
+    let (_dir, scripted) = Scripted::minting(graph_key(), vec![]);
+    let sidecar = client("sidecar", "sidecar", ClientKind::Sidecar);
+    let resolve = |run: &str| {
+        host::resolve(
+            &scripted,
+            &Lockbox {
+                id: "lb".into(),
+                name: None,
+            },
+            &sidecar,
+            Some(run),
+            "g1",
+            &crate::reference::Reference::parse("rowel://lb/graph/apiKey").unwrap(),
+            &crate::grant::ResolveContext {
+                target: ResolveTarget::Command(DEPLOY.into()),
+                pin: Some(approved_pin()),
+            },
+        )
+    };
+    let end = |run: Option<&str>| host::end_grant(&scripted, &sidecar, "g1", run);
+    {
+        let mut held = scripted.agents();
+        let grant = held.find_mut("g1").unwrap();
+        grant.targets = vec![Target::Command(DEPLOY.into())];
+        grant.modes = vec![Mode::Env];
+        grant.for_run = true;
+    }
+    assert_eq!(resolve("r1").unwrap().as_str(), "rt-1");
+    assert_eq!(end(Some("r1")), Err(DENIED), "the session's");
+
+    scripted.agents().find_mut("g1").unwrap().for_run = false;
+    assert_eq!(end(Some("r1")), Err(DENIED), "nobody's yet");
+    assert_eq!(resolve("r1").unwrap().as_str(), "rt-1");
+    assert_eq!(end(Some("r2")), Err(DENIED));
+    assert_eq!(end(None), Err(DENIED));
+    assert_eq!(end(Some("r1")), Ok(()));
+    let state = scripted.agents().find_mut("g1").unwrap().state;
+    assert_eq!(state, State::Revoked);
+}
+
+// The claim is made with the use's row or not at all: a run the log would
+// not take was served nothing, so the grant is still any run's.
+#[test]
+fn a_run_whose_row_will_not_write_claims_nothing() {
+    let mut commands = Commands::new();
+    let id = commands.granted(yes_once());
+    commands.store.refuse_audit_writes().unwrap();
+    assert_eq!(
+        commands.resolve(Some("r1"), &id, "A"),
+        Err(crate::protocol::Code::AuditUnavailable)
+    );
+    let grant = commands.held.find_mut(&id).unwrap();
+    assert_eq!((grant.served_to.as_deref(), grant.uses), (None, 0));
+}
+
+// The agent asking twice before it runs anything is the same yes. Once a run
+// has claimed the grant, or for another session, whose run would race for
+// it, the request goes on to policy, which asks.
+#[test]
+fn a_commands_grant_is_handed_again_only_to_who_asked_and_only_until_a_run_claims_it() {
+    let mut commands = Commands::new();
+    let id = commands.granted(yes_once());
+    assert!(served_from(&commands.ask("s1"), &id));
+    assert!(matches!(commands.ask("s2"), Prepared::Ask(_)));
+    commands.resolve(Some("r1"), &id, "A").unwrap();
+    assert!(matches!(commands.ask("s1"), Prepared::Ask(_)));
+}
+
+// "Allow for this run" is the agent's session: every `rowel run` it starts
+// is served, and asking again gives the same grant.
+#[test]
+fn a_yes_for_the_session_serves_every_run_the_session_starts() {
+    let mut commands = Commands::new();
+    let id = commands.granted(GrantAnswer {
+        for_run: true,
+        ..yes_once()
+    });
+    for run in [Some("r1"), Some("r2"), None] {
+        assert_eq!(commands.resolve(run, &id, "A").as_deref(), Ok("one"));
+    }
+    assert!(served_from(&commands.ask("s1"), &id));
+    assert_eq!(commands.held.find_mut(&id).unwrap().served_to, None);
+}
+
+// A standing rule lets the command run again and again with nobody asked:
+// each request is a grant of its own, good for one run like any other.
+#[test]
+fn a_standing_rule_gives_each_run_a_grant_of_its_own_without_asking() {
+    let mut commands = Commands::new();
+    let mut id = commands.granted(GrantAnswer {
+        standing_days: Some(7),
+        ..yes_once()
+    });
+    for run in ["r1", "r2", "r3"] {
+        assert_eq!(commands.resolve(Some(run), &id, "A").as_deref(), Ok("one"));
+        assert_eq!(commands.resolve(Some("late"), &id, "A"), Err(DENIED));
+        let Prepared::Answered(reply) = commands.ask("s1") else {
+            panic!("the rule answers");
+        };
+        assert_ne!(reply.grant_id, id);
+        id = reply.grant_id;
+    }
 }

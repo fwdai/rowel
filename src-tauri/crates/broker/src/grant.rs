@@ -259,7 +259,8 @@ impl Target {
     /// and each method; the origin; an SSH user and host, or namespace —
     /// holds a character that hides text
     /// ([`hides_text`]), or they come to more than [`MAX_TARGET_CHARS`]
-    /// characters together. An origin is held to the characters and not to
+    /// characters together, or the path of an HTTP pattern reads as one
+    /// place and leads to another ([`has_dot_segment`]). An origin is held to the characters and not to
     /// the length: the extension in agent mode names the page's whole URL, as
     /// long as its query makes it, while the dialog shows only its site.
     pub fn unshowable(&self) -> Option<Unshowable> {
@@ -285,10 +286,16 @@ impl Target {
                 SshUse::Unverified => vec![key],
             },
         };
-        hidden_in(&texts).or_else(|| match self {
+        if let Some(hidden) = hidden_in(&texts) {
+            return Some(hidden);
+        }
+        if matches!(self, Target::Http { path, .. } if has_dot_segment(path)) {
+            return Some(Unshowable::DotSegment);
+        }
+        match self {
             Target::Origin(_) => None,
             _ => too_long(&texts),
-        })
+        }
     }
 
     /// The concrete places a *request's* target stands for when policy is
@@ -565,6 +572,8 @@ pub enum Unshowable {
     TooLong,
     /// Holds this character, which hides text ([`hides_text`]).
     Hidden(char),
+    /// Its path has a `.` or `..` segment ([`has_dot_segment`]).
+    DotSegment,
 }
 
 impl std::fmt::Display for Unshowable {
@@ -578,6 +587,10 @@ impl std::fmt::Display for Unshowable {
                 f,
                 "holds U+{:04X}, a control character or an invisible or bidirectional formatting character, which an approval dialog cannot show as it is",
                 u32::from(*c)
+            ),
+            Unshowable::DotSegment => write!(
+                f,
+                "has a `.` or `..` segment in its path, plain or encoded (as in `..%2F`, `%252e%252e/` or `..;/`), which a server may read as another path: write the path it leads to instead"
             ),
         }
     }
@@ -691,15 +704,47 @@ fn command_pattern(pattern: &str) -> Vec<Option<u8>> {
     tokens
 }
 
-/// Whether `path` has a `.` or `..` segment, written or percent-encoded: a
-/// path an HTTP client would collapse before sending, so the one a grant was
-/// checked against would not be the one the value went to. Such a probe
-/// matches no grant; the proxy sends and asks for the collapsed path.
-fn has_dot_segment(path: &str) -> bool {
-    path.split('/').any(|segment| {
-        let segment = segment.to_ascii_lowercase().replace("%2e", ".");
-        segment == "." || segment == ".."
-    })
+/// Whether `path` has a `.` or `..` segment by any reading a client, a proxy
+/// or a server on the way may give it: percent-decoded as many times as it
+/// goes, a backslash taken for a slash, and a segment ending at a `;`, whose
+/// parameters some servers drop, or at a decoded `?` or `#`, where one that
+/// parses the decoded path again cuts it. Such a path is checked as one place
+/// and acted on as another — `/v1/public/..%2Fcharges` is under
+/// `/v1/public/*` as text and is `/v1/charges` to a server that decodes
+/// before it resolves dot segments — so it matches no grant and no rule, and
+/// no request may name it.
+///
+/// The dot segment is what is refused, not the encoding: an encoded slash
+/// alone is how APIs take a name with a slash in it as one segment (GitLab's
+/// `group%2Fproject`), and without a `..` the decoded path still begins with
+/// everything a pattern says before its first `*`.
+pub fn has_dot_segment(path: &str) -> bool {
+    fully_decoded(path)
+        .split(|b| matches!(b, b'/' | b'\\'))
+        .any(|segment| {
+            let name = segment.split(|b| matches!(b, b';' | b'?' | b'#')).next();
+            matches!(name, Some(b"." | b".."))
+        })
+}
+
+/// `text` percent-decoded until nothing in it decodes further, in one pass:
+/// an escape is replaced as soon as its last digit is there, so a byte it
+/// decodes to can itself complete another (`%252e` is `%2e` is `.`). A `%`
+/// with no two hex digits after it stays as it is.
+fn fully_decoded(text: &str) -> Vec<u8> {
+    let hex = |b: u8| char::from(b).to_digit(16);
+    let mut decoded = Vec::with_capacity(text.len());
+    for byte in text.bytes() {
+        decoded.push(byte);
+        while let [.., b'%', high, low] = decoded[..] {
+            let (Some(high), Some(low)) = (hex(high), hex(low)) else {
+                break;
+            };
+            decoded.truncate(decoded.len() - 3);
+            decoded.push((high * 16 + low) as u8);
+        }
+    }
+    decoded
 }
 
 /// The walk behind both globs, over a pattern whose `None`s are wildcards.
@@ -844,7 +889,10 @@ pub struct Grant {
     /// under the same id afterwards is refused. The same extension may keep
     /// using it inside its window — the TOTP step, a username-first sign-in,
     /// a retried submit — which is why the grant stays multi-use rather than
-    /// being spent by the first fill. Absent on a grant stored before I2.
+    /// being spent by the first fill. A command's grant that is good for one
+    /// run ([`Grant::is_single_run`]) is claimed the same way by the first run
+    /// that resolves under it, and holds that run's id here. Absent on a grant
+    /// stored before I2.
     #[serde(default)]
     pub served_to: Option<String>,
     /// Answered *for this run*: a further request is served under this grant
@@ -906,9 +954,38 @@ impl Grant {
     /// Whether a further request carrying `run_id` may be served under this
     /// grant, as far as runs go: any request, for a grant answered once —
     /// its short window is the bound — and only one of the grant's own run
-    /// for a grant answered for the run.
+    /// for a grant answered for the run. A grant good for one run of a
+    /// command ([`Grant::is_single_run`]) is handed again only to whoever
+    /// asked for it, and only until a run claims it: anyone else would hold
+    /// an id that run is about to use up.
     pub fn serves_run(&self, run_id: Option<&str>) -> bool {
+        if self.is_single_run() {
+            return self.served_to.is_none() && self.run_id.as_deref() == run_id;
+        }
         !self.for_run || run_id.is_some_and(|run| self.run_id.as_deref() == Some(run))
+    }
+
+    /// Whether this grant is good for one run of its command: every grant for
+    /// a command's environment but one answered *for this run*. A run resolves
+    /// one value per placeholder, so what bounds it is who resolves
+    /// ([`Grant::admits_run`]) and not a count of uses.
+    pub fn is_single_run(&self) -> bool {
+        self.modes.contains(&Mode::Env) && !self.for_run
+    }
+
+    /// Whether a value may be released under this grant to the run `run_id`,
+    /// one `rowel` process. A grant good for one run admits the run that
+    /// claimed it or, unclaimed, any that names itself: a resolve that names
+    /// none could not be told from the next run's.
+    pub fn admits_run(&self, run_id: Option<&str>) -> bool {
+        !self.is_single_run()
+            || self.claimed_by_run(run_id)
+            || (self.served_to.is_none() && run_id.is_some())
+    }
+
+    /// Whether the run `run_id` is the one this grant's one run went to.
+    pub fn claimed_by_run(&self, run_id: Option<&str>) -> bool {
+        self.is_single_run() && run_id.is_some() && self.served_to.as_deref() == run_id
     }
 
     /// `Active`, inside its window, and not used up.
@@ -1532,6 +1609,90 @@ mod tests {
         }
     }
 
+    // A server that decodes the path once more than its client did, reads a
+    // backslash as a slash, drops a segment's parameters or splits the
+    // decoded text as a URL again walks up from each of these, so none is
+    // covered, and no request may name one.
+    #[test]
+    fn a_dot_segment_is_refused_however_it_is_spelled() {
+        for spelled in [
+            "..%2Fcharges",
+            "..%2fcharges",
+            "%2e%2e%2fcharges",
+            "%2E%2E%2Fcharges",
+            ".%2Fprices",
+            "a%2F..%2F..%2Fcharges",
+            "..%5ccharges",
+            "..\\charges",
+            "%252e%252e%252fcharges",
+            "%25252e%25252e%25252fcharges",
+            "%%32e%%32e/charges",
+            "..;/charges",
+            "..;x=y/charges",
+            "%2e%2e%3b/charges",
+            "..%3Bx%2Fy/charges",
+            "..%3F",
+            "..%23",
+            "..%2F",
+            "x/..",
+        ] {
+            let path = format!("/v1/public/{spelled}");
+            assert!(!http("/v1/public/*").matches(&get(&path)), "{path}");
+            assert_eq!(
+                http(&path).unshowable(),
+                Some(Unshowable::DotSegment),
+                "{path}"
+            );
+            for mode in [Mode::Header, Mode::Token, Mode::Body] {
+                assert!(!http(&path).fits(mode), "{path}");
+            }
+        }
+    }
+
+    // Deliberate: an encoded slash is how GitLab, npm and Cloud Storage take
+    // a name with a slash in it as one segment, and with no dot segment it
+    // cannot lead out of what a pattern covers.
+    #[test]
+    fn an_encoded_slash_without_a_dot_segment_is_covered_as_written() {
+        for (pattern, path) in [
+            ("/v1/public/*", "/v1/public/a%2Fb"),
+            ("/v1/public/*", "/v1/public/a%5Cb"),
+            ("/v1/public/*", "/v1/public/a%252Fb"),
+            ("/v1/public/*", "/v1/public/v1.2/x..y"),
+            ("/v1/public/*", "/v1/public/a%2eb"),
+            ("/v1/public/*", "/v1/public/..."),
+            ("/v1/public/*", "/v1/public/.well-known/x;v=.."),
+            ("/v1/public/*", "/v1/public/100%/%zz/%2"),
+            ("/v1/public/*", "/v1/public/%ff%00"),
+            (
+                "/api/v4/projects/group%2Fproject/*",
+                "/api/v4/projects/group%2Fproject/repository/files/src%2Fmain.rs",
+            ),
+            ("/@scope%2Fname", "/@scope%2Fname"),
+        ] {
+            assert!(http(pattern).matches(&get(path)), "{path}");
+            assert!(http(pattern).fits(Mode::Header), "{pattern}");
+            assert!(http(path).fits(Mode::Header), "{path}");
+        }
+        assert!(!http("/v1/public/*").matches(&get("/v1%2Fpublic/x")));
+    }
+
+    fn http(path: &str) -> Target {
+        Target::Http {
+            host: "api.example.com".into(),
+            path: path.into(),
+            methods: vec![],
+        }
+    }
+
+    fn get(path: &str) -> Probe<'_> {
+        Probe::Http {
+            host: "api.example.com",
+            path,
+            method: "GET",
+        }
+    }
+
     #[test]
     fn a_requests_target_becomes_one_probe_per_method_or_one_for_any() {
         let origin = Target::Origin("https://github.com".into());
@@ -1840,6 +2001,41 @@ mod tests {
         let mut stored = serde_json::to_value(&once).unwrap();
         stored.as_object_mut().unwrap().remove("forRun");
         assert!(!serde_json::from_value::<Grant>(stored).unwrap().for_run);
+    }
+
+    #[test]
+    fn a_commands_grant_is_good_for_one_run_unless_answered_for_the_session() {
+        let fresh = Grant {
+            modes: vec![Mode::Env],
+            run_id: Some("session".into()),
+            ..active(0, 1_000, None)
+        };
+        assert!(fresh.is_single_run());
+        assert!(fresh.admits_run(Some("r1")) && !fresh.admits_run(None));
+        assert!(fresh.serves_run(Some("session")) && !fresh.serves_run(Some("other")));
+        assert!(!fresh.claimed_by_run(None));
+
+        let claimed = Grant {
+            served_to: Some("r1".into()),
+            ..fresh.clone()
+        };
+        assert!(claimed.admits_run(Some("r1")) && claimed.claimed_by_run(Some("r1")));
+        assert!(!claimed.admits_run(Some("r2")) && !claimed.claimed_by_run(Some("r2")));
+        assert!(!claimed.serves_run(Some("session")));
+
+        for multi_run in [
+            Grant {
+                for_run: true,
+                ..fresh.clone()
+            },
+            Grant {
+                modes: vec![Mode::Header],
+                ..fresh
+            },
+        ] {
+            assert!(!multi_run.is_single_run());
+            assert!(multi_run.admits_run(None) && multi_run.admits_run(Some("r1")));
+        }
     }
 
     #[test]

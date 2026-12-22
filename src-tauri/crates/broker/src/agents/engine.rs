@@ -287,8 +287,9 @@ pub fn decide(
     // nothing and is written nowhere: its uses are `resolve`'s — and it has
     // to admit every item asked for ([`admits_all`]), where a page's grant
     // need only admit one of the page's logins. A grant answered for a run
-    // serves that run alone ([`Grant::serves_run`]), and one for a command
-    // serves the command it was given for ([`pin_holds`]).
+    // serves that run alone, and a command's grant a run has claimed serves
+    // no further request ([`Grant::serves_run`]). One for a command serves
+    // the command it was given for ([`pin_holds`]).
     let reusable = held.grants.iter_mut().find(|g| {
         g.client_key == client_key
             && g.is_active(now)
@@ -455,7 +456,7 @@ fn activate(
 }
 
 /// Count one use of `grant` — and claim it for `claim`, the extension served
-/// under another client's grant — write the `used` row `row` builds from the
+/// under another client's grant or the run of a command good for one — write the `used` row `row` builds from the
 /// counted copy, and only then keep the copy: a row that will not write
 /// leaves the grant exactly as it was, so a use the log does not hold never
 /// spends, counts or claims anything. Every use of a grant goes through here.
@@ -881,11 +882,13 @@ pub fn client_covered(
     Ok(false)
 }
 
-/// One placeholder a sidecar asks the value of: who asks, under which grant,
-/// which placeholder of the open lockbox, and where the value is to go.
+/// One placeholder a sidecar asks the value of: who asks, in which run of
+/// its own, under which grant, which placeholder of the open lockbox, and
+/// where the value is to go.
 pub struct Resolving<'a> {
     pub lockbox: &'a Lockbox,
     pub client: &'a Client,
+    pub run_id: Option<&'a str>,
     pub grant_id: &'a str,
     pub reference: &'a Reference,
     pub rctx: &'a ResolveContext,
@@ -917,7 +920,9 @@ pub enum Resolution {
 /// value the sidecar puts in a request header, `body` for one it puts in the
 /// body, which a grant asked for in the other covers nowhere — and a command
 /// must be, as the sidecar measured it for this very resolve, what the grant
-/// was given for ([`pin_holds`]). Only then is
+/// was given for ([`pin_holds`]). A command's
+/// grant good for one run ([`Grant::is_single_run`]) is claimed by the first
+/// run served under it, and refused to every other. Only then is
 /// the payload unsealed and the field read, and a field that is absent or
 /// empty is a refusal — there is nothing to serve. A yes is a use, counted
 /// and written as a `used` row that names the sidecar, the field and the one
@@ -962,11 +967,12 @@ pub fn resolved(
     };
     let clients = clients_in(store);
     let grant = held.find_mut(asked.grant_id).ok_or(Code::GrantDenied)?;
+    let claim = asked.run_id.filter(|_| grant.is_single_run());
     use_grant(
         store,
         writer,
         grant,
-        None,
+        claim,
         |counted| {
             let mut row = about(
                 draft(Event::Used, &asked.client.key, &clients),
@@ -1102,8 +1108,8 @@ pub fn refuse_unmintable(
 
 /// What every release to a sidecar checks first, under the locks, and in
 /// this order ([`resolved`]): the switches; the grant by id, active, in the
-/// open lockbox the placeholder names, for the command it was given for; the
-/// item and a field its kind has;
+/// open lockbox the placeholder names, for the command it was given for, and
+/// not another run's; the item and a field its kind has;
 /// the mode of the grant's the place is served under, covering the item
 /// there — and for `token`, a placeholder for the item's key, the one field
 /// that mints. Then the item, unsealed. Every no is `GrantDenied`.
@@ -1127,6 +1133,7 @@ fn releasable(
         || grant.lockbox_id != lockbox.id
         || !lockbox.is_named(store, &reference.lockbox)
         || !pin_holds(grant.pin.as_ref(), rctx.pin.as_ref())
+        || !grant.admits_run(asked.run_id)
     {
         return Err(Code::GrantDenied);
     }
