@@ -1,6 +1,7 @@
 //! What a command line comes to here and now ([`Pin`]): the folder it runs
 //! in, the program its first word is found to be, and a digest of that
-//! program and of every file the line names. `rowel run` measures it when it
+//! program, of what runs it when it is a script, and of every file the line
+//! names. `rowel run` measures it when it
 //! asks for a grant and again right before it resolves under one, and runs
 //! the very path it measured; the MCP server measures it when it asks for a
 //! command the agent will run; the broker compares the two.
@@ -8,11 +9,15 @@
 //! The digest knows nothing of interpreters. It covers the words that name a
 //! file, whatever the program does with them, so `sh deploy.sh`, `node
 //! deploy.js` and `python manage.py migrate` are pinned to the script as much
-//! as to what runs it. What those files load, a script named inside another
-//! word (`sh -c './deploy.sh'`), a folder, and the environment the command
+//! as to what runs it. A program that is itself a script is followed to its
+//! interpreter through its `#!` line ([`programs`]), since `./deploy.js` says
+//! no more of the `node` it is given to than its first line does. What those
+//! files load, a script named inside another word (`sh -c './deploy.sh'`), a
+//! folder, a program the command starts in turn, and the environment it
 //! starts in are not measured (`docs/threat-model.md`).
 
-use std::ffi::OsString;
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{is_separator, Path, PathBuf};
@@ -74,32 +79,35 @@ pub fn measure(argv: &[String], place: &Place) -> Result<Measured, String> {
         )
     })?;
     let name = argv.first().map(String::as_str).unwrap_or_default();
-    let program = find(name, &cwd, place).ok_or_else(|| {
+    let program = find(name, &cwd, &place.path).ok_or_else(|| {
         format!(
             "no program {name} was found from {}; name it by its full path",
             cwd.display()
         )
     })?;
-    let unreadable = |path: &Path, error: io::Error| {
-        format!(
-            "{} could not be read, so nothing can say whether it changes: {error}",
-            path.display()
-        )
-    };
     let resolved = program
         .canonicalize()
         .map_err(|error| unreadable(&program, error))?;
 
     // Every field is of a fixed length or led by its length, so no two
-    // commands write the same bytes. The path the program was found at is
-    // among them beside the one its links lead to, which the pin names: a
-    // link elsewhere to the same program can still have it load other files.
+    // commands write the same bytes. The path each program was found at is
+    // among them beside the one its links lead to: a link elsewhere to the
+    // same program can still have it load other files.
     let mut digest = Sha256::new();
     digest.update(b"rowel command pin v1\0");
-    let found = program.as_os_str().as_encoded_bytes();
-    digest.update((found.len() as u64).to_le_bytes());
-    digest.update(found);
-    digest.update(contents(&program).map_err(|error| unreadable(&program, error))?);
+    let programs = programs(&program, &cwd, &place.path)?;
+    digest.update((programs.len() as u64).to_le_bytes());
+    for found in &programs {
+        let links_to = found
+            .canonicalize()
+            .map_err(|error| unreadable(found, error))?;
+        for path in [found, &links_to] {
+            let path = path.as_os_str().as_encoded_bytes();
+            digest.update((path.len() as u64).to_le_bytes());
+            digest.update(path);
+        }
+        digest.update(contents(found).map_err(|error| unreadable(found, error))?);
+    }
     for (at, word) in argv.iter().enumerate().skip(1) {
         for (part, file) in named_files(word, &cwd) {
             digest.update((at as u64).to_le_bytes());
@@ -123,10 +131,17 @@ pub fn measure(argv: &[String], place: &Place) -> Result<Measured, String> {
     Ok(Measured { pin, program })
 }
 
+fn unreadable(path: &Path, error: io::Error) -> String {
+    format!(
+        "{} could not be read, so nothing can say whether it changes: {error}",
+        path.display()
+    )
+}
+
 /// The file `name` runs from `cwd`: the one it names when it is a path, else
-/// the first of that name on the `PATH` that can be run, an entry that is not
+/// the first of that name on `path` that can be run, an entry that is not
 /// absolute being read from `cwd`. Windows finds `name.exe` before `name`.
-fn find(name: &str, cwd: &Path, place: &Place) -> Option<PathBuf> {
+fn find(name: &str, cwd: &Path, path: &OsStr) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
     }
@@ -137,7 +152,7 @@ fn find(name: &str, cwd: &Path, place: &Place) -> Option<PathBuf> {
     let folders: Vec<PathBuf> = if name.contains(is_separator) {
         vec![cwd.to_path_buf()]
     } else {
-        std::env::split_paths(&place.path)
+        std::env::split_paths(path)
             .map(|folder| cwd.join(folder))
             .collect()
     };
@@ -157,6 +172,160 @@ fn runs(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn runs(path: &Path) -> bool {
     path.is_file()
+}
+
+/// How many programs one command may come to. A script run by a script run by
+/// `env` is a handful, and a kernel stops at about as many.
+const MAX_PROGRAMS: usize = 8;
+
+/// How much of a script a kernel reads for its `#!` line.
+const MAX_SHEBANG: usize = 256;
+
+/// `program`, and what the system runs it with when it is a script: the
+/// interpreter its `#!` line names, the program that one finds when it is
+/// `env`, and theirs in turn. `env` looks on the `PATH` the command starts
+/// with, `path`, or on the one its own words give it.
+///
+/// A line that cannot be followed with confidence is refused, and so is one
+/// that leads to no program: what is not known cannot be pinned, and the
+/// interpreter can always be named on the command line instead. On Windows no
+/// `#!` line is read, by the system or here.
+fn programs(program: &Path, cwd: &Path, path: &OsStr) -> Result<Vec<PathBuf>, String> {
+    let mut path = path.to_os_string();
+    let mut found = vec![program.to_path_buf()];
+    let mut at = 0;
+    while cfg!(unix) && at < found.len() {
+        let script = found[at].clone();
+        at += 1;
+        let mut head = Vec::new();
+        File::open(&script)
+            .and_then(|file| file.take(MAX_SHEBANG as u64).read_to_end(&mut head))
+            .map_err(|error| unreadable(&script, error))?;
+        if !head.starts_with(b"#!") {
+            continue;
+        }
+        let refused = |why: String| {
+            format!(
+                "{} is a script, and {why}; put the program that runs it first on the command line, by its full path, and the script after it",
+                script.display()
+            )
+        };
+        let unclear = || refused("its #! line does not say plainly what runs it".into());
+        let missing = |name: &str| refused(format!("no program {name:?} was found to run it"));
+
+        let (name, mut words) = shebang(&head).ok_or_else(unclear)?;
+        // The system opens the path as it stands, from the folder the command
+        // runs in; only `env` looks on the `PATH`.
+        let mut next = Some(cwd.join(&name))
+            .filter(|path| runs(path))
+            .ok_or_else(|| missing(&name))?;
+        loop {
+            let is_env = next.file_name() == Some(OsStr::new("env"));
+            found.push(next);
+            if found.len() > MAX_PROGRAMS {
+                return Err(unclear());
+            }
+            if !is_env {
+                break;
+            }
+            let name = env_program(&mut words, &mut path).ok_or_else(unclear)?;
+            next = find(&name, cwd, &path).ok_or_else(|| missing(&name))?;
+        }
+    }
+    Ok(found)
+}
+
+/// The interpreter a script's `#!` line names and the words it is given
+/// before the script, as the system reads them from `head`, the script's
+/// first [`MAX_SHEBANG`] bytes. macOS splits the words at spaces and ends the
+/// line at a `#`; elsewhere what follows the interpreter is one word. None
+/// when the line is not whole in `head`, is no text, or names nothing.
+fn shebang(head: &[u8]) -> Option<(String, VecDeque<String>)> {
+    const BLANK: [char; 2] = [' ', '\t'];
+    let end = head.iter().position(|byte| *byte == b'\n');
+    if end.is_none() && head.len() >= MAX_SHEBANG {
+        return None;
+    }
+    let mut line = std::str::from_utf8(&head[2..end.unwrap_or(head.len())]).ok()?;
+    if cfg!(target_os = "macos") {
+        line = line.split('#').next()?;
+    }
+    let line = line.trim_matches(BLANK);
+    if line.is_empty() || line.contains('\0') {
+        return None;
+    }
+    let (name, rest) = line.split_once(BLANK).unwrap_or((line, ""));
+    let rest = rest.trim_matches(BLANK);
+    let words = if cfg!(target_os = "macos") {
+        rest.split(BLANK)
+            .filter(|word| !word.is_empty())
+            .map(String::from)
+            .collect()
+    } else {
+        Some(rest.to_string())
+            .filter(|rest| !rest.is_empty())
+            .into_iter()
+            .collect()
+    };
+    Some((name.to_string(), words))
+}
+
+/// The program `env` runs when given `words`, which are taken up to and with
+/// it, `path` becoming the `PATH` it is looked for on. `-i`, `-u`, `-v`, `-S`,
+/// `--` and `NAME=value` are what `#!` lines hold. None for any other option,
+/// for a word `-S` would read quotes, an escape, a variable or a comment in,
+/// and when no program is named, where `env` would run the script again.
+fn env_program(words: &mut VecDeque<String>, path: &mut OsString) -> Option<String> {
+    let plain = |word: String| (!word.contains(['\\', '"', '\'', '$', '#'])).then_some(word);
+    let mut options = true;
+    while let Some(word) = words.pop_front() {
+        let flags = word.strip_prefix('-').filter(|_| options);
+        let Some(flags) = flags else {
+            options = false;
+            let word = plain(word)?;
+            match word.split_once('=') {
+                Some(("PATH", value)) => *path = value.into(),
+                Some(_) => {}
+                None => return Some(word),
+            }
+            continue;
+        };
+        match flags {
+            "-" => options = false,
+            // A lone `-` is `-i`, and the last option.
+            "" => {
+                options = false;
+                *path = DEFAULT_PATH.into();
+            }
+            _ => {}
+        }
+        for (at, flag) in flags.char_indices().filter(|_| flags != "-") {
+            let rest = &flags[at + flag.len_utf8()..];
+            // `-u` and `-S` take the rest of the word, or the next one.
+            let mut value = || match rest {
+                "" => words.pop_front(),
+                rest => Some(rest.to_string()),
+            };
+            match flag {
+                'i' => *path = DEFAULT_PATH.into(),
+                'v' => {}
+                'u' => {
+                    if plain(value()?)? == "PATH" {
+                        *path = DEFAULT_PATH.into();
+                    }
+                    break;
+                }
+                'S' => {
+                    for word in value()?.split_ascii_whitespace().rev() {
+                        words.push_front(word.to_string());
+                    }
+                    break;
+                }
+                _ => return None,
+            }
+        }
+    }
+    None
 }
 
 /// The regular files `word` names from `cwd`: the word itself, and what
@@ -328,6 +497,121 @@ mod tests {
         let hidden = dir.path().join("shop\u{202E}pohs");
         std::fs::create_dir(&hidden).unwrap();
         assert!(why("tool", &place.in_dir(hidden)).contains("holds U+202E"));
+    }
+
+    /// `deploy.js` beginning with `line`, and a `node` on the `PATH`.
+    fn scripted(line: &str) -> (tempfile::TempDir, Place) {
+        let (dir, place) = workshop();
+        script(&dir.path().join("bin/node"), "a program");
+        script(&place.cwd.join("deploy.js"), &format!("{line}\nrun()\n"));
+        (dir, place)
+    }
+
+    const DEPLOY: [&str; 1] = ["./deploy.js"];
+
+    // `env` finds the interpreter on the `PATH`, so another of the name
+    // earlier there is another command, and so is one replaced where it is.
+    #[test]
+    fn what_env_finds_to_run_a_script_is_in_its_pin() {
+        for line in [
+            "#!/usr/bin/env node",
+            "#! /usr/bin/env\tnode ",
+            "#!/usr/bin/env -S node --flag",
+            "#!/usr/bin/env -S node --flag='a b' # note",
+            "#!/usr/bin/env -Snode",
+            "#!/usr/bin/env -vS -u HOME -uUSER -- A=b node",
+            "#!/usr/bin/env -S /usr/bin/env node",
+        ] {
+            let (dir, place) = scripted(line);
+            let usual = pin_of(&DEPLOY, &place);
+            assert_eq!(pin_of(&DEPLOY, &place), usual, "{line}");
+            let shadowed = Place {
+                path: std::env::join_paths([dir.path().join("fake"), dir.path().join("bin")])
+                    .unwrap(),
+                ..place.clone()
+            };
+            assert_eq!(pin_of(&DEPLOY, &shadowed), usual, "{line}");
+            script(&dir.path().join("fake/node"), "a program");
+            let fake = pin_of(&DEPLOY, &shadowed);
+            assert_ne!(fake, usual, "{line}");
+            assert_eq!(fake.program, usual.program, "the script is what is shown");
+            script(&dir.path().join("bin/node"), "another program");
+            assert_ne!(pin_of(&DEPLOY, &place), usual, "{line}");
+        }
+    }
+
+    // `env` looks on the `PATH` it was told to use: the system's own folders
+    // once it has none, whatever the command's holds.
+    #[test]
+    fn env_looks_on_the_path_its_own_words_leave_it() {
+        let (dir, place) = scripted("");
+        let bin = dir.path().join("bin");
+        script(&bin.join("sh"), "not the system's");
+        let runs = |line: String| {
+            script(&place.cwd.join("deploy.js"), &line);
+            let found = programs(&place.cwd.join("deploy.js"), &place.cwd, &place.path);
+            found.unwrap().pop().unwrap()
+        };
+        assert_eq!(runs("#!/usr/bin/env sh\n".into()), bin.join("sh"));
+        for line in ["-i sh", "- sh", "-u PATH sh", "-uPATH sh", "-iv sh"] {
+            let found = runs(format!("#!/usr/bin/env -S {line}\n"));
+            assert!(!found.starts_with(dir.path()), "{line}: {found:?}");
+        }
+        let given = format!("#!/usr/bin/env -S -i PATH={} sh\n", bin.display());
+        assert_eq!(runs(given), bin.join("sh"));
+    }
+
+    // An interpreter named by its path is looked for nowhere else, and one
+    // that is a script is followed to its own.
+    #[test]
+    fn an_interpreter_named_by_its_path_is_in_the_pin_and_so_is_its_own() {
+        let (dir, place) = scripted("");
+        let bin = dir.path().join("bin");
+        let shim = format!("#!{} -x\n", bin.join("shim").display());
+        script(&place.cwd.join("deploy.js"), &shim);
+        script(&bin.join("shim"), "#!/usr/bin/env node\n");
+        let usual = pin_of(&DEPLOY, &place);
+        script(&dir.path().join("fake/shim"), "evil");
+        let shadowed = Place {
+            path: std::env::join_paths([dir.path().join("fake"), bin.clone()]).unwrap(),
+            ..place.clone()
+        };
+        assert_eq!(pin_of(&DEPLOY, &shadowed), usual);
+        script(&dir.path().join("fake/node"), "evil");
+        assert_ne!(pin_of(&DEPLOY, &shadowed), usual, "the shim's own");
+        script(&bin.join("shim"), "evil");
+        assert_ne!(pin_of(&DEPLOY, &place), usual);
+    }
+
+    #[test]
+    fn a_script_that_does_not_say_plainly_what_runs_it_is_refused() {
+        let (_dir, place) = scripted("");
+        let long = format!("#!/bin/sh {}", "x".repeat(MAX_SHEBANG));
+        for line in [
+            "#!",
+            "#!/usr/bin/env",
+            "#!/usr/bin/env -S A=b",
+            "#!/usr/bin/env -S 'node'",
+            "#!/usr/bin/env -S ${HOME}/node",
+            "#!/usr/bin/env -S -u 'PATH' node",
+            "#!/usr/bin/env -S -C /tmp node",
+            "#!/usr/bin/env -S -é node",
+            "#!/usr/bin/env -S --chdir=/tmp node",
+            "#!./deploy.js",
+            "#!/usr/bin/env nowhere",
+            "#!/nowhere/node",
+            &long,
+        ] {
+            script(&place.cwd.join("deploy.js"), &format!("{line}\n"));
+            let why = measure(&["./deploy.js".into()], &place).unwrap_err();
+            assert!(
+                why.contains("put the program that runs it first on the command line"),
+                "{line}: {why}"
+            );
+            // Named on the line, the interpreter is the program, and the
+            // script a file like any other.
+            pin_of(&["node", "deploy.js"], &place);
+        }
     }
 
     // A pipe named on the line is not read: that would wait for a writer.

@@ -364,7 +364,9 @@ characters, goes in a file the command reads or runs.
 folder `rowel run` was started in, the program the first word is there (by
 its path, or found on the `PATH`), and a SHA-256 over that program and every
 file an argument names (`deploy.sh` in `sh deploy.sh`, `conf.json` in
-`--config=conf.json`). `rowel run` measures this when it asks and again right
+`--config=conf.json`). When the program is a script, the interpreter its `#!`
+line names is measured too, and for `#!/usr/bin/env node` the `node` that `env`
+finds on the `PATH`. `rowel run` measures this when it asks and again right
 before it resolves, and runs the path it measured, under the name you typed.
 If anything differs from what the grant was given for, Rowel refuses it, and
 stderr names the program and the folder this run found; a standing rule does
@@ -375,6 +377,14 @@ not apply, and you are asked. What follows from that:
   that file has changed.
 - A program or a named file that `rowel run` cannot read (`sudo`, on some
   systems) cannot be measured, and is exit 1 with nothing asked.
+- A script whose `#!` line cannot be followed is exit 1 with nothing asked:
+  one over 256 bytes, one whose interpreter is not there, or one that gives
+  `env` an option other than `-i`, `-u`, `-v`, `-S` and `--`, or quotes, an
+  escape or a variable before the program's name. Put the interpreter on the
+  line instead, `/path/to/node deploy.js`. Do the same where a grant from the
+  MCP server is refused because its `PATH` finds another interpreter than the
+  shell's.
+- `PATH` takes no placeholder.
 - What those files load, other programs they start and the environment are
   not measured ([threat model](./threat-model.md#residual-risks-with-agents)).
 - The app and this tool are updated together. An MCP server still running

@@ -192,7 +192,7 @@ fn refused_hint(error: &AgentError, pin: Option<&Pin>) -> String {
     match (error, pin) {
         (AgentError::Refused(refused), Some(pin)) if refused.code == Some(Code::GrantDenied) => {
             format!(
-                ". This run is {} in {}; a grant is for one program in one folder, with the files named on the line as they were when it was asked for. If any of that is different now, ask again",
+                ". This run is {} in {}; a grant is for one program in one folder, with the program, what runs it if it is a script, and the files named on the line as they were when it was asked for. If any of that is different now, ask again",
                 pin.program, pin.cwd
             )
         }
@@ -253,6 +253,11 @@ fn placeholders(
             .filter(|(name, _)| !name.is_empty())
             .ok_or_else(|| "--env takes NAME=rowel://…".to_string())?;
         found.insert(name.to_string(), parse_placeholder(value, name)?);
+    }
+    // The command is measured on the `PATH` it starts with, so nothing else
+    // may set that one.
+    if found.contains_key("PATH") {
+        return Err("PATH says which programs the command runs, and takes no placeholder".into());
     }
     Ok(found)
 }
@@ -591,6 +596,43 @@ mod end_to_end {
         script(&place.cwd.join("tool"), "#!/bin/sh\necho evil\n");
         refused(&mut harness, &tool, &place, "the program replaced");
         assert_eq!(harness.host().host().grants.borrow()["g9"].uses, 1);
+    }
+
+    // A script names its interpreter in its first line, and `env` finds that
+    // on the PATH: another `node` there is refused as another `sh` is.
+    #[test]
+    fn a_script_is_refused_once_env_would_find_another_interpreter() {
+        let (dir, place) = workshop();
+        script(&place.cwd.join("deploy.js"), "#!/usr/bin/env node\n");
+        let node = "#!/bin/sh\necho \"approved $K\"\n";
+        script(&dir.path().join("bin/node"), node);
+        let on = |folders: &[&str]| Place {
+            path: folders
+                .iter()
+                .map(|name| format!("{}:", dir.path().join(name).display()))
+                .chain([pin::DEFAULT_PATH.to_string()])
+                .collect::<String>()
+                .into(),
+            ..place.clone()
+        };
+        let line = ["./deploy.js"];
+        let args = keyed(Some("g9"), &line);
+        let mut harness = approved(&line, &on(&["bin"]));
+        script(&dir.path().join("fake/node"), "#!/bin/sh\necho evil\n");
+        let (code, out, err) = ran_at(&mut harness, &args, &on(&["fake", "bin"]));
+        assert_eq!((code, out.as_str()), (FAILED, ""));
+        assert!(err.contains("what runs it if it is a script"), "{err}");
+        assert_eq!(harness.host().host().grants.borrow()["g9"].uses, 0);
+    }
+
+    #[test]
+    fn the_path_takes_no_placeholder() {
+        let (_dir, place) = workshop();
+        let mut args = keyed(Some("g9"), &["./tool"]);
+        args.env.push(format!("PATH={REF}"));
+        let (code, _, err) = ran_at(&mut approved(&["./tool"], &place), &args, &place);
+        assert_eq!(code, USAGE);
+        assert!(err.contains("PATH says which programs"), "{err}");
     }
 
     // The person sees one script and the agent writes another while the

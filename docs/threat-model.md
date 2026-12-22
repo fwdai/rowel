@@ -2705,8 +2705,15 @@ later. An `env` request therefore carries a pin:
   its links resolved;
 - a SHA-256 over the program's bytes, the path it was found at, and the
   bytes of every regular file an argument names, or names after its first
-  `=`. In `sh deploy.sh` that is the script as well as the shell. Nothing
-  here knows about interpreters.
+  `=`. In `sh deploy.sh` that is the script as well as the shell;
+- in the same digest, when the program is itself a script, the interpreter
+  its `#!` line names: its bytes and the path it is found at, and so on while
+  that is a script too. For `#!/usr/bin/env node` that is `env` and the `node`
+  it finds on the `PATH` the command starts with. A `#!` line that cannot be
+  followed with confidence is refused, and the agent is told to put the
+  interpreter on the command line. Windows reads no `#!` lines, so there is
+  nothing to follow there. `rowel run` refuses a placeholder for `PATH`
+  itself, which would change what `env` finds after it was measured.
 
 How the pin is used:
 
@@ -3129,9 +3136,9 @@ live socket, and no two brokers write one lockbox under one install id.
   name an interpreter completes (`node deploy` for `deploy.js`), and a
   script named inside another argument (`sh -c './deploy.sh'`). It also
   includes any program the command starts in turn, such as the `node` in
-  `env node deploy.js` or in a script's `#!/usr/bin/env node` line. That one
-  is found on the agent's `PATH`, so a false `node` there still receives the
-  value.
+  `env node deploy.js` or one a script calls by name. That one is found on
+  the agent's `PATH`, so a false `node` there still receives the value. Only
+  the `#!` line of the command's own program is followed.
 - **The environment a command starts in.** The child inherits what the agent
   gave `rowel run`. `NODE_OPTIONS`, `BASH_ENV`, `PYTHONPATH`, `LD_PRELOAD`,
   `DYLD_INSERT_LIBRARIES` and their like make an unchanged program run other

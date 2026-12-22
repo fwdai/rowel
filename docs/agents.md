@@ -230,14 +230,15 @@ bidirectional formatting character, which could make it read other than it runs,
 and the agent is told to put such a script in a file. Under the line are the
 folder it runs in and the program it runs, as a full path. Rowel checks both
 each time the value is asked for, along with the contents of the program and of
-every file the line names (`deploy.sh` in `sh deploy.sh`): if any of them
-differs from what you allowed, a rule does not apply and you are asked again,
-and a grant you already gave is refused. So expect one more dialog after you
-update a tool or edit a script. **Allow for N days** writes a rule for exactly
-that place, and a rule for a header never covers the body. A rule for a command
-written before Rowel checked this names only the line: it stays in the list
-until it ends or you remove it, and you are asked again. A command in `env` mode
-always asks unless a rule names its full command line, because the command
+every file the line names (`deploy.sh` in `sh deploy.sh`), and of the
+interpreter when the program is a script (`node` for `#!/usr/bin/env node`): if
+any of them differs from what you allowed, a rule does not apply and you are
+asked again, and a grant you already gave is refused. So expect one more dialog
+after you update a tool or edit a script. **Allow for N days** writes a rule for
+exactly that place, and a rule for a header never covers the body. A rule for a
+command written before Rowel checked this names only the line: it stays in the
+list until it ends or you remove it, and you are asked again. A command in `env`
+mode always asks unless a rule names its full command line, because the command
 itself can print what it is given. A host written as `*.example.com` stands for
 the subdomains of that one site and never reaches past it: Rowel refuses to ask
 about `*.com`, `*.github.io` or any other suffix under which anyone can register
@@ -333,7 +334,8 @@ section. In short:
   type yourself, and read a "for N days" rule as "this exact command, in this
   folder, without asking, until then".
 - **A command is checked as far as its own line goes.** Rowel compares the
-  folder, the program and the files named on the line. It does not check what
+  folder, the program, the interpreter its `#!` line names when it is a
+  script, and the files named on the line. It does not check what
   those load (an imported module, the `package.json` script behind `npm run`,
   a Makefile, a script inside `sh -c '…'`), which other programs they start,
   or the environment variables the agent sets, such as `NODE_OPTIONS`,
