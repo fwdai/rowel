@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use rowel_broker::actions::{Hello, Proof};
 use rowel_broker::client::{ChannelError, Peer, PeerError, Refused, Transport};
-use rowel_broker::grant::{ItemSelector, Mode, ResolveContext, Target};
+use rowel_broker::grant::{ItemSelector, Mode, Pin, ResolveContext, Target};
 use rowel_broker::protocol::{str_of, Code};
 use rowel_broker::reference::Reference;
 use serde::Serialize;
@@ -117,6 +117,9 @@ pub struct GrantAsk {
     pub reason: Option<String>,
     pub items: ItemSelector,
     pub targets: Vec<Target>,
+    /// What the command comes to, for `env`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
     pub modes: Vec<Mode>,
 }
 
@@ -778,6 +781,7 @@ mod tests {
             reason: None,
             items: ItemSelector::Lockbox,
             targets: vec![Target::Origin("https://github.com".into())],
+            pin: None,
             modes: vec![Mode::Fill],
         };
         assert_eq!(
@@ -792,6 +796,7 @@ mod tests {
                 path: "/v1/*".into(),
                 methods: vec![],
             }],
+            pin: None,
             modes: vec![Mode::Header],
         };
         assert_eq!(
@@ -854,6 +859,7 @@ mod tests {
             reason: None,
             items: ItemSelector::Lockbox,
             targets: vec![Target::Origin("https://github.com".into())],
+            pin: None,
             modes: vec![Mode::Fill],
         }
     }

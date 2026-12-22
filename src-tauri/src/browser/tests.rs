@@ -16,11 +16,11 @@ use crate::models::Entry;
 use crate::store::{migrate, SqliteStore, VaultStore};
 use rowel_broker::agents::{switch_changed, Resolution, Resolving};
 use rowel_broker::grant::{
-    Approval, CandidateItem, CreatedBy, Grant, GrantRequest, ItemSelector, Mode, ResolveContext,
-    ResolveTarget, State, Target, Terms, VisibleItem,
+    Approval, CandidateItem, CreatedBy, Grant, GrantRequest, ItemSelector, Mode, Pin,
+    ResolveContext, ResolveTarget, State, Target, Terms, VisibleItem,
 };
 use rowel_broker::lockbox::{live_rules, rules_in, write_rules};
-use rowel_broker::policy::{defaults, Limits};
+use rowel_broker::policy::{defaults, Limits, Rule};
 use rowel_broker::reference::{fields_for, Reference};
 use rowel_broker::testing::{seed, vault};
 use rowel_broker::Signal;
@@ -205,6 +205,7 @@ fn a_card_fill_under_the_baseline_is_a_step_up_ask() {
         acting_for: None,
         items: ItemSelector::Ids(vec!["visa".into()]),
         targets: vec![Target::Origin("https://shop.example".into())],
+        pin: None,
         modes: vec![Mode::Fill],
         run_id: None,
         reason: None,
@@ -318,6 +319,7 @@ fn fill_request(ids: &[&str]) -> GrantRequest {
         acting_for: None,
         items: ItemSelector::Ids(ids.iter().map(|id| id.to_string()).collect()),
         targets: vec![Target::Origin(PAGE.into())],
+        pin: None,
         modes: vec![Mode::Fill],
         run_id: None,
         reason: None,
@@ -1322,6 +1324,7 @@ fn agent_request(origin: &str) -> GrantRequest {
         acting_for: None,
         items: ItemSelector::Lockbox,
         targets: vec![Target::Origin(origin.into())],
+        pin: None,
         modes: vec![Mode::Fill],
         run_id: Some("run-1".into()),
         reason: Some("deploying the docs".into()),
@@ -1777,6 +1780,17 @@ fn card(id: &str) -> Entry {
 }
 
 const DEPLOY: &str = "node deploy.js --prod";
+/// [`DEPLOY`] in the words of Settings and the log, pinned to
+/// [`deploy_pin`].
+const DEPLOY_PINNED: &str = "node deploy.js --prod (/usr/bin/node in /work/shop)";
+
+fn deploy_pin() -> Pin {
+    Pin {
+        cwd: "/work/shop".into(),
+        program: "/usr/bin/node".into(),
+        digest: "0".repeat(64),
+    }
+}
 
 fn stripe(methods: &[&str]) -> Target {
     Target::Http {
@@ -1798,6 +1812,7 @@ fn secret_request(
         acting_for: None,
         items: ItemSelector::Ids(ids.iter().map(|id| id.to_string()).collect()),
         targets,
+        pin: (modes == [Mode::Env]).then(deploy_pin),
         modes,
         run_id: Some("run-2".into()),
         reason: None,
@@ -1832,12 +1847,14 @@ fn call(method: &str, host: &str) -> ResolveContext {
             path: "/v1/balance".into(),
             method: method.into(),
         },
+        pin: None,
     }
 }
 
 fn run(line: &str) -> ResolveContext {
     ResolveContext {
         target: ResolveTarget::Command(line.into()),
+        pin: Some(deploy_pin()),
     }
 }
 
@@ -1942,6 +1959,7 @@ fn a_header_grant_releases_nothing_for_a_body_and_a_body_grant_nothing_for_a_hea
             path: "/v1/balance".into(),
             method: "GET".into(),
         },
+        pin: None,
     };
     let key = "rowel://default/stripe/apiKey";
 
@@ -2339,7 +2357,7 @@ fn an_env_resolve_serves_one_variable_of_the_file_to_the_command() {
     let rows = store.audit_rows("dev").unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].mode.as_deref(), Some("env"));
-    assert_eq!(rows[0].target.as_deref(), Some(DEPLOY));
+    assert_eq!(rows[0].target.as_deref(), Some(DEPLOY_PINNED));
     assert_eq!(
         rows[0].detail.as_deref(),
         Some(r#"{"via":"resolve","field":"body.AWS_KEY"}"#)
@@ -2434,14 +2452,17 @@ fn an_env_request_asks_under_the_baseline_and_goes_auto_under_a_rule_naming_the_
 
     write_rules(
         &store,
-        &[defaults::standing_for(
-            "side",
-            "ci",
-            Target::Command("node deploy.js*".into()),
-            Mode::Env,
-            7,
-            now,
-        )],
+        &[Rule {
+            pin: Some(deploy_pin()),
+            ..defaults::standing_for(
+                "side",
+                "ci",
+                Target::Command("node deploy.js*".into()),
+                Mode::Env,
+                7,
+                now,
+            )
+        }],
     )
     .unwrap();
     let reply = match decide(
@@ -2596,7 +2617,9 @@ fn a_yes_for_days_on_an_env_ask_writes_a_rule_for_the_command_line() {
     let rows = store.audit_rows("dev").unwrap();
     let events: Vec<&str> = rows.iter().map(|r| r.event.as_str()).collect();
     assert_eq!(events, ["requested", "rule_added", "granted"]);
-    assert!(rows.iter().all(|r| r.target.as_deref() == Some(DEPLOY)));
+    assert!(rows
+        .iter()
+        .all(|r| r.target.as_deref() == Some(DEPLOY_PINNED)));
     assert!(rows.iter().all(|r| r.mode.as_deref() == Some("env")));
     assert!(rows.iter().all(|r| r.actor_kind == "sidecar"));
 }
@@ -2632,14 +2655,17 @@ fn a_two_item_env_request_is_asked_for_both_unless_a_rule_names_both() {
     let_in(&store, &[sidecar()]);
     let now = 1_000;
     let mut held = ready();
-    let one = defaults::standing_for(
-        "side",
-        "ci",
-        Target::Command("node deploy.js*".into()),
-        Mode::Env,
-        7,
-        now,
-    );
+    let one = Rule {
+        pin: Some(deploy_pin()),
+        ..defaults::standing_for(
+            "side",
+            "ci",
+            Target::Command("node deploy.js*".into()),
+            Mode::Env,
+            7,
+            now,
+        )
+    };
     write_rules(&store, std::slice::from_ref(&one)).unwrap();
 
     let asking = match decide(
@@ -2660,7 +2686,7 @@ fn a_two_item_env_request_is_asked_for_both_unless_a_rule_names_both() {
         "the grant admits both"
     );
 
-    let both = rowel_broker::policy::Rule {
+    let both = Rule {
         items: ItemSelector::Ids(vec!["ci".into(), "ci2".into()]),
         ..one
     };
@@ -2766,7 +2792,7 @@ fn a_yes_to_a_two_item_env_ask_covers_both_and_for_days_names_both() {
     let rows = store.audit_rows("dev").unwrap();
     let added = rows.iter().find(|r| r.event == "rule_added").unwrap();
     assert_eq!(added.item_id, None, "several items name none on the row");
-    assert_eq!(added.target.as_deref(), Some(DEPLOY));
+    assert_eq!(added.target.as_deref(), Some(DEPLOY_PINNED));
 
     // And the rule answers the whole request next time, without asking.
     held.grants.clear();
@@ -2909,23 +2935,30 @@ fn a_secret_request_naming_an_item_that_is_not_there_is_denied_no_candidates() {
 }
 
 // What the dialog is told about where: a site for a page (never the page's
-// path), the request pattern and the command line as written, each tagged
+// path), the request pattern and the command line as written, the latter with
+// its program and folder when the request said them, each tagged
 // by its kind so the frontend can tell them apart.
 #[test]
 fn the_ask_names_its_targets_by_kind() {
+    let pin = deploy_pin();
     let targets: Vec<crate::events::AskTarget> = [
-        Target::Origin("https://github.com/login?next=/x".into()),
-        stripe(&["GET"]),
-        Target::Command(DEPLOY.into()),
+        (
+            Target::Origin("https://github.com/login?next=/x".into()),
+            None,
+        ),
+        (stripe(&["GET"]), None),
+        (Target::Command(DEPLOY.into()), Some(&pin)),
+        (Target::Command(DEPLOY.into()), None),
     ]
     .iter()
-    .map(super::ask_target)
+    .map(|(target, pin)| super::ask_target(target, *pin))
     .collect();
     assert_eq!(
         serde_json::to_value(&targets).unwrap(),
         json!([
             { "kind": "origin", "origin": "https://github.com" },
             { "kind": "http", "host": "api.stripe.com", "path": "/v1/*", "methods": ["GET"] },
+            { "kind": "command", "line": DEPLOY, "program": "/usr/bin/node", "cwd": "/work/shop" },
             { "kind": "command", "line": DEPLOY },
         ])
     );

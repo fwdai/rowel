@@ -377,7 +377,9 @@ pub fn browser_unlock(app: &AppHandle, id: &str) {
 /// site for a fill (its origin, never the page's path or query), the request
 /// pattern an agent wrote for a header or a body (the mode says which), the
 /// command line for `env` — the one place the value goes, shown verbatim so
-/// the person can read what the child process will be — and for an SSH
+/// the person can read what the child process will be, with the `program` it
+/// runs and the folder (`cwd`) it runs in, absent when the asker did not say
+/// (`grant::Pin`) — and for an SSH
 /// signature the key that makes it, by fingerprint, and what it is for: a
 /// sign-in as a user to the host holding `host_key` (`host` is what
 /// `known_hosts` calls that key, or the fingerprint again), a namespace, or
@@ -399,6 +401,10 @@ pub enum AskTarget {
     },
     Command {
         line: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        program: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     SshLogin {

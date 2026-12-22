@@ -596,6 +596,8 @@ mod tests {
             mode: rowel_broker::grant::Mode::Env,
             targets: vec![crate::events::AskTarget::Command {
                 line: "stripe balance retrieve".into(),
+                program: None,
+                cwd: None,
             }],
             candidates: vec![rowel_broker::grant::VisibleItem {
                 id: "i1".into(),

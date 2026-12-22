@@ -81,6 +81,7 @@ fn stripe_rule(agent: &str, approval: Approval) -> Rule {
             path: "/v1/*".into(),
             methods: vec![],
         }],
+        pin: None,
         modes: vec![Mode::Header],
         approval,
         ttl_ms: 15 * 60 * 1000,

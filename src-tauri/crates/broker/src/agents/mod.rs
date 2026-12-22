@@ -79,7 +79,7 @@ use crate::signal::Signal;
 
 pub use audit::{
     about, actor_kind, audit_target, audit_target_of, client_label, draft, note, origin_of, record,
-    record_with, resolve_target_text, single_id, site_origin, target_text,
+    record_with, resolve_target_text, single_id, site_origin, target_text, with_pin,
 };
 use audit::{first_mode, rule_client};
 pub use engine::{
@@ -325,7 +325,10 @@ fn remove_rules(
         let client_key = rule_client(rule).unwrap_or_default();
         let mut draft = draft(Event::RuleRemoved, &client_key, &clients);
         draft.item_id = single_id(&rule.items);
-        draft.target = rule.targets.first().map(audit_target_of);
+        draft.target = rule
+            .targets
+            .first()
+            .map(|target| with_pin(audit_target_of(target), rule.pin.as_ref()));
         draft.mode = rule.modes.first().copied();
         draft.approval = Some(rule.approval);
         draft.detail = Some(match reason {
@@ -457,7 +460,10 @@ pub fn list_rules_in(store: &SqliteStore, now: i64) -> Vec<RuleRow> {
                 item_title: item_id.as_ref().and_then(|id| titles.get(id).cloned()),
                 item_id,
                 origin: origin_of(&rule.targets).map(str::to_string),
-                target: rule.targets.first().map(target_text),
+                target: rule
+                    .targets
+                    .first()
+                    .map(|target| with_pin(target_text(target), rule.pin.as_ref())),
                 mode: first_mode(&rule.modes),
                 expires_at_ms: rule.expires_at_ms,
                 created_at_ms: rule.created_at_ms,
@@ -495,7 +501,10 @@ pub fn list_grants_in(ctx: Locked<'_>) -> (Vec<GrantRow>, bool) {
                 item_title: item_id.as_ref().and_then(|id| titles.get(id).cloned()),
                 item_id,
                 origin: origin_of(&grant.targets).map(str::to_string),
-                target: grant.targets.first().map(target_text),
+                target: grant
+                    .targets
+                    .first()
+                    .map(|target| with_pin(target_text(target), grant.pin.as_ref())),
                 mode: first_mode(&grant.modes),
                 state: grant.state,
                 expires_at_ms: grant.expires_at_ms,

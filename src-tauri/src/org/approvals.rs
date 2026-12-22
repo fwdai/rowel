@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use rowel_broker::actions::ClientKind;
 use rowel_broker::agents::{now_ms, Verdict};
-use rowel_broker::grant::{SshUse, Target};
+use rowel_broker::grant::{Pin, SshUse, Target};
 use tauri::async_runtime::block_on;
 use tauri::{AppHandle, Manager};
 
@@ -270,7 +270,8 @@ fn attempt(
 /// each target held to what a request here must be for its mode
 /// (`grant::Target::fits`) — the kind of place the mode is performed at, an
 /// HTTP host inside one registrable domain, for `body` one endpoint, a
-/// command line with no wildcard — so the dialog never draws a mode's words
+/// command line with no wildcard, its program and folder as showable as the
+/// line — so the dialog never draws a mode's words
 /// around another kind of place and a yes never covers more than it showed.
 /// The server's grant is matched by the server; this is the one place the
 /// app can hold the line for it.
@@ -278,7 +279,21 @@ fn shows_honestly(approval: &Approval) -> bool {
     approval
         .targets
         .iter()
-        .all(|target| target_of(target).fits(approval.mode))
+        .all(|target| target_of(target).fits(approval.mode) && shows_program(target))
+}
+
+/// Whether the program and the folder a command names, when it names them,
+/// can be shown whole and as they are (`grant::Pin::unshowable`).
+fn shows_program(target: &events::AskTarget) -> bool {
+    let events::AskTarget::Command { program, cwd, .. } = target else {
+        return true;
+    };
+    let pin = Pin {
+        cwd: cwd.clone().unwrap_or_default(),
+        program: program.clone().unwrap_or_default(),
+        digest: String::new(),
+    };
+    pin.unshowable().is_none()
 }
 
 /// A target the server sent for the dialog, as the engine's own type.
@@ -294,7 +309,7 @@ fn target_of(target: &events::AskTarget) -> Target {
             path: path.clone(),
             methods: methods.clone(),
         },
-        events::AskTarget::Command { line } => Target::Command(line.clone()),
+        events::AskTarget::Command { line, .. } => Target::Command(line.clone()),
         events::AskTarget::SshLogin {
             key,
             user,

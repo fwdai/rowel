@@ -16,7 +16,9 @@ use crate::actions::{
     Client, ClientKind, Connection, Hello, Host, Login, Reach, Refusal, VisibleRef,
 };
 use crate::client::{Channel, ChannelError, Transport};
-use crate::grant::{GrantReply, GrantRequest, Mode, ResolveContext, State, Target, VisibleItem};
+use crate::grant::{
+    pin_holds, GrantReply, GrantRequest, Mode, Pin, ResolveContext, State, Target, VisibleItem,
+};
 use crate::hub::Hub;
 use crate::passkeys::{self, Assertion, Registration};
 use crate::protocol::{Code, NONCE_LEN, VERSION};
@@ -122,7 +124,8 @@ pub struct Mock {
 pub type Save = (Option<String>, String, String, String, String);
 
 /// A grant as the scripted host keeps it: who it was issued to, the one item
-/// and mode it covers, where (none meaning anywhere), where it is in its
+/// and mode it covers, where (none meaning anywhere) and what a command there
+/// is pinned to, where it is in its
 /// life, and who has been served under it — enough for the protocol tests to
 /// see every shape the real host sends.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +134,7 @@ pub struct MockGrant {
     pub item: String,
     pub mode: Mode,
     pub targets: Vec<Target>,
+    pub pin: Option<Pin>,
     pub state: State,
     pub uses: u32,
     pub served_to: Option<String>,
@@ -382,6 +386,7 @@ impl Mock {
                 item: item_id.into(),
                 mode,
                 targets,
+                pin: None,
                 state: State::Active,
                 uses: 0,
                 served_to: None,
@@ -648,6 +653,7 @@ impl Host for Mock {
     fn request_grant(&self, client: &Client, req: GrantRequest) -> Result<GrantReply, Code> {
         let mode = req.modes.first().copied().unwrap_or(Mode::Fill);
         let targets = req.targets.clone();
+        let pin = req.pin.clone();
         let run_id = req.run_id.clone().unwrap_or_default();
         self.grant_requests
             .borrow_mut()
@@ -682,6 +688,7 @@ impl Host for Mock {
                         item: item.clone(),
                         mode,
                         targets,
+                        pin,
                         state: State::Active,
                         uses: 0,
                         served_to: None,
@@ -815,6 +822,7 @@ impl Host for Mock {
             && reference.lockbox == LOCKBOX
             && grant.item == reference.item
             && ctx.target.served_under(grant.mode)
+            && pin_holds(grant.pin.as_ref(), ctx.pin.as_ref())
             && (grant.targets.is_empty() || grant.targets.iter().any(|t| t.matches(&probe)));
         if !covered {
             return Err(Code::GrantDenied);

@@ -32,6 +32,7 @@ pub mod keys;
 pub mod logger;
 pub mod mcp;
 pub mod native_host;
+pub mod pin;
 pub mod proxy;
 pub mod redact;
 pub mod run;
@@ -84,6 +85,7 @@ pub fn run(program: &str, args: impl Iterator<Item = String>) -> i32 {
             run::execute(
                 &run,
                 &inherited,
+                &pin::Place::current(),
                 &mut sidecar,
                 &mut io::stdout(),
                 &mut io::stderr(),

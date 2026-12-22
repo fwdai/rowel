@@ -112,6 +112,7 @@ fn rule(id: &str, agent: &str, mode: Mode, target: Target) -> Rule {
         agents: AgentSelector::Ids(vec![agent.into()]),
         items: ItemSelector::Ids(vec![STRIPE.into()]),
         targets: vec![target],
+        pin: None,
         modes: vec![mode],
         approval: Approval::Auto,
         ttl_ms: 15 * 60 * 1000,

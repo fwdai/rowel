@@ -282,7 +282,7 @@ async fn resolve_all(
         ResolveTarget::Body { .. } => "the request body",
         _ => "a request header",
     };
-    let ctx = ResolveContext { target };
+    let ctx = ResolveContext { target, pin: None };
     let state = state.clone();
     let grant = grant.to_string();
     tokio::task::spawn_blocking(move || {

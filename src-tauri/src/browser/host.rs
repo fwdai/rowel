@@ -30,7 +30,7 @@ use crate::{agents, commands, events, session, settings, storage, window, worksp
 use rowel_broker::agents::host::{self, AgentHost, Change, Unasked};
 use rowel_broker::agents::AgentState;
 use rowel_broker::grant::{
-    Approval, GrantReply, GrantRequest, Mode, ResolveContext, SshUse, Target,
+    Approval, GrantReply, GrantRequest, Mode, Pin, ResolveContext, SshUse, Target,
 };
 use rowel_broker::lockbox::{mark_seen, save_failed, save_login_in, totp_in};
 use rowel_broker::policy::defaults;
@@ -421,7 +421,12 @@ impl AgentHost for AppHost {
         let ask_id = crate::crypto::random_hex_id();
         let step_up = asking.grant.approval == Approval::StepUp;
         let verify = step_up.then(StepUp::current);
-        let targets: Vec<events::AskTarget> = asking.grant.targets.iter().map(ask_target).collect();
+        let targets: Vec<events::AskTarget> = asking
+            .grant
+            .targets
+            .iter()
+            .map(|target| ask_target(target, asking.grant.pin.as_ref()))
+            .collect();
         let mode = asking.grant.modes.first().copied().unwrap_or(Mode::Fill);
         let default_standing_days = settings::current(app).browser.agents.default_standing_days;
         // A request that names its run may be withdrawn by its client.
@@ -553,9 +558,9 @@ impl AppHost {
 // --- the grant dialog -------------------------------------------------------------
 
 /// A target as the grant dialog names it: the site of a page, the request
-/// pattern or the command line as the agent wrote it, what an SSH signature
-/// is for.
-pub(super) fn ask_target(target: &Target) -> events::AskTarget {
+/// pattern or the command line as the agent wrote it — with what a command is
+/// pinned to — what an SSH signature is for.
+pub(super) fn ask_target(target: &Target, pin: Option<&Pin>) -> events::AskTarget {
     match target {
         Target::Origin(origin) => events::AskTarget::Origin {
             origin: agents::site_origin(origin),
@@ -569,7 +574,11 @@ pub(super) fn ask_target(target: &Target) -> events::AskTarget {
             path: path.clone(),
             methods: methods.clone(),
         },
-        Target::Command(line) => events::AskTarget::Command { line: line.clone() },
+        Target::Command(line) => events::AskTarget::Command {
+            line: line.clone(),
+            program: pin.map(|pin| pin.program.clone()),
+            cwd: pin.map(|pin| pin.cwd.clone()),
+        },
         Target::Ssh { key, purpose } => {
             let key = key.clone();
             match purpose {

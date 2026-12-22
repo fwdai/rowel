@@ -188,7 +188,8 @@ export type GrantMode = 'fill' | 'passkey' | 'header' | 'body' | 'token' | 'env'
  * for a fill (its origin, never the page's path), the request pattern the
  * agent wrote for a header or a body (`methods` empty is any), the full
  * command line for `env` — shown verbatim, since it is the one process the
- * value goes to. An SSH signature names the key that makes it (`key`, its
+ * value goes to — with the program it runs and the folder it runs in, both
+ * absent when the request did not say. An SSH signature names the key that makes it (`key`, its
  * fingerprint) and is for a sign-in as a user to the host holding `hostKey`,
  * for a namespace (`git` for a commit), or for neither that the agent could
  * vouch for — which is asked every time. `host` is what the user's
@@ -198,7 +199,7 @@ export type GrantMode = 'fill' | 'passkey' | 'header' | 'body' | 'token' | 'env'
 export type AskTarget =
   | { kind: 'origin'; origin: string }
   | { kind: 'http'; host: string; path: string; methods: string[] }
-  | { kind: 'command'; line: string }
+  | { kind: 'command'; line: string; program?: string; cwd?: string }
   | { kind: 'sshLogin'; key: string; user: string; host: string; hostKey: string }
   | { kind: 'sshNamespace'; key: string; namespace: string }
   | { kind: 'sshUnverified'; key: string }

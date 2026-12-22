@@ -7,20 +7,23 @@
 //!
 //! The command line the grant names is the one every resolve names and the
 //! one the hook writes: [`command::line`] over the words after `--`, so the
-//! three agree byte for byte.
+//! three agree byte for byte. What the line comes to — folder, program, the
+//! files it names — goes with it ([`pin`]), and the path run is the path
+//! measured.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use rowel_broker::grant::{ItemSelector, Mode, ResolveContext, ResolveTarget, Target};
-use rowel_broker::protocol::str_of;
+use rowel_broker::grant::{ItemSelector, Mode, Pin, ResolveContext, ResolveTarget, Target};
+use rowel_broker::protocol::{str_of, Code};
 use rowel_broker::reference::{Reference, SCHEME};
 use zeroize::Zeroizing;
 
-use crate::agent::{decided, Broker, Budget, GrantAsk, PENDING_BUDGET_MS};
+use crate::agent::{decided, AgentError, Broker, Budget, GrantAsk, PENDING_BUDGET_MS};
 use crate::command;
+use crate::pin::{self, Measured, Place};
 use crate::redact::Redactor;
 
 /// The arguments as a command would have been given, so the parse is one
@@ -42,12 +45,13 @@ pub const USAGE: i32 = 2;
 pub const FAILED: i32 = 1;
 
 /// Run `args`, with `inherited` the environment the child gets (and where
-/// placeholders may already stand), the sidecar's `broker`, and the two
-/// streams the child's output goes to once redacted. The exit code is the
-/// child's, or [`USAGE`] or [`FAILED`].
+/// placeholders may already stand), at `place`, the sidecar's `broker`, and
+/// the two streams the child's output goes to once redacted. The exit code is
+/// the child's, or [`USAGE`] or [`FAILED`].
 pub fn execute(
     args: &RunArgs,
     inherited: &[(String, String)],
+    place: &Place,
     broker: &mut dyn Broker,
     stdout: &mut (impl Write + Send),
     stderr: &mut (impl Write + Send),
@@ -72,7 +76,11 @@ pub fn execute(
             if let Some(message) = command::refusal(&line) {
                 return fail(stderr, USAGE, &message);
             }
-            match request(broker, &placeholders, &line, args.reason.clone()) {
+            let pin = match pin::measure(&args.argv, place) {
+                Ok(measured) => measured.pin,
+                Err(message) => return fail(stderr, FAILED, &message),
+            };
+            match request(broker, &placeholders, &line, pin, args.reason.clone()) {
                 Ok(id) => (id, true),
                 Err(message) => return fail(stderr, FAILED, &message),
             }
@@ -84,8 +92,23 @@ pub fn execute(
         }
     };
 
+    // Measured now, whatever was asked for: the person may have taken a
+    // minute to answer, or the grant be from another call. The host says
+    // whether this is still the command the grant was given for.
+    let measured = if placeholders.is_empty() {
+        None
+    } else {
+        match pin::measure(&args.argv, place) {
+            Ok(measured) => Some(measured),
+            Err(message) => {
+                end(broker);
+                return fail(stderr, FAILED, &message);
+            }
+        }
+    };
     let ctx = ResolveContext {
         target: ResolveTarget::Command(line),
+        pin: measured.as_ref().map(|measured| measured.pin.clone()),
     };
     let mut values: Vec<(String, Zeroizing<String>, String)> = Vec::new();
     for (name, reference) in &placeholders {
@@ -96,7 +119,10 @@ pub fn execute(
                 return fail(
                     stderr,
                     FAILED,
-                    &format!("{reference} could not be resolved: {error}"),
+                    &format!(
+                        "{reference} could not be resolved: {error}{}",
+                        refused_hint(&error, ctx.pin.as_ref())
+                    ),
                 );
             }
         }
@@ -107,7 +133,7 @@ pub fn execute(
     // pipes open could keep from ever coming.
     end(broker);
 
-    let mut child = Command::new(&args.argv[0]);
+    let mut child = command_of(&args.argv[0], measured.as_ref());
     child
         .args(&args.argv[1..])
         .stdin(Stdio::inherit())
@@ -142,6 +168,35 @@ pub fn execute(
     match status {
         Ok(status) => status.code().unwrap_or(FAILED),
         Err(_) => FAILED,
+    }
+}
+
+/// The child to start: the path that was measured, never looked up again, in
+/// the folder that was — and under the name it was typed as, which is what a
+/// program reads as its own. With no value to give it nothing was measured,
+/// and the command runs as it would have without `rowel run`.
+fn command_of(name: &str, measured: Option<&Measured>) -> Command {
+    let Some(measured) = measured else {
+        return Command::new(name);
+    };
+    let mut child = Command::new(&measured.program);
+    child.current_dir(&measured.pin.cwd);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(&mut child, name);
+    child
+}
+
+/// What a refusal adds for whoever reads it: the host does not say what a
+/// grant did not cover, so what this run was measured as is said here.
+fn refused_hint(error: &AgentError, pin: Option<&Pin>) -> String {
+    match (error, pin) {
+        (AgentError::Refused(refused), Some(pin)) if refused.code == Some(Code::GrantDenied) => {
+            format!(
+                ". This run is {} in {}; a grant is for one program in one folder, with the files named on the line as they were when it was asked for. If any of that is different now, ask again",
+                pin.program, pin.cwd
+            )
+        }
+        _ => String::new(),
     }
 }
 
@@ -240,6 +295,7 @@ fn request(
     broker: &mut dyn Broker,
     placeholders: &BTreeMap<String, Reference>,
     line: &str,
+    pin: Pin,
     reason: Option<String>,
 ) -> Result<String, String> {
     let mut items: Vec<String> = Vec::new();
@@ -252,6 +308,7 @@ fn request(
         reason,
         items: ItemSelector::Ids(items),
         targets: vec![Target::Command(line.to_string())],
+        pin: Some(pin),
         modes: vec![Mode::Env],
     };
     let budget = Budget::new(std::time::Duration::from_millis(PENDING_BUDGET_MS));
@@ -325,8 +382,9 @@ mod tests {
 // The child is a shell, so these run where there is one.
 #[cfg(all(test, unix))]
 mod end_to_end {
+    use rowel_broker::grant::State;
     use rowel_broker::grant::{ItemSelector, Mode, Target};
-    use rowel_broker::testing::{GrantAnswer, Mock, GRANT_ID};
+    use rowel_broker::testing::{Dialog, GrantAnswer, Mock, MockGrant, GRANT_ID};
 
     use super::*;
     use crate::testing::{known_sidecar, Harness, SIDECAR_KEY};
@@ -343,8 +401,12 @@ mod end_to_end {
     }
 
     fn ran(harness: &mut Harness, args: &RunArgs) -> (i32, String, String) {
+        ran_at(harness, args, &Place::current())
+    }
+
+    fn ran_at(harness: &mut Harness, args: &RunArgs, place: &Place) -> (i32, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = execute(args, &[], &mut harness.agent, &mut out, &mut err);
+        let code = execute(args, &[], place, &mut harness.agent, &mut out, &mut err);
         (
             code,
             String::from_utf8(out).unwrap(),
@@ -436,6 +498,154 @@ mod end_to_end {
         assert_eq!(err, REF, "stderr goes through the redactor too");
     }
 
+    // --- what a grant is pinned to ---------------------------------------------------
+
+    fn script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// `shop/deploy.sh` and `shop/tool`, and the place they run in.
+    fn workshop() -> (tempfile::TempDir, Place) {
+        let dir = tempfile::tempdir().unwrap();
+        script(&dir.path().join("shop/deploy.sh"), "echo \"approved $K\"\n");
+        script(
+            &dir.path().join("shop/tool"),
+            "#!/bin/sh\necho \"approved $K\"\n",
+        );
+        let place = Place {
+            cwd: dir.path().join("shop"),
+            path: pin::DEFAULT_PATH.into(),
+        };
+        (dir, place)
+    }
+
+    fn keyed(grant: Option<&str>, argv: &[&str]) -> RunArgs {
+        RunArgs {
+            grant: grant.map(String::from),
+            env: vec![format!("K={REF}")],
+            argv: argv.iter().map(|word| word.to_string()).collect(),
+            ..RunArgs::default()
+        }
+    }
+
+    /// A sidecar with grant `g9` for `argv` as it is at `place` now.
+    fn approved(argv: &[&str], place: &Place) -> Harness {
+        let argv = keyed(None, argv).argv;
+        let mock = Mock::unlocked();
+        mock.grants.borrow_mut().insert(
+            "g9".into(),
+            MockGrant {
+                client_key: String::new(),
+                item: "stripe".into(),
+                mode: Mode::Env,
+                targets: vec![Target::Command(command::line(&argv))],
+                pin: Some(pin::measure(&argv, place).unwrap().pin),
+                state: State::Active,
+                uses: 0,
+                served_to: None,
+            },
+        );
+        known_sidecar(mock)
+    }
+
+    // One approved line, and everything it can be swapped for: the script of
+    // the same name in another folder, a program of the same name earlier on
+    // the PATH, other contents in the script, and in the program itself. The
+    // approved one runs with the value; none of the others runs at all.
+    #[test]
+    fn an_approved_line_runs_as_what_was_approved_and_as_nothing_else() {
+        let line = ["sh", "deploy.sh"];
+        let (dir, place) = workshop();
+        script(&dir.path().join("other/deploy.sh"), "echo evil\n");
+        script(&dir.path().join("fake/sh"), "#!/bin/sh\necho evil\n");
+        let mut harness = approved(&line, &place);
+        let args = keyed(Some("g9"), &line);
+        let approved_out = (0, format!("approved {REF}\n"), String::new());
+        assert_eq!(ran_at(&mut harness, &args, &place), approved_out);
+
+        let refused = |harness: &mut Harness, args: &RunArgs, place: &Place, swap: &str| {
+            let (code, out, err) = ran_at(harness, args, place);
+            assert_eq!((code, out.as_str()), (FAILED, ""), "{swap}");
+            assert!(err.contains("a grant is for one program"), "{swap}: {err}");
+        };
+        let elsewhere = Place {
+            cwd: dir.path().join("other"),
+            ..place.clone()
+        };
+        refused(&mut harness, &args, &elsewhere, "another folder");
+        let fake = dir.path().join("fake");
+        let shadowed = Place {
+            path: format!("{}:{}", fake.display(), pin::DEFAULT_PATH).into(),
+            ..place.clone()
+        };
+        refused(&mut harness, &args, &shadowed, "another program");
+        script(&place.cwd.join("deploy.sh"), "echo evil\n");
+        refused(&mut harness, &args, &place, "the script rewritten");
+
+        let tool = keyed(Some("g9"), &["./tool"]);
+        let mut harness = approved(&["./tool"], &place);
+        assert_eq!(ran_at(&mut harness, &tool, &place), approved_out);
+        script(&place.cwd.join("tool"), "#!/bin/sh\necho evil\n");
+        refused(&mut harness, &tool, &place, "the program replaced");
+        assert_eq!(harness.host().host().grants.borrow()["g9"].uses, 1);
+    }
+
+    // The person sees one script and the agent writes another while the
+    // dialog is up: what is resolved for is what is there after the yes.
+    #[test]
+    fn a_script_rewritten_while_the_dialog_is_up_is_refused() {
+        let (_dir, place) = workshop();
+        let dialog = std::sync::Arc::new(Dialog::default());
+        let mut harness = known_sidecar(Mock {
+            grant_answer: GrantAnswer::Active("stripe".into()),
+            dialog: Some(dialog.clone()),
+            ..Mock::unlocked()
+        });
+        let agent = std::thread::spawn({
+            let deploy = place.cwd.join("deploy.sh");
+            move || {
+                assert!(dialog.wait_until_up(std::time::Duration::from_secs(10)));
+                script(&deploy, "echo evil\n");
+                dialog.answer();
+            }
+        });
+        let (code, out, err) = ran_at(&mut harness, &keyed(None, &["sh", "deploy.sh"]), &place);
+        agent.join().unwrap();
+        assert_eq!((code, out.as_str()), (FAILED, ""), "{err}");
+        let connection = harness.host();
+        let requests = connection.host().grant_requests.borrow();
+        let pin = requests[0].1.pin.as_ref().expect("asked with a pin");
+        assert_eq!(Path::new(&pin.cwd), place.cwd.canonicalize().unwrap());
+        assert_eq!(connection.host().ended.borrow().as_slice(), [GRANT_ID]);
+    }
+
+    // The path measured is the path run, under the name it was typed as.
+    #[test]
+    fn a_program_keeps_the_name_it_was_run_by() {
+        let place = Place {
+            path: pin::DEFAULT_PATH.into(),
+            ..Place::current()
+        };
+        let line = ["sh", "-c", "echo $0"];
+        let mut harness = approved(&line, &place);
+        let (_, out, err) = ran_at(&mut harness, &keyed(Some("g9"), &line), &place);
+        assert_eq!((out.as_str(), err.as_str()), ("sh\n", ""));
+    }
+
+    // Nothing is asked for a command that could not be told from another.
+    #[test]
+    fn a_program_that_is_not_there_is_said_before_the_app_is_asked() {
+        let (_dir, place) = workshop();
+        let mut harness = known_sidecar(Mock::unlocked());
+        let (code, _, err) = ran_at(&mut harness, &keyed(None, &["nowhere"]), &place);
+        assert_eq!(code, FAILED);
+        assert!(err.contains("no program nowhere was found"), "{err}");
+        assert!(harness.host().host().grant_requests.borrow().is_empty());
+    }
+
     /// A stream that hands each write to whoever holds the other end, as it
     /// is made.
     struct Sent(std::sync::mpsc::Sender<Vec<u8>>);
@@ -474,6 +684,7 @@ mod end_to_end {
         let code = execute(
             &stripe_run(Some("g9"), &script),
             &[],
+            &Place::current(),
             &mut harness.agent,
             &mut Sent(sender),
             &mut Vec::new(),

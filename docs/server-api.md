@@ -268,7 +268,8 @@ The `Approval`:
   "lockboxId": "lb1", "lockboxName": "Deploy",
   "agentName": "release-bot",
   "mode": "env",
-  "targets": [ { "kind": "command", "line": "stripe balance retrieve" } ],
+  "targets": [ { "kind": "command", "line": "stripe balance retrieve",
+                 "program": "/usr/local/bin/stripe", "cwd": "/work/shop" } ],
   "candidates": [ { "id": "i1", "title": "Stripe", "username": null } ],
   "reason": "deploying 1.2",
   "stepUp": false,
@@ -281,7 +282,9 @@ body, `token` an access token minted from it in a request header, and the
 dialog tells the person which (an app from before `body` reads
 an approval in that mode as one it cannot read). A target is one of
 `{ "kind": "origin", "origin": "https://…" }`, `{ "kind": "http", "host",
-"path", "methods": [] }` or `{ "kind": "command", "line" }`, and `targets`
+"path", "methods": [] }` or `{ "kind": "command", "line", "program"?, "cwd"? }`
+— the last two from the request's `pin` (below); without them the dialog says
+the request names no program and offers no "for N days" — and `targets`
 holds exactly one: the dialog shows one place, so an approval naming any
 other number is dropped unread and left to its deadline. So is an `http`
 target the app's own engine would refuse to ask about: a `*.` host over a
@@ -444,7 +447,12 @@ verify is `AssociationFailed`; the server never falls back to asking a person.
 Everything after association is the broker's protocol as `docs/cli.md`
 describes it — `request-grant`, `wait-grant`, `resolve` from the sidecar —
 with the approval, when a rule asks for one, routed to a member's app through
-the stream above.
+the stream above. An `env` `request-grant` carries `"pin": { "cwd", "program",
+"digest" }` beside `targets`, and a `resolve` for a command the same beside
+`context.target`: the folder, the program's resolved path and a SHA-256 in hex
+the command line tool measured (`rowel_broker::grant::Pin`). Both are optional
+on the wire, so either side may be older. A grant that has one is served only
+for an equal one.
 
 `WS <origin>/v1/extension` ❌ is the same channel for a remote browser's
 extension, let in by a one-time enrollment code minted for a fill grant.

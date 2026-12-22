@@ -15,16 +15,17 @@ import { clampDays, offersDays } from './days'
  * The answers: this once; for this run, when the request named one (`runHours`
  * is then the most it lasts); for N days (which writes a rule for this
  * client, this item and this place, in this mode), for every mode but the
- * body and every place but an unvouched SSH signature (`offersDays`); or no.
+ * body and every place nothing vouches for (`offersDays`); or no.
  * The run is the client's own word, so its note promises no more than what
  * the client marks as the same run, for at most the hours. `days` is editable
  * in place; the field commits a clamped value when it loses focus, and the
  * standing button clamps again on the way out, so Rust is never sent a length
  * it would refuse. The note under the days says what the rule would let
  * through, in the mode's own terms: a fill on a site, a header (or a token
- * in one) to an API, a value to one command line, a signature by any program
- * on the computer; for the body and the unvouched signature it says instead
- * that each such grant is asked for.
+ * in one) to an API, a value to one command while it stays the same, a
+ * signature by any program on the computer; for the body, the unvouched
+ * signature and the command that names no program it says instead that each
+ * such grant is asked for.
  */
 export default function Choices({
   mode,
@@ -78,10 +79,10 @@ export default function Choices({
       : mode === 'env'
         ? several
           ? t(
-              'Allowing for days writes a rule: this client gives these items to exactly that command line without asking until then. Remove it any time in Settings › Browser & agents.'
+              'Allowing for days writes a rule: this client gives these items to exactly this command in this folder without asking until then, and asks again if the program or a file named on the line changes. Remove it any time in Settings › Browser & agents.'
             )
           : t(
-              'Allowing for days writes a rule: this client gives this item to exactly that command line without asking until then. Remove it any time in Settings › Browser & agents.'
+              'Allowing for days writes a rule: this client gives this item to exactly this command in this folder without asking until then, and asks again if the program or a file named on the line changes. Remove it any time in Settings › Browser & agents.'
             )
         : t(
             'Allowing for days writes a rule: this client fills this login on this site without asking until then. Remove it any time in Settings › Browser & agents.'
@@ -160,9 +161,13 @@ export default function Choices({
             ? t(
                 'Nothing says what this signature is for, so it is never kept as a rule and you are asked every time.'
               )
-            : t(
-                'A secret sent as data is never kept as a rule, so you are asked again once this grant ends.'
-              )}
+            : mode === 'env'
+              ? t(
+                  'This request does not say which program it is for, so it is never kept as a rule and you are asked again once this grant ends.'
+                )
+              : t(
+                  'A secret sent as data is never kept as a rule, so you are asked again once this grant ends.'
+                )}
         </p>
       )}
     </div>

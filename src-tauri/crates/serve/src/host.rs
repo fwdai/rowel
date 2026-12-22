@@ -38,7 +38,9 @@ use zeroize::Zeroizing;
 
 use rowel_broker::actions::{Client, Hello, Host, Login, Reach, Refusal, VisibleRef};
 use rowel_broker::agents::host::{self, AgentHost, Change, Unasked};
-use rowel_broker::agents::{self, now_ms, target_text, AccessState, AgentState, Asking, Verdict};
+use rowel_broker::agents::{
+    self, now_ms, target_text, with_pin, AccessState, AgentState, Asking, Verdict,
+};
 use rowel_broker::grant::{Approval, GrantReply, GrantRequest, Mode, ResolveContext, VisibleItem};
 use rowel_broker::hub::Hub;
 use rowel_broker::lockbox::{
@@ -481,6 +483,7 @@ impl HeadlessHost {
                 candidates,
                 step_up,
                 run,
+                stands,
                 mode,
                 ..
             } => {
@@ -490,9 +493,9 @@ impl HeadlessHost {
                     if request.run && !run {
                         return Err("the request named no run: --run is not an answer to it".into());
                     }
-                    if request.days.is_some() && !mode.may_stand() {
+                    if request.days.is_some() && !stands {
                         return Err(format!(
-                            "a yes in {} mode is never kept as a rule: --days is not an answer to it",
+                            "this yes, in {} mode, is never kept as a rule: --days is not an answer to it",
                             mode.as_str()
                         ));
                     }
@@ -887,7 +890,12 @@ impl AgentHost for HeadlessHost {
             client_name: asking.client_name.clone(),
             client_kind: client.kind,
             mode: asking.grant.modes.first().copied().unwrap_or(Mode::Fill),
-            targets: asking.grant.targets.iter().map(target_text).collect(),
+            targets: asking
+                .grant
+                .targets
+                .iter()
+                .map(|target| with_pin(target_text(target), asking.grant.pin.as_ref()))
+                .collect(),
             reason: asking.grant.reason.clone(),
             candidates: asking
                 .candidates
@@ -896,6 +904,7 @@ impl AgentHost for HeadlessHost {
                 .collect::<Vec<VisibleItem>>(),
             step_up,
             run: asking.grant.run_id.is_some(),
+            stands: asking.grant.may_stand(),
         };
         let timeout = self.ask_timeout();
         // A request that names its run may be withdrawn by its client.

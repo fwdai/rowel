@@ -14,7 +14,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::grant::{
-    Approval, CandidateItem, CreatedBy, GrantRequest, ItemSelector, Mode, Probe, Target, Terms,
+    pin_holds, Approval, CandidateItem, CreatedBy, GrantRequest, ItemSelector, Mode, Pin, Probe,
+    Target, Terms,
 };
 use crate::protocol::Code;
 
@@ -62,6 +63,10 @@ pub struct Rule {
     pub agents: AgentSelector,
     pub items: ItemSelector,
     pub targets: Vec<Target>,
+    /// What the command a dialog's rule names was when the person allowed it
+    /// ([`Pin`]); an operator's rule has none, and is for the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
     pub modes: Vec<Mode>,
     pub approval: Approval,
     /// How long a grant under this rule lives once active.
@@ -78,6 +83,21 @@ pub struct Rule {
 impl Rule {
     pub fn is_live(&self, now_ms: i64) -> bool {
         self.expires_at_ms.is_none_or(|at| now_ms < at)
+    }
+
+    /// Whether this rule covers a command `measured` now. One with a pin
+    /// does while the pin holds. One without is for the line alone, which is
+    /// an operator's to write; a dialog's that names a command and has no
+    /// pin, from before there were pins, covers nothing: the person allowed
+    /// a command, and nothing says which it was. It is kept and listed until
+    /// it ends or is removed, and the command is asked for again.
+    fn covers_command(&self, measured: Option<&Pin>) -> bool {
+        let names_a_line = self
+            .targets
+            .iter()
+            .any(|target| matches!(target, Target::Command(_)));
+        let unpinned_yes = self.pin.is_none() && names_a_line && self.created_by == CreatedBy::User;
+        !unpinned_yes && pin_holds(self.pin.as_ref(), measured)
     }
 }
 
@@ -339,7 +359,8 @@ impl Decision {
 /// A rule matches when its agent selector admits the client, its item
 /// selector admits at least one candidate — every candidate, for a secret
 /// request ([`Mode::is_secret`]) — every probe matches one of its targets
-/// (an empty target list matching any), and every requested mode is among
+/// (an empty target list matching any), the command is the one it was
+/// written for ([`Rule::covers_command`]), and every requested mode is among
 /// its modes. A page's logins are offered for one to be picked, so a rule
 /// for one of them is the right answer to a site request; a command needs
 /// every secret it named at once, so a rule for one of two must not win on
@@ -420,6 +441,7 @@ fn rule_matches(
                 && probes
                     .iter()
                     .all(|probe| rule.targets.iter().any(|t| t.matches(probe)))))
+        && rule.covers_command(req.pin.as_ref())
         && !req.modes.is_empty()
         && req.modes.iter().all(|mode| rule.modes.contains(mode))
 }
@@ -490,6 +512,7 @@ pub mod defaults {
             agents: AgentSelector::Any,
             items: ItemSelector::Lockbox,
             targets: vec![],
+            pin: None,
             modes: vec![
                 Mode::Fill,
                 Mode::Passkey,
@@ -531,8 +554,9 @@ pub mod defaults {
     /// (`Mode::may_stand`): one client, one item, this one target, this one
     /// mode, without asking, for `days` from `now_ms`. The target is the
     /// request's own, so a standing `env` rule names the full command line
-    /// and lifts the floor for that line alone, and the mode is too, so a
-    /// standing `header` rule says nothing about a request's body.
+    /// and lifts the floor for that line alone — once it is given the
+    /// request's pin, without which it covers nothing — and the mode is too,
+    /// so a standing `header` rule says nothing about a request's body.
     pub fn standing_for(
         client_key: &str,
         item_id: &str,
@@ -546,6 +570,7 @@ pub mod defaults {
             agents: AgentSelector::Ids(vec![client_key.to_string()]),
             items: ItemSelector::Ids(vec![item_id.to_string()]),
             targets: vec![target],
+            pin: None,
             modes: vec![mode],
             approval: Approval::Auto,
             ttl_ms: PERSONAL_TTL_MS,
@@ -575,6 +600,7 @@ pub mod defaults {
             agents: AgentSelector::Ids(vec![client_key.to_string()]),
             items: ItemSelector::Kind("ssh".into()),
             targets: vec![],
+            pin: None,
             modes: vec![Mode::Sign],
             approval: Approval::Ask,
             ttl_ms: PERSONAL_TTL_MS,
@@ -608,6 +634,7 @@ mod tests {
             acting_for: None,
             items,
             targets,
+            pin: None,
             modes,
             run_id: None,
             reason: None,
@@ -628,6 +655,7 @@ mod tests {
             agents: AgentSelector::Any,
             items,
             targets: vec![],
+            pin: None,
             modes: vec![Mode::Fill, Mode::Passkey, Mode::Header, Mode::Env],
             approval,
             ttl_ms: 1_000,
@@ -1048,6 +1076,7 @@ mod tests {
 
         let named = [Rule {
             targets: vec![Target::Command("node deploy.js*".into())],
+            created_by: CreatedBy::Admin("config".into()),
             ..rule("deploy", ItemSelector::Lockbox, Approval::Auto)
         }];
         let decision = evaluate(
@@ -1245,7 +1274,12 @@ mod tests {
     fn a_standing_env_rule_names_the_line_and_lifts_the_floor_for_it_alone() {
         let now = 1_700_000_000_000;
         let key = [item("stripe", "apikey", &[])];
-        let standing = defaults::standing_for(
+        let pin = Pin {
+            cwd: "/work/shop".into(),
+            program: "/usr/bin/stripe".into(),
+            digest: "0".repeat(64),
+        };
+        let unpinned = defaults::standing_for(
             "ext-key",
             "stripe",
             Target::Command("stripe * --live".into()),
@@ -1253,14 +1287,19 @@ mod tests {
             7,
             now,
         );
+        let standing = Rule {
+            pin: Some(pin.clone()),
+            ..unpinned.clone()
+        };
         assert_eq!(standing.modes, vec![Mode::Env]);
         assert_eq!(
             standing.targets,
             vec![Target::Command("stripe * --live".into())]
         );
         assert_eq!(standing.expires_at_ms, Some(now + 7 * 24 * 60 * 60 * 1000));
-        let env_request = |line: &str| {
-            request(
+        let env_request = |line: &str| GrantRequest {
+            pin: Some(pin.clone()),
+            ..request(
                 ItemSelector::Ids(vec!["stripe".into()]),
                 vec![Target::Command(line.to_string())],
                 vec![Mode::Env],
@@ -1284,6 +1323,18 @@ mod tests {
                 &env_request(eval),
                 &key,
                 &[Probe::Command(eval)],
+                &Floors::default()
+            ),
+            Decision::Denied(DenyReason::NoRule)
+        );
+
+        // With no pin it covers nothing, not even the line it names.
+        assert_eq!(
+            evaluate(
+                &[unpinned],
+                &env_request(live),
+                &key,
+                &[Probe::Command(live)],
                 &Floors::default()
             ),
             Decision::Denied(DenyReason::NoRule)
