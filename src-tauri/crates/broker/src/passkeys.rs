@@ -16,7 +16,8 @@
 //!   `{ action, publicKey, origin, relatedOrigins, keys }`, plus `groupName`
 //!   on a registration. `origin` is `window.location.origin`. Sent without the
 //!   extension's 500 ms reply timeout, so the host may take as long as the
-//!   user does. `relatedOrigins` and `groupName` are not used here.
+//!   user does. `relatedOrigins` and `groupName` are not used here, and
+//!   Rowel's extension sends no `relatedOrigins`.
 //! - `publicKey` (`content/passkeys-utils.js`): the page's options with every
 //!   binary field as unpadded base64url — `challenge`, `user.id`, and the `id`
 //!   of each `excludeCredentials` / `allowCredentials` entry (`'internal'` is
