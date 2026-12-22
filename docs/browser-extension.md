@@ -37,9 +37,11 @@ each is matched by its own rule, set in the login's editor:
 | Exact host (`exact`) | the host alone, one leading `www.` aside | `bank.com`, `www.bank.com`, not `www.www.bank.com` |
 | Never (`never`) | nothing | — |
 
-Under either of the first two, a login saved for `https://` is not filled on
-an `http://` page (`localhost` and loopback addresses aside), and one saved
-with a port only on that port. A never website is refused by the host, so
+Under either of the first two, an `http://` page is filled only with a login
+saved for `http://` (`localhost` and loopback addresses aside). A website
+saved with no scheme, as an import may leave it, counts as `https://`, so a
+device that only speaks HTTP (a router at `192.168.1.1`) needs `http://`
+written out. A login saved with a port is filled only on that port. A never website is refused by the host, so
 an extension, upstream's or a modified one, cannot fill it. Saving a login
 from a page (`set-login`) over one it was handed changes its username and
 password and keeps every website as it was. The full account is in the
