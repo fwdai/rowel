@@ -91,28 +91,45 @@ pub async fn recovery_kit_begin(
     if password.is_some() && crate::org::lockboxes::held_by_server(&app)?.is_none() {
         super::sync::sync_before_new_key(&app, &state).await?;
     }
-    let minted = match password {
+    let (epoch, minted) = match password {
         Some(password) if needs_fresh_keys(&root, &ring) => {
             let unchanged = rekey_in_place(&app, &state, &step, &root, password).await?;
             if !unchanged.is_empty() {
                 log::warn!("lockboxes left out of the kit being made: {unchanged:?}");
             }
-            // The grant that re-key left. None when a lock landed during it.
-            let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
-            granted.ok_or(Error::Locked)?
+            regranted(&state)?
         }
         Some(password) => {
             super::vault_password::verify_master_password(&app, &root, &state, password).await?;
-            Minted::new()
+            (epoch, Minted::new())
         }
         None => {
             let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
-            granted.ok_or_else(|| {
+            let minted = granted.ok_or_else(|| {
                 Error::Other("type your master password to make a recovery kit".into())
-            })?
+            })?;
+            (epoch, minted)
         }
     };
     Ok(begin(&state, epoch, minted))
+}
+
+// The grant a re-key has just left, with the session it was left to: a re-key
+// takes the session out and puts it back an epoch on (`Session::take_out`).
+// `Locked` when a lock landed during it.
+fn regranted(state: &AppState) -> Result<(crate::session::Epoch, Minted)> {
+    let epoch = super::unlocked_epoch(state)?;
+    let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
+    Ok((epoch, granted.ok_or(Error::Locked)?))
+}
+
+// The draft put back for another try, with the session as it is now: binding
+// the open lockbox moves it an epoch on. Dropped when the session has ended.
+fn keep_waiting(state: &AppState, pending: Pending) {
+    if let Ok(epoch) = super::unlocked_epoch(state) {
+        let pending = Pending { epoch, ..pending };
+        state.recovery_kit.lock().unwrap().begin(pending);
+    }
 }
 
 fn needs_fresh_keys(root: &std::path::Path, ring: &[(String, Zeroizing<Vec<u8>>)]) -> bool {
@@ -202,11 +219,7 @@ pub async fn recovery_kit_confirm(
         .await?
     };
     if written.is_empty() {
-        // Unless the session ended meanwhile, which drops the draft as any
-        // other session end does.
-        if super::unlocked_epoch(&state).is_ok_and(|now| now == epoch) {
-            state.recovery_kit.lock().unwrap().begin(pending);
-        }
+        keep_waiting(&state, pending);
         return Err(Error::Other(
             "the recovery kit could not be written for the main lockbox".into(),
         ));
@@ -615,6 +628,62 @@ mod tests {
         minted
     }
 
+    fn unlocked(dir: &Path) -> AppState {
+        let state = AppState::default();
+        let key = VaultKey::legacy_from_password("pw");
+        let store = SqliteStore::open(&dir.join("vault.db"), &*key.sqlcipher_key()).unwrap();
+        state.session.lock().unwrap().set(key, store, false);
+        state
+    }
+
+    // What a re-key or a bind of the open lockbox does to the session.
+    fn taken_out_and_put_back(state: &AppState) -> crate::session::Epoch {
+        let mut session = state.session.lock().unwrap();
+        let lease = session.take_out().unwrap();
+        assert!(session.restore(lease));
+        session.epoch()
+    }
+
+    #[test]
+    fn a_kit_begun_after_its_re_key_belongs_to_the_session_the_re_key_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = unlocked(dir.path());
+        let began_in = super::super::unlocked_epoch(&state).unwrap();
+        let now = taken_out_and_put_back(&state);
+        let minted = Minted::from([("b1".to_string(), "kdf".to_string())]);
+        state
+            .recovery_kit
+            .lock()
+            .unwrap()
+            .grant(now, minted.clone());
+        let flow = || state.recovery_kit.lock().unwrap();
+        assert!(flow().take_grant(began_in).is_none());
+
+        let (epoch, granted) = regranted(&state).unwrap();
+        assert!(epoch == now && granted == minted);
+        begin(&state, epoch, granted);
+        assert!(flow().take_pending(began_in).is_none());
+        assert!(flow().take_pending(now).is_some());
+        assert!(matches!(regranted(&state), Err(Error::Locked)));
+    }
+
+    #[test]
+    fn a_draft_kept_for_another_try_belongs_to_the_session_a_bind_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = unlocked(dir.path());
+        let began_in = super::super::unlocked_epoch(&state).unwrap();
+        let flow = || state.recovery_kit.lock().unwrap();
+        begin(&state, began_in, Minted::new());
+        let pending = flow().take_pending(began_in).unwrap();
+        let now = taken_out_and_put_back(&state);
+        keep_waiting(&state, pending);
+        let pending = flow().take_pending(now).unwrap();
+
+        state.session.lock().unwrap().clear_for_test();
+        keep_waiting(&state, pending);
+        assert!(flow().take_pending(now).is_none());
+    }
+
     fn descriptor(root: &Path, id: &str) -> KdfParams {
         let sidecar = workspace::dir_of(root, id).join(storage::KDF_SIDECAR_FILE);
         KdfParams::from_json(&std::fs::read_to_string(sidecar).unwrap()).unwrap()
@@ -900,6 +969,32 @@ mod tests {
             recovery::load(&recovery::path_in(&left)).is_some(),
             "and on its own kit"
         );
+    }
+
+    #[test]
+    fn a_kit_from_before_keys_were_bound_still_recovers_its_vault() {
+        let root = tempfile::tempdir().unwrap();
+        let primary = lockbox(root.path(), PRIMARY_ID, "lost", 1);
+        let beside = lockbox(root.path(), "b1", "lost", 2);
+        let code = RecoveryCode::generate();
+        for (id, material) in [(PRIMARY_ID, &primary), ("b1", &beside)] {
+            let key = VaultKey::from_material(material.clone(), true);
+            let slot = crate::crypto::recovery::RecoverySlot::seal(&key, &code, 1_000).unwrap();
+            let dir = workspace::dir_of(root.path(), id);
+            recovery::save(&recovery::path_in(&dir), &slot).unwrap();
+        }
+        assert_eq!(recovery::status(root.path(), None).state, "kit");
+
+        let app_key = recovery::open_with_code(root.path(), &code).unwrap();
+        assert_eq!(app_key, primary);
+        let current = Beside::Code(code.clone());
+        for (id, held) in [(PRIMARY_ID, Some(app_key)), ("b1", None)] {
+            let dir = workspace::dir_of(root.path(), id);
+            rekey_one(&dir, id, held, &current, NEW).unwrap();
+            assert!(opens(&dir, NEW) && !opens(&dir, "lost"), "{id}");
+            assert!(!recovery::path_in(&dir).exists(), "{id}'s kit was ended");
+        }
+        assert_eq!(recovery::status(root.path(), None).state, "none");
     }
 
     #[test]

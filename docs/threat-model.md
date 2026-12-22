@@ -1372,13 +1372,16 @@ keep an ended code ended:
   descriptor.
 - **A slot from before keys were bound.** No released build wrote a slot
   beside an unbound descriptor; development builds did. Such a slot is
-  honoured nowhere, a kit begun beside one rekeys the vault first, and the
-  rekey removes the file. A lockbox that arrives with one while a code is on
-  screen is left out of that kit. Its code opened the unbound master itself,
-  though, and that master derives the bound key of any lockbox, generation
-  and nonce under the same salt, for as long as the password stays what it
-  was. A vault that made a kit on such a build needs its master password
-  changed once.
+  honoured by one thing only: a recovery on the device that holds it, so its
+  owner is not locked out. The recovery puts the vault on a new password,
+  which ends the slot. It is not synced, taken from a pack, sealed over or
+  shown as the vault's kit; a kit begun beside one rekeys the vault first, and
+  the rekey removes the file. A lockbox that arrives with one while a code is
+  on screen is left out of that kit. Its code opened the unbound master
+  itself, though, and that master derives the bound key of any lockbox,
+  generation and nonce under the same salt, for as long as the password stays
+  what it was. A vault that made a kit on such a build needs its master
+  password changed once.
 - **Which one is kept.** Of the slot a device holds and the one in a pack that
   opened under its current key, the later of those that verify, by the time
   sealed inside. A tie settles the same way on every device. A missing slot

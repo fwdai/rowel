@@ -60,8 +60,8 @@ pub fn needs_fresh_key(dir: &Path) -> bool {
     descriptor_in(dir).is_some_and(|kdf| carries(&kdf)) || has_unbound_slot(dir)
 }
 
-/// A slot file beside an unbound key, as development builds wrote: honoured
-/// nowhere, but its code may still open the key.
+/// A slot file beside an unbound key, as builds from before bound keys wrote:
+/// a recovery on this device still opens with it, and nothing else honours it.
 pub fn has_unbound_slot(dir: &Path) -> bool {
     path_in(dir).exists() && !descriptor_in(dir).is_some_and(|kdf| carries(&kdf))
 }
@@ -155,10 +155,10 @@ pub fn create_kit(
 /// The master material `code` opens out of the slot of the lockbox in `dir`:
 /// the recovery itself, which needs nothing but the code. The material is not
 /// proved here; the caller opens the lockbox with it. `NoRecoveryKit` for a
-/// lockbox with no slot, one that cannot be read, or one beside a key that is
-/// not bound; `RecoveryCodeWrong` for a code that is not its slot's.
+/// lockbox with no slot or one that cannot be read; `RecoveryCodeWrong` for a
+/// code that is not its slot's.
 pub fn open_with_code(dir: &Path, code: &RecoveryCode) -> Result<Zeroizing<Vec<u8>>> {
-    let Some(slot) = slot_in(dir) else {
+    let Some(slot) = recoverable_slot_in(dir) else {
         return Err(Error::NoRecoveryKit);
     };
     slot.open_with_code(code)
@@ -168,6 +168,15 @@ pub fn open_with_code(dir: &Path, code: &RecoveryCode) -> Result<Zeroizing<Vec<u
 fn slot_in(dir: &Path) -> Option<RecoverySlot> {
     descriptor_in(dir)
         .filter(|kdf| carries(kdf))
+        .and_then(|_| load(&path_in(dir)))
+}
+
+// What a recovery on this device opens: also a slot beside an unbound key
+// ([`has_unbound_slot`]), so a kit made before keys were bound still lets its
+// owner in. The recovery re-keys the lockbox, which ends that slot.
+fn recoverable_slot_in(dir: &Path) -> Option<RecoverySlot> {
+    descriptor_in(dir)
+        .filter(|kdf| can_have_kit(kdf))
         .and_then(|_| load(&path_in(dir)))
 }
 
@@ -214,7 +223,11 @@ pub struct KitStatus {
 
 pub fn status(root: &Path, app_key: Option<&[u8]>) -> KitStatus {
     let supported = descriptor_in(root).is_some_and(|kdf| can_have_kit(&kdf));
-    let (state, created_at) = match (supported, slot_in(root), app_key) {
+    let slot = match app_key {
+        Some(_) => slot_in(root),
+        None => recoverable_slot_in(root),
+    };
+    let (state, created_at) = match (supported, slot, app_key) {
         (false, ..) => ("unsupported", None),
         (true, None, _) => ("none", None),
         (true, Some(slot), Some(app_key)) => {
@@ -400,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_beside_a_key_that_is_not_bound_is_honoured_nowhere() {
+    fn a_slot_beside_a_key_that_is_not_bound_is_honoured_only_by_a_recovery_here() {
         let dir = lockbox(&unbound_kdf());
         let path = path_in(dir.path());
         assert!(!needs_fresh_key(dir.path()));
@@ -412,14 +425,22 @@ mod tests {
 
         let code = make_slot(&path, &key(1), 1_000);
         assert!(held(&path, &unbound_kdf(), &key(1)).is_none());
+        assert_eq!(primary_kit(dir.path(), &[1; 32]), None);
+        assert_eq!(status(dir.path(), Some(&[1; 32])).state, "none");
+        assert!(has_unbound_slot(dir.path()) && needs_fresh_key(dir.path()));
+
+        assert_eq!(status(dir.path(), None).state, "kit");
+        assert_eq!(&*open_with_code(dir.path(), &code).unwrap(), &[1u8; 32][..]);
+        assert!(matches!(
+            open_with_code(dir.path(), &RecoveryCode::generate()),
+            Err(Error::RecoveryCodeWrong)
+        ));
+        end(&path).unwrap();
+        assert_eq!(status(dir.path(), None).state, "none");
         assert!(matches!(
             open_with_code(dir.path(), &code),
             Err(Error::NoRecoveryKit)
         ));
-        assert_eq!(primary_kit(dir.path(), &[1; 32]), None);
-        assert_eq!(status(dir.path(), None).state, "none");
-        assert_eq!(status(dir.path(), Some(&[1; 32])).state, "none");
-        assert!(has_unbound_slot(dir.path()) && needs_fresh_key(dir.path()));
 
         let bound = lockbox(&kdf());
         assert!(needs_fresh_key(bound.path()), "with a slot or without");
