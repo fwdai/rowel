@@ -72,6 +72,18 @@ pub struct Measured {
 /// `argv` measured at `place`, or why it cannot be, in words that say what
 /// to do.
 pub fn measure(argv: &[String], place: &Place) -> Result<Measured, String> {
+    measure_while(argv, place, &|| true)
+}
+
+/// [`measure`], given up as soon as `wanted` says nobody waits for it any
+/// more. A file the line names may be of any size, and reading one to its end
+/// would keep a caller with a deadline, and whoever is queued behind it,
+/// past it.
+pub fn measure_while(
+    argv: &[String],
+    place: &Place,
+    wanted: &dyn Fn() -> bool,
+) -> Result<Measured, String> {
     let cwd = place.cwd.canonicalize().map_err(|error| {
         format!(
             "the folder {} could not be opened: {error}",
@@ -106,13 +118,13 @@ pub fn measure(argv: &[String], place: &Place) -> Result<Measured, String> {
             digest.update((path.len() as u64).to_le_bytes());
             digest.update(path);
         }
-        digest.update(contents(found).map_err(|error| unreadable(found, error))?);
+        digest.update(contents(found, wanted).map_err(|error| unreadable(found, error))?);
     }
     for (at, word) in argv.iter().enumerate().skip(1) {
         for (part, file) in named_files(word, &cwd) {
             digest.update((at as u64).to_le_bytes());
             digest.update([part]);
-            digest.update(contents(&file).map_err(|error| unreadable(&file, error))?);
+            digest.update(contents(&file, wanted).map_err(|error| unreadable(&file, error))?);
         }
     }
 
@@ -183,8 +195,8 @@ const MAX_SHEBANG: usize = 256;
 
 /// `program`, and what the system runs it with when it is a script: the
 /// interpreter its `#!` line names, the program that one finds when it is
-/// `env`, and theirs in turn. `env` looks on the `PATH` the command starts
-/// with, `path`, or on the one its own words give it.
+/// `env` ([`is_env`]), and theirs in turn. `env` looks on the `PATH` the
+/// command starts with, `path`, or on the one its own words give it.
 ///
 /// A line that cannot be followed with confidence is refused, and so is one
 /// that leads to no program: what is not known cannot be pinned, and the
@@ -220,7 +232,7 @@ fn programs(program: &Path, cwd: &Path, path: &OsStr) -> Result<Vec<PathBuf>, St
             .filter(|path| runs(path))
             .ok_or_else(|| missing(&name))?;
         loop {
-            let is_env = next.file_name() == Some(OsStr::new("env"));
+            let is_env = is_env(&next);
             found.push(next);
             if found.len() > MAX_PROGRAMS {
                 return Err(unclear());
@@ -233,6 +245,19 @@ fn programs(program: &Path, cwd: &Path, path: &OsStr) -> Result<Vec<PathBuf>, St
         }
     }
     Ok(found)
+}
+
+/// Whether `program` is `env`, which runs the program its words name from
+/// the `PATH`: by the name it was found under, or by the one its links lead
+/// to, since a link to `env` under another name is `env` all the same. A
+/// copy of it under another name is not known for one, no more than any
+/// other program that starts a second by name (`docs/threat-model.md`).
+fn is_env(program: &Path) -> bool {
+    let named_env = |path: &Path| path.file_name() == Some(OsStr::new("env"));
+    named_env(program)
+        || program
+            .canonicalize()
+            .is_ok_and(|links_to| named_env(&links_to))
 }
 
 /// The interpreter a script's `#!` line names and the words it is given
@@ -342,12 +367,19 @@ fn named_files(word: &str, cwd: &Path) -> Vec<(u8, PathBuf)> {
 }
 
 /// SHA-256 over the bytes of the file at `path`, read a piece at a time: it
-/// may be a program of hundreds of megabytes.
-fn contents(path: &Path) -> io::Result<[u8; 32]> {
+/// may be a program of hundreds of megabytes. Given up between two pieces
+/// once `wanted` says no.
+fn contents(path: &Path, wanted: &dyn Fn() -> bool) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
+        if !wanted() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "reading it took longer than the call may; `rowel run` without --grant asks for itself and takes the time it needs",
+            ));
+        }
         match file.read(&mut chunk) {
             Ok(0) => return Ok(hasher.finalize().into()),
             Ok(n) => hasher.update(&chunk[..n]),
@@ -540,6 +572,26 @@ mod tests {
         }
     }
 
+    // A link to `env` under another name runs as `env` does, so what it finds
+    // on the `PATH` is in the pin as much.
+    #[test]
+    fn env_reached_through_a_link_of_another_name_is_followed_as_env() {
+        let (dir, place) = scripted("");
+        let runner = dir.path().join("runner");
+        script(&dir.path().join("system/env"), "a program");
+        symlink(dir.path().join("system/env"), &runner).unwrap();
+        let line = format!("#!{} node\n", runner.display());
+        script(&place.cwd.join("deploy.js"), &line);
+        let usual = pin_of(&DEPLOY, &place);
+        let shadowed = Place {
+            path: std::env::join_paths([dir.path().join("fake"), dir.path().join("bin")]).unwrap(),
+            ..place.clone()
+        };
+        assert_eq!(pin_of(&DEPLOY, &shadowed), usual);
+        script(&dir.path().join("fake/node"), "a program");
+        assert_ne!(pin_of(&DEPLOY, &shadowed), usual, "the fake node");
+    }
+
     // `env` looks on the `PATH` it was told to use: the system's own folders
     // once it has none, whatever the command's holds.
     #[test]
@@ -612,6 +664,27 @@ mod tests {
             // script a file like any other.
             pin_of(&["node", "deploy.js"], &place);
         }
+    }
+
+    // Nobody waiting, nothing more is read, and the file left unread is named.
+    #[test]
+    fn a_measurement_nobody_waits_for_is_given_up() {
+        let (dir, place) = workshop();
+        script(&dir.path().join("bin/plain"), "a program");
+        let argv = ["plain".to_string(), "deploy.sh".to_string()];
+        let why = measure_while(&argv, &place, &|| false).unwrap_err();
+        assert!(why.contains("bin/plain could not be read"), "{why}");
+        assert!(why.contains("took longer than the call may"), "{why}");
+
+        // Given up part of the way: the program was read, the script was not.
+        let reads = std::cell::Cell::new(0);
+        let for_two_reads = || {
+            reads.set(reads.get() + 1);
+            reads.get() <= 2
+        };
+        let why = measure_while(&argv, &place, &for_two_reads).unwrap_err();
+        assert!(why.contains("deploy.sh could not be read"), "{why}");
+        measure_while(&argv, &place, &|| true).unwrap();
     }
 
     // A pipe named on the line is not read: that would wait for a writer.

@@ -384,6 +384,10 @@ not apply, and you are asked. What follows from that:
   line instead, `/path/to/node deploy.js`. Do the same where a grant from the
   MCP server is refused because its `PATH` finds another interpreter than the
   shell's.
+- `rowel_request_secret` measures within the time its call has. A file named
+  on the line that is too large to read in that time is a tool error with
+  nothing asked; `rowel run` without `--grant` asks for itself and takes the
+  time it needs.
 - `PATH` takes no placeholder.
 - What those files load, other programs they start and the environment are
   not measured ([threat model](./threat-model.md#residual-risks-with-agents)).

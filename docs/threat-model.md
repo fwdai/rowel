@@ -2709,7 +2709,8 @@ later. An `env` request therefore carries a pin:
 - in the same digest, when the program is itself a script, the interpreter
   its `#!` line names: its bytes and the path it is found at, and so on while
   that is a script too. For `#!/usr/bin/env node` that is `env` and the `node`
-  it finds on the `PATH` the command starts with. A `#!` line that cannot be
+  it finds on the `PATH` the command starts with, and `env` is known by the
+  name its links lead to as well as the one it is found under. A `#!` line that cannot be
   followed with confidence is refused, and the agent is told to put the
   interpreter on the command line. Windows reads no `#!` lines, so there is
   nothing to follow there. `rowel run` refuses a placeholder for `PATH`
@@ -3138,7 +3139,10 @@ live socket, and no two brokers write one lockbox under one install id.
   includes any program the command starts in turn, such as the `node` in
   `env node deploy.js` or one a script calls by name. That one is found on
   the agent's `PATH`, so a false `node` there still receives the value. Only
-  the `#!` line of the command's own program is followed.
+  the `#!` line of the command's own program is followed, and only `env`
+  under its own name, or a link to it, is known to look on the `PATH`: a
+  copy of `env` under another name, or any other interpreter that starts a
+  second program by name, is pinned itself and what it starts is not.
 - **The environment a command starts in.** The child inherits what the agent
   gave `rowel run`. `NODE_OPTIONS`, `BASH_ENV`, `PYTHONPATH`, `LD_PRELOAD`,
   `DYLD_INSERT_LIBRARIES` and their like make an unchanged program run other
