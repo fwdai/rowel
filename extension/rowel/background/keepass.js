@@ -27,7 +27,6 @@ keepass.requiredKeePassXC = '2.6.0';
 keepass.serverPublicKey = '';
 
 const DEFAULT_FETCH_TIMEOUT = 5000; // ms
-const MAX_RELATED_ORIGIN_LABELS = 60;
 
 const kpActions = {
     SET_LOGIN: 'set-login',
@@ -635,13 +634,11 @@ keepass.passkeysRegister = async function(tab, args = []) {
         const nonce = keepassClient.getNonce();
         const [ publicKey, origin ] = args;
         const passkeyPublicKey = JSON.parse(JSON.stringify(publicKey));
-        const relatedOrigins = await keepass.getPasskeysRelatedOrigins(passkeyPublicKey?.rp?.id);
 
         const messageData = {
             action: kpAction,
             publicKey: passkeyPublicKey,
             origin: origin,
-            relatedOrigins: relatedOrigins,
             groupName: page?.settings?.defaultPasskeyGroup,
             keys: keepass.getCryptoKeys()
         };
@@ -671,13 +668,11 @@ keepass.passkeysGet = async function(tab, args = []) {
         const nonce = keepassClient.getNonce();
         const [ publicKey, origin ] = args;
         const passkeyPublicKey = JSON.parse(JSON.stringify(publicKey));
-        const relatedOrigins = await keepass.getPasskeysRelatedOrigins(passkeyPublicKey?.rp?.id);
 
         const messageData = {
             action: kpAction,
             publicKey: passkeyPublicKey,
             origin: origin,
-            relatedOrigins: relatedOrigins,
             keys: keepass.getCryptoKeys()
         };
 
@@ -925,44 +920,6 @@ keepass.checkForNewKeePassXCVersion = async function() {
         logError(`checkForNewKeePassXCVersion error: ${ex}`);
     }
     keepass.latestKeePassXC.lastChecked = new Date().valueOf();
-};
-
-// Implements retrieval of Related Origin Requests for passkeys
-// https://www.w3.org/TR/webauthn-3/#sctn-related-origins
-keepass.getPasskeysRelatedOrigins = async function(rpId) {
-    if (!rpId) {
-        return [];
-    }
-
-    try {
-        const response = await fetch(`https://${rpId}/.well-known/webauthn`, {
-            signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT),
-        });
-
-        // Basic reply validation, see: https://www.w3.org/TR/webauthn-3/#sctn-validating-relation-origin
-        const isJson = response?.headers?.get('content-type')?.includes('application/json');
-        if (!isJson) {
-            logError('getRelatedOrigins error: Content-Type is not JSON');
-            return [];
-        }
-
-        const jsonData = await response.json();
-        if (!Array.isArray(jsonData?.origins)
-            || jsonData?.origins?.length === 0
-            || jsonData?.origins?.length > MAX_RELATED_ORIGIN_LABELS
-            || !jsonData?.origins?.every((origin) => typeof origin === 'string')) {
-            logError(
-                `getRelatedOrigins error: origins is not a list of strings, or it exceeds the maximum count of ${MAX_RELATED_ORIGIN_LABELS}`,
-            );
-            return [];
-        }
-
-        return jsonData.origins;
-    } catch (ex) {
-        logError(`getRelatedOrigins error: ${ex}`);
-    }
-
-    return [];
 };
 
 keepass.clearErrorMessage = function(tab) {

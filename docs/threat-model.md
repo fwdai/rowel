@@ -2199,8 +2199,10 @@ the WebAuthn client (`browser::passkeys`):
 - The origin must be `https://` (or `http://localhost`).
 - The rpId the page claims must be the origin's host or a registrable suffix
   of it: `login.example.com` may claim `example.com`, not `co.uk` and not
-  `other.example.com`. The `relatedOrigins` the extension sends are not read,
-  so a related origin is refused as any other.
+  `other.example.com`. Related origins are not supported: Rowel's extension
+  does not look them up, since that would be a request to whatever address
+  the page names as its rpId, and a `relatedOrigins` list another extension
+  sends is not read. A related origin is refused as any other.
 - `clientDataJSON` is written by the host, so the page does not choose what
   is signed.
 - The authenticator is the vault's own (see [Passkeys](#passkeys)). The
