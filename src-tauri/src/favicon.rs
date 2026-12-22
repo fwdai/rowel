@@ -45,7 +45,11 @@ const MAX_ICON_BYTES: usize = 256 * 1024;
 const MAX_HTML_BYTES: usize = 512 * 1024;
 pub(crate) const MISS_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(8);
-const USER_AGENT: &str = "Rowel-Password-Manager";
+/// What every icon request calls itself. It names neither this app nor what
+/// it is: the request goes to each site a login is saved for, and to whatever
+/// host that site keeps its icon on, and none of them needs telling that a
+/// password manager holds an account there.
+const USER_AGENT: &str = "Mozilla/5.0 (compatible)";
 
 // Raster only (see module docs). Octet-stream is deliberately absent: an icon
 // we can't type is an icon we don't render.
