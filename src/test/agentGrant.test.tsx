@@ -282,22 +282,6 @@ describe('the agent grant dialog', () => {
     ])
   })
 
-  // A client from before pins sends the line alone: the dialog says what it
-  // cannot tell, and offers no rule, since Rust would refuse one.
-  it('says an env ask names no program or folder, and offers it no standing rule', async () => {
-    await ask({ ...ENV_ASK, targets: [{ kind: 'command', line: DEPLOY }] })
-    expect(screen.getByTestId('agent-grant-command')).toHaveTextContent(DEPLOY)
-    expect(screen.getByTestId('agent-grant-unpinned')).toHaveTextContent(
-      'does not say which program or folder'
-    )
-    expect(screen.queryByTestId('agent-grant-program')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('agent-grant-standing')).not.toBeInTheDocument()
-    expect(screen.getByTestId('agent-grant-asked-each-time')).toHaveTextContent(
-      'does not say which program it is for'
-    )
-    expect(screen.getByTestId('agent-grant-once')).toBeEnabled()
-  })
-
   // An SSH signature is named by what it is for and the key that makes it,
   // with the program that asked under the title; a sign-in may be kept as a
   // rule, and its note says that rule is any program's on this computer.

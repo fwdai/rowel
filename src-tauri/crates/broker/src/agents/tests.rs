@@ -990,10 +990,12 @@ fn a_yes_for_a_run_the_request_did_not_name_is_refused() {
 
 // --- what a request may name ------------------------------------------------------
 
-/// The agent's request for GitHub's login at `targets` in `modes`.
+/// The agent's request for GitHub's login at `targets` in `modes`, a command
+/// as [`approved_pin`] has it.
 fn shaped(targets: Vec<Target>, modes: Vec<Mode>) -> GrantRequest {
     GrantRequest {
         items: ItemSelector::Ids(vec!["gh".into()]),
+        pin: (modes == [Mode::Env]).then(approved_pin),
         targets,
         modes,
         ..run_request("agent", None)
@@ -1380,11 +1382,6 @@ fn a_standing_env_rule_is_asked_for_again_once_the_command_is_another() {
     let (_dir, store, mut held) = run_setup();
     deploy_settled(&store, &mut held, Some(approved_pin()), Some(7)).unwrap();
     assert_eq!(live_rules(&store, 1_000)[0].pin, Some(approved_pin()));
-    let listed = list_rules_in(&store, 1_000);
-    assert_eq!(
-        listed[0].target.as_deref(),
-        Some("sh deploy.sh (/bin/sh in /work/shop)")
-    );
     held.grants.clear();
 
     for (swap, pin) in swapped_pins() {
@@ -1394,8 +1391,6 @@ fn a_standing_env_rule_is_asked_for_again_once_the_command_is_another() {
         };
         assert_eq!(asking.grant.pin, Some(pin), "the dialog shows what it is");
     }
-    let unmeasured = shaped_decided(&store, &mut held, deploying(None));
-    assert!(matches!(unmeasured, Ok(Prepared::Ask(_))));
     assert!(held.grants.is_empty());
 
     let again = shaped_decided(&store, &mut held, deploying(Some(approved_pin())));
@@ -1413,25 +1408,19 @@ fn a_held_env_grant_resolves_for_the_command_it_was_given_for_alone() {
     let id = deploy_settled(&store, &mut held, Some(approved_pin()), None)
         .unwrap()
         .grant_id;
-    let swaps = swapped_pins().map(|(swap, pin)| (swap, Some(pin)));
-    for (swap, pin) in swaps.into_iter().chain([("nothing measured", None)]) {
-        assert_eq!(
-            deploy_resolved(&store, &cipher, &mut held, &id, pin.clone()),
-            Err(crate::protocol::Code::GrantDenied),
-            "{swap}"
-        );
-        let asked = shaped_decided(&store, &mut held, deploying(pin));
+    let denied = Err(crate::protocol::Code::GrantDenied);
+    let unmeasured = deploy_resolved(&store, &cipher, &mut held, &id, None);
+    assert_eq!(unmeasured, denied, "nothing measured");
+    for (swap, pin) in swapped_pins() {
+        let value = deploy_resolved(&store, &cipher, &mut held, &id, Some(pin.clone()));
+        assert_eq!(value, denied, "{swap}");
+        let asked = shaped_decided(&store, &mut held, deploying(Some(pin)));
         assert!(matches!(asked, Ok(Prepared::Ask(_))), "{swap}");
     }
     assert_eq!(held.grants[0].uses, 0);
 
     let value = deploy_resolved(&store, &cipher, &mut held, &id, Some(approved_pin()));
     assert_eq!(value.as_deref(), Ok("hunter2"));
-    let used = store.audit_rows("dev").unwrap().pop().unwrap();
-    assert_eq!(
-        (used.event.as_str(), used.target.as_deref()),
-        ("used", Some("sh deploy.sh (/bin/sh in /work/shop)"))
-    );
 }
 
 // A rule a dialog wrote before there were pins names a line and not the
@@ -1445,31 +1434,12 @@ fn a_dialogs_rule_for_a_line_alone_is_listed_and_asks_again() {
     assert!(stored[0].get("pin").is_none(), "as it was stored then");
     store.meta_set("agent_rules", &stored.to_string()).unwrap();
 
-    for pin in [None, Some(approved_pin())] {
-        let asked = shaped_decided(&store, &mut held, deploying(pin));
-        assert!(matches!(asked, Ok(Prepared::Ask(_))));
-    }
+    let asked = shaped_decided(&store, &mut held, deploying(Some(approved_pin())));
+    assert!(matches!(asked, Ok(Prepared::Ask(_))));
     assert_eq!(
         list_rules_in(&store, 1_000)[0].target.as_deref(),
         Some(SH_DEPLOY)
     );
-}
-
-// A client from before pins is still asked for, and its grant is for the
-// line, as it was; no rule comes of it, since one would answer nothing.
-#[test]
-fn an_unpinned_env_ask_is_answered_once_and_never_for_days() {
-    let (_dir, store, cipher, mut held) = sealed_setup();
-    assert_eq!(
-        deploy_settled(&store, &mut held, None, Some(7)),
-        Err(crate::protocol::Code::GrantDenied)
-    );
-    assert!(live_rules(&store, 1_000).is_empty());
-    let id = deploy_settled(&store, &mut held, None, None)
-        .unwrap()
-        .grant_id;
-    let value = deploy_resolved(&store, &cipher, &mut held, &id, None);
-    assert_eq!(value.as_deref(), Ok("hunter2"));
 }
 
 // An operator's rule outside the lockbox names a line, and is for the line:
@@ -1504,8 +1474,8 @@ fn an_operators_rule_for_a_line_answers_whatever_the_command_is() {
 }
 
 // The folder and the program are shown with the line, so a request whose
-// pin hides text or is no pin is refused before anyone is asked, as is one
-// for anything but a command.
+// pin hides text or is no pin is refused before anyone is asked, as is a
+// command with none and a pin for anything but a command.
 #[test]
 fn a_request_with_a_pin_that_does_not_fit_is_refused() {
     let (_dir, store, mut held) = run_setup();
@@ -1524,6 +1494,7 @@ fn a_request_with_a_pin_that_does_not_fit_is_refused() {
     for req in [
         deploying(Some(hidden)),
         deploying(Some(undigested)),
+        deploying(None),
         elsewhere,
     ] {
         assert!(matches!(

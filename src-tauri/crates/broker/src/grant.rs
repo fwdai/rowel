@@ -431,8 +431,8 @@ impl Pin {
 }
 
 /// Whether what is allowed for `pinned` covers a command `measured` now: the
-/// same folder, program and contents. What was allowed for a line alone — an
-/// operator's rule, a client from before pins — is held to none.
+/// same folder, program and contents. What an operator's rule allowed for a
+/// line alone is held to none.
 pub fn pin_holds(pinned: Option<&Pin>, measured: Option<&Pin>) -> bool {
     pinned.is_none_or(|pin| measured == Some(pin))
 }
@@ -833,8 +833,8 @@ pub struct GrantRequest {
     pub acting_for: Option<String>,
     pub items: ItemSelector,
     pub targets: Vec<Target>,
-    /// What the command line comes to, for `env`; absent from a client from
-    /// before pins, whose grants are for the line alone.
+    /// What the command line comes to: every `env` request has one, and no
+    /// other does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Pin>,
     pub modes: Vec<Mode>,
@@ -867,7 +867,8 @@ pub struct Grant {
     pub items: ItemSelector,
     pub targets: Vec<Target>,
     /// What the command has to be when a value is resolved ([`pin_holds`]).
-    /// Absent on a grant for a line alone.
+    /// Absent on one an operator's rule allowed for a line alone, and on every
+    /// grant that is not for a command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Pin>,
     pub modes: Vec<Mode>,
@@ -940,15 +941,6 @@ impl Grant {
             served_to: None,
             for_run: false,
         }
-    }
-
-    /// Whether a yes to this grant may be kept as a standing rule: its mode
-    /// and its targets allow it, and a command is pinned, since a rule for a
-    /// line alone covers nothing (`policy::Rule`).
-    pub fn may_stand(&self) -> bool {
-        self.modes.iter().all(|mode| mode.may_stand())
-            && self.targets.iter().all(Target::may_stand)
-            && (self.pin.is_some() || !self.modes.contains(&Mode::Env))
     }
 
     /// Whether a further request carrying `run_id` may be served under this

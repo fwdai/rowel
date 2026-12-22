@@ -259,11 +259,6 @@ fn placeholders(
             .ok_or_else(|| "--env takes NAME=rowel://…".to_string())?;
         found.insert(name.to_string(), parse_placeholder(value, name)?);
     }
-    // The command is measured on the `PATH` it starts with, so nothing else
-    // may set that one.
-    if found.contains_key("PATH") {
-        return Err("PATH says which programs the command runs, and takes no placeholder".into());
-    }
     Ok(found)
 }
 
@@ -696,16 +691,6 @@ mod end_to_end {
         assert_eq!((code, out.as_str()), (FAILED, ""));
         assert!(err.contains("what runs it if it is a script"), "{err}");
         assert_eq!(harness.host().host().grants.borrow()["g9"].uses, 0);
-    }
-
-    #[test]
-    fn the_path_takes_no_placeholder() {
-        let (_dir, place) = workshop();
-        let mut args = keyed(Some("g9"), &["./tool"]);
-        args.env.push(format!("PATH={REF}"));
-        let (code, _, err) = ran_at(&mut approved(&["./tool"], &place), &args, &place);
-        assert_eq!(code, USAGE);
-        assert!(err.contains("PATH says which programs"), "{err}");
     }
 
     // The person sees one script and the agent writes another while the

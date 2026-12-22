@@ -1780,9 +1780,6 @@ fn card(id: &str) -> Entry {
 }
 
 const DEPLOY: &str = "node deploy.js --prod";
-/// [`DEPLOY`] in the words of Settings and the log, pinned to
-/// [`deploy_pin`].
-const DEPLOY_PINNED: &str = "node deploy.js --prod (/usr/bin/node in /work/shop)";
 
 fn deploy_pin() -> Pin {
     Pin {
@@ -2358,7 +2355,7 @@ fn an_env_resolve_serves_one_variable_of_the_file_to_the_command() {
     let rows = store.audit_rows("dev").unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].mode.as_deref(), Some("env"));
-    assert_eq!(rows[0].target.as_deref(), Some(DEPLOY_PINNED));
+    assert_eq!(rows[0].target.as_deref(), Some(DEPLOY));
     assert_eq!(
         rows[0].detail.as_deref(),
         Some(r#"{"via":"resolve","field":"body.AWS_KEY"}"#)
@@ -2618,9 +2615,7 @@ fn a_yes_for_days_on_an_env_ask_writes_a_rule_for_the_command_line() {
     let rows = store.audit_rows("dev").unwrap();
     let events: Vec<&str> = rows.iter().map(|r| r.event.as_str()).collect();
     assert_eq!(events, ["requested", "rule_added", "granted"]);
-    assert!(rows
-        .iter()
-        .all(|r| r.target.as_deref() == Some(DEPLOY_PINNED)));
+    assert!(rows.iter().all(|r| r.target.as_deref() == Some(DEPLOY)));
     assert!(rows.iter().all(|r| r.mode.as_deref() == Some("env")));
     assert!(rows.iter().all(|r| r.actor_kind == "sidecar"));
 }
@@ -2793,7 +2788,7 @@ fn a_yes_to_a_two_item_env_ask_covers_both_and_for_days_names_both() {
     let rows = store.audit_rows("dev").unwrap();
     let added = rows.iter().find(|r| r.event == "rule_added").unwrap();
     assert_eq!(added.item_id, None, "several items name none on the row");
-    assert_eq!(added.target.as_deref(), Some(DEPLOY_PINNED));
+    assert_eq!(added.target.as_deref(), Some(DEPLOY));
 
     // And the rule answers the whole request next time, without asking.
     held.grants.clear();

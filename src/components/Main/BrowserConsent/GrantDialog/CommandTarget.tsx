@@ -8,8 +8,7 @@ import type { AskTarget } from '@/api/browser'
  * runs and the folder it runs in, which the line alone does not say. The note
  * says how far the yes is held to them: the program and the files named on
  * the line are compared each time the value is asked for, and nothing else
- * is. A request that names neither, from an older client or a server that
- * does not send them, is said to be one the line cannot vouch for.
+ * is. A Rowel Server's approval names the line alone, and is shown as that.
  */
 export default function CommandTarget({
   target
@@ -27,7 +26,7 @@ export default function CommandTarget({
       >
         {line}
       </pre>
-      {program && cwd ? (
+      {program && cwd && (
         <>
           <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
             <dt className="text-text2">{t('Program')}</dt>
@@ -51,12 +50,6 @@ export default function CommandTarget({
             )}
           </p>
         </>
-      ) : (
-        <p className="mt-3 text-sm text-text2" data-testid="agent-grant-unpinned">
-          {t(
-            'This request does not say which program or folder it is for, so another command with the same text cannot be told from it.'
-          )}
-        </p>
       )}
     </>
   )

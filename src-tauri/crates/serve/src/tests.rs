@@ -124,6 +124,7 @@ fn env_request(items: &[&str], line: &str) -> Value {
         "runId": "run-2",
         "items": { "ids": items },
         "targets": [{ "command": line }],
+        "pin": { "cwd": "/work/shop", "program": "/usr/bin/node", "digest": "0".repeat(64) },
         "modes": ["env"],
     })
 }

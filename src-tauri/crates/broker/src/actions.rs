@@ -873,8 +873,8 @@ impl<H: Host> Connection<H> {
                 let items: ItemSelector = field_of(message, "items").ok_or(Code::GrantDenied)?;
                 let targets: Vec<Target> = field_of(message, "targets").ok_or(Code::GrantDenied)?;
                 let modes: Vec<Mode> = field_of(message, "modes").ok_or(Code::GrantDenied)?;
-                // Absent from a client from before pins. One that does not
-                // read is refused rather than taken for absent.
+                // Only an `env` request has one. One that does not read is
+                // refused rather than taken for absent.
                 let pin: Option<Pin> = match message.get("pin") {
                     None | Some(Value::Null) => None,
                     Some(_) => Some(field_of(message, "pin").ok_or(Code::GrantDenied)?),

@@ -189,7 +189,8 @@ export type GrantMode = 'fill' | 'passkey' | 'header' | 'body' | 'token' | 'env'
  * agent wrote for a header or a body (`methods` empty is any), the full
  * command line for `env` — shown verbatim, since it is the one process the
  * value goes to — with the program it runs and the folder it runs in, both
- * absent when the request did not say. An SSH signature names the key that makes it (`key`, its
+ * absent from a Rowel Server's approval. An SSH signature names the key that
+ * makes it (`key`, its
  * fingerprint) and is for a sign-in as a user to the host holding `hostKey`,
  * for a namespace (`git` for a commit), or for neither that the agent could
  * vouch for — which is asked every time. `host` is what the user's

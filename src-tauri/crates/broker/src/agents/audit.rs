@@ -7,7 +7,7 @@ use rowel_core::store::{Result as StoreResult, SqliteStore, StoreTx};
 
 use crate::actions::{clamp, Client, ClientKind};
 use crate::audit::{ActorKind, Draft, Event, Writer};
-use crate::grant::{Grant, ItemSelector, Mode, Pin, ResolveTarget, SshUse, Target};
+use crate::grant::{Grant, ItemSelector, Mode, ResolveTarget, SshUse, Target};
 use crate::policy::{AgentSelector, Rule};
 use crate::protocol::Code;
 
@@ -44,8 +44,7 @@ pub fn actor_kind(kind: ClientKind) -> ActorKind {
 }
 
 /// `draft`, about `grant`: its id, the item when it names one, its first
-/// target reduced to what the log may hold ([`audit_target_of`]) with what a
-/// command is pinned to, the mode,
+/// target reduced to what the log may hold ([`audit_target_of`]), the mode,
 /// the gate and who passed it, and the agent's own words for what it is
 /// doing (`run_id`, `acting_for`).
 pub fn about(mut draft: Draft, grant: &Grant, detail: Option<&str>) -> Draft {
@@ -53,10 +52,7 @@ pub fn about(mut draft: Draft, grant: &Grant, detail: Option<&str>) -> Draft {
     draft.run_id = grant.run_id.clone();
     draft.acting_for = grant.acting_for.clone();
     draft.item_id = single_id(&grant.items);
-    draft.target = grant
-        .targets
-        .first()
-        .map(|target| with_pin(audit_target_of(target), grant.pin.as_ref()));
+    draft.target = grant.targets.first().map(audit_target_of);
     draft.mode = Some(first_mode(&grant.modes));
     draft.approval = Some(grant.approval);
     draft.approver = grant.approver.clone();
@@ -247,21 +243,6 @@ pub fn target_text(target: &Target) -> String {
             SshUse::Namespace(namespace) => format!("namespace {namespace}"),
             SshUse::Unverified => "unverified".into(),
         },
-    }
-}
-
-/// A command line in words, and after it the program it runs and the folder
-/// it runs in, when it is pinned to them: `sh deploy.sh (/bin/sh in
-/// /work/shop)`. Each is clamped as a line is, since a request refused for
-/// them is written too.
-pub fn with_pin(line: String, pin: Option<&Pin>) -> String {
-    match pin {
-        Some(pin) => format!(
-            "{line} ({} in {})",
-            clamped_line(&pin.program),
-            clamped_line(&pin.cwd)
-        ),
-        None => line,
     }
 }
 

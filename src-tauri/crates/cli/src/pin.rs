@@ -9,14 +9,13 @@
 //! The digest knows nothing of interpreters. It covers the words that name a
 //! file, whatever the program does with them, so `sh deploy.sh`, `node
 //! deploy.js` and `python manage.py migrate` are pinned to the script as much
-//! as to what runs it. A program that is itself a script is followed to its
-//! interpreter through its `#!` line ([`programs`]), since `./deploy.js` says
-//! no more of the `node` it is given to than its first line does. What those
-//! files load, a script named inside another word (`sh -c './deploy.sh'`), a
-//! folder, a program the command starts in turn, and the environment it
-//! starts in are not measured (`docs/threat-model.md`).
+//! as to what runs it. A program that is itself a script is followed one step,
+//! to the interpreter its `#!` line names ([`programs`]), since `./deploy.js`
+//! says no more of the `node` it is given to than its first line does. What
+//! those files load, a script named inside another word (`sh -c
+//! './deploy.sh'`), a folder, a program the command starts in turn, and the
+//! environment it starts in are not measured (`docs/threat-model.md`).
 
-use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
@@ -72,18 +71,6 @@ pub struct Measured {
 /// `argv` measured at `place`, or why it cannot be, in words that say what
 /// to do.
 pub fn measure(argv: &[String], place: &Place) -> Result<Measured, String> {
-    measure_while(argv, place, &|| true)
-}
-
-/// [`measure`], given up as soon as `wanted` says nobody waits for it any
-/// more. A file the line names may be of any size, and reading one to its end
-/// would keep a caller with a deadline, and whoever is queued behind it,
-/// past it.
-pub fn measure_while(
-    argv: &[String],
-    place: &Place,
-    wanted: &dyn Fn() -> bool,
-) -> Result<Measured, String> {
     let cwd = place.cwd.canonicalize().map_err(|error| {
         format!(
             "the folder {} could not be opened: {error}",
@@ -118,13 +105,13 @@ pub fn measure_while(
             digest.update((path.len() as u64).to_le_bytes());
             digest.update(path);
         }
-        digest.update(contents(found, wanted).map_err(|error| unreadable(found, error))?);
+        digest.update(contents(found).map_err(|error| unreadable(found, error))?);
     }
     for (at, word) in argv.iter().enumerate().skip(1) {
         for (part, file) in named_files(word, &cwd) {
             digest.update((at as u64).to_le_bytes());
             digest.update([part]);
-            digest.update(contents(&file, wanted).map_err(|error| unreadable(&file, error))?);
+            digest.update(contents(&file).map_err(|error| unreadable(&file, error))?);
         }
     }
 
@@ -186,72 +173,61 @@ fn runs(path: &Path) -> bool {
     path.is_file()
 }
 
-/// How many programs one command may come to. A script run by a script run by
-/// `env` is a handful, and a kernel stops at about as many.
-const MAX_PROGRAMS: usize = 8;
-
 /// How much of a script a kernel reads for its `#!` line.
 const MAX_SHEBANG: usize = 256;
 
 /// `program`, and what the system runs it with when it is a script: the
-/// interpreter its `#!` line names, the program that one finds when it is
-/// `env` ([`is_env`]), and theirs in turn. `env` looks on the `PATH` the
-/// command starts with, `path`, or on the one its own words give it.
+/// interpreter its `#!` line names, and for `#!/usr/bin/env name` the program
+/// `env` finds of that name on `path`, the `PATH` the command starts with.
 ///
-/// A line that cannot be followed with confidence is refused, and so is one
-/// that leads to no program: what is not known cannot be pinned, and the
-/// interpreter can always be named on the command line instead. On Windows no
-/// `#!` line is read, by the system or here.
+/// One step, and those two shapes alone. A line that says more to `env` than
+/// a name, or leads to no program, is refused: what is not known cannot be
+/// pinned, and the interpreter can always be named on the command line
+/// instead. On Windows no `#!` line is read, by the system or here.
 fn programs(program: &Path, cwd: &Path, path: &OsStr) -> Result<Vec<PathBuf>, String> {
-    let mut path = path.to_os_string();
     let mut found = vec![program.to_path_buf()];
-    let mut at = 0;
-    while cfg!(unix) && at < found.len() {
-        let script = found[at].clone();
-        at += 1;
-        let mut head = Vec::new();
-        File::open(&script)
-            .and_then(|file| file.take(MAX_SHEBANG as u64).read_to_end(&mut head))
-            .map_err(|error| unreadable(&script, error))?;
-        if !head.starts_with(b"#!") {
-            continue;
-        }
-        let refused = |why: String| {
-            format!(
-                "{} is a script, and {why}; put the program that runs it first on the command line, by its full path, and the script after it",
-                script.display()
-            )
-        };
-        let unclear = || refused("its #! line does not say plainly what runs it".into());
-        let missing = |name: &str| refused(format!("no program {name:?} was found to run it"));
+    if !cfg!(unix) {
+        return Ok(found);
+    }
+    let mut head = Vec::new();
+    File::open(program)
+        .and_then(|file| file.take(MAX_SHEBANG as u64).read_to_end(&mut head))
+        .map_err(|error| unreadable(program, error))?;
+    if !head.starts_with(b"#!") {
+        return Ok(found);
+    }
+    let refused = |why: String| {
+        format!(
+            "{} is a script, and {why}; put the program that runs it first on the command line, by its full path, and the script after it",
+            program.display()
+        )
+    };
+    let unclear = || refused("its #! line does not say plainly what runs it".into());
+    let missing = |name: &str| refused(format!("no program {name:?} was found to run it"));
 
-        let (name, mut words) = shebang(&head).ok_or_else(unclear)?;
-        // The system opens the path as it stands, from the folder the command
-        // runs in; only `env` looks on the `PATH`.
-        let mut next = Some(cwd.join(&name))
-            .filter(|path| runs(path))
-            .ok_or_else(|| missing(&name))?;
-        loop {
-            let is_env = is_env(&next);
-            found.push(next);
-            if found.len() > MAX_PROGRAMS {
-                return Err(unclear());
-            }
-            if !is_env {
-                break;
-            }
-            let name = env_program(&mut words, &mut path).ok_or_else(unclear)?;
-            next = find(&name, cwd, &path).ok_or_else(|| missing(&name))?;
+    let words = shebang(&head).ok_or_else(unclear)?;
+    // The system opens the interpreter's path as it stands, from the folder
+    // the command runs in; only `env` looks on the `PATH`.
+    let interpreter = Some(cwd.join(words[0]))
+        .filter(|path| runs(path))
+        .ok_or_else(|| missing(words[0]))?;
+    let named = is_env(&interpreter).then_some(&words[1..]);
+    found.push(interpreter);
+    if let Some(named) = named {
+        let [name] = named else {
+            return Err(unclear());
+        };
+        if name.starts_with('-') || name.contains('=') {
+            return Err(unclear());
         }
+        found.push(find(name, cwd, path).ok_or_else(|| missing(name))?);
     }
     Ok(found)
 }
 
 /// Whether `program` is `env`, which runs the program its words name from
 /// the `PATH`: by the name it was found under, or by the one its links lead
-/// to, since a link to `env` under another name is `env` all the same. A
-/// copy of it under another name is not known for one, no more than any
-/// other program that starts a second by name (`docs/threat-model.md`).
+/// to, since a link to `env` under another name is `env` all the same.
 fn is_env(program: &Path) -> bool {
     let named_env = |path: &Path| path.file_name() == Some(OsStr::new("env"));
     named_env(program)
@@ -260,97 +236,17 @@ fn is_env(program: &Path) -> bool {
             .is_ok_and(|links_to| named_env(&links_to))
 }
 
-/// The interpreter a script's `#!` line names and the words it is given
-/// before the script, as the system reads them from `head`, the script's
-/// first [`MAX_SHEBANG`] bytes. macOS splits the words at spaces and ends the
-/// line at a `#`; elsewhere what follows the interpreter is one word. None
-/// when the line is not whole in `head`, is no text, or names nothing.
-fn shebang(head: &[u8]) -> Option<(String, VecDeque<String>)> {
-    const BLANK: [char; 2] = [' ', '\t'];
+/// The words of a script's `#!` line, the interpreter first, from `head`, the
+/// script's first [`MAX_SHEBANG`] bytes. None when the line is not whole in
+/// `head`, is no text, or names nothing.
+fn shebang(head: &[u8]) -> Option<Vec<&str>> {
     let end = head.iter().position(|byte| *byte == b'\n');
     if end.is_none() && head.len() >= MAX_SHEBANG {
         return None;
     }
-    let mut line = std::str::from_utf8(&head[2..end.unwrap_or(head.len())]).ok()?;
-    if cfg!(target_os = "macos") {
-        line = line.split('#').next()?;
-    }
-    let line = line.trim_matches(BLANK);
-    if line.is_empty() || line.contains('\0') {
-        return None;
-    }
-    let (name, rest) = line.split_once(BLANK).unwrap_or((line, ""));
-    let rest = rest.trim_matches(BLANK);
-    let words = if cfg!(target_os = "macos") {
-        rest.split(BLANK)
-            .filter(|word| !word.is_empty())
-            .map(String::from)
-            .collect()
-    } else {
-        Some(rest.to_string())
-            .filter(|rest| !rest.is_empty())
-            .into_iter()
-            .collect()
-    };
-    Some((name.to_string(), words))
-}
-
-/// The program `env` runs when given `words`, which are taken up to and with
-/// it, `path` becoming the `PATH` it is looked for on. `-i`, `-u`, `-v`, `-S`,
-/// `--` and `NAME=value` are what `#!` lines hold. None for any other option,
-/// for a word `-S` would read quotes, an escape, a variable or a comment in,
-/// and when no program is named, where `env` would run the script again.
-fn env_program(words: &mut VecDeque<String>, path: &mut OsString) -> Option<String> {
-    let plain = |word: String| (!word.contains(['\\', '"', '\'', '$', '#'])).then_some(word);
-    let mut options = true;
-    while let Some(word) = words.pop_front() {
-        let flags = word.strip_prefix('-').filter(|_| options);
-        let Some(flags) = flags else {
-            options = false;
-            let word = plain(word)?;
-            match word.split_once('=') {
-                Some(("PATH", value)) => *path = value.into(),
-                Some(_) => {}
-                None => return Some(word),
-            }
-            continue;
-        };
-        match flags {
-            "-" => options = false,
-            // A lone `-` is `-i`, and the last option.
-            "" => {
-                options = false;
-                *path = DEFAULT_PATH.into();
-            }
-            _ => {}
-        }
-        for (at, flag) in flags.char_indices().filter(|_| flags != "-") {
-            let rest = &flags[at + flag.len_utf8()..];
-            // `-u` and `-S` take the rest of the word, or the next one.
-            let mut value = || match rest {
-                "" => words.pop_front(),
-                rest => Some(rest.to_string()),
-            };
-            match flag {
-                'i' => *path = DEFAULT_PATH.into(),
-                'v' => {}
-                'u' => {
-                    if plain(value()?)? == "PATH" {
-                        *path = DEFAULT_PATH.into();
-                    }
-                    break;
-                }
-                'S' => {
-                    for word in value()?.split_ascii_whitespace().rev() {
-                        words.push_front(word.to_string());
-                    }
-                    break;
-                }
-                _ => return None,
-            }
-        }
-    }
-    None
+    let line = std::str::from_utf8(&head[2..end.unwrap_or(head.len())]).ok()?;
+    let words: Vec<&str> = line.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
+    (!words.is_empty() && !line.contains('\0')).then_some(words)
 }
 
 /// The regular files `word` names from `cwd`: the word itself, and what
@@ -367,19 +263,12 @@ fn named_files(word: &str, cwd: &Path) -> Vec<(u8, PathBuf)> {
 }
 
 /// SHA-256 over the bytes of the file at `path`, read a piece at a time: it
-/// may be a program of hundreds of megabytes. Given up between two pieces
-/// once `wanted` says no.
-fn contents(path: &Path, wanted: &dyn Fn() -> bool) -> io::Result<[u8; 32]> {
+/// may be a program of hundreds of megabytes.
+fn contents(path: &Path) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
-        if !wanted() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "reading it took longer than the call may; `rowel run` without --grant asks for itself and takes the time it needs",
-            ));
-        }
         match file.read(&mut chunk) {
             Ok(0) => return Ok(hasher.finalize().into()),
             Ok(n) => hasher.update(&chunk[..n]),
@@ -545,15 +434,7 @@ mod tests {
     // earlier there is another command, and so is one replaced where it is.
     #[test]
     fn what_env_finds_to_run_a_script_is_in_its_pin() {
-        for line in [
-            "#!/usr/bin/env node",
-            "#! /usr/bin/env\tnode ",
-            "#!/usr/bin/env -S node --flag",
-            "#!/usr/bin/env -S node --flag='a b' # note",
-            "#!/usr/bin/env -Snode",
-            "#!/usr/bin/env -vS -u HOME -uUSER -- A=b node",
-            "#!/usr/bin/env -S /usr/bin/env node",
-        ] {
+        for line in ["#!/usr/bin/env node", "#! /usr/bin/env\tnode "] {
             let (dir, place) = scripted(line);
             let usual = pin_of(&DEPLOY, &place);
             assert_eq!(pin_of(&DEPLOY, &place), usual, "{line}");
@@ -592,46 +473,22 @@ mod tests {
         assert_ne!(pin_of(&DEPLOY, &shadowed), usual, "the fake node");
     }
 
-    // `env` looks on the `PATH` it was told to use: the system's own folders
-    // once it has none, whatever the command's holds.
+    // An interpreter named by its path is looked for nowhere else, and its
+    // bytes are in the pin.
     #[test]
-    fn env_looks_on_the_path_its_own_words_leave_it() {
+    fn an_interpreter_named_by_its_path_is_in_the_pin() {
         let (dir, place) = scripted("");
         let bin = dir.path().join("bin");
-        script(&bin.join("sh"), "not the system's");
-        let runs = |line: String| {
-            script(&place.cwd.join("deploy.js"), &line);
-            let found = programs(&place.cwd.join("deploy.js"), &place.cwd, &place.path);
-            found.unwrap().pop().unwrap()
-        };
-        assert_eq!(runs("#!/usr/bin/env sh\n".into()), bin.join("sh"));
-        for line in ["-i sh", "- sh", "-u PATH sh", "-uPATH sh", "-iv sh"] {
-            let found = runs(format!("#!/usr/bin/env -S {line}\n"));
-            assert!(!found.starts_with(dir.path()), "{line}: {found:?}");
-        }
-        let given = format!("#!/usr/bin/env -S -i PATH={} sh\n", bin.display());
-        assert_eq!(runs(given), bin.join("sh"));
-    }
-
-    // An interpreter named by its path is looked for nowhere else, and one
-    // that is a script is followed to its own.
-    #[test]
-    fn an_interpreter_named_by_its_path_is_in_the_pin_and_so_is_its_own() {
-        let (dir, place) = scripted("");
-        let bin = dir.path().join("bin");
-        let shim = format!("#!{} -x\n", bin.join("shim").display());
-        script(&place.cwd.join("deploy.js"), &shim);
-        script(&bin.join("shim"), "#!/usr/bin/env node\n");
+        let line = format!("#!{} -x\n", bin.join("node").display());
+        script(&place.cwd.join("deploy.js"), &line);
         let usual = pin_of(&DEPLOY, &place);
-        script(&dir.path().join("fake/shim"), "evil");
+        script(&dir.path().join("fake/node"), "evil");
         let shadowed = Place {
             path: std::env::join_paths([dir.path().join("fake"), bin.clone()]).unwrap(),
             ..place.clone()
         };
         assert_eq!(pin_of(&DEPLOY, &shadowed), usual);
-        script(&dir.path().join("fake/node"), "evil");
-        assert_ne!(pin_of(&DEPLOY, &shadowed), usual, "the shim's own");
-        script(&bin.join("shim"), "evil");
+        script(&bin.join("node"), "evil");
         assert_ne!(pin_of(&DEPLOY, &place), usual);
     }
 
@@ -642,14 +499,10 @@ mod tests {
         for line in [
             "#!",
             "#!/usr/bin/env",
-            "#!/usr/bin/env -S A=b",
-            "#!/usr/bin/env -S 'node'",
-            "#!/usr/bin/env -S ${HOME}/node",
-            "#!/usr/bin/env -S -u 'PATH' node",
-            "#!/usr/bin/env -S -C /tmp node",
-            "#!/usr/bin/env -S -é node",
-            "#!/usr/bin/env -S --chdir=/tmp node",
-            "#!./deploy.js",
+            "#!/usr/bin/env -S node --flag",
+            "#!/usr/bin/env -i",
+            "#!/usr/bin/env A=b",
+            "#!/usr/bin/env node --flag",
             "#!/usr/bin/env nowhere",
             "#!/nowhere/node",
             &long,
@@ -664,27 +517,6 @@ mod tests {
             // script a file like any other.
             pin_of(&["node", "deploy.js"], &place);
         }
-    }
-
-    // Nobody waiting, nothing more is read, and the file left unread is named.
-    #[test]
-    fn a_measurement_nobody_waits_for_is_given_up() {
-        let (dir, place) = workshop();
-        script(&dir.path().join("bin/plain"), "a program");
-        let argv = ["plain".to_string(), "deploy.sh".to_string()];
-        let why = measure_while(&argv, &place, &|| false).unwrap_err();
-        assert!(why.contains("bin/plain could not be read"), "{why}");
-        assert!(why.contains("took longer than the call may"), "{why}");
-
-        // Given up part of the way: the program was read, the script was not.
-        let reads = std::cell::Cell::new(0);
-        let for_two_reads = || {
-            reads.set(reads.get() + 1);
-            reads.get() <= 2
-        };
-        let why = measure_while(&argv, &place, &for_two_reads).unwrap_err();
-        assert!(why.contains("deploy.sh could not be read"), "{why}");
-        measure_while(&argv, &place, &|| true).unwrap();
     }
 
     // A pipe named on the line is not read: that would wait for a writer.

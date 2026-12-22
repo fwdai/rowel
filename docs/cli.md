@@ -369,8 +369,8 @@ folder `rowel run` was started in, the program the first word is there (by
 its path, or found on the `PATH`), and a SHA-256 over that program and every
 file an argument names (`deploy.sh` in `sh deploy.sh`, `conf.json` in
 `--config=conf.json`). When the program is a script, the interpreter its `#!`
-line names is measured too, and for `#!/usr/bin/env node` the `node` that `env`
-finds on the `PATH`. `rowel run` measures this when it asks and again right
+line names is measured too, one step: for `#!/usr/bin/env node`, `env` and the
+`node` it finds on the `PATH`. `rowel run` measures this when it asks and again right
 before it resolves, and runs the path it measured, under the name you typed.
 If anything differs from what the grant was given for, Rowel refuses it, and
 stderr names the program and the folder this run found; a standing rule does
@@ -383,22 +383,15 @@ not apply, and you are asked. What follows from that:
   systems) cannot be measured, and is exit 1 with nothing asked.
 - A script whose `#!` line cannot be followed is exit 1 with nothing asked:
   one over 256 bytes, one whose interpreter is not there, or one that gives
-  `env` an option other than `-i`, `-u`, `-v`, `-S` and `--`, or quotes, an
-  escape or a variable before the program's name. Put the interpreter on the
-  line instead, `/path/to/node deploy.js`. Do the same where a grant from the
-  MCP server is refused because its `PATH` finds another interpreter than the
-  shell's.
-- `rowel_request_secret` measures within the time its call has. A file named
-  on the line that is too large to read in that time is a tool error with
-  nothing asked; `rowel run` without `--grant` asks for itself and takes the
-  time it needs.
-- `PATH` takes no placeholder.
+  `env` anything but one program's name (`#!/usr/bin/env -S node --flag`).
+  Put the interpreter on the line instead, `/path/to/node --flag deploy.js`.
+  Do the same where a grant from the MCP server is refused because its `PATH`
+  finds another interpreter than the shell's.
 - What those files load, other programs they start and the environment are
   not measured ([threat model](./threat-model.md#residual-risks-with-agents)).
 - The app and this tool are updated together. An MCP server still running
-  from before an update sends the line alone: the dialog says so, and offers
-  no "for N days" until the agent is restarted. An app from before this check
-  ignores what a newer tool sends and goes by the line.
+  from before an update sends the line alone, which the app refuses: restart
+  the agent.
 
 With no placeholder at all the command simply runs; nothing is asked. Without
 `--grant`, `rowel run` asks for one itself, under the sidecar key: the

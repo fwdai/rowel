@@ -227,11 +227,8 @@ fn request_secret(
                 place = place.in_dir(cwd);
             }
             let argv = command::words(&line).unwrap_or_default();
-            // Only while the call is waited on: the worker is one for every
-            // call, and a large file named on the line is not read past it.
-            let waited_on = || !budget.is_called_off() && !budget.remaining().is_zero();
-            let measured = pin::measure_while(&argv, &place, &waited_on);
-            pin = Some(measured.map_err(ToolError::invalid)?.pin);
+            let measured = pin::measure(&argv, &place).map_err(ToolError::invalid)?;
+            pin = Some(measured.pin);
             Target::Command(line)
         }
     };

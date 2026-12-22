@@ -2708,14 +2708,13 @@ later. An `env` request therefore carries a pin:
   bytes of every regular file an argument names, or names after its first
   `=`. In `sh deploy.sh` that is the script as well as the shell;
 - in the same digest, when the program is itself a script, the interpreter
-  its `#!` line names: its bytes and the path it is found at, and so on while
-  that is a script too. For `#!/usr/bin/env node` that is `env` and the `node`
-  it finds on the `PATH` the command starts with, and `env` is known by the
-  name its links lead to as well as the one it is found under. A `#!` line that cannot be
-  followed with confidence is refused, and the agent is told to put the
-  interpreter on the command line. Windows reads no `#!` lines, so there is
-  nothing to follow there. `rowel run` refuses a placeholder for `PATH`
-  itself, which would change what `env` finds after it was measured.
+  its `#!` line names: its bytes and the path it is found at. For
+  `#!/usr/bin/env node` that is `env` and the `node` it finds on the `PATH`
+  the command starts with, and `env` is known by the name its links lead to
+  as well as the one it is found under. That is one step, and those two
+  shapes: a line that gives `env` more than a name is refused, and the agent
+  is told to put the interpreter on the command line. Windows reads no `#!`
+  lines, so there is nothing to follow there.
 
 How the pin is used:
 
@@ -2732,9 +2731,8 @@ How the pin is used:
 - The folder and the program are held to the same rules for being shown as
   the line.
 - A rule a dialog wrote before there were pins is kept and listed, and
-  answers nothing: its line is asked for again. A request with no pin, from
-  a client that predates them, is asked for with a note that says so. Its
-  grant is for the line alone, and it is offered no "for N days".
+  answers nothing: its line is asked for again. An `env` request with no pin
+  is refused.
 - An operator's rule (`rowel serve`'s config, or a Rowel Server's) names a
   line and is for that line, wherever it runs and whatever its files hold.
 
@@ -3049,8 +3047,7 @@ object. It never holds a secret value, a TOTP code, passkey material or a
 URL's query.
 
 - The target is the page reduced to scheme, host and path, or the command
-  line whole, as the dialog showed it, with its program and folder after it
-  (`sh deploy.sh (/bin/sh in /work/shop)`); for an SSH signature, `user@host`,
+  line whole, as the dialog showed it; for an SSH signature, `user@host`,
   `namespace <name>` or `unverified`.
 - A page's or request's target loses the user name before its host.
 - A command line longer than a request may name (which only a refused
@@ -3177,7 +3174,7 @@ live socket, and no two brokers write one lockbox under one install id.
   includes any program the command starts in turn, such as the `node` in
   `env node deploy.js` or one a script calls by name. That one is found on
   the agent's `PATH`, so a false `node` there still receives the value. Only
-  the `#!` line of the command's own program is followed, and only `env`
+  the `#!` line of the command's own program is followed, one step, and only `env`
   under its own name, or a link to it, is known to look on the `PATH`: a
   copy of `env` under another name, or any other interpreter that starts a
   second program by name, is pinned itself and what it starts is not.

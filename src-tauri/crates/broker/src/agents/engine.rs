@@ -29,7 +29,7 @@ use crate::token::{Exchange, Held, Minted};
 
 use super::audit::{
     about, audit_target_of, client_label, draft, note, origin_of, record, record_with,
-    resolve_target_text, site_origin, with_pin,
+    resolve_target_text, site_origin,
 };
 use super::state::AgentState;
 
@@ -217,10 +217,7 @@ pub fn decide(
     // mode are still worth the row.
     let refusal = |event: Event, detail: String| {
         let mut draft = row(event);
-        draft.target = req
-            .targets
-            .first()
-            .map(|target| with_pin(audit_target_of(target), req.pin.as_ref()));
+        draft.target = req.targets.first().map(audit_target_of);
         draft.mode = req.modes.first().copied();
         draft.detail = Some(detail);
         draft
@@ -509,8 +506,8 @@ fn is_secret(modes: &[Mode]) -> bool {
 /// writes covers exactly what the person was shown. A rule stored for a
 /// place no request may name any longer is kept and listed, and answers
 /// nothing: the request for it is refused here, before any rule is read.
-/// What a command is pinned to is shown too, and held to the same
-/// ([`crate::grant::Pin::fits`]); nothing but a command has one.
+/// A command is asked for with what it is pinned to, which is shown too and
+/// held to the same ([`crate::grant::Pin::fits`]); nothing else has a pin.
 /// `sign` is the SSH agent's client's (`client_key`), and that client asks
 /// for nothing else: the SSH agent's switch is all that lets it in
 /// ([`clients_for`]), so it is held to the one mode the switch is about.
@@ -518,10 +515,11 @@ fn well_targeted(req: &GrantRequest, client_key: &str) -> bool {
     let ([target], [mode]) = (req.targets.as_slice(), req.modes.as_slice()) else {
         return false;
     };
-    let pin_fits = |pin: &crate::grant::Pin| *mode == Mode::Env && pin.fits();
-    target.fits(*mode)
-        && req.pin.as_ref().is_none_or(pin_fits)
-        && (*mode == Mode::Sign) == (client_key == ssh::CLIENT_KEY)
+    let pinned = match &req.pin {
+        Some(pin) => *mode == Mode::Env && pin.fits(),
+        None => *mode != Mode::Env,
+    };
+    target.fits(*mode) && pinned && (*mode == Mode::Sign) == (client_key == ssh::CLIENT_KEY)
 }
 
 /// The clients a request of `client`'s is decided among: the lockbox's, and
@@ -579,16 +577,22 @@ pub fn settle(
     // A yes for the run is only for a request that named one: the dialog
     // offers it for no other, and a grant for a run of none would serve
     // nothing again anyway ([`Grant::serves_run`]). A yes for days is only
-    // for a grant whose yes may stand (`Grant::may_stand`): the dialog
-    // offers none for `body`, for an unverified SSH sign-in or for a command
-    // with no pin, so an answer that brings one anyway is no answer it gave.
+    // for a mode and a target whose yes may stand (`Mode::may_stand`,
+    // `Target::may_stand`): the dialog offers none for `body` or for an
+    // unverified SSH sign-in, so an answer that brings one anyway is no
+    // answer it gave.
     let settled = held
         .access_since_for(client_key, access_epoch)
         .and_then(|()| let_in(&clients, client_key).then_some(()).ok_or("client"))
         .and_then(|()| outcome(&verdict, &candidates))
         .and_then(|(picked, lasting)| match lasting {
             Lasting::Run if grant.run_id.is_none() => Err("run"),
-            Lasting::Days(_) if !grant.may_stand() => Err("answer"),
+            Lasting::Days(_)
+                if !grant.modes.iter().all(|mode| mode.may_stand())
+                    || !grant.targets.iter().all(Target::may_stand) =>
+            {
+                Err("answer")
+            }
             _ => Ok((picked, lasting)),
         });
     // A site request's yes is for the one login picked; a secret request's
@@ -986,10 +990,7 @@ pub fn resolved(
             );
             row.item_id = Some(item.id);
             row.mode = Some(mode);
-            row.target = Some(with_pin(
-                resolve_target_text(&asked.rctx.target),
-                asked.rctx.pin.as_ref(),
-            ));
+            row.target = Some(resolve_target_text(&asked.rctx.target));
             row
         },
         now,

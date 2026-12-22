@@ -916,8 +916,6 @@
   "The value goes into the environment of that one command only, and its output is checked for it.": "该值只会进入那一条命令的环境，并且会检查其输出中是否出现该值。",
   "Program": "程序",
   "The program and the files named on the line are checked each time, and a changed one is not given the value. What they load, and the environment the agent starts them in, are not checked.": "每次都会检查程序和命令行中指明的文件，如有变化则不会提供该值。它们加载的内容以及代理启动它们时的环境不在检查范围内。",
-  "This request does not say which program or folder it is for, so another command with the same text cannot be told from it.": "此请求未说明用于哪个程序或文件夹，因此无法将其与文本相同的另一条命令区分开。",
-  "This request does not say which program it is for, so it is never kept as a rule and you are asked again once this grant ends.": "此请求未说明用于哪个程序，因此永远不会保存为规则，此授权结束后会再次询问你。",
   "Allowing for days writes a rule: this client sends this item in requests to that place without asking until then. Remove it any time in Settings › Browser & agents.": "允许若干天会写入一条规则：在此之前，该客户端在发往该位置的请求中发送此项目时不再询问。可随时在“设置 › 浏览器与代理”中移除。",
   "Allowing for days writes a rule: this client gives this item to exactly this command in this folder without asking until then, and asks again if the program or a file named on the line changes. Remove it any time in Settings › Browser & agents.": "允许若干天会写入一条规则：在此之前，该客户端在此文件夹中将此项目交给这条完全相同的命令时不再询问；如果程序或命令行中指明的文件发生变化，则会再次询问。可随时在“设置 › 浏览器与代理”中移除。",
   "Allowing for days writes a rule: this client sends these items in requests to that place without asking until then. Remove it any time in Settings › Browser & agents.": "允许若干天会写入一条规则：在此之前，该客户端在发往该位置的请求中发送这些项目时不再询问。可随时在“设置 › 浏览器与代理”中移除。",

@@ -40,10 +40,9 @@ pub enum AskKind {
     Associate { key: String, hello: Hello },
     /// A client wants a grant: `targets` already in words
     /// (`agents::target_text`), `candidates` the items it could be for,
-    /// `step_up` whether the yes takes the master password, `run` whether
-    /// the request named a run, which is what makes *this run* (`rowel
-    /// approve --run`) an answer to it, and `stands` whether the yes may be
-    /// kept as a rule (`Grant::may_stand`), which is what makes `--days` one.
+    /// `step_up` whether the yes takes the master password, and `run`
+    /// whether the request named a run, which is what makes *this run*
+    /// (`rowel approve --run`) an answer to it.
     Grant {
         client_name: String,
         client_kind: ClientKind,
@@ -54,8 +53,6 @@ pub enum AskKind {
         step_up: bool,
         #[serde(default)]
         run: bool,
-        #[serde(default)]
-        stands: bool,
     },
     /// A page asks for a passkey ceremony through `client_name`: `accounts`
     /// are the names a sign-in could be as, empty for a registration.
@@ -306,10 +303,10 @@ pub fn announce(ask: &PendingAsk) -> String {
     let id = &ask.id;
     let answer = match &ask.kind {
         AskKind::Associate { .. } => format!("rowel approve {id} [--name <name>]"),
-        // `--days` only where a yes may stand, `--run` only where the
-        // request named a run.
-        AskKind::Grant { stands, run, .. } => {
-            let lasting = match (stands, run) {
+        // `--days` only where a yes may stand (`Mode::may_stand`), `--run`
+        // only where the request named a run.
+        AskKind::Grant { mode, run, .. } => {
+            let lasting = match (mode.may_stand(), run) {
                 (true, false) => " [--days N]",
                 (true, true) => " [--days N | --run]",
                 (false, false) => "",
@@ -346,7 +343,6 @@ pub fn summary(ask: &PendingAsk) -> String {
             candidates,
             step_up,
             run,
-            ..
         } => {
             let items = candidates
                 .iter()

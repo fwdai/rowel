@@ -714,14 +714,6 @@ fn the_approvals_loop_posts_what_the_person_decides_and_stops_when_told() {
     let mut command_for_body = env_approval("command for body", live);
     command_for_body.mode = rowel_broker::grant::Mode::Body;
     server.push_approval(command_for_body);
-    // Nor one whose program's path reads other than it is.
-    let mut spoofed = env_approval("spoofed program", live);
-    spoofed.targets = vec![crate::events::AskTarget::Command {
-        line: "stripe balance retrieve".into(),
-        program: Some("/tmp/\u{202E}epirts".into()),
-        cwd: Some("/work/shop".into()),
-    }];
-    server.push_approval(spoofed);
     server.push_approval(env_approval("after", live));
     wait_for("the live ask", &|| {
         asked.lock().unwrap().contains(&"after".to_string())
@@ -730,10 +722,6 @@ fn the_approvals_loop_posts_what_the_person_decides_and_stops_when_told() {
     assert!(!asked.lock().unwrap().contains(&"two places".to_string()));
     assert!(!asked.lock().unwrap().contains(&"wide".to_string()));
     assert!(!asked.lock().unwrap().contains(&"site for env".to_string()));
-    assert!(!asked
-        .lock()
-        .unwrap()
-        .contains(&"spoofed program".to_string()));
     assert!(!asked
         .lock()
         .unwrap()
