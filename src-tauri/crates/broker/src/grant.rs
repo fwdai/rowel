@@ -816,7 +816,10 @@ pub struct Grant {
     /// under the same id afterwards is refused. The same extension may keep
     /// using it inside its window — the TOTP step, a username-first sign-in,
     /// a retried submit — which is why the grant stays multi-use rather than
-    /// being spent by the first fill. Absent on a grant stored before I2.
+    /// being spent by the first fill. A command's grant that is good for one
+    /// run ([`Grant::is_single_run`]) is claimed the same way by the first run
+    /// that resolves under it, and holds that run's id here. Absent on a grant
+    /// stored before I2.
     #[serde(default)]
     pub served_to: Option<String>,
     /// Answered *for this run*: a further request is served under this grant
@@ -868,9 +871,38 @@ impl Grant {
     /// Whether a further request carrying `run_id` may be served under this
     /// grant, as far as runs go: any request, for a grant answered once —
     /// its short window is the bound — and only one of the grant's own run
-    /// for a grant answered for the run.
+    /// for a grant answered for the run. A grant good for one run of a
+    /// command ([`Grant::is_single_run`]) is handed again only to whoever
+    /// asked for it, and only until a run claims it: anyone else would hold
+    /// an id that run is about to use up.
     pub fn serves_run(&self, run_id: Option<&str>) -> bool {
+        if self.is_single_run() {
+            return self.served_to.is_none() && self.run_id.as_deref() == run_id;
+        }
         !self.for_run || run_id.is_some_and(|run| self.run_id.as_deref() == Some(run))
+    }
+
+    /// Whether this grant is good for one run of its command: every grant for
+    /// a command's environment but one answered *for this run*. A run resolves
+    /// one value per placeholder, so what bounds it is who resolves
+    /// ([`Grant::admits_run`]) and not a count of uses.
+    pub fn is_single_run(&self) -> bool {
+        self.modes.contains(&Mode::Env) && !self.for_run
+    }
+
+    /// Whether a value may be released under this grant to the run `run_id`,
+    /// one `rowel` process. A grant good for one run admits the run that
+    /// claimed it or, unclaimed, any that names itself: a resolve that names
+    /// none could not be told from the next run's.
+    pub fn admits_run(&self, run_id: Option<&str>) -> bool {
+        !self.is_single_run()
+            || self.claimed_by_run(run_id)
+            || (self.served_to.is_none() && run_id.is_some())
+    }
+
+    /// Whether the run `run_id` is the one this grant's one run went to.
+    pub fn claimed_by_run(&self, run_id: Option<&str>) -> bool {
+        self.is_single_run() && run_id.is_some() && self.served_to.as_deref() == run_id
     }
 
     /// `Active`, inside its window, and not used up.
@@ -1829,6 +1861,41 @@ mod tests {
         let mut stored = serde_json::to_value(&once).unwrap();
         stored.as_object_mut().unwrap().remove("forRun");
         assert!(!serde_json::from_value::<Grant>(stored).unwrap().for_run);
+    }
+
+    #[test]
+    fn a_commands_grant_is_good_for_one_run_unless_answered_for_the_session() {
+        let fresh = Grant {
+            modes: vec![Mode::Env],
+            run_id: Some("session".into()),
+            ..active(0, 1_000, None)
+        };
+        assert!(fresh.is_single_run());
+        assert!(fresh.admits_run(Some("r1")) && !fresh.admits_run(None));
+        assert!(fresh.serves_run(Some("session")) && !fresh.serves_run(Some("other")));
+        assert!(!fresh.claimed_by_run(None));
+
+        let claimed = Grant {
+            served_to: Some("r1".into()),
+            ..fresh.clone()
+        };
+        assert!(claimed.admits_run(Some("r1")) && claimed.claimed_by_run(Some("r1")));
+        assert!(!claimed.admits_run(Some("r2")) && !claimed.claimed_by_run(Some("r2")));
+        assert!(!claimed.serves_run(Some("session")));
+
+        for multi_run in [
+            Grant {
+                for_run: true,
+                ..fresh.clone()
+            },
+            Grant {
+                modes: vec![Mode::Header],
+                ..fresh
+            },
+        ] {
+            assert!(!multi_run.is_single_run());
+            assert!(multi_run.admits_run(None) && multi_run.admits_run(Some("r1")));
+        }
     }
 
     #[test]

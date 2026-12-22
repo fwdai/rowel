@@ -49,6 +49,15 @@ impl Harness {
         Keys::in_file(self.role, self.key_path.clone())
     }
 
+    /// The client the next `rowel` process would be: the same key, over the
+    /// same host, in a run of its own. Its callers run a shell as the child,
+    /// so they and it are built only where there is one.
+    #[cfg(unix)]
+    pub fn another_process(&self) -> Agent<Shared> {
+        let link = self.link.clone();
+        Agent::sidecar(Box::new(move || Ok(link.clone())), self.keys())
+    }
+
     /// The host, to read what it saw.
     pub fn host(&self) -> MutexGuard<'_, Connection<Mock>> {
         self.link.0.lock().unwrap()

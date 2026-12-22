@@ -282,9 +282,14 @@ impl Host for AppHost {
         host::grant_status(self, client, id)
     }
 
-    fn end_grant(&self, client: &Client, id: &str) -> std::result::Result<(), Code> {
+    fn end_grant(
+        &self,
+        client: &Client,
+        id: &str,
+        run_id: Option<&str>,
+    ) -> std::result::Result<(), Code> {
         agents::initialise(&self.0);
-        host::end_grant(self, client, id)
+        host::end_grant(self, client, id, run_id)
     }
 
     // Through the slot, as a change of the switches refuses the ask up: the
@@ -351,6 +356,7 @@ impl Host for AppHost {
     fn resolve(
         &self,
         client: &Client,
+        run_id: Option<&str>,
         grant_id: &str,
         reference: &Reference,
         ctx: &ResolveContext,
@@ -361,7 +367,7 @@ impl Host for AppHost {
             id: workspace::active_id(app),
             name: workspace::active_name(app),
         };
-        host::resolve(self, &lockbox, client, grant_id, reference, ctx)
+        host::resolve(self, &lockbox, client, run_id, grant_id, reference, ctx)
     }
 }
 

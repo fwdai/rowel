@@ -758,9 +758,9 @@ impl Host for HeadlessHost {
         host::grant_status(self, client, id)
     }
 
-    fn end_grant(&self, client: &Client, id: &str) -> Result<(), Code> {
+    fn end_grant(&self, client: &Client, id: &str, run_id: Option<&str>) -> Result<(), Code> {
         self.touch();
-        host::end_grant(self, client, id)
+        host::end_grant(self, client, id, run_id)
     }
 
     // The ask leaves the queue, and its thread settles it as nobody's
@@ -816,13 +816,22 @@ impl Host for HeadlessHost {
     fn resolve(
         &self,
         client: &Client,
+        run_id: Option<&str>,
         grant_id: &str,
         reference: &Reference,
         ctx: &ResolveContext,
     ) -> Result<Zeroizing<String>, Code> {
         self.touch();
         self.refresh();
-        host::resolve(self, &self.0.lockbox, client, grant_id, reference, ctx)
+        host::resolve(
+            self,
+            &self.0.lockbox,
+            client,
+            run_id,
+            grant_id,
+            reference,
+            ctx,
+        )
     }
 }
 

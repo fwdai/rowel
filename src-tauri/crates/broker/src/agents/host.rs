@@ -35,7 +35,7 @@ use rowel_core::store::SqliteStore;
 
 use crate::actions::{Client, ClientKind, Hello, VisibleRef};
 use crate::audit::Event;
-use crate::grant::{GrantReply, GrantRequest, Mode, ResolveContext, State};
+use crate::grant::{Grant, GrantReply, GrantRequest, Mode, ResolveContext, State};
 use crate::lockbox::{clients_in, write_clients};
 use crate::passkeys::{self, Assertion, CeremonyLog, Registration};
 use crate::policy::Rule;
@@ -367,14 +367,17 @@ pub fn grant_status<H: AgentHost>(
     Ok(reply)
 }
 
-/// `Host::end_grant`: the client is done with grant `id`, its own and no
-/// other's ([`end_grant_by`]).
+/// `Host::end_grant`: the client is done with grant `id`, its own or the one
+/// its run `run_id` claimed (`Grant::claimed_by_run`), and no other
+/// ([`end_grant_by`]).
 pub fn end_grant<H: AgentHost>(
     host: &H,
     client: &Client,
     id: &str,
+    run_id: Option<&str>,
 ) -> std::result::Result<(), Code> {
-    match end_grant_by(host, id, Some(&client.key), r#"{"reason":"agent"}"#) {
+    let may_end = |grant: &Grant| grant.client_key == client.key || grant.claimed_by_run(run_id);
+    match end_grant_by(host, id, may_end, r#"{"reason":"agent"}"#) {
         Some(GrantEnd::NotFound) => Err(Code::GrantDenied),
         Some(GrantEnd::Ended | GrantEnd::AlreadyOver) => Ok(()),
         None => Err(Code::DatabaseNotOpened),
@@ -382,14 +385,13 @@ pub fn end_grant<H: AgentHost>(
 }
 
 /// End grant `id` before its window closes, with `detail` on its `revoked`
-/// row (`end_grant_in`): by whoever may end any grant (`owner` is `None`),
-/// or by the client that holds it, which may end its own and hears of no
-/// other. What it found, or `None` with no lockbox open; the host follows
-/// up only an end that changed something.
+/// row (`end_grant_in`), if `may_end` lets the caller, who hears of no
+/// grant it does not. What it found, or `None` with no lockbox open; the
+/// host follows up only an end that changed something.
 pub fn end_grant_by<H: AgentHost>(
     host: &H,
     id: &str,
-    owner: Option<&str>,
+    may_end: impl Fn(&Grant) -> bool,
     detail: &str,
 ) -> Option<GrantEnd> {
     let writer = host.writer_id();
@@ -406,7 +408,7 @@ pub fn end_grant_by<H: AgentHost>(
                 now,
             },
             id,
-            owner,
+            may_end,
             detail,
         ))
     })?;
@@ -534,7 +536,7 @@ pub fn report_exposure<H: AgentHost>(host: &H, client: &Client, grant_id: &str) 
 /// is made in — the switches, the grant, the item and the field checked and
 /// the value unsealed under the session and agents locks (`resolved`), so a
 /// switch going off cannot interleave with it. `lockbox` is the open one,
-/// read before any lock.
+/// read before any lock, and `run_id` the run the sidecar says it is.
 ///
 /// A `token` grant with no access token held for the item is served in
 /// steps instead, all in the one session: the exchange read under the locks;
@@ -552,6 +554,7 @@ pub fn resolve<H: AgentHost>(
     host: &H,
     lockbox: &Lockbox,
     client: &Client,
+    run_id: Option<&str>,
     grant_id: &str,
     reference: &Reference,
     ctx: &ResolveContext,
@@ -560,6 +563,7 @@ pub fn resolve<H: AgentHost>(
     let asked = Resolving {
         lockbox,
         client,
+        run_id,
         grant_id,
         reference,
         rctx: ctx,

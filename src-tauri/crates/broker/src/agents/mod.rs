@@ -229,24 +229,22 @@ pub enum GrantEnd {
     Ended,
     /// Found, but already over: left as it ended, nothing changed.
     AlreadyOver,
-    /// No such grant — or, for an owner, not theirs.
+    /// No such grant — or, for a client, not its to end.
     NotFound,
 }
 
 /// End grant `id` before its window closes, with `detail` on its `revoked`
-/// row: from Settings, which may end any grant (`owner` is `None`), or by
-/// the client that holds it, which may end its own and hears of no other —
-/// a grant id is a capability, and whether one exists is not for whoever has
-/// heard of it. A grant that had already ended is left as it ended, and is
-/// still found.
-pub fn end_grant_in(ctx: Locked<'_>, id: &str, owner: Option<&str>, detail: &str) -> GrantEnd {
-    end_held(
-        ctx,
-        id,
-        |g| owner.is_none_or(|key| g.client_key == key),
-        Event::Revoked,
-        detail,
-    )
+/// row, if `may_end` lets the caller: Settings may end any grant, a client
+/// only what is its to end, and it hears of no other — a grant id is a
+/// capability, and whether one exists is not for whoever has heard of it. A
+/// grant that had already ended is left as it ended, and is still found.
+pub fn end_grant_in(
+    ctx: Locked<'_>,
+    id: &str,
+    may_end: impl Fn(&Grant) -> bool,
+    detail: &str,
+) -> GrantEnd {
+    end_held(ctx, id, may_end, Event::Revoked, detail)
 }
 
 /// The page showed what was filled under grant `id`, as `reporter` saw it:

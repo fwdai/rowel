@@ -2545,7 +2545,8 @@ touch.
 
 **The dialog.** The person answers one of:
 
-- **Allow once.**
+- **Allow once.** The rule's 15-minute window, and for a command a single run
+  in it (**One run of a command**, below).
 - **Allow for this run.** Further requests carrying the same run id are
   allowed for at most 8 hours. The run id is the agent's own claim, so the
   8-hour cap is what bounds an agent that lies about it.
@@ -2775,6 +2776,27 @@ as a fill, for a grant that is active in the open lockbox and covers that
 item at that place in that mode. Each resolve is a counted use and an audit
 row naming the sidecar, the field and the place, never the value.
 
+**One run of a command.** An `env` grant is good for one run, whether a person
+or a standing rule allowed it, unless it was answered *for this run*, which
+means the agent's session. The adversary is the agent: it holds the grant id,
+writes the arguments of `rowel run` and can start it as often as it likes.
+
+- A run is one `rowel` process, by the random id it makes as it starts and
+  sends with every `resolve`. The first run served under the grant claims it
+  (`Grant::served_to`), in the same step as the use's audit row, and every
+  other run is refused, whatever field it asks for. The run keeps the grant
+  for all its placeholders, so a command may take several values.
+- The host enforces this, so it does not rest on `rowel run` ending the grant,
+  which it does once it has its values. A `resolve` that names no run is
+  refused under such a grant.
+- The run id is the sidecar's word: a stolen sidecar key can name the same run
+  twice. The agent has no such key.
+- A claimed grant is never handed to another request; that request goes to
+  policy. A standing rule issues a grant per run without asking, so what it
+  allows is any number of runs of its line until it expires.
+- The claim says nothing about what the command does. A script the line names
+  can be rewritten between the yes and the run it allows.
+
 **The sidecars.**
 
 - **`rowel run`** sets the value in one child's environment and passes the
@@ -2796,8 +2818,10 @@ row naming the sidecar, the field and the place, never the value.
   names, since whoever starts the proxy chooses its environment. It redacts
   the response.
 - **`rowel hook`** rewrites `NAME=rowel://… cmd` into `rowel run` before the
-  agent's shell runs it, and ends a grant whose value appears in a command's
-  output.
+  agent's shell runs it, and checks a command's output for a value released
+  under a grant for the agent's session. Under a grant good for one run it is
+  refused the value, the run being over, and the check is `rowel run`'s own
+  redactor.
 
 ### The command line's keys
 
@@ -2822,7 +2846,8 @@ model-facing surface never holds it.
 - **The grant id is a bearer capability** between agent and sidecar: 128
   random bits bound to one lockbox, one item set, one place and one mode for
   15 minutes. A process that reads it can resolve what the person allowed,
-  and only while the grant is active.
+  and only while the grant is active; a command's, only until a run has
+  claimed it.
 
 ### The SSH agent
 
