@@ -167,7 +167,7 @@ makes the request, over HTTPS.
 | Host | When | What it receives |
 | --- | --- | --- |
 | `github.com` and the hosts it redirects release downloads to | Desktop: two seconds after launch, and on a manual update check | A request for `latest.json`, then for the signed update: at once with "Install updates automatically" on (the default), otherwise only when the user chooses Install. Nothing about the vault. |
-| The host of each saved website (an API key's base URL and a URL field among them), and any public HTTPS host that site's page names for its icon or redirects to (a CDN, for example) | While unlocked and with "Download icons" on in Settings › Security (the default), once per saved host per lockbox; a miss is cached for 7 days. | A request for the page, then for an icon, with the User-Agent `Rowel-Password-Manager`. Never sent to an IP literal, a local-only name or an address that is not public. |
+| The host of each saved website (an API key's base URL and a URL field among them), and any public HTTPS host that site's page names for its icon or redirects to (a CDN, for example) | While unlocked and with "Download icons" on in Settings › Security (the default), once per saved host per lockbox; a miss is cached for 7 days. | A request for the page, then for an icon, with a User-Agent that does not name Rowel. Never sent to an IP literal, a local-only name or an address that is not public. |
 | `rowel.app` | While unlocked and with "Download icons" on in Settings › Security (the default), when a passport item is drawn: the emblem set's `version.json` at most every 6 hours, and one emblem per issuing country, then cached in the lockbox | The issuing country's three-letter code, in the URL path |
 | `api.pwnedpasswords.com` | Only with Breach monitoring on in Settings › Health (off by default), each time the audit runs | The first 5 hex characters of each distinct password's SHA-1 hash, with response padding requested |
 | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` | Only when a lockbox is connected to Google Drive, a share is made, or a share link is opened | OAuth sign-in and token refresh, encrypted packs, encrypted shares. Opening a share sends the file id and a public API key. |
@@ -1775,8 +1775,10 @@ where its icon is, so a lookup can contact other hosts.
   host, such as a CDN. If none does, `https://<host>/favicon.ico`. Each of
   these is followed through redirects for at most 5 hops in all
   (`MAX_REDIRECTS`), to any host that passes the rules below. Every host
-  contacted sees a request from the device's address with the User-Agent
-  `Rowel-Password-Manager`.
+  contacted sees a request from the device's address. Its User-Agent is
+  `Mozilla/5.0 (compatible)`, which names neither Rowel nor a password
+  manager. It is the same string on every install and the request is not a
+  browser's, so a site that looks for it can still tell these requests apart.
 - Only while the vault is unlocked, and only over HTTPS.
 - Never to an IP literal or a local-only name (`.local`, `.lan`,
   `.internal`, `.home.arpa`, `.localhost`).
