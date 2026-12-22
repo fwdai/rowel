@@ -171,7 +171,7 @@ pub fn clear(app: &AppHandle) {
 /// lists, the timer and the extensions follow only an end that changed
 /// something.
 pub fn end_grant(app: &AppHandle, id: &str) -> Result<()> {
-    match host::end_grant_by(&AppHost(app.clone()), id, None, r#"{"reason":"user"}"#) {
+    match host::end_grant_by(&AppHost(app.clone()), id, |_| true, r#"{"reason":"user"}"#) {
         Some(GrantEnd::Ended | GrantEnd::AlreadyOver) => Ok(()),
         Some(GrantEnd::NotFound) => Err(Error::NotFound),
         None => Err(Error::Locked),

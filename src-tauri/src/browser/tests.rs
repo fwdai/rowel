@@ -1861,6 +1861,7 @@ fn resolve(
     let asked = Resolving {
         lockbox: &lockbox(),
         client: &sidecar(),
+        run_id: Some("run-1"),
         grant_id,
         reference: &Reference::parse(reference).expect("a placeholder"),
         rctx: ctx,
@@ -3204,6 +3205,7 @@ fn a_moved_env_file_resolves_after_its_lockbox_is_renamed_and_promoted() {
         let asked = Resolving {
             lockbox: &promoted,
             client: &sidecar(),
+            run_id: Some("run-1"),
             grant_id: &id,
             reference: &Reference::parse(reference).expect("a placeholder"),
             rctx: &run(DEPLOY),

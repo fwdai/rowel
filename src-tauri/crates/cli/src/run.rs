@@ -2,8 +2,9 @@
 //! command are resolved under a grant into that one child's environment,
 //! the child's output passes through the redactor on its way to the
 //! parent's, and the grant — asked for here when the caller brought none —
-//! is ended as soon as every value is resolved, before the child starts. The parent shell, and so the agent that
-//! typed the command, never holds the value.
+//! is ended as soon as every value is resolved, before the child starts,
+//! unless it was answered for the agent's run. The parent shell, and so the
+//! agent that typed the command, never holds the value.
 //!
 //! The command line the grant names is the one every resolve names and the
 //! one the hook writes: [`command::line`] over the words after `--`, so the
@@ -78,8 +79,12 @@ pub fn execute(
             }
         }
     };
-    let end = |broker: &mut dyn Broker| {
-        if requested {
+    // The grant is this run's to end when it asked for it, or once a value
+    // was served to it, which claims a grant good for one run. One brought
+    // that was answered for the agent's run is neither, and the host leaves
+    // it alone.
+    let end = |broker: &mut dyn Broker, served: bool| {
+        if requested || served {
             let _ = broker.end_grant(&grant_id);
         }
     };
@@ -92,7 +97,7 @@ pub fn execute(
         match broker.resolve(&grant_id, reference, &ctx) {
             Ok(value) => values.push((name.clone(), value, reference.to_string())),
             Err(error) => {
-                end(broker);
+                end(broker, !values.is_empty());
                 return fail(
                     stderr,
                     FAILED,
@@ -101,11 +106,11 @@ pub fn execute(
             }
         }
     }
-    // Every value is in hand before the child starts, so a grant this run
-    // asked for has done its work: it ends now rather than when the child
+    // Every value is in hand before the child starts, so a grant good for
+    // this run has done its work: it ends now rather than when the child
     // does, which a signal, a timeout's kill or a grandchild holding the
     // pipes open could keep from ever coming.
-    end(broker);
+    end(broker, !values.is_empty());
 
     let mut child = Command::new(&args.argv[0]);
     child
@@ -378,15 +383,81 @@ mod end_to_end {
         assert_eq!(connection.host().ended.borrow().as_slice(), [GRANT_ID]);
     }
 
+    // The grant an agent brings from one yes is this run's alone: it serves
+    // the run, which ends it, and the next `rowel run` of the same line,
+    // whatever it asks for, runs nothing.
     #[test]
-    fn a_grant_the_caller_brought_is_neither_requested_nor_ended() {
+    fn a_grant_the_caller_brought_serves_one_run_and_is_over_after_it() {
+        let mut harness = known_sidecar(Mock::unlocked().granting("g9", "gh", Mode::Env));
+        let run = |fields: &[&str]| RunArgs {
+            env: fields
+                .iter()
+                .map(|field| format!("{field}=rowel://lb/gh/{field}"))
+                .collect(),
+            ..stripe_run(Some("g9"), "echo $password $otp")
+        };
+        let (code, out, _) = ran(&mut harness, &run(&["otp", "password"]));
+        assert_eq!(
+            (code, out.as_str()),
+            (0, "rowel://lb/gh/password rowel://lb/gh/otp\n")
+        );
+        {
+            let connection = harness.host();
+            assert!(connection.host().grant_requests.borrow().is_empty());
+            assert_eq!(connection.host().ended.borrow().as_slice(), ["g9"]);
+            assert_eq!(connection.host().grants.borrow()["g9"].uses, 2);
+        }
+
+        harness.agent = harness.another_process();
+        let (code, out, _) = ran(&mut harness, &run(&["otp"]));
+        assert_eq!((code, out.as_str()), (FAILED, ""));
+    }
+
+    // What refuses the second run is the claim, not the first run's end of
+    // the grant, which can fail or never be sent.
+    #[test]
+    fn a_second_run_is_refused_even_when_the_first_never_ended_the_grant() {
         let mut harness = known_sidecar(Mock::unlocked().granting("g9", "stripe", Mode::Env));
-        let (code, out, _) = ran(&mut harness, &stripe_run(Some("g9"), "echo $STRIPE_KEY"));
-        assert_eq!((code, out.as_str()), (0, "rowel://lb/stripe/apiKey\n"));
+        let args = stripe_run(Some("g9"), "echo $STRIPE_KEY");
+        assert_eq!(ran(&mut harness, &args).0, 0);
+        let active = rowel_broker::grant::State::Active;
+        let grants = |harness: &Harness| harness.host().host().grants.borrow()["g9"].clone();
+        harness
+            .host()
+            .host()
+            .grants
+            .borrow_mut()
+            .get_mut("g9")
+            .unwrap()
+            .state = active;
+
+        harness.agent = harness.another_process();
+        let (code, out, _) = ran(&mut harness, &args);
+        assert_eq!((code, out.as_str()), (FAILED, ""));
+        assert_eq!((grants(&harness).state, grants(&harness).uses), (active, 1));
+    }
+
+    // A grant answered for the agent's session is the session's: every run
+    // under it is served, and none ends it.
+    #[test]
+    fn a_grant_for_the_agents_session_serves_every_run_and_is_left_alone() {
+        let mut harness = known_sidecar(Mock::unlocked().granting("g9", "stripe", Mode::Env));
+        harness
+            .host()
+            .host()
+            .grants
+            .borrow_mut()
+            .get_mut("g9")
+            .unwrap()
+            .for_run = true;
+        for _ in 0..2 {
+            let (code, out, _) = ran(&mut harness, &stripe_run(Some("g9"), "echo $STRIPE_KEY"));
+            assert_eq!((code, out.as_str()), (0, "rowel://lb/stripe/apiKey\n"));
+            harness.agent = harness.another_process();
+        }
         let connection = harness.host();
-        assert!(connection.host().grant_requests.borrow().is_empty());
         assert!(connection.host().ended.borrow().is_empty());
-        assert_eq!(connection.host().grants.borrow()["g9"].uses, 1);
+        assert_eq!(connection.host().grants.borrow()["g9"].uses, 2);
     }
 
     #[test]

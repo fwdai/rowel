@@ -186,7 +186,11 @@ slug; the exact rules and the field names per kind are in
 - **For one command**: `rowel run --env STRIPE_KEY=rowel://work/stripe/apiKey -- stripe balance retrieve`
   asks you to allow that exact command line, runs it with the value in its
   environment only, and passes its output through a redactor that replaces
-  the value with the placeholder. The agent's shell never has the value. See
+  the value with the placeholder. The agent's shell never has the value.
+  **Allow once** is one run of the command: running it again asks again.
+  **Allow for this run** is every run of that line in the agent's session, for
+  at most 8 hours; when `rowel run` asks for itself, as it does above, it is
+  the session, so that answer too is one run. See
   [`rowel run`](./cli.md#rowel-run).
 - **For an API**: run `rowel proxy` and point the SDK's base URL at
   `http://127.0.0.1:7400/https/api.stripe.com`. The agent sends the
@@ -217,8 +221,9 @@ slug; the exact rules and the field names per kind are in
   token URL or client ID is refused, saying so.
 - **Hooks**: with `rowel hook pre` and `rowel hook post` configured as the
   agent's shell hooks, a command the agent writes as `STRIPE_KEY=rowel://… cmd`
-  is rewritten into the `rowel run` form before it runs, and a command whose
-  output shows a released value ends its grant. The configuration for each
+  is rewritten into the `rowel run` form before it runs, and output that shows
+  a value released for the agent's session is pointed out to the agent. The
+  configuration for each
   platform is in [`rowel hook`](./cli.md#rowel-hook).
 
 Either way the dialog shows the exact place the secret goes: the full command
@@ -320,7 +325,8 @@ section. In short:
   grant id, which is good only for the item, place and mode you approved, and
   only until the grant ends.
 - **`env` mode is the weakest.** The command you approve receives the real
-  value and can print, store or send it. Approve only command lines you would
+  value and can print, store or send it, and a script the line names can still
+  be changed between your yes and the run. Approve only command lines you would
   type yourself, and read a "for N days" rule as "this exact command, without
   asking, until then".
 - **A secret sent as data is the API's to keep.** In the body of a request
