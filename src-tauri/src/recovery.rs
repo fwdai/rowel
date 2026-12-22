@@ -172,11 +172,12 @@ fn slot_in(dir: &Path) -> Option<RecoverySlot> {
 }
 
 // What a recovery on this device opens: also a slot beside an unbound key
-// ([`has_unbound_slot`]), so a kit made before keys were bound still lets its
-// owner in. The recovery re-keys the lockbox, which ends that slot.
+// ([`has_unbound_slot`]), so a kit made before keys were bound, under any key
+// a password derives, still lets its owner in. The recovery re-keys the
+// lockbox, which ends that slot.
 fn recoverable_slot_in(dir: &Path) -> Option<RecoverySlot> {
     descriptor_in(dir)
-        .filter(|kdf| can_have_kit(kdf))
+        .filter(|kdf| KdfParams::from_json(kdf).is_ok_and(|params| !params.is_external()))
         .and_then(|_| load(&path_in(dir)))
 }
 
@@ -228,6 +229,7 @@ pub fn status(root: &Path, app_key: Option<&[u8]>) -> KitStatus {
         None => recoverable_slot_in(root),
     };
     let (state, created_at) = match (supported, slot, app_key) {
+        (_, Some(_), None) => ("kit", None),
         (false, ..) => ("unsupported", None),
         (true, None, _) => ("none", None),
         (true, Some(slot), Some(app_key)) => {
@@ -237,7 +239,6 @@ pub fn status(root: &Path, app_key: Option<&[u8]>) -> KitStatus {
                 None => ("none", None),
             }
         }
-        (true, Some(_), None) => ("kit", None),
     };
     KitStatus { state, created_at }
 }
@@ -410,6 +411,12 @@ mod tests {
         let org = lockbox(&org_kdf());
         assert!(!fill_gap(org.path(), &[1; 32], &code, 1).unwrap());
         assert_eq!(status(org.path(), None).state, "unsupported");
+        let code = make_slot(&path_in(org.path()), &key(1), 1_000);
+        assert_eq!(status(org.path(), None).state, "unsupported");
+        assert!(matches!(
+            open_with_code(org.path(), &code),
+            Err(Error::NoRecoveryKit)
+        ));
     }
 
     #[test]
@@ -445,6 +452,18 @@ mod tests {
         let bound = lockbox(&kdf());
         assert!(needs_fresh_key(bound.path()), "with a slot or without");
         assert!(!has_unbound_slot(bound.path()));
+
+        let pbkdf2 = KdfParams::pbkdf2_sha512(b"salt-0123456789012345", 1);
+        let older = lockbox(&pbkdf2.to_json().unwrap());
+        assert_eq!(status(older.path(), None).state, "unsupported");
+        let code = make_slot(&path_in(older.path()), &key(1), 1_000);
+        assert_eq!(status(older.path(), None).state, "kit");
+        assert_eq!(status(older.path(), Some(&[1; 32])).state, "unsupported");
+        assert_eq!(
+            &*open_with_code(older.path(), &code).unwrap(),
+            &[1u8; 32][..]
+        );
+        assert!(needs_fresh_key(older.path()));
     }
 
     #[test]

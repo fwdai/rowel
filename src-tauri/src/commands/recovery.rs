@@ -123,11 +123,9 @@ fn regranted(state: &AppState) -> Result<(crate::session::Epoch, Minted)> {
     Ok((epoch, granted.ok_or(Error::Locked)?))
 }
 
-// The draft put back for another try, with the session as it is now: binding
-// the open lockbox moves it an epoch on. Dropped when the session has ended.
+// The draft put back for another try, unless the session it belongs to has ended.
 fn keep_waiting(state: &AppState, pending: Pending) {
-    if let Ok(epoch) = super::unlocked_epoch(state) {
-        let pending = Pending { epoch, ..pending };
+    if super::unlocked_epoch(state).is_ok_and(|now| now == pending.epoch) {
         state.recovery_kit.lock().unwrap().begin(pending);
     }
 }
@@ -207,6 +205,8 @@ pub async fn recovery_kit_confirm(
     let app_key = state.keyring.lock().unwrap().app_key();
     no_kit_yet(&root, app_key.as_deref().map(|key| &key[..]))?;
     let ring = bind_everywhere(&app, &state, &root, &mut pending.minted).await;
+    // Binding the open lockbox moves the session an epoch on, and the draft with it.
+    pending.epoch = super::unlocked_epoch(&state)?;
     let now_ms = auth::now_ms();
     // The draft goes to the blocking pool with the code and comes back with
     // it, so it is still there to put back.
@@ -630,10 +630,16 @@ mod tests {
 
     fn unlocked(dir: &Path) -> AppState {
         let state = AppState::default();
+        unlocked_again(&state, dir);
+        state
+    }
+
+    fn unlocked_again(state: &AppState, dir: &Path) -> crate::session::Epoch {
         let key = VaultKey::legacy_from_password("pw");
         let store = SqliteStore::open(&dir.join("vault.db"), &*key.sqlcipher_key()).unwrap();
-        state.session.lock().unwrap().set(key, store, false);
-        state
+        let mut session = state.session.lock().unwrap();
+        session.set(key, store, false);
+        session.epoch()
     }
 
     // What a re-key or a bind of the open lockbox does to the session.
@@ -668,20 +674,28 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_kept_for_another_try_belongs_to_the_session_a_bind_left() {
+    fn a_draft_is_kept_for_another_try_only_by_the_session_it_belongs_to() {
         let dir = tempfile::tempdir().unwrap();
         let state = unlocked(dir.path());
         let began_in = super::super::unlocked_epoch(&state).unwrap();
         let flow = || state.recovery_kit.lock().unwrap();
-        begin(&state, began_in, Minted::new());
-        let pending = flow().take_pending(began_in).unwrap();
+        let draft = |epoch| {
+            begin(&state, epoch, Minted::new());
+            flow().take_pending(epoch).unwrap()
+        };
         let now = taken_out_and_put_back(&state);
-        keep_waiting(&state, pending);
+        keep_waiting(&state, draft(began_in));
+        assert!(flow().take_pending(began_in).is_none() && flow().take_pending(now).is_none());
+        keep_waiting(&state, draft(now));
         let pending = flow().take_pending(now).unwrap();
 
         state.session.lock().unwrap().clear_for_test();
         keep_waiting(&state, pending);
         assert!(flow().take_pending(now).is_none());
+
+        let reopened = unlocked_again(&state, dir.path());
+        keep_waiting(&state, draft(now));
+        assert!(flow().take_pending(now).is_none() && flow().take_pending(reopened).is_none());
     }
 
     fn descriptor(root: &Path, id: &str) -> KdfParams {
