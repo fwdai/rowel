@@ -105,7 +105,7 @@ pub fn label(platform: &str) -> &'static str {
 /// What the sidecar says it runs on, and the name it introduces itself as:
 /// it is the CLI itself, whatever agent launched the shell it runs in.
 pub const SIDECAR_PLATFORM: &str = "cli";
-pub const SIDECAR_NAME: &str = "Rowel CLI";
+pub use rowel_broker::actions::SIDECAR_NAME;
 
 /// What a client asks for. The selector, targets and modes are the broker's
 /// own types, so the request is the shape the host reads by construction;
@@ -381,6 +381,11 @@ pub fn decided(
 /// The message that turns `AgentsDisabled` into the one thing to do about it.
 pub const AGENTS_DISABLED: &str = "Turn on Agents in Rowel › Settings › Browser & agents";
 
+/// What to do when the broker would not enrol the sidecar. The app enrols
+/// the tool it carries by itself, so what is left to check is its switches
+/// and which tool this is; a headless broker enrols the keys in its config.
+pub const NOT_ENROLLED: &str = "Rowel has not set the command line tool up for the open lockbox. In the app, turn on \"Agents can use items in this lockbox\" for it and use the rowel command the app installs (Settings › General › Command line tool). A rowel serve broker lets in the sidecars whose keys its config lists under \"sidecars\"; rowel status shows this machine's.";
+
 /// The message that keeps `GrantUnanswered` from reading as a refusal.
 pub const UNANSWERED: &str =
     "Nobody answered Rowel's dialog in time. This is not a refusal: the user may not have seen it. Ask again once they are ready to answer.";
@@ -395,6 +400,9 @@ pub enum AgentError {
     Keys(io::Error),
     Identity(io::Error),
     Channel(ChannelError),
+    /// The broker has not enrolled this machine's sidecar in the open
+    /// lockbox, and would not when asked.
+    NotEnrolled,
     Refused(Refused),
 }
 
@@ -420,6 +428,7 @@ impl AgentError {
             AgentError::Identity(_) => "workload_identity".to_string(),
             AgentError::Channel(ChannelError::Outdated) => "outdated".to_string(),
             AgentError::Channel(_) => "protocol".to_string(),
+            AgentError::NotEnrolled => "not_enrolled".to_string(),
             AgentError::Refused(refused) => refused
                 .code
                 .map_or_else(|| refused.raw.to_string(), |code| format!("{code:?}")),
@@ -441,6 +450,7 @@ impl fmt::Display for AgentError {
             AgentError::Identity(e) => write!(f, "the workload identity could not be proved: {e}"),
             AgentError::Channel(e @ ChannelError::Outdated) => write!(f, "{e}"),
             AgentError::Channel(e) => write!(f, "the app answered out of protocol: {e}"),
+            AgentError::NotEnrolled => f.write_str(NOT_ENROLLED),
             AgentError::Refused(r) if r.code == Some(Code::AgentsDisabled) => {
                 f.write_str(AGENTS_DISABLED)
             }
@@ -644,11 +654,37 @@ impl<T: Transport> Agent<T> {
     /// `associate` with the record it has and asks nobody, and the name it
     /// gives is kept, so the next connection to this lockbox is let straight
     /// in.
+    ///
+    /// A sidecar is not let in by a person: the broker enrols it, under a key
+    /// of the broker's choosing — the app has the tool it carries mint one,
+    /// replacing the record this process read. So a sidecar that is refused
+    /// reads its record again and, finding another key there, asks once more
+    /// under that one.
     fn let_in(&mut self, peer: &mut Peer<T>) -> Result<(), AgentError> {
-        let mut key = self
-            .keys
-            .load_or_mint(&self.name)
-            .map_err(AgentError::Keys)?;
+        let load = |keys: &Keys, name: &str| keys.load_or_mint(name).map_err(AgentError::Keys);
+        let key = load(&self.keys, &self.name)?;
+        let sidecar = self.keys.role() == Role::Sidecar;
+        let unenrolled = |error: &AgentError| {
+            sidecar
+                && matches!(error, AgentError::Refused(refused)
+                    if refused.code == Some(Code::AssociationFailed))
+        };
+        let tried = key.key.clone();
+        match self.let_in_under(peer, key) {
+            Err(error) if unenrolled(&error) => {}
+            other => return other,
+        }
+        let key = load(&self.keys, &self.name)?;
+        if key.key == tried {
+            return Err(AgentError::NotEnrolled);
+        }
+        self.let_in_under(peer, key).map_err(|error| match error {
+            error if unenrolled(&error) => AgentError::NotEnrolled,
+            error => error,
+        })
+    }
+
+    fn let_in_under(&mut self, peer: &mut Peer<T>, mut key: ClientKey) -> Result<(), AgentError> {
         match test_associate(peer, &key) {
             Ok(()) => {
                 *lock(&self.known) = Some(key);
@@ -1046,6 +1082,76 @@ mod tests {
         drop(clients);
         drop(connection);
         assert_eq!(stored.name, "Claude again");
+    }
+
+    // A sidecar is the broker's to let in: nobody is asked, whatever they
+    // would have said, and the key it proves is the one enrolled.
+    #[test]
+    fn a_sidecar_the_broker_enrols_is_let_in_with_nobody_asked() {
+        let mut harness = harness(
+            Mock {
+                consent: None,
+                enrols: Some("Rowel CLI".into()),
+                ..Mock::unlocked()
+            },
+            Role::Sidecar,
+            false,
+        );
+        listed(&mut harness.agent).unwrap();
+        let proved = harness.keys().load().unwrap().unwrap().key;
+        let connection = harness.host();
+        let clients = connection.host().clients.borrow();
+        assert_eq!(clients.len(), 1);
+        assert!(clients[0].resolves());
+        assert_eq!(clients[0].auth_key.as_deref(), Some(proved.as_str()));
+    }
+
+    // A broker that enrols none: the dialog would say yes, and is not what
+    // lets a sidecar in.
+    #[test]
+    fn a_sidecar_the_broker_does_not_enrol_is_told_what_to_do() {
+        let mut harness = harness(
+            Mock {
+                consent: Some("Rowel CLI".into()),
+                ..Mock::unlocked()
+            },
+            Role::Sidecar,
+            false,
+        );
+        let error = listed(&mut harness.agent).unwrap_err();
+        assert_eq!(error.kind(), "not_enrolled");
+        assert_eq!(error.to_string(), NOT_ENROLLED);
+        let connection = harness.host();
+        assert!(connection.host().clients.borrow().is_empty());
+        assert_eq!(connection.host().enrol_asks.borrow().len(), 1, "asked once");
+    }
+
+    // The app enrols a key it has the tool mint, in place of the one this
+    // process read: refused under the old one, the sidecar reads its record
+    // again and is let in under the new.
+    #[test]
+    fn a_sidecar_whose_key_the_broker_replaced_asks_again_under_the_new_one() {
+        let enrolled = ClientKey::mint("Rowel CLI");
+        // Where the harness keeps the key, known once it is made.
+        let path = Arc::new(Mutex::new(None::<std::path::PathBuf>));
+        let (at, replacement) = (path.clone(), enrolled.clone());
+        let mock = Mock {
+            on_enrol: Some(Box::new(move || {
+                let path = lock(&at).clone().expect("the harness is made");
+                Keys::in_file(Role::Sidecar, path)
+                    .save(&replacement)
+                    .unwrap()
+            })),
+            ..Mock::unlocked().known_sidecar("Rowel CLI", &enrolled.key)
+        };
+        mock.clients.borrow_mut()[0].auth_key = Some(enrolled.key.clone());
+        let mut harness = harness(mock, Role::Sidecar, false);
+        *lock(&path) = Some(harness.key_path.clone());
+        listed(&mut harness.agent).unwrap();
+        assert_eq!(harness.keys().load().unwrap().unwrap().key, enrolled.key);
+        let connection = harness.host();
+        assert_eq!(connection.host().enrol_asks.borrow().len(), 1);
+        assert_eq!(connection.host().clients.borrow().len(), 1);
     }
 
     // A refusal to let it in again is the answer, not a loop: one dialog per

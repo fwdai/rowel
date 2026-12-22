@@ -137,6 +137,7 @@ fn extension(name: &str, key: &str) -> Client {
         last_seen_at_ms: None,
         agent_id: None,
         driven_by_agent: false,
+        enrolled: false,
     }
 }
 

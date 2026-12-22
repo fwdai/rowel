@@ -66,6 +66,11 @@ pub enum Command {
     NativeHost {
         data_dir: Option<PathBuf>,
     },
+    /// What the app runs to learn the key it enrols as the sidecar
+    /// (`enrol`). Not in the usage: nobody types it.
+    SidecarKey {
+        expect: Option<String>,
+    },
     Approve(ApproveArgs),
     Admin(AdminArgs),
 }
@@ -226,6 +231,16 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, Usage> {
                 }
             }
             Ok(Command::NativeHost { data_dir })
+        }
+        Some("sidecar-key") => {
+            let mut expect = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--expect" => expect = Some(value_of(&arg, &mut args)?),
+                    other => return Err(unexpected(other)),
+                }
+            }
+            Ok(Command::SidecarKey { expect })
         }
         Some("approve") => {
             let mut approve = ApproveArgs::default();
@@ -519,6 +534,17 @@ mod tests {
             relay(Some("/srv/rowel"))
         );
         assert_eq!(parsed("native-host"), relay(None));
+        assert_eq!(
+            parsed("sidecar-key"),
+            Ok(Command::SidecarKey { expect: None })
+        );
+        assert_eq!(
+            parsed("sidecar-key --expect a2V5"),
+            Ok(Command::SidecarKey {
+                expect: Some("a2V5".into())
+            })
+        );
+        assert!(parsed("sidecar-key --expect").is_err());
         assert!(parsed("native-host --lockbox lb").is_err());
         assert_eq!(
             parsed("serve --key-fd 3"),

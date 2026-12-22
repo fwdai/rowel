@@ -27,6 +27,7 @@ pub mod approve;
 pub mod args;
 pub mod authority;
 pub mod command;
+pub mod enrol;
 pub mod hook;
 pub mod keys;
 pub mod logger;
@@ -137,6 +138,7 @@ pub fn run(program: &str, args: impl Iterator<Item = String>) -> i32 {
         }
         Ok(args::Command::Serve(serve)) => serve::run(serve),
         Ok(args::Command::NativeHost { data_dir }) => native_host::run(data_dir),
+        Ok(args::Command::SidecarKey { expect }) => enrol::run(expect),
         Ok(args::Command::Approve(approve)) => approve::run(approve),
         Ok(args::Command::Admin(admin)) => admin::run(admin),
         Err(usage) => {

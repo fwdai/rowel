@@ -6,9 +6,10 @@ use serde_json::json;
 use crate::proof::Identity;
 
 use super::{
-    agent_actions, agent_associated, associated, error_code, http_context, refused_at_the_door,
-    secret_carrying_actions, sidecar_associated, stripe_ref, stripe_target, uses_of, ClientKind,
-    Code, Connection, Extension, GrantAnswer, Hello, Host, Mock, Mode, GH_LOGIN, SIDECAR_KEY,
+    agent_actions, agent_associated, associated, error_code, http_context, prove_sidecar,
+    refused_at_the_door, secret_carrying_actions, sidecar_associated, stripe_ref, stripe_target,
+    uses_of, ClientKind, Code, Connection, Extension, GrantAnswer, Hello, Host, Mock, Mode,
+    GH_LOGIN,
 };
 
 #[test]
@@ -19,7 +20,10 @@ fn either_switch_keeps_the_broker_up_and_only_its_clients_can_pair() {
             ClientKind::Agent,
             ClientKind::Sidecar,
         ] {
-            let host = Mock::unlocked();
+            let host = Mock {
+                enrols: Some("rowel".into()),
+                ..Mock::unlocked()
+            };
             host.extensions_enabled.set(extensions);
             host.agents_enabled.set(agents);
             assert_eq!(host.enabled(), extensions || agents);
@@ -154,11 +158,7 @@ fn autofill_can_change_without_interrupting_a_sidecar_or_conferring_a_grant() {
     let refused = peer.send(&mut connection, "resolve", resolve("g1"));
     assert_eq!(error_code(&refused), Code::AgentsDisabled as u8);
     assert_eq!(uses_of(&connection, "g1"), 3);
-    let retry = peer.send(
-        &mut connection,
-        "test-associate",
-        json!({ "id": "rowel", "key": SIDECAR_KEY }),
-    );
+    let retry = prove_sidecar(&peer, &mut connection);
     assert_eq!(error_code(&retry), Code::AgentsDisabled as u8);
 }
 

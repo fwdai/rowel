@@ -12,7 +12,10 @@
 //! told *granted*, *denied* or *pending*, never a password; a sidecar asks
 //! for grants too and, alone, resolves a placeholder under one — the one
 //! reply besides a fill that carries a value. The kind is the stored
-//! record's, never what the connection claims.
+//! record's, never what the connection claims. A sidecar's record is the
+//! host's own to write ([`Host::enrol`]): no person is asked to let one in,
+//! since a dialog cannot tell the command line tool from a program that
+//! says it is one.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -74,10 +77,11 @@ impl ClientKind {
     /// Whether a client of this kind may say `action` at all, past the
     /// association. The vocabulary is the point of the kinds: a fill's
     /// secrets go only to an extension, a grant is asked for only by an
-    /// agent or a sidecar, a placeholder is resolved only by a sidecar, and
-    /// the few actions that carry nothing personal are everyone's. An action
-    /// not named here is not permitted to anyone, which is the safe answer
-    /// for one a later host adds.
+    /// agent or a sidecar, a placeholder is resolved only by a sidecar — one
+    /// the host enrolled ([`Client::permits`]) — and the few actions that
+    /// carry nothing personal are everyone's. An action not named here is
+    /// not permitted to anyone, which is the safe answer for one a later
+    /// host adds.
     pub fn permits(self, action: &str) -> bool {
         match action {
             "get-databasehash" | "generate-password" | "lock-database" => true,
@@ -131,6 +135,12 @@ pub struct Client {
     /// out of it. Not written while off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub driven_by_agent: bool,
+    /// A sidecar the host itself let in ([`Host::enrol`]): the only client
+    /// a value is resolved for ([`Client::permits`]). A sidecar a person let
+    /// in at a dialog, before hosts enrolled them, is stored without it and
+    /// resolves nothing until the host enrols it. Not written while off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enrolled: bool,
 }
 
 impl Client {
@@ -147,6 +157,21 @@ impl Client {
     /// by its key, so a second record would inherit the first's.
     pub fn goes_by(&self, key: &str) -> bool {
         self.key == key || self.auth_key.as_deref() == Some(key)
+    }
+
+    /// Whether the client may say `action`: its kind's vocabulary
+    /// ([`ClientKind::permits`]), and `resolve` only for a sidecar the host
+    /// enrolled.
+    pub fn permits(&self, action: &str) -> bool {
+        self.kind.permits(action) && (action != "resolve" || self.resolves())
+    }
+
+    /// Whether this is a sidecar the host enrolled: the one client a value
+    /// is resolved for. Always one that proves its key, which is how it was
+    /// enrolled: a record that lost the key it proves is let in by whoever
+    /// presents its public one, and is given no value on that.
+    pub fn resolves(&self) -> bool {
+        self.kind == ClientKind::Sidecar && self.enrolled && self.auth_key.is_some()
     }
 
     /// Whether the client fills for a person: an extension the user did not
@@ -202,6 +227,10 @@ impl std::fmt::Debug for Proof {
             .finish()
     }
 }
+
+/// The name a sidecar's record goes by when a host makes one: nobody is asked
+/// to let a sidecar in ([`Host::enrol`]), so nobody names it.
+pub const SIDECAR_NAME: &str = "Rowel CLI";
 
 /// What this broker can do beyond KeePassXC's protocol, told to every client
 /// at association. The version string stays `2.7.7` for the extension's sake,
@@ -306,7 +335,8 @@ pub trait Host {
     }
     /// Ask the user whether the client holding `key`, which says it is `who`,
     /// may be let in, and let it into the open vault if they say so: the
-    /// record as stored, proving the key when `possessed`. A key the open
+    /// record as stored, proving the key when `possessed`. Never asked for a
+    /// sidecar, which is the host's to let in ([`Host::enrol`]). A key the open
     /// vault already lets in ([`Client::answers_to`]) is its record, with
     /// nobody asked — the client lost its own copy of the name, or holds
     /// the name another lockbox gave it. A key a record goes by without
@@ -337,9 +367,32 @@ pub trait Host {
     }
     /// Set `auth_key` on the record let in under `key` before proofs, once
     /// the connection has checked both proofs. `AssociationFailed` when the
-    /// record is missing or already bound, or another goes by `auth_key`.
+    /// record is missing or already bound, or another goes by `auth_key`,
+    /// or the record is a sidecar the host enrolled and `auth_key` is not
+    /// the key it is filed under.
     fn bind_client(&self, _key: &str, _auth_key: &str) -> Result<Client, Code> {
         Err(Code::AssociationFailed)
+    }
+    /// A client that proved `key` on this connection asks to be the
+    /// sidecar, and the open vault holds no enrolled sidecar it answers to:
+    /// the record the host enrols, with nobody asked. Which key that is, is
+    /// the host's to know and never the asker's to say — the app enrols the
+    /// key of the command line tool it carries, a headless broker the keys
+    /// its operator listed, a Rowel Server what its trust policy admits for
+    /// the proof in `who`, bound to the channel by `session_key`. `asked` is
+    /// the record the asker answers to, if the vault has one. The connection
+    /// lets the asker in only when it answers to the record that comes back
+    /// ([`Client::answers_to`]), so a host may enrol a key other than the one
+    /// that asked. Every refusal is `AssociationFailed`, with nothing
+    /// written: a host that enrols no sidecars lets none in.
+    fn enrol(
+        &self,
+        _session_key: &str,
+        _key: &str,
+        _who: &Hello,
+        _asked: Option<&Client>,
+    ) -> Result<Client, Refusal> {
+        Err(Code::AssociationFailed.into())
     }
     /// A known client proved itself again (`test-associate`): the host notes
     /// `last_seen_at_ms`. A host with nothing to note need not answer.
@@ -672,7 +725,19 @@ impl<H: Host> Connection<H> {
                 // record afterwards: an existing key keeps its stored kind.
                 self.host.client_access().check(hello.kind)?;
                 let possessed = self.possessed(message, id_key)?;
-                let client = match self.known(message, id_key, None, possessed)? {
+                let known = self.known(message, id_key, None, possessed)?;
+                // A sidecar is the host's to enrol, and never reaches the
+                // dialog: a person cannot tell the command line tool from a
+                // program that says it is one, and what they would be
+                // allowing is a client that is handed values.
+                let enrolled = known.as_ref().is_some_and(Client::resolves);
+                let client = match known {
+                    _ if hello.kind == ClientKind::Sidecar && !enrolled => {
+                        if !possessed {
+                            return Err(Code::AssociationFailed.into());
+                        }
+                        self.host.enrol(key, id_key, &hello, known.as_ref())?
+                    }
                     Some(known) => known,
                     None => {
                         let taken = |c: &Client| c.goes_by(id_key);
@@ -711,6 +776,12 @@ impl<H: Host> Connection<H> {
                         .find(|c| c.name == id && c.answers_to(key, false))
                         .ok_or(Code::AssociationFailed)?,
                 };
+                // A sidecar the host has not enrolled is let in as nothing
+                // less either: its holder asks again with `associate`, which
+                // is where the host enrols it.
+                if known.kind == ClientKind::Sidecar && !known.resolves() {
+                    return Err(Code::AssociationFailed.into());
+                }
                 self.host.client_access().check(known.kind)?;
                 self.host.client_seen(&known.key);
                 let reply = association_reply(hash, &known);
@@ -1103,7 +1174,7 @@ impl<H: Host> Connection<H> {
     /// what that is good for.
     fn admitted(&mut self, action: &str, message: &Map<String, Value>) -> Result<Admitted, Code> {
         let admitted = self.require_association(message)?;
-        if !admitted.client.kind.permits(action) {
+        if !admitted.client.permits(action) {
             return Err(Code::NotPermittedForKind);
         }
         Ok(admitted)
@@ -1228,8 +1299,12 @@ impl<H: Host> Connection<H> {
         if !possessed || legacy_proof.is_empty() {
             return Ok(None);
         }
+        // Never a record the host enrolled: that one was filed under a key
+        // its sidecar proved, which is public and vouches for nobody. Should
+        // it lose the key it proves, only proving that key gets it back.
         let legacy = clients.iter().filter(named).find(|c| {
             c.auth_key.is_none()
+                && !c.enrolled
                 && c.kind != ClientKind::Extension
                 && self.session.knows(&c.key, id_key, legacy_proof)
         });

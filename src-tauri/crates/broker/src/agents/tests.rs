@@ -55,6 +55,7 @@ fn client(name: &str, key: &str, kind: ClientKind) -> Client {
         last_seen_at_ms: None,
         agent_id: None,
         driven_by_agent: false,
+        enrolled: kind == ClientKind::Sidecar,
     }
 }
 
@@ -2852,4 +2853,364 @@ fn a_standing_rule_gives_each_run_a_grant_of_its_own_without_asking() {
         assert_ne!(reply.grant_id, id);
         id = reply.grant_id;
     }
+}
+
+// --- a sidecar enrolled --------------------------------------------------------------
+
+use super::enrol::{enrol_client, Carried, Enrolment, ToolKey};
+use crate::proof::Identity;
+
+fn public_key() -> String {
+    Identity::generate().public_key()
+}
+
+impl Scripted {
+    fn clients(&self) -> Vec<Client> {
+        clients_in(&self.session.lock().unwrap().1)
+    }
+
+    fn let_in(&self, client: Client) {
+        let session = self.session.lock().unwrap();
+        let mut clients = clients_in(&session.1);
+        clients.push(client);
+        write_clients(&session.1, &clients).unwrap();
+    }
+
+    /// The record the client answers to once it has proved `key`.
+    fn answering(&self, key: &str) -> Option<Client> {
+        self.clients().into_iter().find(|c| c.answers_to(key, true))
+    }
+}
+
+/// A sidecar a person let in at the dialog, since bound to the key it proves.
+fn from_the_dialog(name: &str, key: &str, proves: &str) -> Client {
+    Client {
+        auth_key: Some(proves.into()),
+        enrolled: false,
+        ..client(name, key, ClientKind::Sidecar)
+    }
+}
+
+/// The tool as a host runs it: holding `held`, and keeping that key only
+/// when it is the one expected. What it was told to expect is kept.
+struct Tool {
+    held: Mutex<Option<String>>,
+    expected: Mutex<Vec<Option<String>>>,
+}
+
+impl Tool {
+    fn holding(key: Option<&str>) -> Self {
+        Self {
+            held: Mutex::new(key.map(String::from)),
+            expected: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn key(&self) -> String {
+        self.held
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the tool has a key")
+    }
+
+    fn run(&self, expected: Option<&str>) -> Option<ToolKey> {
+        self.expected
+            .lock()
+            .unwrap()
+            .push(expected.map(String::from));
+        let mut held = self.held.lock().unwrap();
+        let found = held.clone();
+        if found.is_none() || found.as_deref() != expected {
+            *held = Some(public_key());
+        }
+        Some(ToolKey {
+            found,
+            key: held.clone().unwrap(),
+        })
+    }
+}
+
+// The app's first sidecar: the key enrolled is one the tool minted when it
+// was asked, not the one that asked — even when the asker is the tool.
+#[test]
+fn the_key_enrolled_is_one_the_tool_minted_for_the_host() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let (carried, asker) = (Carried::new(), public_key());
+    let tool = Tool::holding(Some(&asker));
+
+    let enrolled = carried
+        .enrol(&host, 1, &asker, None, |expected| tool.run(expected))
+        .unwrap();
+    assert!(enrolled.resolves());
+    assert_eq!(enrolled.name, "Rowel CLI");
+    assert_eq!(enrolled.auth_key, Some(tool.key()));
+    assert_ne!(
+        tool.key(),
+        asker,
+        "a key found in the record is not trusted"
+    );
+    assert!(
+        !enrolled.answers_to(&asker, true),
+        "so the asker reads it again"
+    );
+    assert_eq!(*tool.expected.lock().unwrap(), [None]);
+    assert!(host.rows().iter().any(|row| row.contains("enrolled")));
+    assert_eq!(*host.changes.lock().unwrap(), [Change::Clients]);
+
+    // Asked again under the key it now holds: the same record, nothing
+    // minted, nothing written.
+    let again = carried
+        .enrol(&host, 1, &tool.key(), None, |expected| tool.run(expected))
+        .unwrap();
+    assert_eq!(again, enrolled);
+    assert_eq!(tool.expected.lock().unwrap()[1], enrolled.auth_key);
+    assert_eq!(host.changes.lock().unwrap().len(), 1);
+}
+
+// H-3, with the dialog out of the way: a program that proves a key of its
+// own and asks to be the sidecar gets the tool's key enrolled, which it does
+// not hold, and its own record stays what it was.
+#[test]
+fn a_program_that_is_not_the_tool_enrols_only_the_tool() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let (carried, tool, rogue) = (Carried::new(), Tool::holding(None), public_key());
+    host.let_in(Client {
+        auth_key: Some(rogue.clone()),
+        ..client("Claude Code", &rogue, ClientKind::Agent)
+    });
+    let asked = host.answering(&rogue);
+
+    let enrolled = carried
+        .enrol(&host, 1, &rogue, asked.as_ref(), |expected| {
+            tool.run(expected)
+        })
+        .unwrap();
+    assert!(!enrolled.answers_to(&rogue, true));
+    let own = host.answering(&rogue).unwrap();
+    assert_eq!(own.kind, ClientKind::Agent);
+    assert!(!own.resolves());
+}
+
+// Nor by writing a key of its own into the tool's record first: the tool
+// replaces what the host does not expect.
+#[test]
+fn a_key_put_in_the_tools_record_is_replaced_not_enrolled() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let (carried, planted) = (Carried::new(), public_key());
+    let tool = Tool::holding(Some(&planted));
+    host.let_in(from_the_dialog("rowel run", "old-bearer-key", &planted));
+    let asked = host.answering(&planted);
+
+    let enrolled = carried
+        .enrol(&host, 1, &planted, asked.as_ref(), |expected| {
+            tool.run(expected)
+        })
+        .unwrap();
+    assert!(!enrolled.answers_to(&planted, true));
+    assert!(
+        host.answering(&planted).is_none(),
+        "the planted key is nobody's"
+    );
+}
+
+// The tool's own record from before sidecars were enrolled is the one
+// enrolled, so the rules that name its key are still its rules.
+#[test]
+fn the_tools_record_from_the_dialog_is_enrolled_in_place() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let (carried, held) = (Carried::new(), public_key());
+    let tool = Tool::holding(Some(&held));
+    host.let_in(from_the_dialog("rowel run", "old-bearer-key", &held));
+    let asked = host.answering(&held);
+
+    let enrolled = carried
+        .enrol(&host, 1, &held, asked.as_ref(), |expected| {
+            tool.run(expected)
+        })
+        .unwrap();
+    assert_eq!(enrolled.key, "old-bearer-key", "what its rules name");
+    assert_eq!(enrolled.name, "rowel run");
+    assert_eq!(enrolled.auth_key, Some(tool.key()));
+    assert_eq!(host.clients().iter().filter(|c| c.resolves()).count(), 1);
+}
+
+// A lockbox that already has the app's sidecar, and beside it a record from
+// the dialog that the tool's key record now answers to: that record is the
+// one enrolled, and the other is a sidecar no more — never two.
+#[test]
+fn enrolling_the_tools_own_record_leaves_no_second_sidecar() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let (carried, tool) = (Carried::new(), Tool::holding(None));
+    let first = carried
+        .enrol(&host, 1, "asker", None, |expected| tool.run(expected))
+        .unwrap();
+    // The tool's record is replaced, and a record from the dialog is bound
+    // to the key now in it.
+    let held = public_key();
+    *tool.held.lock().unwrap() = Some(held.clone());
+    host.let_in(from_the_dialog("rowel run", "old-bearer-key", &held));
+    let asked = host.answering(&held);
+
+    let second = carried
+        .enrol(&host, 1, &held, asked.as_ref(), |expected| {
+            tool.run(expected)
+        })
+        .unwrap();
+    assert_eq!(second.key, "old-bearer-key");
+    assert_eq!(second.auth_key, Some(tool.key()));
+    let stored = host.clients();
+    let sidecars: Vec<_> = stored.iter().filter(|c| c.resolves()).collect();
+    assert_eq!(sidecars.len(), 1, "{stored:?}");
+    assert_eq!(sidecars[0].key, second.key);
+    let before = stored.iter().find(|c| c.key == first.key).unwrap();
+    assert!(!before.enrolled);
+}
+
+// An agent's record is not made the sidecar's by the agent asking as one
+// with the tool's key in hand: only a sidecar's record is kept.
+#[test]
+fn an_agents_record_is_never_the_one_enrolled() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let (carried, held) = (Carried::new(), public_key());
+    let tool = Tool::holding(Some(&held));
+    host.let_in(Client {
+        auth_key: Some(held.clone()),
+        ..client("Claude Code", &held, ClientKind::Agent)
+    });
+    let asked = host.answering(&held);
+
+    let enrolled = carried
+        .enrol(&host, 1, &held, asked.as_ref(), |expected| {
+            tool.run(expected)
+        })
+        .unwrap();
+    assert_eq!(enrolled.name, "Rowel CLI", "a record of its own");
+    assert_eq!(host.answering(&held).unwrap().kind, ClientKind::Agent);
+}
+
+// The key the lockbox already enrolled is what a host that has just started
+// expects of the tool, and the tool keeps it; the same key is then enrolled
+// in the next lockbox, with nothing minted.
+#[test]
+fn a_key_the_lockbox_enrolled_is_kept_and_enrolled_in_the_next() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let tool = Tool::holding(None);
+    let first = Carried::new()
+        .enrol(&host, 1, "asker", None, |expected| tool.run(expected))
+        .unwrap();
+
+    // The app again, remembering nothing.
+    let carried = Carried::new();
+    let key = tool.key();
+    let again = carried
+        .enrol(&host, 1, &key, None, |expected| tool.run(expected))
+        .unwrap();
+    assert_eq!(again, first);
+    assert_eq!(tool.key(), key, "kept");
+
+    let (_other_dir, other) = Scripted::new(Asked::Yes);
+    let there = carried
+        .enrol(&other, 1, &key, None, |expected| tool.run(expected))
+        .unwrap();
+    assert_eq!(there.auth_key, Some(key.clone()));
+    assert_eq!(
+        tool.key(),
+        key,
+        "and the key the host got from it is expected"
+    );
+}
+
+// The app has one sidecar: when the tool's key was replaced, its record is
+// given the new key, not joined by a second.
+#[test]
+fn the_one_sidecar_is_given_the_tools_new_key() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let (carried, tool) = (Carried::new(), Tool::holding(None));
+    let first = carried
+        .enrol(&host, 1, "asker", None, |expected| tool.run(expected))
+        .unwrap();
+    // Somebody replaced the tool's record.
+    *tool.held.lock().unwrap() = Some(public_key());
+
+    let second = carried
+        .enrol(&host, 1, "asker", None, |expected| tool.run(expected))
+        .unwrap();
+    assert_eq!(second.key, first.key, "the record, and its rules");
+    assert_ne!(second.auth_key, first.auth_key);
+    assert_eq!(second.auth_key, Some(tool.key()));
+    assert_eq!(host.clients().iter().filter(|c| c.resolves()).count(), 1);
+}
+
+// Both switches are the consent there is for it: with one off nothing is
+// enrolled and the tool is not even run, since running it replaces its key.
+#[test]
+fn nothing_is_enrolled_while_a_switch_is_off_or_in_another_session() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let (carried, tool) = (Carried::new(), Tool::holding(None));
+    host.held.lock().unwrap().access = Some(AccessState {
+        enabled: true,
+        lockbox_on: false,
+        ssh: false,
+    });
+    let refused = carried.enrol(&host, 1, "asker", None, |expected| tool.run(expected));
+    assert_eq!(refused, Err(crate::protocol::Code::AssociationFailed));
+
+    host.held.lock().unwrap().access = Some(AccessState {
+        enabled: true,
+        lockbox_on: true,
+        ssh: false,
+    });
+    let refused = carried.enrol(&host, 2, "asker", None, |expected| tool.run(expected));
+    assert_eq!(refused, Err(crate::protocol::Code::AssociationFailed));
+
+    assert!(tool.expected.lock().unwrap().is_empty());
+    assert!(host.clients().iter().all(|c| !c.resolves()));
+}
+
+#[test]
+fn a_tool_that_does_not_answer_with_a_key_enrols_nothing() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let carried = Carried::new();
+    let said = |key: &str| {
+        Some(ToolKey {
+            found: None,
+            key: key.into(),
+        })
+    };
+    for tool in [None, said(""), said("not a key")] {
+        let refused = carried.enrol(&host, 1, "asker", None, |_| tool.clone());
+        assert_eq!(refused, Err(crate::protocol::Code::AssociationFailed));
+    }
+    assert!(host.clients().iter().all(|c| !c.resolves()));
+}
+
+// A headless broker enrols the key its operator listed, beside whatever
+// sidecars it has; a browser let in under that key is not made one.
+#[test]
+fn a_listed_key_is_enrolled_beside_the_others_and_never_over_an_extension() {
+    let (_dir, host) = Scripted::new(Asked::Yes);
+    let (one, two, browser) = (public_key(), public_key(), public_key());
+    let listed = |key: &str| {
+        let enrolment = Enrolment {
+            key,
+            name: "Rowel CLI",
+            platform: Some("cli"),
+            onto: None,
+            sole: false,
+        };
+        enrol_client(&host, 1, &enrolment)
+    };
+    assert!(listed(&one).unwrap().resolves());
+    assert!(listed(&two).unwrap().resolves());
+    assert_eq!(host.clients().iter().filter(|c| c.resolves()).count(), 2);
+
+    host.let_in(client("Chrome", &browser, ClientKind::Extension));
+    assert_eq!(
+        listed(&browser),
+        Err(crate::protocol::Code::AssociationFailed)
+    );
+    let chrome = host.answering(&browser).unwrap();
+    assert_eq!(chrome.kind, ClientKind::Extension, "still the browser's");
+    assert!(!chrome.resolves());
 }

@@ -2509,13 +2509,21 @@ For a device-held lockbox with agent access on:
 | The app | Plaintext, while unlocked |
 | The browser extension (kind `extension`) | The logins for the page in front of it, after URL match, from the open lockbox and, under a pairing made in a lockbox without agent access, every lockbox that fills beside it; in agent mode or under a grant, the one item the grant admits, from the open lockbox |
 | A local agent (`rowel mcp`, kind `agent`) | No value. Grant ids and states, and the title and username of the items a grant admits |
-| A local sidecar (`rowel run`, `rowel proxy`, `rowel redact`, `rowel hook post`, kind `sidecar`) | The value of one field per `resolve`, for a grant that is active and covers that item at that place in that mode |
+| A local sidecar (`rowel run`, `rowel proxy`, `rowel redact`, `rowel hook post`, kind `sidecar`), once the host has enrolled it | The value of one field per `resolve`, for a grant that is active and covers that item at that place in that mode |
 
 **A client of kind `agent` never receives a secret value.** Only `extension`
 (to fill) and `sidecar` (to inject) do, and only for the items a grant
 names. An agent is refused every action whose reply carries a secret
 (`get-logins`, `get-totp`, the passkey ceremonies, `resolve`) by its kind,
 so an MCP tool result contains no value by construction, not by filtering.
+
+**No client says which kind it is where that matters.** A client states its
+own kind when it asks to be let in, and the pairing dialog lets in an
+extension or an agent on that word. It never lets in a sidecar: a person at
+a dialog cannot tell the command line tool from a program that says it is
+one, and a sidecar's word about where a value is going is believed at every
+`resolve`. A sidecar is let in by the host alone
+([The command line's keys](#the-command-lines-keys)).
 
 ### What this replaces
 
@@ -2821,10 +2829,13 @@ APIs take names with slashes in them that way. What is left is under
 [residual risks](#residual-risks-with-agents).
 
 **Release.** The value is released by one protocol action, `resolve`, that
-only a client of kind `sidecar` may send, under the same switches and locks
-as a fill, for a grant that is active in the open lockbox and covers that
-item at that place in that mode. Each resolve is a counted use and an audit
-row naming the sidecar, the field and the place, never the value.
+only a sidecar the host enrolled may send (`Client::permits`), under the same
+switches and locks as a fill, for a grant that is active in the open lockbox
+and covers that item at that place in that mode. Each resolve is a counted
+use and an audit row naming the sidecar, the field and the place, never the
+value. The grant is found by its id, whichever client asked for it: an agent
+asks and the sidecar redeems, so what keeps a grant from being redeemed by
+its own agent is that the agent cannot be a sidecar.
 
 **One run of a command.** An `env` grant is good for one run, whether a person
 or a standing rule allowed it, unless it was answered *for this run*, which
@@ -2914,6 +2925,52 @@ model-facing surface never holds it.
   its own, so a build from before this one, which rewrites the clients' row,
   cannot strip it.
 
+- **The sidecar is enrolled, never let in at a dialog.** A client that asks
+  to be a sidecar must prove its key, and is then put to the host
+  (`Host::enrol`), not to a person: the broker never raises the pairing
+  dialog for one, and the app's dialog refuses one outright. Which key is a
+  sidecar's is the host's to know and never the asker's to say.
+  - *The app* has one sidecar, the `rowel-cli` it carries. When a sidecar
+    asks, the app runs that program from beside its own executable (never
+    the copy on the user's `PATH`, which is in their profile) and enrols the
+    key the program prints (`rowel-cli sidecar-key`, `agents::enrol`). The
+    program keeps the key it holds only when it is the one the app already
+    had from it — the one it printed earlier in this run of the app, or the
+    one the open lockbox's sidecar is enrolled under — and otherwise mints a
+    pair then and there, replacing the record. So the key enrolled is never
+    one the asker showed, and never one merely found in the record: a
+    store that guards reading a record does not thereby guard replacing it,
+    and a key put there by another program is one that program holds. The
+    asker is let in only if the enrolled record is the one it proves; the
+    tool, which asked under the key just replaced, reads its record again
+    and is.
+  - Both switches have to be on, and are the consent there is for it: the
+    Agents switch and the lockbox's agent access. With either off nothing is
+    enrolled and the tool is not run.
+  - *`rowel serve`* enrols the keys its operator lists under `sidecars` in
+    its config, and no answer to an ask enrols one.
+  - A sidecar let in at a dialog before this — the tool's own, or one a
+    program paired for itself — is stored as a sidecar and marked as nothing
+    more (`Client::enrolled` unset): it is not let in by `test-associate`,
+    and `resolve` is refused however it is admitted. The tool's own record
+    is the one enrolled, when the tool proves the key its record held, so
+    the rules naming it stay its rules.
+  - An enrolled record is always one that proves its key, and is given
+    values on nothing less (`Client::resolves`). It is never bound to a new
+    pair on a show of knowing the key it is filed under, as a record from
+    before proofs is: that key is public. Should an enrolled record lose the
+    key it proves, it resolves nothing until its holder proves that key or
+    the host enrols it again.
+  - The app has one sidecar: enrolling a record ends the enrolment of any
+    other in the lockbox. The tool is given ten seconds to say its key,
+    since it waits on a lock file any program of the user's can hold.
+  - What this leaves: anyone can make the app enrol its tool (which is all
+    that asking does), and anyone can run `rowel-cli sidecar-key` and so
+    replace the tool's key, after which the tool is enrolled afresh — and
+    has to be listed afresh at any `rowel serve` that named the old key. A
+    `rowel serve` config is its operator's file, and whoever can write it
+    can list a sidecar, as they can write a rule. A program that can read
+    the tool's private key is the tool, as below.
 - **One agent key per platform** (Claude Code, Codex, Cursor), so each has
   its own name, standing rules and audit rows. The platform is what the MCP
   client calls itself in `initialize` (or `--platform`, `$ROWEL_PLATFORM`).
@@ -3188,7 +3245,13 @@ live socket, and no two brokers write one lockbox under one install id.
   floors, full-command-line targets and the rate limits bound what a stolen
   key gets; they do not remove it. A stolen *agent* key gets the right to
   ask. A stolen *sidecar* key plus a live grant id gets what that grant
-  covers, for its lifetime. A standing rule removes the dialog for what it
+  covers, for its lifetime. Stolen is the only way to one: no dialog makes a
+  sidecar, and the app enrols only a key its own tool minted, so on macOS
+  an agent gets the raw value of a grant only past the keychain's prompt.
+  On Windows and Linux the store hands the tool's private key to any program
+  of the user's, an agent with a shell included, and there the sidecar's
+  separation from the agent is not a boundary. Telling the tool from another
+  program by its code signature at the socket would be one, and is not done. A standing rule removes the dialog for what it
   names, which is why a rule names one client, one item and one place, and
   expires.
 - **The logged-in session.** After a fill, the agent's browser holds the

@@ -186,6 +186,31 @@ impl ClientKey {
         self.secret = Some(Secret(identity.secret().to_string()));
         self
     }
+
+    /// The record under a pair minted now, keeping its name and the key an
+    /// earlier release minted.
+    fn renewed(self) -> Self {
+        if self.secret.is_none() {
+            return self.paired();
+        }
+        let identity = Identity::generate();
+        Self {
+            key: identity.public_key(),
+            secret: Some(Secret(identity.secret().to_string())),
+            ..self
+        }
+    }
+}
+
+/// The sidecar's key as a host is about to enrol it ([`Keys::enrolling`]).
+#[derive(Debug)]
+pub struct Enrolling {
+    /// The public half of the private key the record held when it was read,
+    /// if it held one: whoever proves this key is the tool that reads the
+    /// record.
+    pub found: Option<String>,
+    /// The record as it now stands.
+    pub key: ClientKey,
 }
 
 /// `<config dir>/rowel/<file>`: under `~/Library/Application Support/rowel/`
@@ -404,6 +429,31 @@ impl Keys {
     pub fn load_locked(&self) -> io::Result<Option<ClientKey>> {
         let _held = self.lock()?;
         self.load()
+    }
+
+    /// The record for a host to enrol: kept when its private half is the
+    /// one whose public half the host `expected`, and otherwise replaced by
+    /// a pair minted here and now, under the record's own name (`name` when
+    /// there is none). A host enrols no key it merely found in the record:
+    /// whoever can write the record could have put there a key of their own,
+    /// and only one minted by this program is known to nobody else. Under
+    /// the lock file, as every mint is.
+    pub fn enrolling(&self, name: &str, expected: Option<&str>) -> io::Result<Enrolling> {
+        let _held = self.lock()?;
+        let record = self.load()?;
+        let found = record
+            .as_ref()
+            .and_then(ClientKey::identity)
+            .map(|identity| identity.public_key());
+        let key = match record {
+            Some(key) if found.is_some() && found.as_deref() == expected => key,
+            record => {
+                let key = record.map_or_else(|| ClientKey::mint(name), ClientKey::renewed);
+                self.save(&key)?;
+                key
+            }
+        };
+        Ok(Enrolling { found, key })
     }
 
     /// [`Keys::load`], giving a pre-proof record its pair but minting

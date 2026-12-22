@@ -1,4 +1,4 @@
-import type { ClientKind } from '@/api/browser'
+import type { BrowserClient, ClientKind } from '@/api/browser'
 import type { TKey } from '@/i18n'
 
 /**
@@ -24,3 +24,11 @@ export const CLIENT_KIND_LABEL: Record<ClientKind, TKey> = {
   agent: 'Agent',
   sidecar: 'Command line tool'
 }
+
+/**
+ * What to call the client `client`, untranslated. A command line tool the
+ * app has not enrolled is given no values, which leaves it what an agent is:
+ * one let in at the dialog before the app enrolled its own.
+ */
+export const clientKindLabel = (client: Pick<BrowserClient, 'kind' | 'enrolled'>): TKey =>
+  CLIENT_KIND_LABEL[client.kind === 'sidecar' && !client.enrolled ? 'agent' : client.kind]

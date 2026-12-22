@@ -159,6 +159,13 @@ does: Rowel shows a dialog naming the kind of client and the platform, and you
 give it a name. The tools it gets are listed in
 [`docs/cli.md`](./cli.md#rowel-mcp); none of them returns a value.
 
+That dialog never lets in anything that is handed a value. The one client
+that is — `rowel run` and `rowel proxy`, which put a secret into a command or
+a request — is the command line tool Rowel carries, and Rowel sets it up by
+itself, asking nobody, the first time it is used with both switches on
+([`docs/cli.md`](./cli.md#the-keys)). So there is no dialog an agent could
+raise to make itself that client.
+
 **Logging into a site.** The agent calls `rowel_request_login` for a site.
 Rowel asks you in the same dialog as above, with the agent's reason. On
 approval the Rowel browser extension fills the login in the open tab at that

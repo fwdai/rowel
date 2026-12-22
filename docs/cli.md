@@ -80,11 +80,43 @@ mcp` creates an **agent key** for the agent platform that launched it —
 Claude Code, Codex and Cursor each get their own, with their own name, standing
 rules and audit rows, so whichever was connected first does not lend the
 others its name or its rules. Each record is a key pair and the name the
-app gave the client, and each asks the app to let it in once — Rowel shows the
-dialog and you give the client a name. Agent and sidecar keys are apart
+app knows the client by. An agent asks the app to let it in once — Rowel
+shows the dialog and you give it a name. Agent and sidecar keys are apart
 because the host refuses `resolve` to any client that is not a sidecar: the
 model-facing surface (`rowel mcp`) holds a key that cannot resolve, whatever
 it is asked to do.
+
+**The sidecar is never let in by a dialog.** It is the one client a value is
+handed to, and a dialog cannot tell this tool from a program that says it is
+this tool, so no answer of yours makes a sidecar. Rowel enrols its own:
+
+- **The app** runs the `rowel-cli` it carries, from inside its own bundle,
+  and enrols the key that program tells it. This happens by itself the first
+  time `rowel run`, `rowel proxy`, `rowel redact` or `rowel hook post` reaches
+  a lockbox, with both switches on (**Agents** in Settings › Browser &
+  agents, and the lockbox's **Agents can use items in this lockbox**); they
+  are the consent, and what the sidecar may then use is still yours to
+  allow, grant by grant. The key enrolled is one the tool mints when the app
+  asks, replacing whatever the record held — a key the app only found there
+  could be one another program put there and holds too — so the first
+  command after a fresh install, and the first after the record was
+  replaced, reads its key again and carries on. Use the `rowel` the app
+  installs: a `rowel-cli` kept somewhere else keeps its keys in the same
+  place and works, and it is always the app's own copy that is asked.
+- **`rowel serve`** enrols the keys its operator lists under `sidecars` in
+  its config ([`serve.md`](serve.md#the-config-file)); `rowel status` shows
+  the key to list.
+
+A sidecar let in at the dialog by an earlier release is given no value until
+it is enrolled. The app enrols the tool's own record where it stands, with
+its name and standing rules, when the tool is the first to ask in that
+lockbox after the update; if another program asked first the tool gets a
+record of its own, and what its old rules allowed is asked for again. Any
+other such record is listed in Settings as an agent, which is all it can
+still do, and can be forgotten there.
+Forgetting the command line tool in Settings ends its grants and removes its
+rules; it is enrolled again the next time it is used. To stop it, turn off
+Agents, or the lockbox's agent access.
 
 Where they live:
 
@@ -254,7 +286,9 @@ One line per fact: whether the app is reachable, whether the vault is open,
 and for each key there is — each agent platform's, the shared agent key of an
 earlier release if no platform has taken it over yet, and the sidecar's —
 where it lives (`in the login keychain`, `in Credential Manager`, or the
-file's path) and whether the app has let it in. Exits 0 when the app is
+file's path), whether the app has let it in — for the sidecar, enrolled it —
+and the key's public half, which is what a `rowel serve` config names and
+lets nobody in by itself. Exits 0 when the app is
 reachable, 1 when it is not, and then says what to check: that Rowel is open
 and Agents is on in Settings › Browser & agents. It changes nothing — a key the app does not know
 yet is reported, not associated, and the shared key is not taken over.

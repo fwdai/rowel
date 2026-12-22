@@ -730,6 +730,7 @@ pub fn remember_client<H: AgentHost>(
             last_seen_at_ms: Some(now),
             agent_id: None,
             driven_by_agent,
+            enrolled: false,
         };
         clients.push(client.clone());
         write_clients(store, &clients).map_err(|e| {
@@ -761,8 +762,13 @@ pub fn bind_client<H: AgentHost>(
         if clients.iter().any(|c| c.key != key && c.goes_by(auth_key)) {
             return Err(Code::AssociationFailed);
         }
+        // An enrolled record is bound to nothing but the key it is filed
+        // under, which is the one its sidecar proved to be enrolled.
         let unbound = |c: &&mut Client| {
-            c.key == key && c.auth_key.is_none() && c.kind != ClientKind::Extension
+            c.key == key
+                && c.auth_key.is_none()
+                && c.kind != ClientKind::Extension
+                && (!c.enrolled || c.key == auth_key)
         };
         let client = clients
             .iter_mut()

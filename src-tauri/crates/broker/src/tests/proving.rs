@@ -87,7 +87,7 @@ fn clients(connection: &Connection<Mock>) -> Vec<Client> {
 
 fn let_in(identity: &Identity) -> Connection<Mock> {
     let mut connection = granting(Mock {
-        consent: Some(NAME.into()),
+        enrols: Some(NAME.into()),
         ..Mock::unlocked()
     });
     let sidecar = on(&mut connection);
@@ -138,9 +138,9 @@ fn an_unbound_record_under_the_proved_key_is_bound_when_its_client_proves() {
     let mut request = resolve();
     request["keys"] = json!([{ "id": NAME, "key": key }]);
     assert_eq!(
-        stranger.send(&mut connection, "resolve", request.clone())["value"],
-        "sk_test_mock",
-        "open until its client is seen"
+        error_code(&stranger.send(&mut connection, "resolve", request.clone())),
+        Code::NotPermittedForKind as u8,
+        "let in on the key presented until its client is seen, and given no value on that"
     );
 
     let sidecar = on(&mut connection);
@@ -154,7 +154,7 @@ fn an_unbound_record_under_the_proved_key_is_bound_when_its_client_proves() {
 
 #[test]
 fn nothing_is_bound_while_agents_are_switched_off() {
-    let mut connection = Connection::new(Mock::unlocked().known_sidecar(NAME, SIDECAR_KEY));
+    let mut connection = Connection::new(Mock::unlocked().legacy_sidecar(NAME, SIDECAR_KEY));
     connection.host().agents_enabled.set(false);
     let identity = Identity::generate();
     let client = on(&mut connection);
@@ -250,7 +250,7 @@ fn a_proof_made_for_another_session_lets_nobody_in() {
 
 #[test]
 fn a_proof_that_does_not_hold_is_refused_even_where_presenting_would_do() {
-    let mut connection = granting(Mock::unlocked().known_sidecar(NAME, SIDECAR_KEY));
+    let mut connection = granting(Mock::unlocked().known_agent(NAME, SIDECAR_KEY, "codex"));
     let client = on(&mut connection);
     for proof in [json!("not a proof"), json!(""), json!(7), Value::Null] {
         refused(&client.send(
@@ -286,10 +286,29 @@ fn a_new_key_exchange_ends_what_the_session_before_it_proved() {
 
 #[test]
 fn a_client_from_before_is_bound_to_the_pair_it_proves_and_keeps_its_record() {
-    let mut connection = granting(Mock::unlocked().known_sidecar(NAME, SIDECAR_KEY));
+    // A sidecar from before is one a person let in at the dialog: bound to
+    // the pair it proves, and enrolled by the host where it stands.
+    let mut connection = granting(Mock {
+        enrols: Some("another name".into()),
+        ..Mock::unlocked().legacy_sidecar(NAME, SIDECAR_KEY)
+    });
     let identity = Identity::generate();
     let sidecar = on(&mut connection);
-    let reply = test_associate_from(&sidecar, &mut connection, &identity, SIDECAR_KEY);
+    let legacy_proof = sidecar
+        .channel()
+        .legacy_proof(SIDECAR_KEY, &identity)
+        .unwrap();
+    let reply = sidecar.send(
+        &mut connection,
+        "associate",
+        json!({
+            "key": sidecar.public_key(),
+            "idKey": identity.public_key(),
+            "keyProof": key_proof(&sidecar, &identity),
+            "legacyProof": legacy_proof,
+            "hello": { "kind": "sidecar", "platform": "cli" },
+        }),
+    );
     assert_eq!(reply["id"], NAME, "{reply}");
     assert_eq!(reply["clientId"], SIDECAR_KEY, "the id the rules name");
 
@@ -297,6 +316,8 @@ fn a_client_from_before_is_bound_to_the_pair_it_proves_and_keeps_its_record() {
     assert_eq!(stored.len(), 1, "nobody was asked, nothing was added");
     assert_eq!(stored[0].key, SIDECAR_KEY);
     assert_eq!(stored[0].auth_key, Some(identity.public_key()));
+    let again = test_associate(&sidecar, &mut connection, &identity);
+    assert_eq!(again["id"], NAME, "{again}");
     assert_eq!(connection.host().seen.borrow().as_slice(), [SIDECAR_KEY]);
     assert_eq!(
         sidecar.send(&mut connection, "resolve", resolve())["value"],
@@ -343,7 +364,8 @@ fn a_client_from_before_is_bound_to_the_pair_it_proves_and_keeps_its_record() {
 fn a_client_from_before_is_bound_at_associate_under_the_name_this_lockbox_gave_it() {
     let mut connection = Connection::new(Mock {
         consent: None,
-        ..Mock::unlocked().known_sidecar("Rowel at work", SIDECAR_KEY)
+        enrols: Some("another name".into()),
+        ..Mock::unlocked().legacy_sidecar("Rowel at work", SIDECAR_KEY)
     });
     let identity = Identity::generate();
     let sidecar = on(&mut connection);
@@ -423,7 +445,7 @@ fn a_legacy_proof_binds_only_for_its_own_session_pair_and_key() {
 
 #[test]
 fn a_connection_that_only_presented_the_key_is_out_once_the_record_is_bound() {
-    let mut early = granting(Mock::unlocked().known_sidecar(NAME, SIDECAR_KEY));
+    let mut early = granting(Mock::unlocked().known_agent(NAME, SIDECAR_KEY, "codex"));
     let lifter = on(&mut early);
     let reply = lifter.send(
         &mut early,
@@ -431,16 +453,14 @@ fn a_connection_that_only_presented_the_key_is_out_once_the_record_is_bound() {
         json!({ "id": NAME, "key": SIDECAR_KEY }),
     );
     assert_eq!(reply["id"], NAME, "{reply}");
-    assert_eq!(
-        lifter.send(&mut early, "resolve", resolve())["value"],
-        "sk_test_mock"
-    );
+    let listed = lifter.send(&mut early, "list-visible", json!({}));
+    assert!(listed["items"].is_array(), "{listed}");
 
     // Stands in for the client binding the record on another connection.
     let identity = Identity::generate();
     early.host().clients.borrow_mut()[0].auth_key = Some(identity.public_key());
 
-    refused(&lifter.send(&mut early, "resolve", resolve()));
+    refused(&lifter.send(&mut early, "list-visible", json!({})));
     refused(&lifter.send(
         &mut early,
         "test-associate",
