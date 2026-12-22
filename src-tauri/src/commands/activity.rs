@@ -536,6 +536,7 @@ mod tests {
         Client {
             name: "Claude Code".into(),
             key: "agent".into(),
+            auth_key: None,
             kind: ClientKind::Agent,
             platform: None,
             created_at_ms,

@@ -4,10 +4,11 @@
 //! tool knows by name looked for outright and any other by the file its
 //! record leaves, the one every agent shared before if nobody has taken it
 //! over, and the sidecar's —
-//! whether they exist and whether the app knows them. Nothing here changes
-//! anything: a key that is not yet let in is reported, not associated, and
-//! the shared one is not adopted (reading one does move a file from an
-//! earlier release into the secure store, which is where it now belongs).
+//! whether they exist and whether the app knows them. Nothing here lets a
+//! client in or makes one: a key that is not yet let in is reported, not
+//! associated, and the shared one is not adopted (reading a record from an
+//! earlier release does bring it up to date: into the secure store, with a
+//! key pair, which a lockbox that knows the old key is then bound to).
 
 use rowel_broker::client::{Peer, PeerError};
 use rowel_broker::protocol::Code;
@@ -79,7 +80,7 @@ pub fn run() -> i32 {
         agents.push(("shared by every agent".to_string(), shared));
     }
     for (what, keys) in agents {
-        match keys.load() {
+        match keys.load_proving() {
             Ok(Some(key)) if key.adopted_by.is_some() => {}
             Ok(Some(key)) => records.push((format!("agent key ({what}):"), keys, Some(key))),
             Ok(None) => {}
@@ -102,7 +103,7 @@ pub fn run() -> i32 {
     }
     match Keys::for_platform(Role::Sidecar) {
         None => println!("{:<13} no config directory for this user", "sidecar key:"),
-        Some(keys) => match keys.load() {
+        Some(keys) => match keys.load_proving() {
             Ok(key) => records.push(("sidecar key:".to_string(), keys, key)),
             Err(error) => unreadable.push((
                 "sidecar key:".to_string(),

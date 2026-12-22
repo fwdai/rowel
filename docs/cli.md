@@ -79,7 +79,7 @@ proxy` creates this machine's **sidecar key**; the first tool call of `rowel
 mcp` creates an **agent key** for the agent platform that launched it —
 Claude Code, Codex and Cursor each get their own, with their own name, standing
 rules and audit rows, so whichever was connected first does not lend the
-others its name or its rules. Each record is the public key and the name the
+others its name or its rules. Each record is a key pair and the name the
 app gave the client, and each asks the app to let it in once — Rowel shows the
 dialog and you give the client a name. Agent and sidecar keys are apart
 because the host refuses `resolve` to any client that is not a sidecar: the
@@ -107,9 +107,29 @@ is marked as taken (`adoptedBy`), which an older `rowel-cli` ignores and goes
 on using the key. Two processes creating a key at the same moment take turns
 on a lock file beside the records (`keys.lock`) and end with one.
 
-The key is only a public one, but it is the credential: whoever presents it
-is this client. The secure store is not gated by Touch ID or Hello — the CLI
-runs unattended — and what it adds over a file differs by platform:
+The private half is the credential, and it never leaves `rowel-cli`: the
+app stores the public half, and on every connection the CLI proves it holds
+the private one. The proof is made for that one connection, so a broker the
+CLI is pointed at with `ROWEL_BROKER` — or anything standing in for the
+app's socket — is sent nothing it can use at the app. A broker too old to
+check the proof is told nothing about the key: the command fails and says to
+update Rowel. The other way round, an updated app or `rowel serve` lets a
+new agent or sidecar in only if it proves its key, so a `rowel-cli` from
+before this release keeps the associations it has and cannot make new ones.
+
+A key made by a release before this one has no private half. The first run
+after the update gives the record a pair and keeps the old key beside it
+(`legacyKey`), which is never sent again: the CLI shows a lockbox that it
+knows the old key, and the lockbox binds the client's record — name,
+standing rules and all — to the new pair, with no dialog and a row in the
+activity log. Each lockbox does this the first time it sees the updated CLI.
+Until then that lockbox still lets in whoever presents the old key, as it
+did before, and whoever holds the old key can be the one to bind the record:
+the CLI is then asked for again, as a new client, which is the sign to
+forget the old one in Settings.
+
+The secure store is not gated by Touch ID or Hello — the CLI runs
+unattended — and what it adds over a file differs by platform:
 
 - **macOS**: the keychain item's access list names the `rowel-cli` that made
   it, so another program reading it makes macOS prompt you first.
@@ -119,9 +139,13 @@ runs unattended — and what it adds over a file differs by platform:
   profile lacks.
 - **Linux**: a file readable by you alone, as above.
 
-So a same-user process can lift the key on every platform, without being
-asked on Windows and Linux (`spec/10` Q9); grants, floors,
+So a same-user process can read the private half from the store, without
+being asked on Windows and Linux (`spec/10` Q9); grants, floors,
 full-command-line targets and the rate limits bound what a lifted key buys.
+Where there is a secure store a key is written nowhere else: if the store
+cannot be written the command fails, rather than leave the key in a file any
+program can read. A private half found in the file there is not used: no
+release wrote one, so another program did.
 
 A key written as a file by an earlier release is moved into the store the
 first time it is read, and the file is overwritten with a one-line note,
@@ -129,8 +153,8 @@ first time it is read, and the file is overwritten with a one-line note,
 cannot be read reports an error instead of minting a second key over the
 first. A store that refuses (a locked or damaged keychain; anything but "no
 such item") is stood in for by the file for that run, with one line on stderr
-saying so, so a broken keychain never strands an association; the move is
-tried again next run.
+saying so; the move is tried again next run. The file is only read then,
+never written.
 
 ## Reaching a broker
 

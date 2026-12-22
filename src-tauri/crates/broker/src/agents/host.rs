@@ -23,7 +23,7 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use rowel_core::crypto::PayloadCipher;
@@ -697,6 +697,7 @@ pub fn remember_client<H: AgentHost>(
     host: &H,
     epoch: H::Epoch,
     key: &str,
+    possessed: bool,
     who: &Hello,
     name: String,
     driven_by_agent: bool,
@@ -710,13 +711,19 @@ pub fn remember_client<H: AgentHost>(
         })?;
         let mut clients = clients_in(store);
         // A key already in — the client lost its own record of the answer
-        // and asked again — is the record it has, not a second one.
-        if let Some(known) = clients.iter().find(|c| c.key == key) {
-            return Ok((known.clone(), false));
+        // and asked again — is the record it has, not a second one. A key
+        // only presented where the record proves is refused: a second record
+        // under it would inherit every rule that names the key.
+        if let Some(known) = clients.iter().find(|c| c.goes_by(key)) {
+            return known
+                .answers_to(key, possessed)
+                .then(|| (known.clone(), false))
+                .ok_or(Code::AssociationFailed);
         }
         let client = Client {
             name,
             key: key.to_string(),
+            auth_key: possessed.then(|| key.to_string()),
             kind: who.kind,
             platform: who.platform.clone(),
             created_at_ms: now,
@@ -737,6 +744,43 @@ pub fn remember_client<H: AgentHost>(
         host.changed(Change::Clients);
     }
     Ok(client)
+}
+
+/// `Host::bind_client`, read and written under the session lock so only
+/// one of two concurrent asks binds.
+pub fn bind_client<H: AgentHost>(
+    host: &H,
+    key: &str,
+    auth_key: &str,
+) -> std::result::Result<Client, Code> {
+    let writer = host.writer_id();
+    let now = now_ms();
+    let bound = host.with_session(|_, store| {
+        let store = store.ok_or(Code::DatabaseNotOpened)?;
+        let mut clients = clients_in(store);
+        if clients.iter().any(|c| c.key != key && c.goes_by(auth_key)) {
+            return Err(Code::AssociationFailed);
+        }
+        let unbound = |c: &&mut Client| {
+            c.key == key && c.auth_key.is_none() && c.kind != ClientKind::Extension
+        };
+        let client = clients
+            .iter_mut()
+            .find(unbound)
+            .ok_or(Code::AssociationFailed)?;
+        client.auth_key = Some(auth_key.to_string());
+        let client = client.clone();
+        write_clients(store, &clients).map_err(|e| {
+            log::warn!("browser host: could not bind the client to its key: {e}");
+            Code::AssociationFailed
+        })?;
+        let mut row = draft(Event::Associated, key, &clients);
+        row.detail = Some(json!({ "bound": super::audit::key_fingerprint(auth_key) }).to_string());
+        note(store, &writer, row, now);
+        Ok(client)
+    })?;
+    host.changed(Change::Clients);
+    Ok(bound)
 }
 
 // --- passkeys -----------------------------------------------------------------------

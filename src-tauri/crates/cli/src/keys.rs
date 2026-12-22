@@ -1,9 +1,14 @@
 //! The client keys: this machine's identification as an agent and as a
-//! sidecar, which are the whole credential in Tier 1 (`spec/02`). Only the
-//! public half is ever used — `associate` and `test-associate` carry it, the
-//! app stores it against a name — so only the public half is kept. The name
-//! beside it is the one the app's dialog gave the client, which
-//! `test-associate` has to repeat.
+//! sidecar, which are the whole credential in Tier 1 (`spec/02`). A record
+//! is a key pair: the app stores the public half against a name, and the
+//! private half never leaves this process — `associate` and `test-associate`
+//! prove it per session (`rowel_broker::proof`). The name beside the key is
+//! the one the app's dialog gave the client, which `test-associate` has to
+//! repeat.
+//!
+//! A record from an earlier release is a public key with no private half.
+//! It is given a pair on first use and keeps the old key as `legacyKey`,
+//! never to send, but to show a lockbox that knows it by that key.
 //!
 //! There are two kinds of key because there are two kinds of client in one
 //! binary (`spec/04`): `rowel mcp` is an agent and can never resolve a value;
@@ -37,7 +42,8 @@
 //! record written as a file by an earlier release is moved into the store
 //! the first time it is read, the file left as a note saying so, and a store
 //! that refuses (anything but "not there") is stood in for by the file for
-//! that run, so a broken keychain never strands an association. A file is
+//! reading that run. Nothing is written to the file where there is a store:
+//! a write the store refuses is an error. A file is
 //! replaced whole (`atomic_write_private`), never truncated and rewritten,
 //! so a crash mid-write leaves the old record. Everything goes through one
 //! [`Keys`] per record, so the tests can keep to the file backend and a
@@ -49,9 +55,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use rowel_broker::actions::ClientKind;
-use rowel_broker::client::Channel;
+use rowel_broker::proof::Identity;
 use rowel_broker::reference::slug;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::agent::{label, KNOWN_PLATFORMS};
 
@@ -113,23 +120,71 @@ pub fn agent_file(platform: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientKey {
-    /// The X25519 public key, base64, as the protocol carries it.
+    /// The X25519 public key, base64: the public half of `secret`, once the
+    /// record has one.
     pub key: String,
     /// The name the app knows this key under, once it does.
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+    /// The key an earlier release minted, which a lockbox not yet bound to
+    /// this pair still lets in whoever presents. Never sent, and kept out of
+    /// `key`, which is the field an older `rowel-cli` sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_key: Option<String>,
     /// On the record every agent shared before each platform had its own:
     /// the platform that took it over. An older release ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopted_by: Option<String>,
 }
 
+/// Wiped on drop, and never printed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<secret>")
+    }
+}
+
 impl ClientKey {
+    /// A record with no private half, as earlier releases wrote them.
     pub fn new(key: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             key: key.into(),
             name: name.into(),
+            secret: None,
+            legacy_key: None,
             adopted_by: None,
         }
+    }
+
+    pub fn mint(name: impl Into<String>) -> Self {
+        let identity = Identity::generate();
+        Self {
+            key: identity.public_key(),
+            secret: Some(Secret(identity.secret().to_string())),
+            ..Self::new(String::new(), name)
+        }
+    }
+
+    pub fn identity(&self) -> Option<Identity> {
+        Identity::from_secret(&self.secret.as_ref()?.0)
+    }
+
+    fn paired(mut self) -> Self {
+        let identity = Identity::generate();
+        self.legacy_key = Some(std::mem::replace(&mut self.key, identity.public_key()));
+        self.secret = Some(Secret(identity.secret().to_string()));
+        self
     }
 }
 
@@ -304,7 +359,7 @@ impl Keys {
                 if is_store_note(&self.file) {
                     return Ok(None);
                 }
-                let Some(key) = load_file(&self.file)? else {
+                let Some(key) = load_public(&self.file)? else {
                     return Ok(None);
                 };
                 match store.write(&name, &serde_json::to_vec_pretty(&key)?) {
@@ -321,7 +376,7 @@ impl Keys {
             ))),
             Err(error) => {
                 self.fall_back(error);
-                load_file(&self.file)
+                load_public(&self.file)
             }
         }
     }
@@ -333,13 +388,50 @@ impl Keys {
     pub fn load_or_mint(&self, name: &str) -> io::Result<ClientKey> {
         let _held = self.lock()?;
         if let Some(key) = self.load()? {
-            return Ok(key);
+            return self.proving(key);
         }
         if let Some(key) = self.adopt()? {
+            return self.proving(key);
+        }
+        let key = ClientKey::mint(name);
+        self.save(&key)?;
+        Ok(key)
+    }
+
+    /// [`Keys::load`], giving a pre-proof record its pair but minting
+    /// nothing: for `status`. A shared record a platform took is left alone.
+    pub fn load_proving(&self) -> io::Result<Option<ClientKey>> {
+        let unpaired = |key: &ClientKey| key.secret.is_none() && key.adopted_by.is_none();
+        match self.load()? {
+            Some(key) if unpaired(&key) => {
+                let _held = self.lock()?;
+                match self.load()? {
+                    Some(key) if unpaired(&key) => self.proving(key).map(Some),
+                    other => Ok(other),
+                }
+            }
+            other => Ok(other),
+        }
+    }
+
+    /// Gives a pre-proof record its pair. A private half that does not read
+    /// is an error, not replaced: lockboxes are bound to it. The caller
+    /// holds the lock file.
+    fn proving(&self, key: ClientKey) -> io::Result<ClientKey> {
+        if key.secret.is_none() {
+            let key = key.paired();
+            self.save(&key)?;
             return Ok(key);
         }
-        let key = ClientKey::new(Channel::new().public_key(), name);
-        self.save(&key)?;
+        if key.identity().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the {} key's private half does not read",
+                    self.record_name()
+                ),
+            ));
+        }
         Ok(key)
     }
 
@@ -373,7 +465,10 @@ impl Keys {
                 shared.save(&record)?;
             }
         }
-        let key = ClientKey::new(record.key, record.name);
+        let key = ClientKey {
+            adopted_by: None,
+            ..record
+        };
         self.save(&key)?;
         Ok(Some(key))
     }
@@ -395,20 +490,33 @@ impl Keys {
     }
 
     /// Write the record where it lives. The file is readable by its owner
-    /// alone: the key is only a public one, but it is the credential, and
-    /// whoever holds it is this client.
+    /// alone: whoever holds the private half is this client.
     pub fn save(&self, key: &ClientKey) -> io::Result<()> {
         let raw = serde_json::to_vec_pretty(key)?;
-        if let Some(store) = self.store() {
-            match store.write(&self.record_name(), &raw) {
-                Ok(()) => {
-                    self.leave_store_note(store);
-                    return Ok(());
-                }
-                Err(error) => self.fall_back(error),
-            }
+        // Where there is a store a write never falls back to the file,
+        // which any program of the user's reads unasked: a store made to
+        // refuse writes would otherwise put the key there.
+        let Some(store) = self.store.as_deref() else {
+            return save_file(&self.file, &raw);
+        };
+        // A read that failed may have hidden a record: writing now could
+        // replace a pair the lockboxes are bound to.
+        if self.store_failed.get() {
+            return Err(io::Error::other(format!(
+                "the {} key was not written: {} could not be read",
+                self.record_name(),
+                store.name()
+            )));
         }
-        save_file(&self.file, &raw)
+        store.write(&self.record_name(), &raw).map_err(|error| {
+            io::Error::other(format!(
+                "the {} key could not be written to {} ({error})",
+                self.record_name(),
+                store.name()
+            ))
+        })?;
+        self.leave_store_note(store);
+        Ok(())
     }
 
     /// Put a note where the file was saying the record is in `store`, so a
@@ -462,6 +570,18 @@ const STORE_NOTE: &str = "rowel-cli: this key is kept in";
 
 fn is_store_note(path: &Path) -> bool {
     fs::read(path).is_ok_and(|raw| raw.starts_with(STORE_NOTE.as_bytes()))
+}
+
+/// A key file beside a secure store, read as earlier releases wrote one: a
+/// public key and a name. No release wrote a private half there, so one in
+/// the file was put there by another program that kept a copy, and is not
+/// taken as this client's.
+fn load_public(path: &Path) -> io::Result<Option<ClientKey>> {
+    Ok(load_file(path)?.map(|key| ClientKey {
+        secret: None,
+        legacy_key: None,
+        ..key
+    }))
 }
 
 /// The key file at `path`, or `None` when there is none.
@@ -660,6 +780,8 @@ mod tests {
     struct Fake {
         items: Arc<Mutex<HashMap<String, Vec<u8>>>>,
         broken: Arc<Mutex<bool>>,
+        /// Reads, and refuses every write.
+        read_only: Arc<Mutex<bool>>,
     }
 
     impl Fake {
@@ -680,7 +802,7 @@ mod tests {
             Ok(self.items.lock().unwrap().get(account).cloned())
         }
         fn write(&self, account: &str, raw: &[u8]) -> io::Result<()> {
-            if *self.broken.lock().unwrap() {
+            if *self.broken.lock().unwrap() || *self.read_only.lock().unwrap() {
                 return Err(io::Error::other("the keychain is locked"));
             }
             self.items
@@ -743,23 +865,22 @@ mod tests {
         assert_eq!(keys.load().unwrap(), Some(key("from-file")));
         assert!(keys.file.exists(), "the file is kept");
         assert_eq!(keys.location(), keys.file.display().to_string());
-        keys.save(&key("renamed")).unwrap();
-        assert_eq!(load_file(&keys.file).unwrap(), Some(key("renamed")));
-        assert_eq!(store.item("sidecar"), None);
+        assert!(keys.save(&key("renamed")).is_err(), "read, never written");
+        assert_eq!(load_file(&keys.file).unwrap(), Some(key("from-file")));
 
         *store.broken.lock().unwrap() = false;
         assert_eq!(
             keys.load().unwrap(),
-            Some(key("renamed")),
+            Some(key("from-file")),
             "still the file this run"
         );
         assert_eq!(store.item("sidecar"), None);
 
         let next_run = with_store(dir.path(), &store);
-        assert_eq!(next_run.load().unwrap(), Some(key("renamed")));
+        assert_eq!(next_run.load().unwrap(), Some(key("from-file")));
         assert_eq!(
             store.item("sidecar"),
-            Some(key("renamed")),
+            Some(key("from-file")),
             "moved on the next run"
         );
         assert!(is_store_note(&next_run.file));
@@ -785,6 +906,100 @@ mod tests {
         assert_eq!(with_store(dir.path(), &store).load().unwrap(), Some(minted));
     }
 
+    // A store that reads and will not write is what another program of the
+    // user's can arrange; the file is what it can read.
+    #[test]
+    fn a_private_half_never_falls_back_to_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Fake::default();
+        let keys = with_store(dir.path(), &store);
+        *store.broken.lock().unwrap() = true;
+        assert!(keys.load_or_mint("Rowel CLI").is_err(), "nothing minted");
+        assert!(!keys.file.exists());
+
+        save_file(&keys.file, &serde_json::to_vec(&key("from-file")).unwrap()).unwrap();
+        let later = with_store(dir.path(), &store);
+        assert_eq!(later.load().unwrap(), Some(key("from-file")));
+        assert!(later.load_or_mint("Rowel CLI").is_err(), "nor paired");
+        assert_eq!(load_file(&later.file).unwrap(), Some(key("from-file")));
+
+        *store.broken.lock().unwrap() = false;
+        let mended = with_store(dir.path(), &store);
+        let paired = mended.load_or_mint("Rowel CLI").unwrap();
+        assert_eq!(store.item("sidecar"), Some(paired.clone()));
+        assert!(is_store_note(&mended.file));
+
+        *store.read_only.lock().unwrap() = true;
+        let renamed = ClientKey {
+            name: "Renamed".into(),
+            ..paired.clone()
+        };
+        assert!(with_store(dir.path(), &store).save(&renamed).is_err());
+        assert!(is_store_note(&mended.file), "nothing but the note");
+        assert_eq!(store.item("sidecar"), Some(paired));
+    }
+
+    // The note that says "there is a record" is a plain file another
+    // program can remove; with it gone, a failed read looks like no record.
+    #[test]
+    fn a_read_that_fails_with_no_note_does_not_overwrite_the_stored_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Fake::default();
+        let stored = with_store(dir.path(), &store)
+            .load_or_mint("Rowel CLI")
+            .unwrap();
+        fs::remove_file(dir.path().join("sidecar.json")).unwrap();
+
+        let keys = with_store(dir.path(), &store);
+        *store.broken.lock().unwrap() = true;
+        assert_eq!(keys.load().unwrap(), None);
+        *store.broken.lock().unwrap() = false;
+        assert!(keys.load_or_mint("Rowel CLI").is_err());
+        assert_eq!(store.item("sidecar"), Some(stored));
+    }
+
+    // Adoption writes records that hold the pre-proof key and no private
+    // half: those do not fall back to files either.
+    #[test]
+    fn an_adoption_the_store_will_not_keep_leaves_no_key_in_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Fake::default();
+        let stored = |file: &str| {
+            Keys::new(
+                Role::Agent,
+                dir.path().join(file),
+                Some(Box::new(store.clone())),
+            )
+        };
+        stored("agent.json").save(&key("Claude at work")).unwrap();
+        *store.read_only.lock().unwrap() = true;
+
+        let codex = stored("agent-codex.json").adopting("codex", stored("agent.json"));
+        assert!(codex.load_or_mint("Codex").is_err());
+        for file in ["agent.json", "agent-codex.json"] {
+            let raw = fs::read_to_string(dir.path().join(file)).unwrap_or_default();
+            assert!(!raw.contains("Claude at work-key"), "{file}: {raw}");
+        }
+        assert_eq!(store.item("agent"), Some(key("Claude at work")));
+    }
+
+    // A pair in the file where the store has none was planted by whoever
+    // kept a copy of it.
+    #[test]
+    fn a_private_half_found_in_the_file_is_not_taken_as_the_clients() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Fake::default();
+        let keys = with_store(dir.path(), &store);
+        let planted = ClientKey::mint("Rowel CLI");
+        save_file(&keys.file, &serde_json::to_vec(&planted).unwrap()).unwrap();
+
+        let own = keys.load_or_mint("Rowel CLI").unwrap();
+        assert_ne!(own.key, planted.key);
+        assert_ne!(own.secret, planted.secret);
+        assert_eq!(store.item("sidecar"), Some(own));
+        assert!(is_store_note(&keys.file));
+    }
+
     #[test]
     fn each_agent_platform_has_a_record_of_its_own_named_safely() {
         assert_eq!(agent_file("claude-code"), "agent-claude-code.json");
@@ -803,6 +1018,16 @@ mod tests {
     }
 
     /// The agent records of `platform` and the shared one, as files in `dir`.
+    /// The record `key` was before it was given its pair.
+    fn unpaired(key: &ClientKey) -> ClientKey {
+        ClientKey {
+            key: key.legacy_key.clone().expect("a record from before"),
+            secret: None,
+            legacy_key: None,
+            ..key.clone()
+        }
+    }
+
     fn agent_keys(dir: &Path, platform: &str) -> Keys {
         Keys::in_file(Role::Agent, dir.join(agent_file(platform)))
             .adopting(platform, Keys::in_file(Role::Agent, dir.join("agent.json")))
@@ -821,7 +1046,12 @@ mod tests {
         let codex = agent_keys(dir.path(), "codex")
             .load_or_mint("Codex")
             .unwrap();
-        assert_eq!(codex, key("Claude at work"), "adopted, name and all");
+        assert_eq!(
+            unpaired(&codex),
+            key("Claude at work"),
+            "adopted, name and all"
+        );
+        assert!(codex.identity().is_some(), "and given a pair to prove");
         let marked = shared.load().unwrap().unwrap();
         assert_eq!(marked.adopted_by.as_deref(), Some("codex"));
         let raw = fs::read(&shared.file).unwrap();
@@ -867,7 +1097,11 @@ mod tests {
         let codex = agent_keys(dir.path(), "codex")
             .load_or_mint("Codex")
             .unwrap();
-        assert_eq!(codex, key("Claude at work"), "its own to finish taking");
+        assert_eq!(
+            unpaired(&codex),
+            key("Claude at work"),
+            "its own to finish taking"
+        );
         assert_eq!(
             shared.load().unwrap().unwrap().adopted_by.as_deref(),
             Some("codex")
@@ -957,7 +1191,7 @@ mod tests {
         let claude = agent_keys(dir.path(), "claude-code")
             .load_or_mint("Claude Code")
             .unwrap();
-        assert_eq!(claude, key("Claude Code"));
+        assert_eq!(unpaired(&claude), key("Claude Code"));
         assert_eq!(
             shared.load().unwrap().unwrap().adopted_by.as_deref(),
             Some("claude-code")
@@ -1020,5 +1254,67 @@ mod tests {
         codex.save(&key("Codex")).unwrap();
         assert_eq!(store.item("agent-codex"), Some(key("Codex")));
         assert_eq!(store.item("agent"), None);
+    }
+
+    #[test]
+    fn a_minted_record_is_a_pair_that_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = file_keys(dir.path());
+        let minted = keys.load_or_mint("Rowel CLI").unwrap();
+        let identity = minted.identity().expect("a pair");
+        assert_eq!(identity.public_key(), minted.key);
+        assert_eq!(minted.legacy_key, None);
+        let again = keys.load().unwrap().unwrap().identity().unwrap();
+        assert_eq!(again.public_key(), minted.key);
+        assert!(!format!("{minted:?}").contains(identity.secret().as_str()));
+    }
+
+    #[test]
+    fn a_record_from_before_keys_were_proved_is_given_a_pair_and_keeps_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = file_keys(dir.path());
+        keys.save(&key("Rowel CLI")).unwrap();
+
+        let paired = keys.load_or_mint("Another name").unwrap();
+        assert_eq!(unpaired(&paired), key("Rowel CLI"));
+        let identity = paired.identity().expect("a pair");
+        assert_eq!(identity.public_key(), paired.key);
+        assert_eq!(paired.legacy_key.as_deref(), Some("Rowel CLI-key"));
+        assert_eq!(keys.load_or_mint("Another name").unwrap(), paired);
+        assert_eq!(keys.load_proving().unwrap(), Some(paired));
+    }
+
+    #[test]
+    fn reading_a_record_to_prove_it_mints_nothing_and_leaves_a_taken_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = file_keys(dir.path());
+        assert_eq!(keys.load_proving().unwrap(), None);
+        assert_eq!(keys.load().unwrap(), None);
+
+        let taken = ClientKey {
+            adopted_by: Some("codex".into()),
+            ..key("Claude at work")
+        };
+        keys.save(&taken).unwrap();
+        assert_eq!(keys.load_proving().unwrap(), Some(taken));
+
+        keys.save(&key("Claude at work")).unwrap();
+        let paired = keys.load_proving().unwrap().unwrap();
+        assert!(paired.identity().is_some());
+        assert_eq!(keys.load().unwrap(), Some(paired));
+    }
+
+    #[test]
+    fn a_private_half_that_does_not_read_is_an_error_not_a_new_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = file_keys(dir.path());
+        let broken = ClientKey {
+            secret: Some(Secret("not a key".into())),
+            ..key("Rowel CLI")
+        };
+        keys.save(&broken).unwrap();
+        let error = keys.load_or_mint("Rowel CLI").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(keys.load().unwrap(), Some(broken));
     }
 }

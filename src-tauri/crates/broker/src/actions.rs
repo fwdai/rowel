@@ -23,7 +23,7 @@ use super::grant::{
 };
 use super::hub::Hub;
 use super::passkeys::{self, Assertion, Registration};
-use super::protocol::{self, str_of, Code, Session};
+use super::protocol::{self, str_of, Code, Session, KEY_PROOFS};
 use super::reference::Reference;
 use super::signal::Signal;
 
@@ -93,17 +93,25 @@ impl ClientKind {
 
 /// A client the user let in: the name they gave it and its identification
 /// public key. Kept inside the vault it was let into (see `super::clients`),
-/// which is what makes the key worth something: the protocol has no step in
-/// which the client proves it holds the private half, so whoever can present
-/// the public key is the client as far as the host can tell. A row stored
+/// which is what makes the key worth something: the KeePassXC protocol has
+/// no step in which an extension proves it holds the private half, so
+/// whoever can present the public key is that client. A command line client
+/// does prove it ([`Client::auth_key`], `super::proof`). A row stored
 /// before there were kinds is `{"name","key"}` and reads back as an extension
 /// created at time zero, which is what it was.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Client {
     pub name: String,
-    /// The identification public key, base64: the whole credential in Tier 1.
+    /// The identification public key, base64: what rules, grants and the
+    /// log name the client by. The whole credential when `auth_key` is unset.
     pub key: String,
+    /// When set, only a proof of this key's private half lets the client
+    /// in. Differs from `key` for a client let in before proofs, whose
+    /// record keeps the `key` its rules name ([`Host::bind_client`]). Stored
+    /// apart from the record (`lockbox::CLIENT_AUTH_KEYS_META`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_key: Option<String>,
     #[serde(default)]
     pub kind: ClientKind,
     /// What the client said it runs on when it was let in: `claude-code`,
@@ -126,6 +134,21 @@ pub struct Client {
 }
 
 impl Client {
+    /// Whether `key` lets its holder in as this client; `possessed` is
+    /// whether the holder proved its private half on this connection.
+    pub fn answers_to(&self, key: &str, possessed: bool) -> bool {
+        match &self.auth_key {
+            Some(auth_key) => possessed && auth_key == key,
+            None => self.key == key,
+        }
+    }
+
+    /// No two records may share a key in either field: rules name a client
+    /// by its key, so a second record would inherit the first's.
+    pub fn goes_by(&self, key: &str) -> bool {
+        self.key == key || self.auth_key.as_deref() == Some(key)
+    }
+
     /// Whether the client fills for a person: an extension the user did not
     /// mark as an agent's. The one kind of client whose pairing can roam
     /// ([`Host::roaming_clients`]).
@@ -283,10 +306,12 @@ pub trait Host {
     }
     /// Ask the user whether the client holding `key`, which says it is `who`,
     /// may be let in, and let it into the open vault if they say so: the
-    /// record as stored. A key the open vault already lets in is its record,
-    /// with nobody asked — the client lost its own copy of the name, or holds
-    /// the name another lockbox gave it — since presenting the key is all any
-    /// request needs to be admitted (`require_association`). A refusal or no
+    /// record as stored, proving the key when `possessed`. A key the open
+    /// vault already lets in ([`Client::answers_to`]) is its record, with
+    /// nobody asked — the client lost its own copy of the name, or holds
+    /// the name another lockbox gave it. A key a record goes by without
+    /// answering to it is `AssociationFailed`, with nobody asked. A refusal
+    /// or no
     /// answer is `ActionCancelledOrDenied`; the same with a `retry_after_ms`
     /// is an ask that never went up because another held the dialog, for the
     /// client to make again then. An agent is refused with `AgentsDisabled`
@@ -294,7 +319,7 @@ pub trait Host {
     /// could not be kept — the write failed, or the vault that asked is no
     /// longer the one open — is `AssociationFailed`, so the client is never
     /// told it is in when the next request will find it is not.
-    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Refusal>;
+    fn associate(&self, key: &str, possessed: bool, who: &Hello) -> Result<Client, Refusal>;
     /// [`Host::associate`], told the session key the channel was opened
     /// with: what the connection calls. A Rowel Server needs it, since a
     /// workload proof is bound to the channel by that key and a token lifted
@@ -305,9 +330,16 @@ pub trait Host {
         &self,
         _session_key: &str,
         key: &str,
+        possessed: bool,
         who: &Hello,
     ) -> Result<Client, Refusal> {
-        self.associate(key, who)
+        self.associate(key, possessed, who)
+    }
+    /// Set `auth_key` on the record let in under `key` before proofs, once
+    /// the connection has checked both proofs. `AssociationFailed` when the
+    /// record is missing or already bound, or another goes by `auth_key`.
+    fn bind_client(&self, _key: &str, _auth_key: &str) -> Result<Client, Code> {
+        Err(Code::AssociationFailed)
     }
     /// A known client proved itself again (`test-associate`): the host notes
     /// `last_seen_at_ms`. A host with nothing to note need not answer.
@@ -477,7 +509,7 @@ pub struct Connection<H> {
     /// forgetting the client in Settings, or switching to a workspace that
     /// does not let it in, ends its access with the next request, and what
     /// the client is stays the lockbox's word, not the connection's.
-    proved: Vec<String>,
+    proved: Vec<Proved>,
     /// Whether a key this connection proved was an extension's. It admits
     /// nothing, since every request is still checked against the lists, and
     /// decides only that the connection ends once autofill is off
@@ -493,6 +525,21 @@ pub struct Connection<H> {
     /// the open vault's: the open vault's at the time, and the one told. The
     /// replies that follow carry it while the open vault is still that one.
     told: Option<(String, String)>,
+}
+
+/// A record key this connection showed, and the key it proved possession
+/// of, if any. A record with an `auth_key` is admitted only by the latter,
+/// so one that was bound after its key was presented here is no longer let in.
+#[derive(Clone)]
+struct Proved {
+    key: String,
+    possessed: Option<String>,
+}
+
+impl Proved {
+    fn admits(&self, client: &Client) -> bool {
+        client.key == self.key && (client.auth_key.is_none() || client.auth_key == self.possessed)
+    }
 }
 
 /// A client a request found: its stored record, whether the open lockbox's
@@ -540,6 +587,12 @@ impl<H: Host> Connection<H> {
         };
         let action = str_of(&request, "action").to_string();
         if action == "change-public-keys" {
+            // A proof is one session's. Without this, a broker relaying a
+            // client's frames could let it prove its key, then exchange a
+            // key of its own on the same connection and be that client.
+            for proved in &mut self.proved {
+                proved.possessed = None;
+            }
             return self.session.exchange(&request);
         }
         // Read before anything of the vault is: the request is answered only
@@ -590,7 +643,10 @@ impl<H: Host> Connection<H> {
         open: &str,
     ) -> Result<Map<String, Value>, Refusal> {
         if action == "get-databasehash" {
-            return Ok(params(json!({ "hash": self.tell(open, message) })));
+            return Ok(params(json!({
+                "hash": self.tell(open, message),
+                KEY_PROOFS: "true",
+            })));
         }
         let hash = match &self.told {
             Some((was_open, told)) if was_open == open => told.clone(),
@@ -615,10 +671,28 @@ impl<H: Host> Connection<H> {
                 // Check the proposed kind before a dialog, and the actual
                 // record afterwards: an existing key keeps its stored kind.
                 self.host.client_access().check(hello.kind)?;
-                let client = self.host.associate_on_channel(key, id_key, &hello)?;
+                let possessed = self.possessed(message, id_key)?;
+                let client = match self.known(message, id_key, None, possessed)? {
+                    Some(known) => known,
+                    None => {
+                        let taken = |c: &Client| c.goes_by(id_key);
+                        // Only an extension is let in on a key it merely
+                        // presents: the dialog cannot tell such an ask from
+                        // the command line's own, whose public key is known.
+                        let unproved = hello.kind != ClientKind::Extension && !possessed;
+                        if unproved || self.host.clients().iter().any(taken) {
+                            return Err(Code::AssociationFailed.into());
+                        }
+                        self.host
+                            .associate_on_channel(key, id_key, possessed, &hello)?
+                    }
+                };
+                if !client.answers_to(id_key, possessed) {
+                    return Err(Code::AssociationFailed.into());
+                }
                 self.host.client_access().check(client.kind)?;
                 let reply = association_reply(hash, &client);
-                self.prove(&client);
+                self.prove(&client, client.auth_key.as_deref());
                 Ok(reply)
             }
             "test-associate" => {
@@ -628,19 +702,19 @@ impl<H: Host> Connection<H> {
                 // it was let in, and a malformed one is refused like any other
                 // malformed association.
                 hello_of(message)?;
-                let named = |c: &Client| c.key == key && c.name == id;
-                let known = match self.host.clients().into_iter().find(named) {
+                let possessed = self.possessed(message, key)?;
+                let known = match self.known(message, key, Some(id), possessed)? {
                     Some(here) => here,
                     None => self
                         .roaming_clients()
                         .into_iter()
-                        .find(named)
+                        .find(|c| c.name == id && c.answers_to(key, false))
                         .ok_or(Code::AssociationFailed)?,
                 };
                 self.host.client_access().check(known.kind)?;
-                self.host.client_seen(key);
+                self.host.client_seen(&known.key);
                 let reply = association_reply(hash, &known);
-                self.prove(&known);
+                self.prove(&known, known.auth_key.as_deref());
                 Ok(reply)
             }
             "get-logins" => {
@@ -1037,7 +1111,8 @@ impl<H: Host> Connection<H> {
 
     // An association proved on this connection, or one the request carries:
     // the extension sends every identification key it holds with a fill, and
-    // one the user let in before is as good as a fresh `test-associate`. The
+    // one the user let in before is as good as a fresh `test-associate`
+    // (never for a record that proves its key: [`Proved::admits`]). The
     // ones a lockbox let in are kept for the connection, because the code and
     // the update that follow a fill carry none. Either way a key has to be in
     // a list now — not when it was proved — so a forget, or a switch to a
@@ -1062,11 +1137,14 @@ impl<H: Host> Connection<H> {
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_object)
-                .map(|offer| str_of(offer, "key").to_string()),
+                .map(|offer| Proved {
+                    key: str_of(offer, "key").to_string(),
+                    possessed: None,
+                }),
         );
         let find = |known: Vec<Client>| {
             keys.iter()
-                .find_map(|key| known.iter().find(|c| &c.key == key).cloned())
+                .find_map(|key| known.iter().find(|c| key.admits(c)).cloned())
         };
         let here = find(self.host.clients());
         let mut roaming = find(self.roaming_clients());
@@ -1082,9 +1160,9 @@ impl<H: Host> Connection<H> {
             .ok_or(Code::AssociationFailed)?;
         self.host.client_access().check(client.kind)?;
         if let Some(beside) = roaming {
-            self.prove(&beside);
+            self.prove(&beside, None);
         }
-        self.prove(&client);
+        self.prove(&client, None);
         Ok(Admitted {
             client,
             here: is_here,
@@ -1092,12 +1170,80 @@ impl<H: Host> Connection<H> {
         })
     }
 
-    /// Keep `client`'s key as one this connection proved, ahead of the others.
-    fn prove(&mut self, client: &Client) {
-        self.proved.retain(|proved| proved != &client.key);
-        self.proved.insert(0, client.key.clone());
+    /// Keep `client`'s key as one this connection showed, ahead of the
+    /// others. `None` keeps what it proved before.
+    fn prove(&mut self, client: &Client, possessed: Option<&str>) {
+        let before = self.proved.iter().position(|p| p.key == client.key);
+        let possessed = possessed
+            .map(String::from)
+            .or_else(|| before.and_then(|at| self.proved.remove(at).possessed));
+        self.proved.retain(|proved| proved.key != client.key);
+        self.proved.insert(
+            0,
+            Proved {
+                key: client.key.clone(),
+                possessed,
+            },
+        );
         self.extension |= client.kind == ClientKind::Extension;
         self.agent |= !client.fills_for_a_person();
+    }
+
+    /// A proof that does not hold is refused, not read as no proof.
+    fn possessed(&self, message: &Map<String, Value>, id_key: &str) -> Result<bool, Code> {
+        match message.get("keyProof") {
+            None => Ok(false),
+            Some(proof) => proof
+                .as_str()
+                .is_some_and(|proof| self.session.proves(id_key, proof))
+                .then_some(true)
+                .ok_or(Code::AssociationFailed),
+        }
+    }
+
+    /// The open lockbox's record `id_key` lets its sender in as, binding a
+    /// pre-proof record whose key the sender shows it knows (`legacyProof`).
+    /// Never an extension's: binding it would shut the browser out.
+    fn known(
+        &self,
+        message: &Map<String, Value>,
+        id_key: &str,
+        name: Option<&str>,
+        possessed: bool,
+    ) -> Result<Option<Client>, Code> {
+        let clients = self.host.clients();
+        let named = |c: &&Client| name.is_none_or(|name| c.name == name);
+        let answering = |c: &&Client| c.answers_to(id_key, possessed);
+        if let Some(known) = clients.iter().filter(named).find(answering) {
+            // A record filed under the very key just proved, but not bound:
+            // bind it, or presenting the key would go on being enough.
+            let unbound = possessed && known.auth_key.is_none();
+            return if unbound && known.kind != ClientKind::Extension {
+                self.bind(known, id_key)
+            } else {
+                Ok(Some(known.clone()))
+            };
+        }
+        let legacy_proof = str_of(message, "legacyProof");
+        if !possessed || legacy_proof.is_empty() {
+            return Ok(None);
+        }
+        let legacy = clients.iter().filter(named).find(|c| {
+            c.auth_key.is_none()
+                && c.kind != ClientKind::Extension
+                && self.session.knows(&c.key, id_key, legacy_proof)
+        });
+        match legacy {
+            Some(legacy) => self.bind(legacy, id_key),
+            None => Ok(None),
+        }
+    }
+
+    /// The switches are checked first: a bind is a write, and none is made
+    /// for a kind of client that is switched off.
+    fn bind(&self, client: &Client, auth_key: &str) -> Result<Option<Client>, Code> {
+        self.host.client_access().check(client.kind)?;
+        self.host.bind_client(&client.key, auth_key).map(Some)
     }
 
     /// The roaming clients that fill for a person, whatever the host lists:

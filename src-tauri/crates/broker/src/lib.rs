@@ -30,6 +30,7 @@ pub mod hub;
 pub mod lockbox;
 pub mod passkeys;
 pub mod policy;
+pub mod proof;
 pub mod protocol;
 pub mod reference;
 pub mod signal;
