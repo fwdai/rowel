@@ -15,12 +15,13 @@
 //! ```
 //!
 //! The extensions are a JSON object with one key, `recovery`: the lockbox's
-//! recovery slot (`crypto::recovery`). A pack with no slot is written as format
-//! 1, byte for byte what a build without extensions writes. Extensions this
-//! build cannot read in full, another key or a slot of a later version, are
-//! refused like a later format: a device re-packs what it pulled from what it
-//! holds, so reading around what it does not know would write the account
-//! back without it.
+//! recovery slot (`crypto::recovery`). A pack with no slot under an unbound
+//! descriptor is written as format 1, byte for byte what a build without
+//! extensions writes; one under a bound descriptor is always format 2.
+//! Extensions this build cannot read in full, another key or a slot of a later
+//! version, are refused like a later format: a device re-packs what it pulled
+//! from what it holds, so reading around what it does not know would write the
+//! account back without it.
 //!
 //! The header is plaintext **by design**. KDF parameters are not secret (the
 //! `.kdbx` header carries the same thing in the clear), and they are precisely
@@ -140,19 +141,21 @@ pub struct Unpacked {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Extensions<S> {
-    recovery: S,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<S>,
 }
 
 /// Wrap a SQLCipher snapshot in the pack header: magic, the format byte, the
 /// length of the KDF descriptor, the descriptor, the extensions block when
-/// there is a `recovery` slot to carry, and then the snapshot.
+/// there is a `recovery` slot to carry or the descriptor is bound (so an older
+/// build refuses the pack as a newer format's), and then the snapshot.
 pub fn pack(kdf_params_json: &str, recovery: Option<&RecoverySlot>, snapshot: &[u8]) -> Vec<u8> {
     let kdf = kdf_params_json.as_bytes();
+    let bound = KdfParams::from_json(kdf_params_json).is_ok_and(|params| params.is_bound());
     // A slot is a struct of strings and a number: nothing in it can fail to
     // serialize.
-    let ext = recovery.map(|recovery| {
-        serde_json::to_vec(&Extensions { recovery }).expect("a recovery slot serializes")
-    });
+    let ext = (bound || recovery.is_some())
+        .then(|| serde_json::to_vec(&Extensions { recovery }).expect("a recovery slot serializes"));
     let ext_len = ext.as_ref().map_or(0, |ext| LEN_FIELD + ext.len());
     let mut out = Vec::with_capacity(HEADER_LEN + kdf.len() + ext_len + snapshot.len());
     out.extend_from_slice(MAGIC);
@@ -198,7 +201,11 @@ pub fn unpack(bytes: &[u8]) -> Result<Unpacked> {
     // Parsed, not just stored: a descriptor this build cannot derive from is
     // worthless later, and failing here keeps the bad file out of the restore
     // path entirely.
-    KdfParams::from_json(&kdf_params_json).map_err(|_| PackError::BadKdf)?;
+    let params = KdfParams::from_json(&kdf_params_json).map_err(|_| PackError::BadKdf)?;
+    // No build writes a bound descriptor into a format 1 pack (`pack`).
+    if format == FORMAT_V1 && params.is_bound() {
+        return Err(PackError::BadKdf);
+    }
 
     let (recovery, header_end) = if format == FORMAT_V2 {
         let ext_len = length_at(bytes, kdf_end)?;
@@ -215,7 +222,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Unpacked> {
             serde_json::from_slice(ext).map_err(|_| PackError::BadExtensions)?;
         let ext: Extensions<RecoverySlot> =
             serde_json::from_value(ext).map_err(|_| PackError::UnknownVersion(format))?;
-        (Some(ext.recovery), ext_end)
+        (ext.recovery, ext_end)
     } else {
         (None, kdf_end)
     };
@@ -431,7 +438,6 @@ mod tests {
         for ext in [
             format!(r#"{{"recovery":{slot},"later":[1,2]}}"#),
             r#"{"later":{"x":1}}"#.to_string(),
-            "{}".to_string(),
             format!(r#"{{"recovery":{later_slot}}}"#),
             r#"{"recovery":"not a slot"}"#.to_string(),
             "[1,2]".to_string(),
@@ -449,6 +455,39 @@ mod tests {
             format!(r#"{{"recovery":{slot}}}"#).as_bytes(),
         ));
         assert!(got.unwrap().recovery.is_some());
+        assert_eq!(unpack(&with_extensions(b"{}")).unwrap().recovery, None);
+    }
+
+    fn bound_kdf_json() -> String {
+        KdfParams::default_argon2id()
+            .bind("0123456789abcdef")
+            .unwrap()
+            .to_json()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_pack_under_a_bound_descriptor_is_format_2_with_or_without_a_slot() {
+        let json = bound_kdf_json();
+        for recovery in [None, Some(slot())] {
+            let packed = pack(&json, recovery.as_ref(), &body());
+            assert_eq!(packed[MAGIC.len()], FORMAT_V2);
+
+            let got = unpack(&packed).unwrap();
+            assert_eq!(got.kdf_params_json, json);
+            assert_eq!(got.recovery, recovery);
+            assert_eq!(got.snapshot, body());
+        }
+    }
+
+    #[test]
+    fn a_format_1_pack_under_a_bound_descriptor_is_refused() {
+        let json = bound_kdf_json();
+        let mut bytes = b"SWSY\x01".to_vec();
+        bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(json.as_bytes());
+        bytes.extend_from_slice(&body());
+        assert!(matches!(unpack(&bytes), Err(PackError::BadKdf)));
     }
 
     #[test]

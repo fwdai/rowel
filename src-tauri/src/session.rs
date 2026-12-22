@@ -1,6 +1,7 @@
 //! The unlocked vault: the in-memory session, and the vault-opening helpers
 //! every command reaches for.
 
+use std::path::Path;
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager};
@@ -710,19 +711,35 @@ pub fn unlock_with_password(
 // (authoritative) -> derive the master -> create the encrypted DB keyed with the
 // SQLCipher subkey -> record the KDF descriptor in `meta` too (for reference).
 pub fn create_vault(app: &AppHandle, password: &str) -> Result<(VaultKey, SqliteStore)> {
+    let sidecar = storage::kdf_sidecar_path(app)?;
+    create_vault_at(&sidecar, &storage::db_path(app)?, password, false)
+}
+
+// The same on the paths given. `bound` for a lockbox made in a vault with a
+// recovery kit.
+pub(crate) fn create_vault_at(
+    sidecar: &Path,
+    db: &Path,
+    password: &str,
+    bound: bool,
+) -> Result<(VaultKey, SqliteStore)> {
+    // Born with an identity: what names this vault's pack on Drive, wherever
+    // it is later synced from (`store::identity`).
+    let vault_id = crypto::random_hex_id();
     let params = KdfParams::default_argon2id();
-    let descriptor = params.to_json()?;
+    let params = if bound {
+        params.bind(&vault_id).unwrap_or(params)
+    } else {
+        params
+    };
     // Sidecar first: a DB must never exist without the descriptor needed to open it.
-    storage::write_kdf_sidecar(app, &descriptor)?;
+    storage::atomic_write_file(sidecar, &params.to_json()?)?;
     let key = VaultKey::Argon2 {
         master: crypto::derive(password.as_bytes(), &params)?,
     };
-    let store =
-        SqliteStore::open(&storage::db_path(app)?, &*key.sqlcipher_key()).map_err(store_err)?;
+    let store = SqliteStore::open(db, &*key.sqlcipher_key()).map_err(store_err)?;
     record_kdf_meta(&store, &params)?;
-    // Born with an identity: what names this vault's pack on Drive, wherever
-    // it is later synced from (`store::identity`).
-    crate::store::identity::assign_vault_id(&store).map_err(store_err)?;
+    crate::store::identity::adopt_vault_id(&store, &vault_id).map_err(store_err)?;
     Ok((key, store))
 }
 

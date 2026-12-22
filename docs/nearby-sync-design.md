@@ -25,7 +25,8 @@ beside cloud sync, not instead of it: a lockbox may use both.
    lockbox has its own KDF salt and so its own key, so a pack for another
    lockbox does not open, and nothing is merged from it. Not by its vault id
    either: that lives inside the encrypted database, where it cannot be read
-   while the lockbox is closed.
+   while the lockbox is closed. (The descriptor of a lockbox that has had a
+   recovery kit names it too, but not every lockbox has such a descriptor.)
 5. **Only while unlocked.** A locked app does not advertise, listen or dial.
 6. **Org lockboxes are excluded** (`org::lockboxes::is_org_lockbox_dir`): the
    Rowel Server is their one source.
@@ -247,19 +248,23 @@ the session ends.
 
 The prompt and the command are the cloud's (`sync_adopt_password`,
 `docs/password-change-sync-design.md`): the typed password is proved by
-opening a pack, the account's where the lockbox syncs to one and then the
-kept ones, and the device re-keys onto that pack's descriptor through the
-same saga, the lockboxes beside it following. An open lockbox with nothing to
-adopt does not stop the ones beside it: the password is then proved by the
-first of them it opens, and counts as a wrong one when it opens none and one
-refuses it. A pack that cannot be read leaves its lockbox as it is and does
-not stop the others. An account that cannot be reached does not stop an adopt
-a kept pack can serve. When nothing was adopted while a nearby device shows as
-having the new password, its pack is not here yet, and the command says the
-password cannot be checked yet rather than report success. Two cases are left out:
-devices that each changed the password apart share only a retired key and do
-not recognise each other, and a device more than three changes behind is not
-recognised (three retired epochs are kept).
+opening a pack, the account's where the lockbox syncs to one and then the kept
+ones, and the device re-keys onto that pack's descriptor through the same
+saga, the lockboxes beside it following. An open lockbox with nothing to adopt
+does not stop the ones beside it: the password is then proved by the first of
+them it opens, and counts as a wrong one when it opens none and one refuses
+it. A pack is tried only when its descriptor is a successor of the lockbox's
+own (`KdfParams::succession`), whichever way it came. A recovery kit made,
+replaced or removed on the other device arrives this way too, and the password
+to type is then the unchanged one. A pack that cannot be read leaves its
+lockbox as it is and does not stop the others. An account that cannot be
+reached does not stop an adopt a kept pack can serve. When nothing was adopted
+while a nearby device shows as having the new password, its pack is not here
+yet, and the command says the password cannot be checked yet rather than
+report success. Two cases are left out: devices that each changed the password
+apart share only a retired key and do not recognise each other, and a device
+more than three changes behind is not recognised (three retired epochs are
+kept).
 
 **Steps.** The dialling side names each lockbox in turn with its
 `sync/state` (§3) and closes when all are done. Every local step (read the

@@ -449,6 +449,23 @@ pub(super) async fn sync_before_rekey(app: &AppHandle) -> Option<RunClaim> {
     .flatten()
 }
 
+/// [`sync_before_rekey`], refusing with `PasswordChangedRemotely` when the
+/// account is on a key this device has yet to follow: a key made past it would
+/// stand beside the account's for one of the two to lose.
+pub(super) async fn sync_before_new_key(app: &AppHandle, state: &AppState) -> Result<()> {
+    let claim = sync_before_rekey(app).await;
+    let behind = state.sync_run(|run| account_is_ahead(run.error.as_ref().map(|e| e.kind)));
+    drop(claim);
+    if behind {
+        return Err(Error::PasswordChangedRemotely);
+    }
+    Ok(())
+}
+
+fn account_is_ahead(failed_with: Option<&str>) -> bool {
+    failed_with == Some(Error::PasswordChangedRemotely.kind())
+}
+
 /// The run claim, waiting up to [`PRE_REKEY_WAIT`] for a run in flight to
 /// release it: for the flows that re-key the open vault and must not have a
 /// run beside them. Blocking — it sleeps between tries — so only ever called
@@ -1180,6 +1197,14 @@ impl Drop for RunClaim {
 mod tests {
     use super::*;
     use crate::workspace::PRIMARY_ID;
+
+    #[test]
+    fn only_an_account_on_a_later_key_holds_a_new_key_back() {
+        assert!(account_is_ahead(Some("passwordChangedRemotely")));
+        for kind in [None, Some("vaultUnderRetiredPassword"), Some("network")] {
+            assert!(!account_is_ahead(kind), "{kind:?}");
+        }
+    }
 
     // A check looks only from a lockbox whose last run here succeeded and
     // left a revision to compare with; anything else is a run it owes.

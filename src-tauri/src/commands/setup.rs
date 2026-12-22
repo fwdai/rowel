@@ -32,7 +32,7 @@ use crate::error::{Error, Result};
 use crate::events;
 use crate::grants::{self, PathGrants, Purpose};
 use crate::models::UnlockResult;
-use crate::session::{create_vault, list_metas, store_err};
+use crate::session::{create_vault, create_vault_at, list_metas, store_err};
 use crate::state::{AppState, PendingAccount};
 use crate::storage;
 use crate::store::{SqliteStore, VaultStore};
@@ -332,7 +332,7 @@ pub async fn setup_restore_from_account(
     // Kept past the restore for the account's *other* vaults: the ones this
     // password opens too are added beside this one (`commands::autojoin`).
     let join = password.clone();
-    let (key, store) = restore_off_thread(&app, bytes, password).await?;
+    let (key, store) = restore_off_thread(&app, bytes, password, vault_id.clone()).await?;
     let result = adopt(
         &app,
         &state,
@@ -381,7 +381,7 @@ pub async fn setup_restore_from_file(
     let (key, store) = super::blocking(move || {
         let bytes =
             storage::read_regular_file_capped(Path::new(&path), sync::pack::MAX_PACK_BYTES as u64)?;
-        restore::restore_from_pack(&handle, &bytes, restore::Secret::Password(&password))
+        restore::restore_from_pack(&handle, &bytes, restore::Secret::Password(&password), None)
     })
     .await?;
     // The step guard keeps any other restore out while this one ran, so the
@@ -419,9 +419,14 @@ pub async fn setup_restore_from_account_with_code(
     replace_pending_tokens(&state, tokens.clone())?;
 
     let handle = app.clone();
-    let opening = code.clone();
+    let (opening, filed_as) = (code.clone(), vault_id.clone());
     let (key, store) = super::blocking(move || {
-        restore::restore_from_pack(&handle, &bytes, restore::Secret::Code(&opening))
+        restore::restore_from_pack(
+            &handle,
+            &bytes,
+            restore::Secret::Code(&opening),
+            Some(&filed_as),
+        )
     })
     .await?;
     let material = Zeroizing::new(key.biometric_material().to_vec());
@@ -467,7 +472,7 @@ pub async fn setup_restore_from_file_with_code(
     let (key, store) = super::blocking(move || {
         let bytes =
             storage::read_regular_file_capped(Path::new(&path), sync::pack::MAX_PACK_BYTES as u64)?;
-        restore::restore_from_pack(&handle, &bytes, restore::Secret::Code(&opening))
+        restore::restore_from_pack(&handle, &bytes, restore::Secret::Code(&opening), None)
     })
     .await?;
     grants.take(&chosen, Purpose::Backup);
@@ -583,10 +588,16 @@ async fn restore_off_thread(
     app: &AppHandle,
     bytes: Vec<u8>,
     password: Zeroizing<String>,
+    vault_id: String,
 ) -> Result<(VaultKey, SqliteStore)> {
     let app = app.clone();
     super::blocking(move || {
-        restore::restore_from_pack(&app, &bytes, restore::Secret::Password(&password))
+        restore::restore_from_pack(
+            &app,
+            &bytes,
+            restore::Secret::Password(&password),
+            Some(&vault_id),
+        )
     })
     .await
 }
@@ -622,12 +633,13 @@ pub async fn setup_create(
     // replaced attempt is not.
     let tokens = peek_pending(&state).ok();
 
-    let (key, store) = create_off_thread(&app, password).await?;
+    let (key, store) = create_off_thread(&app, password, false).await?;
     let created = adopt(&app, &state, ticket, key, store, tokens.as_ref(), None)?;
     // The password was typed a moment ago: the recovery kit setup offers next
     // is made without it typed again (`commands::recovery`).
     if let Ok(epoch) = super::unlocked_epoch(&state) {
-        state.recovery_kit.lock().unwrap().grant(epoch);
+        let minted = crate::recovery::Minted::new();
+        state.recovery_kit.lock().unwrap().grant(epoch, minted);
     }
     Ok(created)
 }
@@ -637,9 +649,14 @@ pub async fn setup_create(
 pub(crate) async fn create_off_thread(
     app: &AppHandle,
     password: Zeroizing<String>,
+    bound: bool,
 ) -> Result<(VaultKey, SqliteStore)> {
     let app = app.clone();
-    super::blocking(move || create_vault(&app, &password)).await
+    super::blocking(move || {
+        let sidecar = storage::kdf_sidecar_path(&app)?;
+        create_vault_at(&sidecar, &storage::db_path(&app)?, &password, bound)
+    })
+    .await
 }
 
 // --- shared ----------------------------------------------------------------
@@ -675,7 +692,8 @@ fn adopt(
     let stamped = match vault_id {
         Some(id) => stamp_vault_id(&store, id),
         // A vault created from scratch, or restored from a backup file that no
-        // account addresses: it mints its own id on its first sync.
+        // account addresses: it keeps the id it has, and one with none mints
+        // its own on its first sync.
         None => Ok(()),
     };
     let installed = stamped.and_then(|()| {

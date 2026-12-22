@@ -10,6 +10,7 @@ use crate::auth::{self, LockoutState};
 use crate::crypto::{KdfParams, VaultKey};
 use crate::error::{Error, Result};
 use crate::models::{EntryMetaDto, UnlockResult};
+use crate::recovery::Minted;
 use crate::secure_store::{self, GateMode, KeyStore};
 use crate::session::{open_with_key, unlock_with_password};
 use crate::state::AppState;
@@ -502,7 +503,8 @@ pub(crate) enum Beside {
 /// replaced or removed and a recovery all are. Each is a re-key, so each ends
 /// the vault's recovery kit (`recovery::end`) — a kit is only ever made again
 /// by its own flow, which the session is let start without the password typed
-/// a second time. The ids of the lockboxes left on another password come back.
+/// a second time, over the keys this made. The ids of the lockboxes left on
+/// another password come back.
 ///
 /// The caller holds the setup step, and `sync_claim` from the run it made
 /// before the change; the account's pack is still under the epoch just
@@ -523,14 +525,16 @@ pub(crate) async fn rekey_vault(
 ) -> Result<Vec<String>> {
     let new_beside = new.clone();
     let (new_key, params) = derive_new(app, new).await?;
-    let active = rekey_open_workspace(app, state, current_key, new_key, params.to_json()?)
+    let descriptor = params.to_json()?;
+    let active = rekey_open_workspace(app, state, current_key, new_key, descriptor.clone())
         .await?
         .workspace_id;
 
-    let unchanged = rekey_beside(app, state, root, &active, beside, new_beside).await;
+    let (unchanged, mut minted) = rekey_beside(app, state, root, &active, beside, new_beside).await;
+    minted.insert(active, descriptor);
 
     if let Ok(epoch) = super::unlocked_epoch(state) {
-        state.recovery_kit.lock().unwrap().grant(epoch);
+        state.recovery_kit.lock().unwrap().grant(epoch, minted);
     }
     crate::events::recovery_changed(app);
     drop(sync_claim);
@@ -700,7 +704,9 @@ pub(crate) struct Rekeyed {
 /// - The master password is the primary's, and a key derived from a password
 ///   takes the password in hand, which the app keeps nowhere: whoever re-keys
 ///   the primary was given it just now. That is the master password typed,
-///   and is recorded as such (`auth::record_password_proof`).
+///   and is recorded as such (`auth::record_password_proof`). A bind
+///   ([`bind_lockbox`]) takes none, and counts as the proof the kit it is
+///   made for was begun with, earlier in the same session.
 /// - The biometric item holds the app key and is stale from here on, so it is
 ///   stored again (`restore_enrollment`).
 pub(super) async fn primary_rekeyed(app: &AppHandle, material: Zeroizing<Vec<u8>>) {
@@ -757,7 +763,7 @@ async fn restore_enrollment(app: &AppHandle, material: Zeroizing<Vec<u8>>) {
 // both kinds come back: a workspace on a password of its own is left alone on
 // purpose and one that failed is left alone by accident, but the user needs the
 // same thing from both — to know the new password does not open everything on
-// this device.
+// this device. With them, the descriptors of the ones that were re-keyed.
 //
 // The primary goes last. Its key is the app key every other workspace's sealed
 // copy is wrapped under, so replacing it once the rest are in the ring under
@@ -775,7 +781,7 @@ async fn rekey_beside(
     active: &str,
     current: Beside,
     new: Zeroizing<String>,
-) -> Vec<String> {
+) -> (Vec<String>, Minted) {
     let current = std::sync::Arc::new(current);
     let mut ids: Vec<String> = crate::workspace::Registry::load(root)
         .workspaces
@@ -789,6 +795,7 @@ async fn rekey_beside(
     ids.sort_by_key(|id| id == PRIMARY_ID);
 
     let mut unchanged = Vec::new();
+    let mut minted = Minted::new();
     for id in ids {
         let dir = crate::workspace::dir_of(root, &id);
         // The ring's copy of this workspace's key, read under its own guard and
@@ -805,16 +812,10 @@ async fn rekey_beside(
         let (current, new) = (current.clone(), new.clone());
         let (rekeyed, workspace_id) = (dir.clone(), id.clone());
         match blocking(move || rekey_one(&rekeyed, &workspace_id, held, &current, &new)).await {
-            Ok(material) => {
-                if id == PRIMARY_ID {
-                    primary_rekeyed(app, material.clone()).await;
-                } else if let Err(e) = appkey::rekeyed(app, &id, app_key, &material) {
-                    // On the new password regardless: its own unlock opens it.
-                    log::warn!(
-                        "workspace {id}'s new key could not be kept for the next unlock: {e}"
-                    );
-                }
+            Ok((material, descriptor)) => {
+                closed_rekeyed(app, &id, app_key, &material).await;
                 super::sync::sync_rekeyed(app, &dir, &id, &material).await;
+                minted.insert(id, descriptor);
             }
             Err(Error::InvalidPassword | Error::RecoveryCodeWrong | Error::NoRecoveryKit) => {
                 log::error!(
@@ -828,13 +829,100 @@ async fn rekey_beside(
             }
         }
     }
-    unchanged
+    (unchanged, minted)
+}
+
+async fn closed_rekeyed(
+    app: &AppHandle,
+    id: &str,
+    app_key: Option<Zeroizing<Vec<u8>>>,
+    material: &Zeroizing<Vec<u8>>,
+) {
+    if id == PRIMARY_ID {
+        primary_rekeyed(app, material.clone()).await;
+    } else if let Err(e) = appkey::rekeyed(app, id, app_key, material) {
+        // On the new key regardless: its own unlock opens it.
+        log::warn!("workspace {id}'s new key could not be kept for the next unlock: {e}");
+    }
+}
+
+/// Re-keys lockbox `id` onto a key bound to its own id (`auth::bound_key`), with
+/// no password. `None` for a lockbox with nothing to bind. The caller holds the
+/// setup step and the run claim.
+pub(crate) async fn bind_lockbox(
+    app: &AppHandle,
+    state: &AppState,
+    root: &Path,
+    id: &str,
+) -> Result<Option<Rebound>> {
+    let dir = crate::workspace::dir_of(root, id);
+    if crate::workspace::active_id(app) != id {
+        let (held, app_key) = {
+            let ring = state.keyring.lock().unwrap();
+            (ring.get(id).ok_or(Error::Locked)?, ring.app_key())
+        };
+        let workspace_id = id.to_string();
+        let bound = blocking(move || bind_closed(&dir, &workspace_id, held)).await?;
+        if let Some((material, _)) = &bound {
+            closed_rekeyed(app, id, app_key, material).await;
+        }
+        return Ok(bound);
+    }
+    let Some(kdf) = descriptor_in(&dir)? else {
+        return Ok(None);
+    };
+    let (current_key, bound) = {
+        let session = state.session.lock().unwrap();
+        let key = session.key()?;
+        let current = Zeroizing::new(key.biometric_material().to_vec());
+        (
+            VaultKey::from_material(current, true),
+            auth::bound_key(session.store()?, &key, &kdf)?,
+        )
+    };
+    let Some((new_key, params)) = bound else {
+        return Ok(None);
+    };
+    let material = Zeroizing::new(new_key.biometric_material().to_vec());
+    let descriptor = params.to_json()?;
+    rekey_open_workspace(app, state, current_key, new_key, descriptor.clone()).await?;
+    Ok(Some((material, descriptor)))
+}
+
+/// [`bind_lockbox`] for a lockbox that is not the open one. Blocking.
+pub(crate) fn bind_closed(
+    dir: &Path,
+    workspace_id: &str,
+    held: Zeroizing<Vec<u8>>,
+) -> Result<Option<Rebound>> {
+    auth::recover_interrupted_rekey_in(dir)?;
+    let Some(kdf) = descriptor_in(dir)? else {
+        return Ok(None);
+    };
+    let key = VaultKey::from_material(held, true);
+    // Its own statement, so the database is closed before the re-key opens it.
+    let bound = auth::bound_key(&auth::open_closed(dir, &key)?, &key, &kdf)?;
+    match bound {
+        Some((new_key, params)) => rekey_closed(dir, workspace_id, key, new_key, &params).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The key a lockbox was re-keyed onto, and the descriptor that names it.
+pub(crate) type Rebound = (Zeroizing<Vec<u8>>, String);
+
+fn descriptor_in(dir: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(dir.join(storage::KDF_SIDECAR_FILE)) {
+        Ok(json) => Ok(Some(json)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 // One workspace's whole password change, on its own files: roll back a change a
 // crash left half-applied, find the key that opens it, re-key it under a salt of
 // its own, and re-seal its Drive token. The material it now opens under comes
-// back, for the ring.
+// back, for the ring, with its descriptor.
 //
 // `held` is the ring's copy of its key, for a workspace the app already has
 // open: it needs no derive at all, which is the point of the app being unlocked
@@ -849,9 +937,7 @@ async fn rekey_beside(
 // change the user makes.
 //
 // Blocking from end to end (a derive, a whole-vault re-seal, two file copies),
-// so it only ever runs on the blocking pool. Also how a lockbox is moved onto
-// the vault password (`commands::vault_password`), with `held` the key its own
-// password just proved.
+// so it only ever runs on the blocking pool.
 //
 // In a recovery `current` is the code, and a workspace the ring does not hold
 // is opened with its own kit: one the code does not open is refused here, as
@@ -862,7 +948,7 @@ pub(super) fn rekey_one(
     held: Option<Zeroizing<Vec<u8>>>,
     current: &Beside,
     new: &str,
-) -> Result<Zeroizing<Vec<u8>>> {
+) -> Result<Rebound> {
     // Before the descriptor is read or the database opened, exactly as an
     // unlock does it: a crash during an earlier change can leave the two
     // disagreeing, and the rollback has to land before either is consulted.
@@ -884,6 +970,38 @@ pub(super) fn rekey_one(
     let new_key = VaultKey::Argon2 {
         master: crypto::derive(new.as_bytes(), &params)?,
     };
+    rekey_closed(dir, workspace_id, old_key, new_key, &params)
+}
+
+/// Moves the lockbox in `dir` onto the vault password, bound when the vault has
+/// a recovery kit. Blocking.
+pub(super) fn move_onto(
+    dir: &Path,
+    workspace_id: &str,
+    old_key: VaultKey,
+    vault_password: &str,
+    bound: bool,
+) -> Result<Rebound> {
+    let mut params = next_params(&dir.join(storage::KDF_SIDECAR_FILE))?;
+    if bound {
+        let vault_id = auth::settled_vault_id(&auth::open_closed(dir, &old_key)?)?;
+        // One that is bound already stays as `next_params` left it.
+        params = params.bind(&vault_id).unwrap_or(params);
+    }
+    let new_key = VaultKey::Argon2 {
+        master: crypto::derive(vault_password.as_bytes(), &params)?,
+    };
+    rekey_closed(dir, workspace_id, old_key, new_key, &params)
+}
+
+fn rekey_closed(
+    dir: &Path,
+    workspace_id: &str,
+    old_key: VaultKey,
+    new_key: VaultKey,
+    params: &KdfParams,
+) -> Result<Rebound> {
+    let params_json = params.to_json()?;
     let material = Zeroizing::new(new_key.biometric_material().to_vec());
     // The Drive token file is sealed under the old key and has to come out
     // sealed under the new one. Read *before* the change commits: a file that
@@ -895,7 +1013,7 @@ pub(super) fn rekey_one(
     let tokens = crate::sync::read_tokens_in(dir, &old_key.cryptor())?;
     let new_cryptor = new_key.cryptor();
 
-    auth::rekey_workspace(dir, workspace_id, old_key, new_key, &params.to_json()?)?;
+    auth::rekey_workspace(dir, workspace_id, old_key, new_key, &params_json)?;
 
     // The write is best effort, after the commit, for the same reason it is on
     // the open workspace: the change is on disk and reporting a failure here
@@ -904,10 +1022,10 @@ pub(super) fn rekey_one(
     // has just rewritten a whole database in.
     if let Some(tokens) = tokens {
         if let Err(e) = crate::sync::persist_tokens_in(dir, &new_cryptor, &tokens) {
-            log::warn!("could not re-seal this lockbox's Drive token under the new password: {e}");
+            log::warn!("could not re-seal this lockbox's Drive token under the new key: {e}");
         }
     }
-    Ok(material)
+    Ok((material, params_json))
 }
 
 // The new password's key, on the blocking pool and before the session lock is
@@ -1233,7 +1351,7 @@ mod tests {
         crate::sync::persist_tokens_in(dir.path(), &old.cryptor(), &tokens).unwrap();
 
         let held = Zeroizing::new(old.biometric_material().to_vec());
-        let material = rekey_one(
+        let (material, _) = rekey_one(
             dir.path(),
             "ws",
             Some(held),

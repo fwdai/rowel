@@ -11,12 +11,15 @@
 //!   back with the KDF sidecar. A slot is never moved onto another key: see
 //!   `crypto::recovery` for why.
 //! - A kit is made for the whole vault with one code ([`create_kit`] per
-//!   lockbox, `commands::recovery`), and a lockbox that joins the ring with no
-//!   slot of its own is given the primary's code ([`fill_gap`]).
+//!   lockbox, `commands::recovery`), and a lockbox whose key is minted here
+//!   while the vault has one is given the primary's code ([`fill_gap`]). One
+//!   that arrives from outside never is: an older code may open its key.
 //!
-//! An org lockbox, whose key its server holds, never has a slot ([`carries`]),
-//! and a lockbox on the legacy key scheme has none that verifies.
+//! Only a lockbox on a bound descriptor has a slot ([`carries`]). An org
+//! lockbox, whose key its server holds, and one on the legacy key scheme never
+//! do.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -34,10 +37,33 @@ pub fn path_in(dir: &Path) -> PathBuf {
     dir.join(storage::RECOVERY_SIDECAR_FILE)
 }
 
-/// Whether a lockbox under the descriptor `kdf_params_json` can have a slot:
-/// one whose key derives from a password, not one a server holds.
+/// Whether a lockbox under the descriptor `kdf_params_json` can hold a slot as
+/// it stands: one whose key is bound to it.
 pub fn carries(kdf_params_json: &str) -> bool {
-    KdfParams::from_json(kdf_params_json).is_ok_and(|params| !params.is_external())
+    KdfParams::from_json(kdf_params_json).is_ok_and(|params| params.is_bound())
+}
+
+pub fn can_have_kit(kdf_params_json: &str) -> bool {
+    matches!(
+        KdfParams::from_json(kdf_params_json),
+        Ok(KdfParams::Argon2id { .. } | KdfParams::Argon2idBound { .. })
+    )
+}
+
+fn descriptor_in(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(storage::KDF_SIDECAR_FILE)).ok()
+}
+
+/// Whether the lockbox in `dir` must be re-keyed before a kit is made for it:
+/// its key is bound already, or has a slot file, so some code may open it.
+pub fn needs_fresh_key(dir: &Path) -> bool {
+    descriptor_in(dir).is_some_and(|kdf| carries(&kdf)) || has_unbound_slot(dir)
+}
+
+/// A slot file beside an unbound key, as development builds wrote: honoured
+/// nowhere, but its code may still open the key.
+pub fn has_unbound_slot(dir: &Path) -> bool {
+    path_in(dir).exists() && !descriptor_in(dir).is_some_and(|kdf| carries(&kdf))
 }
 
 /// The slot kept at `path`, as written. `None` when there is none, or — with
@@ -115,7 +141,7 @@ pub fn create_kit(
 ) -> Result<i64> {
     if !carries(kdf_params_json) {
         return Err(Error::Unsupported(
-            "an org lockbox's key is its server's, and it has no recovery kit".into(),
+            "this lockbox's key is not bound to it, and it can hold no recovery kit".into(),
         ));
     }
     let at_ms = match load(path).and_then(|slot| slot.verify(key)) {
@@ -129,26 +155,28 @@ pub fn create_kit(
 /// The master material `code` opens out of the slot of the lockbox in `dir`:
 /// the recovery itself, which needs nothing but the code. The material is not
 /// proved here; the caller opens the lockbox with it. `NoRecoveryKit` for a
-/// lockbox with no slot, or one that cannot be read; `RecoveryCodeWrong` for a
-/// code that is not its slot's.
+/// lockbox with no slot, one that cannot be read, or one beside a key that is
+/// not bound; `RecoveryCodeWrong` for a code that is not its slot's.
 pub fn open_with_code(dir: &Path, code: &RecoveryCode) -> Result<Zeroizing<Vec<u8>>> {
-    let Some(slot) = load(&path_in(dir)) else {
+    let Some(slot) = slot_in(dir) else {
         return Err(Error::NoRecoveryKit);
     };
     slot.open_with_code(code)
         .map_err(|_| Error::RecoveryCodeWrong)
 }
 
+fn slot_in(dir: &Path) -> Option<RecoverySlot> {
+    descriptor_in(dir)
+        .filter(|kdf| carries(kdf))
+        .and_then(|_| load(&path_in(dir)))
+}
+
 /// The vault's kit as a holder of the app key reads it out of the primary's
 /// slot in `root`: its code and the time it was made. `None` when the primary
 /// holds no slot that verifies under that key.
 pub fn primary_kit(root: &Path, app_key: &[u8]) -> Option<(RecoveryCode, i64)> {
-    let kdf = std::fs::read_to_string(root.join(storage::KDF_SIDECAR_FILE)).ok()?;
-    if !carries(&kdf) {
-        return None;
-    }
     let key = VaultKey::from_material(Zeroizing::new(app_key.to_vec()), true);
-    let (at_ms, code) = load(&path_in(root))?.read(&key).ok()?;
+    let (at_ms, code) = slot_in(root)?.read(&key).ok()?;
     Some((code, at_ms))
 }
 
@@ -158,10 +186,7 @@ pub fn primary_kit(root: &Path, app_key: &[u8]) -> Option<(RecoveryCode, i64)> {
 /// its code is another: overwriting it could have two devices trade slots for
 /// good. Stamped with the kit's own time. Whether a kit was written.
 pub fn fill_gap(dir: &Path, material: &[u8], code: &RecoveryCode, at_ms: i64) -> Result<bool> {
-    let Ok(kdf) = std::fs::read_to_string(dir.join(storage::KDF_SIDECAR_FILE)) else {
-        return Ok(false);
-    };
-    if !carries(&kdf) {
+    if !descriptor_in(dir).is_some_and(|kdf| carries(&kdf)) {
         return Ok(false);
     }
     let key = VaultKey::from_material(Zeroizing::new(material.to_vec()), true);
@@ -188,9 +213,8 @@ pub struct KitStatus {
 }
 
 pub fn status(root: &Path, app_key: Option<&[u8]>) -> KitStatus {
-    let carried = std::fs::read_to_string(root.join(storage::KDF_SIDECAR_FILE))
-        .is_ok_and(|kdf| carries(&kdf));
-    let (state, created_at) = match (carried, load(&path_in(root)), app_key) {
+    let supported = descriptor_in(root).is_some_and(|kdf| can_have_kit(&kdf));
+    let (state, created_at) = match (supported, slot_in(root), app_key) {
         (false, ..) => ("unsupported", None),
         (true, None, _) => ("none", None),
         (true, Some(slot), Some(app_key)) => {
@@ -205,6 +229,10 @@ pub fn status(root: &Path, app_key: Option<&[u8]>) -> KitStatus {
     KitStatus { state, created_at }
 }
 
+/// The descriptors a flow has put lockboxes on, on this device, by workspace
+/// id: the only bound keys a kit's code may be sealed over.
+pub type Minted = HashMap<String, String>;
+
 /// A kit on its way to being made, in memory only: nothing is written until
 /// the user has typed back a group of its code, so a flow left half way leaves
 /// no kit the user never saved. Ended by every session end (a lock, a switch).
@@ -213,7 +241,7 @@ pub struct KitFlow {
     /// The session that may begin one kit without the password being typed
     /// again, because it was typed seconds before: the session setup just
     /// made, and one a password change, a kit replaced or a recovery left.
-    granted: Option<Epoch>,
+    granted: Option<(Epoch, Minted)>,
     pending: Option<Pending>,
 }
 
@@ -223,17 +251,20 @@ pub struct Pending {
     /// The group (0-based) the user is asked to type back.
     pub group: usize,
     pub epoch: Epoch,
+    pub minted: Minted,
 }
 
 impl KitFlow {
     /// Let the session `epoch` begin one kit with no password typed.
-    pub fn grant(&mut self, epoch: Epoch) {
-        self.granted = Some(epoch);
+    pub fn grant(&mut self, epoch: Epoch, minted: Minted) {
+        self.granted = Some((epoch, minted));
     }
 
-    /// Spend the grant, when it is the session `epoch`'s.
-    pub fn take_grant(&mut self, epoch: Epoch) -> bool {
-        self.granted.take_if(|granted| *granted == epoch).is_some()
+    /// Spend the grant, when it is the session `epoch`'s: the keys it covers.
+    pub fn take_grant(&mut self, epoch: Epoch) -> Option<Minted> {
+        self.granted
+            .take_if(|(granted, _)| *granted == epoch)
+            .map(|(_, minted)| minted)
     }
 
     pub fn begin(&mut self, pending: Pending) {
@@ -277,9 +308,19 @@ mod tests {
     }
 
     fn kdf() -> String {
+        bound("a1b2")
+    }
+
+    fn unbound_kdf() -> String {
+        params().to_json().unwrap()
+    }
+
+    fn bound(lockbox: &str) -> String {
+        params().bind(lockbox).unwrap().to_json().unwrap()
+    }
+
+    fn params() -> KdfParams {
         KdfParams::argon2id(b"salt-0123456789012345", 256, 1, 1)
-            .to_json()
-            .unwrap()
     }
 
     fn org_kdf() -> String {
@@ -317,7 +358,7 @@ mod tests {
 
     #[test]
     fn a_kit_is_stamped_now_and_opens_with_its_code() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = lockbox(&kdf());
         let path = path_in(dir.path());
         let code = RecoveryCode::generate();
         assert_eq!(
@@ -359,6 +400,33 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_beside_a_key_that_is_not_bound_is_honoured_nowhere() {
+        let dir = lockbox(&unbound_kdf());
+        let path = path_in(dir.path());
+        assert!(!needs_fresh_key(dir.path()));
+        let code = RecoveryCode::generate();
+        assert!(create_kit(&path, &unbound_kdf(), &key(1), &code, 1).is_err());
+        assert!(!take(&path, &unbound_kdf(), &key(1), &slot(1, 1)).unwrap());
+        assert!(!fill_gap(dir.path(), &[1; 32], &code, 1).unwrap());
+        assert!(!path.exists());
+
+        let code = make_slot(&path, &key(1), 1_000);
+        assert!(held(&path, &unbound_kdf(), &key(1)).is_none());
+        assert!(matches!(
+            open_with_code(dir.path(), &code),
+            Err(Error::NoRecoveryKit)
+        ));
+        assert_eq!(primary_kit(dir.path(), &[1; 32]), None);
+        assert_eq!(status(dir.path(), None).state, "none");
+        assert_eq!(status(dir.path(), Some(&[1; 32])).state, "none");
+        assert!(has_unbound_slot(dir.path()) && needs_fresh_key(dir.path()));
+
+        let bound = lockbox(&kdf());
+        assert!(needs_fresh_key(bound.path()), "with a slot or without");
+        assert!(!has_unbound_slot(bound.path()));
+    }
+
+    #[test]
     fn a_slot_is_taken_only_when_it_verifies_and_wins() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
@@ -392,7 +460,7 @@ mod tests {
 
     #[test]
     fn ending_a_slot_removes_it_and_asks_nothing_of_a_lockbox_without_one() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = lockbox(&kdf());
         let path = path_in(dir.path());
         end(&path).unwrap();
         make_slot(&path, &key(1), 1_000);
@@ -475,32 +543,34 @@ mod tests {
         let state = crate::state::AppState::default();
         let epoch = state.session.lock().unwrap().epoch();
         let mut flow = KitFlow::default();
-        flow.grant(epoch);
-        assert!(flow.take_grant(epoch));
-        assert!(!flow.take_grant(epoch), "one kit per grant");
+        let minted = Minted::from([("b1".to_string(), kdf())]);
+        flow.grant(epoch, minted.clone());
+        assert_eq!(flow.take_grant(epoch), Some(minted));
+        assert_eq!(flow.take_grant(epoch), None, "one kit per grant");
 
         let pending = || Pending {
             code: RecoveryCode::generate(),
             group: 2,
             epoch,
+            minted: Minted::new(),
         };
         flow.begin(pending());
         assert_eq!(flow.take_pending(epoch).map(|p| p.group), Some(2));
         flow.begin(pending());
-        flow.grant(epoch);
+        flow.grant(epoch, Minted::new());
         flow.clear();
         assert!(flow.take_pending(epoch).is_none());
-        assert!(!flow.take_grant(epoch));
+        assert_eq!(flow.take_grant(epoch), None);
 
         // A lock moves the session on: what the session before it began is
         // not the next one's, even when nothing cleared it.
         flow.begin(pending());
-        flow.grant(epoch);
+        flow.grant(epoch, Minted::new());
         state.session.lock().unwrap().clear_for_test();
         let next = state.session.lock().unwrap().epoch();
         assert_ne!(next, epoch);
         assert!(flow.take_pending(next).is_none());
-        assert!(!flow.take_grant(next));
+        assert_eq!(flow.take_grant(next), None);
     }
 
     #[test]

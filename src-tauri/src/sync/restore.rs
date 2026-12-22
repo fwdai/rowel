@@ -10,6 +10,9 @@
 //! (`commands::setup`): the file name is where the account addresses the
 //! vault, and the snapshot can lag it — the engine commits an adopted id only
 //! after the run that pushed the pack has succeeded.
+//!
+//! A pack under a bound key is restored as the lockbox its key names or not at
+//! all; a backup file takes that id.
 
 // Reached from onboarding's `setup_restore_from_account`, which is what supplies
 // the two things this path needs and no other caller can: the master password
@@ -22,12 +25,13 @@ use std::path::Path;
 
 use tauri::AppHandle;
 
-use super::pack;
+use super::engine::remote_pack_error;
+use super::pack::{self, PackError};
 use crate::crypto::recovery::RecoveryCode;
 use crate::crypto::{self, KdfParams, VaultKey};
 use crate::error::{Error, Result};
 use crate::storage;
-use crate::store::{SqliteStore, StoreError, SYNC_META_PREFIX};
+use crate::store::{identity, SqliteStore, StoreError, SYNC_META_PREFIX};
 
 /// What opens a pack being restored: the password its key derives from, or
 /// the code of the recovery kit its header carries.
@@ -42,40 +46,60 @@ pub fn restore_from_pack(
     app: &AppHandle,
     bytes: &[u8],
     secret: Secret<'_>,
+    filed_as: Option<&str>,
 ) -> Result<(VaultKey, SqliteStore)> {
     restore_with(
         &storage::db_path(app)?,
         &storage::kdf_sidecar_path(app)?,
         bytes,
         secret,
+        filed_as,
     )
 }
 
-/// The path-level core of [`restore_from_pack`].
-///
-/// Sequence: refuse if a vault is already here, unpack, write the KDF sidecar,
-/// derive, write the snapshot, open, and keep the header's recovery slot if it
-/// verifies under the key the open proved. Opening is what validates the
-/// password — SQLCipher cannot read a byte under the wrong key — and what
-/// surfaces a snapshot from a future build as [`Error::VaultTooNew`] rather
-/// than as a wrong password.
+/// A bound key belongs to one lockbox: a pack under it filed as another is a
+/// copy someone put there. Any other descriptor goes by its file name.
+fn may_be_filed_as(params: &KdfParams, filed_as: &str) -> bool {
+    params.lockbox().is_none_or(|own| own == filed_as)
+}
+
+#[cfg(test)]
 pub fn restore_at(
     db_path: &Path,
     sidecar_path: &Path,
     bytes: &[u8],
     password: &str,
 ) -> Result<(VaultKey, SqliteStore)> {
-    restore_with(db_path, sidecar_path, bytes, Secret::Password(password))
+    restore_with(
+        db_path,
+        sidecar_path,
+        bytes,
+        Secret::Password(password),
+        None,
+    )
 }
 
-/// [`restore_at`] opened by either [`Secret`]. A code is tried against the kit
-/// in the header and proved by the same open a password is; a header with no
-/// kit, or a code that is not its kit's, writes nothing.
+/// The path-level core of [`restore_from_pack`].
+///
+/// Sequence: refuse if a vault is already here, unpack, refuse a pack that is
+/// not the vault it is filed as, write the KDF sidecar, derive, write the
+/// snapshot, open, and keep the header's recovery slot if it verifies under the
+/// key the open proved. Opening is what validates the password — SQLCipher
+/// cannot read a byte under the wrong key — and what surfaces a snapshot from a
+/// future build as [`Error::VaultTooNew`] rather than as a wrong password.
+///
+/// A code is tried against the kit in the header and proved by the same open a
+/// password is; a header with no kit, or a code that is not its kit's, writes
+/// nothing.
+///
+/// `filed_as` is the vault id an account files the pack under, `None` for a
+/// backup file ([`may_be_filed_as`]).
 pub fn restore_with(
     db_path: &Path,
     sidecar_path: &Path,
     bytes: &[u8],
     secret: Secret<'_>,
+    filed_as: Option<&str>,
 ) -> Result<(VaultKey, SqliteStore)> {
     // Hard guard, before anything is read or written. Not `db_exists` (which
     // ignores a zero-length file): if anything at all sits at the vault path,
@@ -88,6 +112,10 @@ pub fn restore_with(
 
     // Validated before the first write, so a bad file never touches the disk.
     let unpacked = pack::unpack(bytes)?;
+    let params = KdfParams::from_json(&unpacked.kdf_params_json)?;
+    if filed_as.is_some_and(|id| !may_be_filed_as(&params, id)) {
+        return Err(remote_pack_error(PackError::BadKdf));
+    }
     let recovery_path = sidecar_path.with_file_name(storage::RECOVERY_SIDECAR_FILE);
     if let Secret::Code(_) = secret {
         if unpacked.recovery.is_none() {
@@ -95,7 +123,15 @@ pub fn restore_with(
         }
     }
 
-    match install(db_path, sidecar_path, &recovery_path, &unpacked, secret) {
+    let installed = install(
+        db_path,
+        sidecar_path,
+        &recovery_path,
+        &unpacked,
+        &params,
+        secret,
+    );
+    match installed {
         Ok(restored) => Ok(restored),
         Err(e) => {
             // Everything this function wrote goes away. A half-restored install
@@ -111,16 +147,15 @@ pub fn restore_with(
     }
 }
 
-// The write half, split out so `restore_at` has exactly one cleanup site.
+// The write half, split out so `restore_with` has exactly one cleanup site.
 fn install(
     db_path: &Path,
     sidecar_path: &Path,
     recovery_path: &Path,
     unpacked: &pack::Unpacked,
+    params: &KdfParams,
     secret: Secret<'_>,
 ) -> Result<(VaultKey, SqliteStore)> {
-    let params = KdfParams::from_json(&unpacked.kdf_params_json)?;
-
     // Sidecar first, same invariant as `create_vault`: a DB must never exist
     // without the descriptor needed to open it. Written verbatim from the
     // header so the restored install derives byte-identically to the source.
@@ -128,7 +163,7 @@ fn install(
 
     let (master, wrong) = match secret {
         Secret::Password(password) => (
-            crypto::derive(password.as_bytes(), &params)?,
+            crypto::derive(password.as_bytes(), params)?,
             Error::InvalidPassword,
         ),
         Secret::Code(code) => {
@@ -159,6 +194,12 @@ fn install(
     store
         .meta_delete_prefix(SYNC_META_PREFIX)
         .map_err(crate::session::store_err)?;
+
+    // Whatever the snapshot says: under any other id its next run would file
+    // the pack where every device refuses it.
+    if let Some(lockbox) = params.lockbox() {
+        identity::adopt_vault_id(&store, lockbox).map_err(crate::session::store_err)?;
+    }
 
     // Only now that the key is proved can the header's slot be checked under
     // it; one that does not verify is not kept.
@@ -196,20 +237,38 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::crypto::recovery::{RecoveryCode, RecoverySlot};
-    use crate::store::{identity, Record, VaultStore};
+    use crate::store::{Record, VaultStore};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const PASSWORD: &str = "correct horse battery staple";
 
+    const VAULT: &str = "v1";
+
     // Low-cost Argon2id keeps these tests fast; production uses the 64 MiB defaults.
-    fn params() -> KdfParams {
+    fn unbound() -> KdfParams {
         KdfParams::argon2id(b"salt-restore-0123456789012345678", 256, 1, 1)
     }
 
+    fn params() -> KdfParams {
+        bound_to(VAULT)
+    }
+
+    fn bound_to(vault: &str) -> KdfParams {
+        let mut bound = unbound().bind(vault).unwrap();
+        if let KdfParams::Argon2idBound { nonce, .. } = &mut bound {
+            *nonce = "n0".into();
+        }
+        bound
+    }
+
     fn key_for(password: &str) -> VaultKey {
+        key_under(&params(), password)
+    }
+
+    fn key_under(params: &KdfParams, password: &str) -> VaultKey {
         VaultKey::Argon2 {
-            master: crypto::derive(password.as_bytes(), &params()).unwrap(),
+            master: crypto::derive(password.as_bytes(), params).unwrap(),
         }
     }
 
@@ -255,20 +314,28 @@ mod tests {
 
     // The same, with a recovery slot in the pack's header.
     fn packed_source_with(recovery: Option<&RecoverySlot>) -> (SqliteStore, Vec<u8>) {
+        packed(&params(), VAULT, recovery)
+    }
+
+    fn packed(
+        params: &KdfParams,
+        vault: &str,
+        recovery: Option<&RecoverySlot>,
+    ) -> (SqliteStore, Vec<u8>) {
         let dir = tmp_dir();
-        let key = key_for(PASSWORD);
+        let key = key_under(params, PASSWORD);
         let store = SqliteStore::open(&dir.join("vault.db"), &*key.sqlcipher_key()).unwrap();
         store.import(&[record("1"), record("2")]).unwrap();
         // Bookkeeping the restore must not inherit.
         store.meta_set("sync_last_digest", "deadbeef").unwrap();
         // …and app meta that it must keep.
         store.meta_set("kdf", "argon2id").unwrap();
-        identity::assign_vault_id(&store).unwrap();
+        identity::adopt_vault_id(&store, vault).unwrap();
 
         let bytes = pack::pack_store(
             &store,
             &*key.sqlcipher_key(),
-            &params().to_json().unwrap(),
+            &params.to_json().unwrap(),
             recovery,
             &dir.join("scratch"),
         )
@@ -333,6 +400,27 @@ mod tests {
         let restored = identity::vault_id(&store).unwrap();
         assert!(restored.is_some());
         assert_eq!(restored, identity::vault_id(&source).unwrap());
+    }
+
+    #[test]
+    fn a_restored_vault_answers_to_the_id_its_key_is_bound_to() {
+        let restored_id = |params: &KdfParams, filed_as| {
+            let (_, bytes) = packed(params, "a1", None);
+            let (db, sidecar) = fresh_target();
+            let secret = Secret::Password(PASSWORD);
+            let restored = restore_with(&db, &sidecar, &bytes, secret, filed_as);
+            if restored.is_err() {
+                assert!(is_empty(db.parent().unwrap()));
+            }
+            restored.map(|(_, store)| identity::vault_id(&store).unwrap().unwrap())
+        };
+        let bound = bound_to("b2");
+
+        assert_eq!(restored_id(&unbound(), None).unwrap(), "a1");
+        assert_eq!(restored_id(&unbound(), Some("c3")).unwrap(), "a1");
+        assert_eq!(restored_id(&bound, None).unwrap(), "b2");
+        assert_eq!(restored_id(&bound, Some("b2")).unwrap(), "b2");
+        assert!(restored_id(&bound, Some("a1")).is_err());
     }
 
     #[test]
@@ -428,7 +516,7 @@ mod tests {
         let (source, bytes) = packed_source_with(Some(&kit));
         let (db, sidecar) = fresh_target();
 
-        let (key, store) = restore_with(&db, &sidecar, &bytes, Secret::Code(&code)).unwrap();
+        let (key, store) = restore_with(&db, &sidecar, &bytes, Secret::Code(&code), None).unwrap();
 
         assert_eq!(
             key.biometric_material(),
@@ -443,14 +531,14 @@ mod tests {
         let (db, sidecar) = fresh_target();
         let wrong = RecoveryCode::generate();
         assert!(matches!(
-            restore_with(&db, &sidecar, &bytes, Secret::Code(&wrong)).map(|_| ()),
+            restore_with(&db, &sidecar, &bytes, Secret::Code(&wrong), None).map(|_| ()),
             Err(Error::RecoveryCodeWrong)
         ));
         assert!(is_empty(db.parent().unwrap()));
 
         let (_, without) = packed_source();
         assert!(matches!(
-            restore_with(&db, &sidecar, &without, Secret::Code(&code)).map(|_| ()),
+            restore_with(&db, &sidecar, &without, Secret::Code(&code), None).map(|_| ()),
             Err(Error::NoRecoveryKit)
         ));
         assert!(is_empty(db.parent().unwrap()));

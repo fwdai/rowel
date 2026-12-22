@@ -11,7 +11,10 @@
 //!   `.swftx` vaults derive with. The byte-compatible *legacy* read path lives
 //!   in [`super::Cryptor`] and is untouched by this module.
 //!
-//! A third descriptor, [`KdfParams::External`], derives nothing: it names a
+//! [`KdfParams::Argon2idBound`] is Argon2id bound to one lockbox at one key
+//! generation: the descriptor of every lockbox that can hold a recovery slot.
+//!
+//! A fourth descriptor, [`KdfParams::External`], derives nothing: it names a
 //! master a Rowel Server holds for an org lockbox. It exists so the sidecar
 //! and every pack header keep one shape whoever minted the key, and so the
 //! generation bookkeeping of a re-key works the same for a master the server
@@ -59,6 +62,10 @@ pub const MAX_T_COST: u32 = 64;
 pub const MAX_P_COST: u32 = 64;
 pub const MAX_PBKDF2_ITERATIONS: u32 = 10_000_000;
 
+const MAX_BOUND_FIELD_LEN: usize = 128;
+
+const INFO_BOUND_MASTER: &[u8] = b"rowel bound master v1\0";
+
 fn err<E: std::fmt::Display>(e: E) -> Error {
     Error::Crypto(e.to_string())
 }
@@ -94,6 +101,22 @@ pub enum KdfParams {
         #[serde(default, skip_serializing_if = "is_zero")]
         gen: u32,
     },
+    /// Argon2id whose output is expanded with `lockbox`, `gen` and `nonce`
+    /// ([`bind_master`]): a master good for that one lockbox at that generation.
+    /// A tag of its own, so a build from before it fails to read the descriptor
+    /// rather than derive the unbound key from it.
+    #[serde(rename = "argon2id-bound")]
+    Argon2idBound {
+        m_cost: u32,
+        t_cost: u32,
+        p_cost: u32,
+        /// base64(salt).
+        salt: String,
+        gen: u32,
+        lockbox: String,
+        /// Random and fresh for every key: binding the same key twice gives two.
+        nonce: String,
+    },
     /// PBKDF2-HMAC-SHA512 fallback / legacy shape.
     #[serde(rename = "pbkdf2-sha512")]
     Pbkdf2Sha512 {
@@ -109,6 +132,13 @@ pub enum KdfParams {
     /// shape predates the field.
     #[serde(rename = "external")]
     External { kid: String, gen: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Succession {
+    Successor,
+    Earlier,
+    Foreign,
 }
 
 impl KdfParams {
@@ -149,11 +179,81 @@ impl KdfParams {
         matches!(self, Self::External { .. })
     }
 
+    pub fn is_bound(&self) -> bool {
+        self.lockbox().is_some()
+    }
+
+    pub fn lockbox(&self) -> Option<&str> {
+        match self {
+            Self::Argon2idBound { lockbox, .. } => Some(lockbox),
+            _ => None,
+        }
+    }
+
     /// The key generation this descriptor carries (0 when it has none).
     pub fn gen(&self) -> u32 {
         match self {
-            Self::Argon2id { gen, .. } | Self::External { gen, .. } => *gen,
+            Self::Argon2id { gen, .. }
+            | Self::Argon2idBound { gen, .. }
+            | Self::External { gen, .. } => *gen,
             Self::Pbkdf2Sha512 { .. } => 0,
+        }
+    }
+
+    /// This descriptor bound to `lockbox`, with no password needed: same salt and
+    /// costs, a fresh nonce so no bind lands on a key a code was sealed over, and
+    /// generation 1, because an unbound generation is a label anyone can edit.
+    pub fn bind(&self, lockbox: &str) -> Option<Self> {
+        match self {
+            Self::Argon2id {
+                m_cost,
+                t_cost,
+                p_cost,
+                salt,
+                ..
+            } => Some(Self::Argon2idBound {
+                m_cost: *m_cost,
+                t_cost: *t_cost,
+                p_cost: *p_cost,
+                salt: salt.clone(),
+                gen: 1,
+                lockbox: lockbox.to_string(),
+                nonce: super::random_hex_id(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// How `remote` stands to the lockbox this descriptor is current for, filed
+    /// under `lockbox`. Bound keys of one lockbox are in one strict order, so two
+    /// re-keys made at once settle on one key and the other can never be brought
+    /// back. An unbound lockbox follows any key bound to its id; a bound one never
+    /// follows an unbound header, whose generation anyone can edit.
+    pub fn succession(&self, lockbox: Option<&str>, remote: &KdfParams) -> Succession {
+        use std::cmp::Ordering;
+        match (self.lockbox(), remote.lockbox()) {
+            (Some(ours), Some(theirs)) if ours != theirs => Succession::Foreign,
+            (Some(_), Some(_)) => match remote.bound_order().cmp(&self.bound_order()) {
+                Ordering::Greater => Succession::Successor,
+                Ordering::Less => Succession::Earlier,
+                // The same key: nothing to move to.
+                Ordering::Equal => Succession::Foreign,
+            },
+            (Some(_), None) => Succession::Earlier,
+            (None, Some(theirs)) if lockbox == Some(theirs) => Succession::Successor,
+            (None, Some(_)) => Succession::Foreign,
+            (None, None) if remote.gen() == 0 && self.gen() == 0 => Succession::Foreign,
+            (None, None) if remote.gen() >= self.gen() => Succession::Successor,
+            (None, None) => Succession::Earlier,
+        }
+    }
+
+    fn bound_order(&self) -> (u32, &str, &str) {
+        match self {
+            Self::Argon2idBound {
+                gen, nonce, salt, ..
+            } => (*gen, nonce, salt),
+            _ => (self.gen(), "", ""),
         }
     }
 
@@ -166,21 +266,24 @@ impl KdfParams {
         if self.is_external() {
             return Self::external(super::random_hex_id(), gen);
         }
-        match Self::default_argon2id() {
-            Self::Argon2id {
-                m_cost,
-                t_cost,
-                p_cost,
+        let salt = STANDARD.encode(random_salt());
+        match self.lockbox() {
+            Some(lockbox) => Self::Argon2idBound {
+                m_cost: DEFAULT_M_COST,
+                t_cost: DEFAULT_T_COST,
+                p_cost: DEFAULT_P_COST,
                 salt,
-                ..
-            } => Self::Argon2id {
-                m_cost,
-                t_cost,
-                p_cost,
+                gen,
+                lockbox: lockbox.to_string(),
+                nonce: super::random_hex_id(),
+            },
+            None => Self::Argon2id {
+                m_cost: DEFAULT_M_COST,
+                t_cost: DEFAULT_T_COST,
+                p_cost: DEFAULT_P_COST,
                 salt,
                 gen,
             },
-            other => other,
         }
     }
 
@@ -192,11 +295,12 @@ impl KdfParams {
         }
     }
 
-    /// The `algo` tag as stored (`"argon2id"` / `"pbkdf2-sha512"` /
-    /// `"external"`).
+    /// The `algo` tag as stored (`"argon2id"` / `"argon2id-bound"` /
+    /// `"pbkdf2-sha512"` / `"external"`).
     pub fn algo(&self) -> &'static str {
         match self {
             Self::Argon2id { .. } => "argon2id",
+            Self::Argon2idBound { .. } => "argon2id-bound",
             Self::Pbkdf2Sha512 { .. } => "pbkdf2-sha512",
             Self::External { .. } => "external",
         }
@@ -224,8 +328,22 @@ impl KdfParams {
     /// external descriptor costs nothing to hold, so there is nothing to
     /// bound.
     pub fn validate(&self) -> Result<()> {
+        if let Self::Argon2idBound { lockbox, nonce, .. } = self {
+            let sized = |field: &str| !field.is_empty() && field.len() <= MAX_BOUND_FIELD_LEN;
+            if !sized(lockbox) || !sized(nonce) {
+                return Err(Error::Crypto(
+                    "a bound key descriptor names no lockbox, or carries no nonce".into(),
+                ));
+            }
+        }
         let too_costly = match self {
             Self::Argon2id {
+                m_cost,
+                t_cost,
+                p_cost,
+                ..
+            }
+            | Self::Argon2idBound {
                 m_cost,
                 t_cost,
                 p_cost,
@@ -245,6 +363,15 @@ impl KdfParams {
     fn decoded_salt(salt: &str) -> Result<Vec<u8>> {
         STANDARD.decode(salt).map_err(err)
     }
+}
+
+/// Parsed equality: a header respaced or reordered still names the same key.
+pub fn same_descriptor(a: &str, b: &str) -> bool {
+    a == b
+        || matches!(
+            (KdfParams::from_json(a), KdfParams::from_json(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 /// Generate `SALT_LEN` cryptographically-random bytes.
@@ -279,14 +406,16 @@ pub fn derive(password: &[u8], params: &KdfParams) -> Result<Zeroizing<Vec<u8>>>
             p_cost,
             salt,
             ..
+        } => argon2id_into(password, salt, *m_cost, *t_cost, *p_cost, &mut out)?,
+        KdfParams::Argon2idBound {
+            m_cost,
+            t_cost,
+            p_cost,
+            salt,
+            ..
         } => {
-            let salt = KdfParams::decoded_salt(salt)?;
-            let params =
-                Argon2Params::new(*m_cost, *t_cost, *p_cost, Some(KEY_LEN)).map_err(err)?;
-            let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-            argon
-                .hash_password_into(password, &salt, &mut out)
-                .map_err(err)?;
+            argon2id_into(password, salt, *m_cost, *t_cost, *p_cost, &mut out)?;
+            return bind_master(&out, params);
         }
         KdfParams::Pbkdf2Sha512 { iterations, salt } => {
             let salt = KdfParams::decoded_salt(salt)?;
@@ -305,6 +434,48 @@ pub fn derive(password: &[u8], params: &KdfParams) -> Result<Zeroizing<Vec<u8>>>
         }
     }
     Ok(out)
+}
+
+fn argon2id_into(
+    password: &[u8],
+    salt: &str,
+    m_cost: u32,
+    t_cost: u32,
+    p_cost: u32,
+    out: &mut [u8],
+) -> Result<()> {
+    let salt = KdfParams::decoded_salt(salt)?;
+    let params = Argon2Params::new(m_cost, t_cost, p_cost, Some(KEY_LEN)).map_err(err)?;
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(password, &salt, out)
+        .map_err(err)
+}
+
+/// The master `bound` names, from the Argon2id output `unbound`: HKDF over the
+/// lockbox id, generation and nonce, so it reveals nothing about `unbound`.
+pub fn bind_master(unbound: &[u8], bound: &KdfParams) -> Result<Zeroizing<Vec<u8>>> {
+    let KdfParams::Argon2idBound {
+        gen,
+        lockbox,
+        nonce,
+        ..
+    } = bound
+    else {
+        return Err(Error::Crypto(
+            "only a bound key descriptor names a bound master".into(),
+        ));
+    };
+    bound.validate()?;
+    // Length-prefixed, so no two descriptors encode to the same bytes.
+    let mut info = Vec::with_capacity(INFO_BOUND_MASTER.len() + 12 + lockbox.len() + nonce.len());
+    info.extend_from_slice(INFO_BOUND_MASTER);
+    info.extend_from_slice(&(lockbox.len() as u32).to_le_bytes());
+    info.extend_from_slice(lockbox.as_bytes());
+    info.extend_from_slice(&gen.to_le_bytes());
+    info.extend_from_slice(&(nonce.len() as u32).to_le_bytes());
+    info.extend_from_slice(nonce.as_bytes());
+    let master = Zeroizing::new(super::hkdf_subkey(unbound, &info));
+    Ok(Zeroizing::new(master.to_vec()))
 }
 
 #[cfg(test)]
@@ -509,6 +680,247 @@ mod tests {
         );
     }
 
+    fn bound(salt: &[u8], gen: u32, lockbox: &str) -> KdfParams {
+        bound_under(salt, gen, lockbox, "n0")
+    }
+
+    fn bound_under(salt: &[u8], gen: u32, lockbox: &str, nonce: &str) -> KdfParams {
+        KdfParams::Argon2idBound {
+            m_cost: 256,
+            t_cost: 1,
+            p_cost: 1,
+            salt: STANDARD.encode(salt),
+            gen,
+            lockbox: lockbox.into(),
+            nonce: nonce.into(),
+        }
+    }
+
+    #[test]
+    fn a_bound_master_is_its_lockbox_generation_and_nonce_alone() {
+        let key = |params: &KdfParams| derive(b"pw", params).unwrap();
+        let ours = key(&bound(SALT_A, 3, "a1b2"));
+        assert_eq!(&*ours, &*key(&bound(SALT_A, 3, "a1b2")));
+        assert_ne!(&*ours, &*key(&bound(SALT_A, 4, "a1b2")), "a generation");
+        assert_ne!(&*ours, &*key(&bound(SALT_A, 3, "a1b3")), "a lockbox");
+        assert_ne!(&*ours, &*key(&bound(SALT_B, 3, "a1b2")), "a salt");
+        assert_ne!(
+            &*ours,
+            &*key(&bound_under(SALT_A, 3, "a1b2", "n1")),
+            "a nonce"
+        );
+        assert_ne!(&*ours, &*key(&argon(SALT_A)), "the unbound key");
+        assert_ne!(
+            &*key(&bound(SALT_A, 0x31, "a")),
+            &*key(&bound(SALT_A, 0, "a1"))
+        );
+        assert_ne!(
+            &*key(&bound_under(SALT_A, 1, "a", "bc")),
+            &*key(&bound_under(SALT_A, 1, "ab", "c"))
+        );
+    }
+
+    #[test]
+    fn binding_keeps_the_salt_and_needs_no_password() {
+        let unbound = argon(SALT_A).next_generation();
+        let master = derive(b"pw", &unbound).unwrap();
+        let bound = unbound.bind("a1b2").unwrap();
+        assert_eq!(bound.lockbox(), Some("a1b2"));
+        assert!(bound.is_bound() && !unbound.is_bound());
+        assert!(bound.validate().is_ok());
+        let salt = |params: &KdfParams| serde_json::to_value(params).unwrap()["salt"].clone();
+        assert_eq!(salt(&bound), salt(&unbound));
+        assert_eq!(
+            &*bind_master(&master, &bound).unwrap(),
+            &*derive(b"pw", &bound).unwrap()
+        );
+        assert!(bind_master(&master, &unbound).is_err(), "not a bound one");
+        assert!(bound.bind("a1b2").is_none(), "bound already");
+        assert!(KdfParams::external("kid", 1).bind("a1b2").is_none());
+        assert!(KdfParams::pbkdf2_sha512(SALT_A, 1).bind("a1b2").is_none());
+    }
+
+    #[test]
+    fn binding_the_same_descriptor_again_is_another_key() {
+        let unbound = argon(SALT_A);
+        let master = derive(b"pw", &unbound).unwrap();
+        let (first, second) = (unbound.bind("a1b2").unwrap(), unbound.bind("a1b2").unwrap());
+        assert_ne!(first, second);
+        assert_ne!(
+            &*bind_master(&master, &first).unwrap(),
+            &*bind_master(&master, &second).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_bound_lockbox_counts_its_generations_from_its_first_bound_key() {
+        let mut inflated = argon(SALT_A);
+        if let KdfParams::Argon2id { gen, .. } = &mut inflated {
+            *gen = u32::MAX;
+        }
+        for unbound in [argon(SALT_A), inflated] {
+            let first = unbound.bind("a1b2").unwrap();
+            assert_eq!(first.gen(), 1);
+            let second = first.next_generation();
+            assert_eq!(second.gen(), 2);
+            assert_eq!(
+                first.succession(Some("a1b2"), &second),
+                Succession::Successor
+            );
+            assert_eq!(second.succession(Some("a1b2"), &first), Succession::Earlier);
+        }
+    }
+
+    #[test]
+    fn a_bound_descriptor_round_trips_and_stays_bound_through_a_rekey() {
+        let first = bound(SALT_A, 0, "a1b2");
+        let json = first.to_json().unwrap();
+        assert!(json.starts_with(r#"{"algo":"argon2id-bound","#), "{json}");
+        assert!(
+            json.ends_with(r#","gen":0,"lockbox":"a1b2","nonce":"n0"}"#),
+            "{json}"
+        );
+        let back = KdfParams::from_json(&json).unwrap();
+        assert_eq!(back, first);
+        assert_eq!(back.to_json().unwrap(), json);
+        assert_eq!(first.algo(), "argon2id-bound");
+
+        let second = first.next_generation();
+        assert_eq!((second.gen(), second.lockbox()), (1, Some("a1b2")));
+        match (&first, &second) {
+            (
+                KdfParams::Argon2idBound {
+                    salt: salt_a,
+                    nonce: nonce_a,
+                    ..
+                },
+                KdfParams::Argon2idBound {
+                    salt: salt_b,
+                    nonce: nonce_b,
+                    ..
+                },
+            ) => assert!(salt_a != salt_b && nonce_a != nonce_b),
+            _ => panic!("a bound descriptor stays bound"),
+        }
+        assert!(second.validate().is_ok());
+    }
+
+    #[test]
+    fn a_bound_descriptor_names_a_lockbox_carries_a_nonce_and_keeps_to_the_ceiling() {
+        let long = "a".repeat(MAX_BOUND_FIELD_LEN + 1);
+        for refused in [
+            bound(SALT_A, 1, ""),
+            bound(SALT_A, 1, &long),
+            bound_under(SALT_A, 1, "a1b2", ""),
+            bound_under(SALT_A, 1, "a1b2", &long),
+        ] {
+            assert!(refused.validate().is_err());
+            assert!(derive(b"pw", &refused).is_err());
+        }
+        let header = |m_cost: u32, rest: &str| {
+            format!(
+                r#"{{"algo":"argon2id-bound","m_cost":{m_cost},"t_cost":3,"p_cost":4,"salt":"{}","gen":1{rest}}}"#,
+                STANDARD.encode(SALT_A)
+            )
+        };
+        let whole = r#","lockbox":"a1b2","nonce":"n0""#;
+        assert!(KdfParams::from_json(&header(256, whole)).is_ok());
+        assert!(KdfParams::from_json(&header(u32::MAX, whole)).is_err());
+        assert!(KdfParams::from_json(&header(256, r#","lockbox":"a1b2""#)).is_err());
+        assert!(KdfParams::from_json(&header(256, r#","nonce":"n0""#)).is_err());
+    }
+
+    #[test]
+    fn a_bound_lockbox_follows_only_a_later_bound_key_of_its_own() {
+        use Succession::*;
+        let ours = bound(SALT_A, 2, "a1b2");
+        let stands = |remote: &KdfParams| ours.succession(Some("a1b2"), remote);
+        assert_eq!(stands(&bound(SALT_B, 3, "a1b2")), Successor);
+        assert_eq!(stands(&bound(SALT_B, 1, "a1b2")), Earlier);
+        assert_eq!(stands(&bound(SALT_B, 3, "ffff")), Foreign);
+        assert_eq!(stands(&ours), Foreign, "its own key, written another way");
+
+        let mut relabelled = argon(SALT_B);
+        if let KdfParams::Argon2id { gen, .. } = &mut relabelled {
+            *gen = u32::MAX;
+        }
+        assert_eq!(stands(&relabelled), Earlier);
+        assert_eq!(stands(&argon(SALT_B)), Earlier);
+        assert_eq!(stands(&KdfParams::pbkdf2_sha512(SALT_B, 1)), Earlier);
+    }
+
+    #[test]
+    fn two_bound_keys_at_one_generation_stand_one_way_on_every_device() {
+        use Succession::*;
+        let a = bound_under(SALT_A, 2, "a1b2", "n1");
+        let b = bound_under(SALT_B, 2, "a1b2", "n2");
+        assert_eq!(a.succession(Some("a1b2"), &b), Successor);
+        assert_eq!(b.succession(Some("a1b2"), &a), Earlier);
+        let c = bound_under(SALT_A, 2, "a1b2", "n2");
+        assert_ne!(
+            b.succession(Some("a1b2"), &c),
+            c.succession(Some("a1b2"), &b)
+        );
+        let next = bound_under(SALT_A, 3, "a1b2", "n0");
+        assert_eq!(b.succession(Some("a1b2"), &next), Successor);
+        assert_eq!(next.succession(Some("a1b2"), &b), Earlier);
+
+        let (x, y) = (a.next_generation(), a.next_generation());
+        let stands = (x.succession(None, &y), y.succession(None, &x));
+        assert!(matches!(
+            stands,
+            (Successor, Earlier) | (Earlier, Successor)
+        ));
+    }
+
+    #[test]
+    fn an_unbound_lockbox_follows_every_bound_key_of_its_own_id() {
+        use Succession::*;
+        let ours = argon(SALT_A).next_generation();
+        let theirs = ours.bind("a1b2").unwrap();
+        assert_eq!(ours.succession(Some("a1b2"), &theirs), Successor);
+        assert_eq!(ours.succession(Some("ffff"), &theirs), Foreign);
+        assert_eq!(ours.succession(None, &theirs), Foreign);
+        let mut later = ours.next_generation().next_generation();
+        assert_eq!(later.succession(Some("a1b2"), &theirs), Successor);
+        if let KdfParams::Argon2id { gen, .. } = &mut later {
+            *gen = u32::MAX;
+        }
+        assert_eq!(later.succession(Some("a1b2"), &theirs), Successor);
+        assert_eq!(theirs.succession(Some("a1b2"), &later), Earlier);
+    }
+
+    #[test]
+    fn two_unbound_descriptors_are_told_apart_by_generation_as_before() {
+        use Succession::*;
+        let gen0 = argon(SALT_A);
+        let gen1 = gen0.next_generation();
+        let gen2 = gen1.next_generation();
+        assert_eq!(gen0.succession(None, &argon(SALT_B)), Foreign);
+        assert_eq!(gen0.succession(Some("a1b2"), &gen1), Successor);
+        assert_eq!(gen1.succession(None, &gen2), Successor);
+        assert_eq!(gen1.succession(None, &gen0.next_generation()), Successor);
+        assert_eq!(gen2.succession(None, &gen1), Earlier);
+        assert_eq!(gen1.succession(None, &gen0), Earlier);
+        let org = KdfParams::external("k1", 2);
+        assert_eq!(org.succession(None, &org.next_generation()), Successor);
+        assert_eq!(org.succession(None, &KdfParams::external("k0", 1)), Earlier);
+    }
+
+    #[test]
+    fn a_descriptor_written_another_way_is_the_same_one() {
+        for params in [argon(SALT_A).next_generation(), bound(SALT_A, 2, "a1b2")] {
+            let json = params.to_json().unwrap();
+            let respaced = json.replacen('{', "{ ", 1);
+            assert_ne!(json, respaced);
+            assert!(same_descriptor(&json, &json) && same_descriptor(&json, &respaced));
+            let other = params.next_generation().to_json().unwrap();
+            assert!(!same_descriptor(&json, &other));
+        }
+        assert!(same_descriptor("not json", "not json"));
+        assert!(!same_descriptor("not json", "not  json"));
+    }
+
     #[test]
     fn default_argon2id_uses_owasp_params_and_fresh_salt() {
         let a = KdfParams::default_argon2id();
@@ -580,6 +992,10 @@ mod tests {
     #[test]
     fn algo_tag() {
         assert_eq!(KdfParams::default_argon2id().algo(), "argon2id");
+        assert_eq!(
+            KdfParams::default_argon2id().bind("a1b2").unwrap().algo(),
+            "argon2id-bound"
+        );
         assert_eq!(KdfParams::pbkdf2_sha512(SALT_A, 1).algo(), "pbkdf2-sha512");
     }
 
