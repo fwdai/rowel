@@ -1130,7 +1130,11 @@ mod tests {
         );
 
         let bare = Target::Origin("example.com".into());
-        assert!(bare.matches(&Probe::Origin("http://example.com/")));
+        assert!(bare.matches(&Probe::Origin("https://example.com/")));
+        assert!(
+            !bare.matches(&Probe::Origin("http://example.com/")),
+            "no scheme is https"
+        );
 
         let ported = Target::Origin("https://example.com:8443".into());
         assert!(ported.matches(&Probe::Origin("https://example.com:8443/")));

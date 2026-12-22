@@ -3043,8 +3043,9 @@ fn served(store: &SqliteStore, cipher: &PayloadCipher, page_url: &str) -> Vec<St
     ids
 }
 
-// A login saved for HTTPS is not served to the plain-HTTP page of the same
-// host — the page a network attacker can stand up — nor to another port.
+// A login saved for HTTPS, or with no scheme, is not served to the plain-HTTP
+// page of the same host — the page a network attacker can stand up — nor to
+// another port. One saved for HTTP is served to both.
 #[test]
 fn an_https_login_is_not_served_to_an_http_page_or_another_port() {
     let (_dir, store, cipher) = vault();
@@ -3059,15 +3060,16 @@ fn an_https_login_is_not_served_to_an_http_page_or_another_port() {
         &bank_login("port", "https://bank.com:8443"),
     );
     seed(&store, &cipher, &bank_login("typed", "bank.com"));
+    seed(&store, &cipher, &bank_login("plain", "http://bank.com"));
 
     assert_eq!(
         served(&store, &cipher, "https://bank.com/"),
-        ["tls", "typed"]
+        ["plain", "tls", "typed"]
     );
-    assert_eq!(served(&store, &cipher, "http://bank.com/"), ["typed"]);
+    assert_eq!(served(&store, &cipher, "http://bank.com/"), ["plain"]);
     assert_eq!(
         served(&store, &cipher, "https://bank.com:8443/"),
-        ["port", "tls", "typed"]
+        ["plain", "port", "tls", "typed"]
     );
 }
 

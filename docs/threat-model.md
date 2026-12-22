@@ -2129,11 +2129,11 @@ What the user could copy out of the app for the site in front of them:
   - **never**: no page. The website stays on the login, for the user and
     for search, and is never filled.
 
-  Under site and exact, scheme and port count (`host::site_matches`): a
-  login saved for `https://` is not served to an `http://` page (except
-  `localhost`, `127.0.0.1` and `::1`), one saved with an explicit port is
-  served only to that port, and one saved with no scheme matches by host
-  alone. A rule this build does not know, written by a newer one, fills
+  Under site and exact, scheme and port count (`host::site_matches`): an
+  `http://` page is served only a login saved for `http://` (except on
+  `localhost`, `127.0.0.1` and `::1`), one saved with no scheme (`bank.com`)
+  is read as saved for `https://`, and one saved with an explicit port is
+  served only to that port. A rule this build does not know, written by a newer one, fills
   nothing. A login with no website is held to its passkey's rpId under the
   site rule.
 - **The rules are enforced in Rust.** The extension is handed only the

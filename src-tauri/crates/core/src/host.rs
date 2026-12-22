@@ -181,15 +181,16 @@ pub fn website_matches(page_url: &str, website: &Website) -> bool {
 /// an importer wrote it) may be served to the page at `page_url`: its host
 /// matches by [`host_matches`], and the page is no weaker than what was saved.
 ///
-/// - Saved for `https://` and asked for by an `http://` page: refused, since
-///   anyone on the network can serve that page. A page on the machine itself
-///   (`localhost`, `127.0.0.1`, `::1`) is the one exception.
+/// - Asked for by an `http://` page: served only when the login was saved
+///   for `http://`, since anyone on the network can serve that page. Saved
+///   with no scheme (`bank.com`) is read as saved for `https://`. A page on
+///   the machine itself (`localhost`, `127.0.0.1`, `::1`) is the one
+///   exception.
 /// - Saved with an explicit port (`https://bank.com:8443`, `bank.com:8443`,
 ///   `https://bank.com:443`): the page has to be on that port, with or
 ///   without a scheme typed, and even when it is the scheme's default.
 ///   Another port on the same host is another server.
 /// - Saved with no port: any port on the host.
-/// - Saved with no scheme (`bank.com`): no scheme is checked.
 ///
 /// A saved value whose scheme or port does not read as one is served to no
 /// page.
@@ -208,7 +209,8 @@ fn page_matches(page_url: &str, saved: &str, rule: &str) -> bool {
     let Some(saved) = admitted(&site, saved, rule) else {
         return false;
     };
-    if saved.scheme.as_deref() == Some("https") && page.scheme() == "http" && !is_loopback(&page) {
+    let plain_page = page.scheme() == "http" && !is_loopback(&page);
+    if plain_page && saved.scheme.as_deref() != Some("http") {
         return false;
     }
     match saved.port {
@@ -539,14 +541,20 @@ mod tests {
         assert!(!site_matches("http://[::1]:3000/", "https://[::1]:443"));
     }
 
-    // Typed without a scheme, no scheme is checked; a port typed is still
-    // a port, as explicit as one after `https://`.
+    // Saved without a scheme, a login is one saved for HTTPS: no plain HTTP
+    // page gets it but one on the machine itself. A port typed is still a
+    // port, as explicit as one after `https://`.
     #[test]
-    fn a_login_saved_without_a_scheme_checks_no_scheme() {
-        assert!(site_matches("http://bank.com/", "bank.com"));
+    fn a_login_saved_without_a_scheme_is_saved_for_https() {
+        assert!(site_matches("https://bank.com/", "bank.com"));
+        assert!(!site_matches("http://bank.com/", "bank.com"));
+        assert!(!site_matches("http://online.bank.com/", "bank.com"));
+        assert!(!site_matches("http://192.168.1.1/", "192.168.1.1"));
+        assert!(site_matches("http://192.168.1.1/", "http://192.168.1.1"));
         assert!(site_matches("https://bank.com:8443/", "bank.com"));
-        assert!(site_matches("http://bank.com:8443/", "bank.com:8443"));
-        assert!(!site_matches("http://bank.com:9000/", "bank.com:8443"));
+        assert!(site_matches("https://bank.com:8443/", "bank.com:8443"));
+        assert!(!site_matches("http://bank.com:8443/", "bank.com:8443"));
+        assert!(!site_matches("https://bank.com:9000/", "bank.com:8443"));
         assert!(!site_matches("https://bank.com:8443/", "bank.com:443"));
         assert!(site_matches("https://bank.com/", "bank.com:443"));
         assert!(!site_matches("http://localhost:3000/", "localhost:443"));
@@ -686,7 +694,8 @@ mod tests {
             ("http://online.bank.com/", "https://bank.com", &[]),
             ("https://bank.com/", "http://bank.com", &[S, E]),
             ("http://bank.com/", "http://bank.com", &[S, E]),
-            ("http://bank.com/", "bank.com", &[S, E]),
+            ("http://bank.com/", "bank.com", &[]),
+            ("https://bank.com/", "bank.com", &[S, E]),
             ("http://localhost:3000/", "https://localhost:3000", &[S, E]),
             ("http://127.0.0.1/", "https://127.0.0.1", &[S, E]),
             ("http://[::1]:8080/", "https://[::1]:8080", &[S, E]),
