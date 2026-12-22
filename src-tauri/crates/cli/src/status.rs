@@ -6,9 +6,10 @@
 //! over, and the sidecar's —
 //! whether they exist and whether the app knows them. Nothing here lets a
 //! client in or makes one: a key that is not yet let in is reported, not
-//! associated, and the shared one is not adopted (reading a record from an
-//! earlier release does bring it up to date: into the secure store, with a
-//! key pair, which a lockbox that knows the old key is then bound to).
+//! associated, and the shared one is not adopted or changed (reading any
+//! other record from an earlier release does bring it up to date: into the
+//! secure store, with a key pair, which a lockbox that knows the old key is
+//! then bound to).
 
 use rowel_broker::client::{Peer, PeerError};
 use rowel_broker::protocol::Code;
@@ -75,12 +76,20 @@ pub fn run() -> i32 {
             };
             Some((what, Keys::for_agent(&platform)?))
         })
+        .map(|(what, keys)| (what, keys, false))
         .collect::<Vec<_>>();
     if let Some(shared) = Keys::for_platform(Role::Agent) {
-        agents.push(("shared by every agent".to_string(), shared));
+        agents.push(("shared by every agent".to_string(), shared, true));
     }
-    for (what, keys) in agents {
-        match keys.load_proving() {
+    for (what, keys, shared) in agents {
+        // The shared record is left as an older release reads it until a
+        // platform takes it over: pairing would replace the key it sends.
+        let loaded = if shared {
+            keys.load_locked()
+        } else {
+            keys.load_proving()
+        };
+        match loaded {
             Ok(Some(key)) if key.adopted_by.is_some() => {}
             Ok(Some(key)) => records.push((format!("agent key ({what}):"), keys, Some(key))),
             Ok(None) => {}
@@ -125,6 +134,10 @@ pub fn run() -> i32 {
             println!("{label:<13} {where_} (not created yet; {first_use} creates it)");
             continue;
         };
+        if key.identity().is_none() {
+            println!("{label:<13} {where_} (from an earlier release; the first agent to run takes it over)");
+            continue;
+        }
         let known = match (peer.as_mut(), open) {
             (None, _) => unreachable.clone(),
             (Some(_), Some(false)) => "unknown (vault locked)".to_string(),

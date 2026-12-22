@@ -398,18 +398,20 @@ impl Keys {
         Ok(key)
     }
 
+    /// [`Keys::load`] under the lock file. A read can move a file record
+    /// into the store, and unlocked that write could land over a pair
+    /// another process saved meanwhile.
+    pub fn load_locked(&self) -> io::Result<Option<ClientKey>> {
+        let _held = self.lock()?;
+        self.load()
+    }
+
     /// [`Keys::load`], giving a pre-proof record its pair but minting
     /// nothing: for `status`. A shared record a platform took is left alone.
     pub fn load_proving(&self) -> io::Result<Option<ClientKey>> {
-        let unpaired = |key: &ClientKey| key.secret.is_none() && key.adopted_by.is_none();
+        let _held = self.lock()?;
         match self.load()? {
-            Some(key) if unpaired(&key) => {
-                let _held = self.lock()?;
-                match self.load()? {
-                    Some(key) if unpaired(&key) => self.proving(key).map(Some),
-                    other => Ok(other),
-                }
-            }
+            Some(key) if key.adopted_by.is_none() => self.proving(key).map(Some),
             other => Ok(other),
         }
     }
@@ -1299,6 +1301,7 @@ mod tests {
         assert_eq!(keys.load_proving().unwrap(), Some(taken));
 
         keys.save(&key("Claude at work")).unwrap();
+        assert_eq!(keys.load_locked().unwrap(), Some(key("Claude at work")));
         let paired = keys.load_proving().unwrap().unwrap();
         assert!(paired.identity().is_some());
         assert_eq!(keys.load().unwrap(), Some(paired));
