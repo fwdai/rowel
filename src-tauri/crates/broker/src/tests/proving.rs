@@ -497,3 +497,31 @@ fn a_binding_that_does_not_keep_lets_nobody_in() {
     refused(&sidecar.send(&mut connection, "list-visible", json!({})));
     assert_eq!(clients(&connection)[0].auth_key, None);
 }
+
+// Two lockboxes let the same client in before keys were proved. The switch
+// from one to the other happens under a connection that stays up.
+#[test]
+fn a_switch_to_another_lockbox_that_knows_the_old_key_binds_it_there_too() {
+    let mut connection = granting(Mock::unlocked().known_sidecar(NAME, SIDECAR_KEY));
+    let identity = Identity::generate();
+    let other_lockbox = clients(&connection);
+    let sidecar = on(&mut connection);
+    test_associate_from(&sidecar, &mut connection, &identity, SIDECAR_KEY);
+
+    *connection.host().clients.borrow_mut() = other_lockbox;
+    connection.host().session.set(1);
+    assert_eq!(clients(&connection)[0].auth_key, None);
+
+    assert_eq!(
+        sidecar.send(&mut connection, "resolve", resolve())["value"],
+        "sk_test_mock"
+    );
+    assert_eq!(
+        clients(&connection)[0].auth_key,
+        Some(identity.public_key())
+    );
+    let stranger = on(&mut connection);
+    let mut request = resolve();
+    request["keys"] = json!([{ "id": NAME, "key": SIDECAR_KEY }]);
+    refused(&stranger.send(&mut connection, "resolve", request));
+}

@@ -1143,11 +1143,13 @@ impl<H: Host> Connection<H> {
                 }),
         );
         let find = |known: Vec<Client>| {
-            keys.iter()
-                .find_map(|key| known.iter().find(|c| key.admits(c)).cloned())
+            keys.iter().find_map(|key| {
+                let client = known.iter().find(|c| key.admits(c))?;
+                Some((client.clone(), key.possessed.clone()))
+            })
         };
         let here = find(self.host.clients());
-        let mut roaming = find(self.roaming_clients());
+        let mut roaming = find(self.roaming_clients()).map(|(client, _)| client);
         if self.host.session() != session {
             return Err(Code::DatabaseNotOpened);
         }
@@ -1155,10 +1157,20 @@ impl<H: Host> Connection<H> {
         // a test-associate, and proofs from before a switch changed. Never
         // fall back to a different role if the open lockbox's record is off.
         let (is_here, roams) = (here.is_some(), roaming.is_some());
-        let client = here
-            .or_else(|| roaming.take())
-            .ok_or(Code::AssociationFailed)?;
+        let (mut client, possessed) = match here {
+            Some(here) => here,
+            None => (roaming.take().ok_or(Code::AssociationFailed)?, None),
+        };
         self.host.client_access().check(client.kind)?;
+        // The lockbox changed under a live connection to one that knows the
+        // same pre-proof key: this connection proved the pair it was bound
+        // to elsewhere, so the record here is bound too, rather than left
+        // open to that key until the client reconnects.
+        if let Some(auth_key) = possessed {
+            if client.auth_key.is_none() && client.kind != ClientKind::Extension {
+                client = self.host.bind_client(&client.key, &auth_key)?;
+            }
+        }
         if let Some(beside) = roaming {
             self.prove(&beside, None);
         }
