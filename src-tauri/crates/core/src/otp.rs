@@ -405,9 +405,11 @@ mod tests {
     // The bug this guards against: the range allowed 10 digits, which the
     // generator panics on, and nothing accepting a value ever generated from
     // it — so the first code asked for took down whatever thread asked. Every
-    // combination the readers accept has to come out as a code.
+    // digit count, hash and window the readers accept has to come out as a
+    // code. The seed is not part of that: one that is not base32 reads, and
+    // generating from it is an error rather than a panic.
     #[test]
-    fn generates_for_everything_it_accepts() {
+    fn generates_for_every_parameter_it_accepts() {
         for digits in DIGITS {
             for algorithm in [
                 OtpAlgorithm::Sha1,
@@ -502,6 +504,7 @@ mod tests {
 
     #[test]
     fn rejects_an_empty_or_unusable_seed() {
+        assert!(code_at("otpauth://totp/A?secret=!!!!", 59).is_err());
         assert!(parse("").is_err());
         assert!(parse("   ").is_err());
         assert!(parse("otpauth://totp/Acme?issuer=Acme").is_err());
