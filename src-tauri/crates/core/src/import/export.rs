@@ -469,10 +469,14 @@ fn cxf_item(e: &ImportedEntry) -> Value {
             credentials.extend(e.passkeys.iter().map(cxf_passkey));
             if let Some(secret) = &e.otp {
                 // CXF spells the parameters out beside the seed, so the stored
-                // value is taken apart here. Something we cannot read goes out
-                // verbatim with the defaults — the same guess as before, and a
-                // reader that understands it has lost nothing.
-                let p = otp::parse(secret).unwrap_or_else(|_| OtpParams {
+                // value is taken apart here — as it is written (`otp::read`),
+                // not as we would generate from it: a digit count we refuse is
+                // still the enrolment, and it goes out as the seed and that
+                // count rather than as a URI in the seed's place. Something we
+                // cannot read at all goes out verbatim with the defaults — the
+                // same guess as before, and a reader that understands it has
+                // lost nothing.
+                let p = otp::read(secret).unwrap_or_else(|_| OtpParams {
                     secret: secret.clone(),
                     ..Default::default()
                 });
