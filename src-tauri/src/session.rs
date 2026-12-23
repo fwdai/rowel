@@ -386,12 +386,15 @@ fn end(app: &AppHandle, announce: bool, applies: impl FnOnce(&Session) -> bool) 
         crate::workspace::record_item_count(app, &workspace, count);
     }
     let was_open = ended.is_some();
-    if let Some(ended) = ended {
-        ended.finish(app);
-    }
     // The epoch read under the sealing guard; a later read could be a newer open's.
     if was_open || announce {
         events::vault_locked(app, sealed.epoch);
+    }
+    // Last, with the vault sealed and the lock screen told: the clipboard is
+    // reached through its plugin's lock, the one on this path that is not ours
+    // and that a panic under it closes.
+    if let Some(ended) = ended {
+        ended.finish(app);
     }
     was_open
 }
@@ -506,7 +509,8 @@ fn seal(state: &AppState) -> Sealed {
 // Called under the session guard that made the change, so announcements keep
 // its order. Memory only, and nothing here may take the session lock. Every
 // lock the end of a session takes is a `crate::mutex::Mutex` or recovers from
-// poison itself, so a panic elsewhere cannot leave a session that will not end.
+// poison itself, so a panic elsewhere cannot leave a session that will not
+// end — all but the clipboard plugin's, which `end` leaves for last.
 fn announce_opened(app: &AppHandle) {
     app.state::<crate::grants::PathGrants>().session_opened();
     crate::exchange::session_opened();
@@ -938,6 +942,9 @@ pub(crate) mod lock_scope {
         }
         let end = body_of(source, "\nfn end(");
         assert!(at(&end, "announce_ended(app)") < at(&end, "ended.finish(app)"));
+        // The clipboard goes through a lock that is not ours: the lock screen
+        // is told before it is tried.
+        assert!(at(&end, "events::vault_locked(") < at(&end, "ended.finish(app)"));
 
         // A lease that comes back as another lockbox is a switch: the
         // lockbox it was taken from is told it ended — its agent grants and
