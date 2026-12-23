@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use super::blocking;
 use crate::auth::{self, LockoutState};
-use crate::crypto::{self, Cryptor, KdfParams, VaultKey};
+use crate::crypto::{self, same_descriptor, Cryptor, KdfParams, Succession, VaultKey};
 use crate::error::{Error, Result};
 #[cfg(desktop)]
 use crate::nearby::{
@@ -31,6 +31,7 @@ use crate::nearby::{
     password_changed as nearby_password_changed,
 };
 use crate::state::AppState;
+use crate::store::{identity, SqliteStore};
 use crate::sync::{self, engine, pack, MarkerKey};
 use crate::workspace::PRIMARY_ID;
 use crate::{appkey, retired, storage};
@@ -292,8 +293,8 @@ impl OpenVault {
         let session = state.session.lock();
         let key = session.key()?;
         let account = if session.sync_configured {
-            let vault_id = crate::store::identity::vault_id(session.store()?)
-                .map_err(crate::session::store_err)?;
+            let vault_id =
+                identity::vault_id(session.store()?).map_err(crate::session::store_err)?;
             // A vault that never synced has no pack to adopt a password from.
             vault_id
                 .ok_or(Error::NoRemoteVault)
@@ -349,7 +350,8 @@ pub(crate) fn key_for_packs(
 /// proved by opening the pack's snapshot with it, together with that header —
 /// or `None` when the workspace at `dir` (on `current_key`) has nothing to
 /// adopt: the header is its own descriptor, or one it has retired (the run
-/// merges and re-seals that one by itself), or it has no descriptor at all.
+/// merges and re-seals that one by itself), or no later key of this lockbox
+/// ([`KdfParams::succession`]), or the workspace has no descriptor at all.
 ///
 /// `InvalidPassword` when the derived key does not open the snapshot: a typo,
 /// or a copy in the account that this user never re-keyed. Blocking: an
@@ -366,15 +368,21 @@ pub(crate) fn key_for_pack(
     };
     let unpacked = pack::unpack(pack_bytes).map_err(engine::remote_pack_error)?;
     let header = unpacked.kdf_params_json;
-    if header == sidecar
+    if same_descriptor(&header, &sidecar)
         || retired::load(dir, current_key, workspace_id)
             .iter()
-            .any(|r| r.kdf == header)
+            .any(|r| same_descriptor(&r.kdf, &header))
     {
         return Ok(None);
     }
     // Bounds-checked on the way in: a header is attacker-writable.
     let params = KdfParams::from_json(&header)?;
+    let lockbox = vault_id_in(dir, current_key)?;
+    if KdfParams::from_json(&sidecar)?.succession(lockbox.as_deref(), &params)
+        != Succession::Successor
+    {
+        return Ok(None);
+    }
     let key = VaultKey::Argon2 {
         master: crypto::derive(password.as_bytes(), &params)?,
     };
@@ -387,6 +395,14 @@ pub(crate) fn key_for_pack(
         Err(Error::VaultTooNew) => Err(Error::VaultTooNew),
         Err(_) => Err(Error::InvalidPassword),
     }
+}
+
+/// Read from the lockbox's own database: the registry has no id for one that
+/// never synced.
+fn vault_id_in(dir: &Path, key: &VaultKey) -> Result<Option<String>> {
+    SqliteStore::open(&dir.join(storage::DB_FILE), &*key.sqlcipher_key())
+        .and_then(|store| identity::vault_id(&store))
+        .map_err(crate::session::store_err)
 }
 
 /// Every other lockbox on this device that syncs and whose key the ring holds,

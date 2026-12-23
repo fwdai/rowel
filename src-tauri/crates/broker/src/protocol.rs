@@ -207,6 +207,11 @@ fn decode_nonce(text: &str) -> Option<[u8; NONCE_LEN]> {
     STANDARD.decode(text).ok()?.try_into().ok()
 }
 
+/// Set in the sealed `get-databasehash` reply by a host that checks key
+/// proofs, so a client can refuse to say anything of its key to a host that
+/// would only compare it. Sealed, so a relay cannot add it for an older host.
+pub const KEY_PROOFS: &str = "keyProofs";
+
 /// One extension's session: this side's key pair, and once the extension has
 /// sent its public key, the box the two share.
 pub struct Session {
@@ -259,6 +264,19 @@ impl Session {
             "success": "true",
             "nonce": STANDARD.encode(next),
             "publicKey": STANDARD.encode(self.secret.public_key().as_bytes()),
+        })
+    }
+
+    pub fn proves(&self, identity: &str, proof: &str) -> bool {
+        self.client_key()
+            .is_some_and(|client| crate::proof::holds(&self.secret, client, identity, proof))
+    }
+
+    /// Whether the client knows the pre-proof key `legacy`, without sending it.
+    pub fn knows(&self, legacy: &str, identity: &str, proof: &str) -> bool {
+        let host = STANDARD.encode(self.secret.public_key().as_bytes());
+        self.client_key().is_some_and(|client| {
+            crate::proof::legacy_holds(legacy, client, &host, identity, proof)
         })
     }
 

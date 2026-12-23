@@ -209,18 +209,58 @@ fn otp_code(entry: &Entry) -> Option<String> {
 /// The `meta` key the clients let in are sealed under.
 pub const CLIENTS_META: &str = "browser_clients";
 
-pub fn clients_in(store: &SqliteStore) -> Vec<Client> {
+/// The key each proving client proves, by the key it is filed under. A row
+/// of its own, not a field of the clients' row: a build from before keys
+/// were proved rewrites that row whole and would drop the field, leaving
+/// every client let in by its public key again.
+pub const CLIENT_AUTH_KEYS_META: &str = "client_auth_keys";
+
+fn meta_json<T: serde::de::DeserializeOwned + Default>(store: &SqliteStore, key: &str) -> T {
     store
-        .meta_get(CLIENTS_META)
+        .meta_get(key)
         .ok()
         .flatten()
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default()
 }
 
+pub fn clients_in(store: &SqliteStore) -> Vec<Client> {
+    // Two rows, two reads: a write landing between them would pair one
+    // list with the other's keys, and a client could read as not proving.
+    let auth_keys = || store.meta_get(CLIENT_AUTH_KEYS_META).ok().flatten();
+    let (mut clients, auth_keys) = loop {
+        let before = auth_keys();
+        let clients: Vec<Client> = meta_json(store, CLIENTS_META);
+        if auth_keys() == before {
+            break (clients, before);
+        }
+    };
+    let auth_keys: HashMap<String, String> = auth_keys
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    for client in &mut clients {
+        client.auth_key = auth_keys.get(&client.key).cloned();
+    }
+    clients
+}
+
 pub fn write_clients(store: &SqliteStore, clients: &[Client]) -> Result<()> {
+    let auth_keys: HashMap<&str, &str> = clients
+        .iter()
+        .filter_map(|c| Some((c.key.as_str(), c.auth_key.as_deref()?)))
+        .collect();
+    let plain: Vec<Client> = clients
+        .iter()
+        .map(|c| Client {
+            auth_key: None,
+            ..c.clone()
+        })
+        .collect();
     store
-        .meta_set(CLIENTS_META, &serde_json::to_string(clients)?)
+        .meta_set_many(&[
+            (CLIENT_AUTH_KEYS_META, &serde_json::to_string(&auth_keys)?),
+            (CLIENTS_META, &serde_json::to_string(&plain)?),
+        ])
         .map_err(store_err)
 }
 

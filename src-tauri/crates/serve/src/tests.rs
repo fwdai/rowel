@@ -19,6 +19,7 @@ use rowel_broker::actions::{ClientKind, Connection};
 use rowel_broker::client::{Channel, Peer, PeerError};
 use rowel_broker::grant::{Approval, ItemSelector, Mode, Target};
 use rowel_broker::policy::{AgentSelector, Rule};
+use rowel_broker::proof::Identity;
 use rowel_broker::protocol::Code;
 use rowel_broker::testing::Extension;
 use rowel_core::store::VaultStore;
@@ -279,15 +280,16 @@ fn an_association_waits_for_the_answer_and_is_then_stored_and_on_the_log() {
     let data = seeded();
     let notices = Notices::default();
     let host = data.host(&notices);
+    let pair = Identity::generate();
+    let new_key = pair.public_key();
     let asked = {
         let host = host.clone();
         thread::spawn(move || {
             let mut peer = Peer::connect(Connection::new(host), "rowel-mcp").unwrap();
             let hello = json!({ "kind": "agent", "platform": "codex", "version": "1", "capabilities": ["grants"] });
-            peer.call(
-                "associate",
-                json!({ "key": peer.public_key(), "idKey": "new-agent-key", "hello": hello }),
-            )
+            let message = json!({ "key": peer.public_key(), "hello": hello });
+            let message = proving(&mut peer, &pair, None, message, "idKey");
+            peer.call("associate", message)
         })
     };
     let id = pending_id(&host);
@@ -298,7 +300,7 @@ fn an_association_waits_for_the_answer_and_is_then_stored_and_on_the_log() {
         "{line}"
     );
     assert!(
-        !line.contains("new-agent-key"),
+        !line.contains(&new_key),
         "the key is shown by its ends: {line}"
     );
     host.answer(AnswerRequest {
@@ -311,13 +313,14 @@ fn an_association_waits_for_the_answer_and_is_then_stored_and_on_the_log() {
         reply["id"], "Codex",
         "the platform's label when no name is given"
     );
-    assert_eq!(reply["clientId"], "new-agent-key");
+    assert_eq!(reply["clientId"], new_key.as_str());
 
     let clients = data.open().store;
     let clients = rowel_broker::lockbox::clients_in(&clients);
-    let stored = clients.iter().find(|c| c.key == "new-agent-key").unwrap();
+    let stored = clients.iter().find(|c| c.key == new_key).unwrap();
     assert_eq!(stored.name, "Codex");
     assert_eq!(stored.kind, ClientKind::Agent);
+    assert_eq!(stored.auth_key.as_deref(), Some(new_key.as_str()));
     assert_eq!(data.rows(), vec![("associated".to_string(), None)]);
 }
 
@@ -329,10 +332,9 @@ fn a_denied_association_is_refused() {
         let host = host.clone();
         thread::spawn(move || {
             let mut peer = Peer::connect(Connection::new(host), "rowel-mcp").unwrap();
-            peer.call(
-                "associate",
-                json!({ "key": peer.public_key(), "idKey": "k2", "hello": { "kind": "agent" } }),
-            )
+            let message = json!({ "key": peer.public_key(), "hello": { "kind": "agent" } });
+            let message = proving(&mut peer, &Identity::generate(), None, message, "idKey");
+            peer.call("associate", message)
         })
     };
     let id = pending_id(&host);
@@ -1593,6 +1595,158 @@ fn a_key_the_lockbox_lets_in_is_let_in_again_without_an_ask() {
     );
     assert!(data.rows().is_empty(), "nothing new to record");
     peer.call("list-visible", json!({})).unwrap();
+}
+
+// --- a key that is proved ------------------------------------------------------------
+
+/// `message` with `identity` under `field`, its proof for `peer`'s session,
+/// and the proof that the sender knows the pre-proof key `legacy`.
+fn proving(
+    peer: &mut Peer<Connection<HeadlessHost>>,
+    identity: &Identity,
+    legacy: Option<&str>,
+    mut message: Value,
+    field: &str,
+) -> Value {
+    message[field] = identity.public_key().into();
+    message["keyProof"] = peer.key_proof(identity).unwrap().into();
+    if let Some(legacy) = legacy {
+        message["legacyProof"] = peer.legacy_proof(legacy, identity).unwrap().into();
+    }
+    message
+}
+
+/// A connection let in as the client the lockbox knows by the pre-proof
+/// `key`, as the command line's first run after the upgrade does.
+fn bound(
+    host: &HeadlessHost,
+    name: &str,
+    key: &str,
+    identity: &Identity,
+) -> Peer<Connection<HeadlessHost>> {
+    let mut peer = Peer::connect(Connection::new(host.clone()), "rowel-mcp").unwrap();
+    let message = proving(&mut peer, identity, Some(key), json!({ "id": name }), "key");
+    peer.call("test-associate", message).unwrap();
+    peer
+}
+
+#[test]
+fn clients_from_before_are_bound_in_the_lockbox_and_keep_their_rules() {
+    let data = seeded();
+    config_with(&data, vec![stripe_rule(AGENT_KEY, Approval::Auto)]);
+    let notices = Notices::default();
+    let host = data.host(&notices);
+    let (agent_pair, sidecar_pair) = (Identity::generate(), Identity::generate());
+
+    let mut agent = bound(&host, "Claude Code", AGENT_KEY, &agent_pair);
+    let reply = agent
+        .call("request-grant", header_request("check the balance"))
+        .unwrap();
+    assert_eq!(reply["state"], "active", "the rule names the key it had");
+    let mut sidecar = bound(&host, "Rowel CLI", SIDECAR_KEY, &sidecar_pair);
+    let resolve = json!({
+        "grantId": reply["grantId"],
+        "ref": format!("rowel://default/{STRIPE}/apiKey"),
+        "context": { "target": { "http": { "host": "api.stripe.com", "path": "/v1/balance", "method": "GET" } } },
+    });
+    let value = sidecar.call("resolve", resolve.clone()).unwrap();
+    assert_eq!(value["value"], "sk_live_123456789");
+    assert!(
+        host.pending().is_empty() && notices.lines().is_empty(),
+        "nobody was asked"
+    );
+
+    let logged: Vec<_> = data
+        .rows()
+        .into_iter()
+        .filter(|(event, _)| event == "associated")
+        .collect();
+    assert_eq!(logged.len(), 2, "each binding is on the log");
+    assert!(logged
+        .iter()
+        .all(|(_, detail)| detail.as_deref().is_some_and(|d| d.contains("bound"))));
+
+    let stored = rowel_broker::lockbox::clients_in(&data.open().store);
+    assert_eq!(stored.len(), 2, "no record was added");
+    for (key, pair) in [(AGENT_KEY, &agent_pair), (SIDECAR_KEY, &sidecar_pair)] {
+        let client = stored.iter().find(|c| c.key == key).unwrap();
+        assert_eq!(client.auth_key, Some(pair.public_key()));
+    }
+
+    let mut stranger = Peer::connect(Connection::new(host.clone()), "rowel-mcp").unwrap();
+    for key in [SIDECAR_KEY.to_string(), sidecar_pair.public_key()] {
+        let presented = stranger.call("test-associate", json!({ "id": "Rowel CLI", "key": key }));
+        assert_eq!(refused(presented.unwrap_err()), Code::AssociationFailed);
+        let mut beside = resolve.clone();
+        beside["keys"] = json!([{ "id": "Rowel CLI", "key": key }]);
+        let resolved = stranger.call("resolve", beside);
+        assert_eq!(refused(resolved.unwrap_err()), Code::AssociationFailed);
+        let asked = stranger.call(
+            "associate",
+            json!({
+                "key": stranger.public_key(),
+                "idKey": key,
+                "hello": { "kind": "sidecar", "platform": "cli" },
+            }),
+        );
+        assert_eq!(refused(asked.unwrap_err()), Code::AssociationFailed);
+    }
+    assert!(host.pending().is_empty(), "nobody was asked");
+
+    // It binds once.
+    let another = Identity::generate();
+    let message = proving(
+        &mut stranger,
+        &another,
+        Some(SIDECAR_KEY),
+        json!({ "id": "Rowel CLI" }),
+        "key",
+    );
+    let again = stranger.call("test-associate", message);
+    assert_eq!(refused(again.unwrap_err()), Code::AssociationFailed);
+
+    let mut later = bound(&host, "Rowel CLI", SIDECAR_KEY, &sidecar_pair);
+    later.call("resolve", resolve).unwrap();
+}
+
+#[test]
+fn an_association_that_proves_its_key_is_stored_as_proving() {
+    let data = seeded();
+    let notices = Notices::default();
+    let host = data.host(&notices);
+    let pair = Identity::generate();
+    let key = pair.public_key();
+    let asked = {
+        let (host, pair) = (host.clone(), Identity::from_secret(&pair.secret()).unwrap());
+        thread::spawn(move || {
+            let mut peer = Peer::connect(Connection::new(host), "rowel-mcp").unwrap();
+            let hello = json!({ "kind": "sidecar", "platform": "cli" });
+            let message = json!({ "key": peer.public_key(), "hello": hello });
+            let message = proving(&mut peer, &pair, None, message, "idKey");
+            peer.call("associate", message)
+        })
+    };
+    let id = pending_id(&host);
+    host.answer(AnswerRequest {
+        id,
+        ..AnswerRequest::default()
+    })
+    .unwrap();
+    let reply = asked.join().unwrap().unwrap();
+    assert_eq!(reply["clientId"], key.as_str());
+
+    let stored = rowel_broker::lockbox::clients_in(&data.open().store);
+    let client = stored.iter().find(|c| c.key == key).unwrap();
+    assert_eq!(client.auth_key.as_deref(), Some(key.as_str()));
+    assert_eq!(client.kind, ClientKind::Sidecar);
+
+    let mut stranger = Peer::connect(Connection::new(host.clone()), "rowel-mcp").unwrap();
+    let presented = stranger.call("test-associate", json!({ "id": reply["id"], "key": key }));
+    assert_eq!(refused(presented.unwrap_err()), Code::AssociationFailed);
+    let mut later = Peer::connect(Connection::new(host), "rowel-mcp").unwrap();
+    let proved = proving(&mut later, &pair, None, json!({ "id": reply["id"] }), "key");
+    later.call("test-associate", proved).unwrap();
+    later.call("list-visible", json!({})).unwrap();
 }
 
 // The agent stops waiting and withdraws its run's request from a second

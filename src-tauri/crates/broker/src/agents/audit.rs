@@ -185,7 +185,7 @@ pub fn client_label(clients: &[Client], key: &str) -> String {
     client_of(clients, key).map_or_else(|| key_fingerprint(key), |c| c.name)
 }
 
-fn key_fingerprint(key: &str) -> String {
+pub(super) fn key_fingerprint(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     if chars.len() <= 12 {
         return key.to_string();

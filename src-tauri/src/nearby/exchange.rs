@@ -167,7 +167,9 @@ mod tests {
     // the pack's header, and leaves both sides level once taken.
     #[test]
     fn a_recovery_slot_moves_the_revision_and_crosses_a_meeting() {
-        let (a, b) = (device("a"), device("b"));
+        let (mut a, mut b) = (device("a"), device("b"));
+        a.bind();
+        b.rekey(derive(OLD, &a.sidecar()), &a.sidecar());
         a.write("1", "on both");
         meet(&a, &b);
         let code = a.make_kit(NOW);

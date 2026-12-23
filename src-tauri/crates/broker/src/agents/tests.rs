@@ -48,6 +48,7 @@ fn client(name: &str, key: &str, kind: ClientKind) -> Client {
     Client {
         name: name.into(),
         key: key.into(),
+        auth_key: None,
         kind,
         platform: None,
         created_at_ms: 0,
@@ -569,6 +570,30 @@ fn an_exposure_ends_a_grant_once_and_only_for_its_holder_or_server() {
         "its holder"
     );
     assert_eq!(store.audit_rows("dev").unwrap().len(), 2);
+}
+
+// A build from before keys were proved rewrites the clients' row whole,
+// without the field it never knew.
+#[test]
+fn what_a_client_proves_outlives_an_older_builds_rewrite_of_the_clients_row() {
+    let (_dir, store, _cipher) = crate::testing::vault();
+    let bound = Client {
+        auth_key: Some("pair".into()),
+        ..client("Rowel CLI", "sidecar", ClientKind::Sidecar)
+    };
+    let browser = client("Work Chrome", "ext", ClientKind::Extension);
+    write_clients(&store, &[bound.clone(), browser.clone()]).unwrap();
+
+    let row = store.meta_get(CLIENTS_META).unwrap().unwrap();
+    assert!(!row.contains("pair"), "{row}");
+    store.meta_set(CLIENTS_META, &row).unwrap();
+    assert_eq!(clients_in(&store), [bound, browser.clone()]);
+
+    // Forgotten, and let in again under the same key only presented.
+    write_clients(&store, std::slice::from_ref(&browser)).unwrap();
+    let unbound = client("Rowel CLI", "sidecar", ClientKind::Sidecar);
+    write_clients(&store, &[browser.clone(), unbound.clone()]).unwrap();
+    assert_eq!(clients_in(&store), [browser, unbound]);
 }
 
 // --- forgetting a client ------------------------------------------------------------

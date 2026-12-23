@@ -370,16 +370,11 @@ pub async fn workspace_adopt_vault_password(
     };
     let material = match adoption {
         Adoption::Rekey(old_key) => {
-            let held = Zeroizing::new(old_key.biometric_material().to_vec());
-            let (dir, id) = (dir.clone(), workspace_id.clone());
-            // The move is a re-key, which ends the lockbox's own kit; it is
-            // given the vault's as it joins the ring (`appkey::seal_under`).
-            let held_proof = super::auth::Beside::Password(Zeroizing::default());
-            blocking(move || {
-                super::auth::rekey_one(&dir, &id, Some(held), &held_proof, &vault_password)
-            })
-            .await?
+            let (root, id, app_key) = (root.clone(), workspace_id.clone(), app_key.clone());
+            blocking(move || move_in(&root, &id, old_key, &app_key, &vault_password)).await?
         }
+        // Not re-keyed here, so not given the vault's kit: this device did not make
+        // the key it is on.
         Adoption::AlreadyMoved(key) => {
             log::info!("lockbox {workspace_id} already opens with the vault password");
             Zeroizing::new(key.biometric_material().to_vec())
@@ -406,6 +401,20 @@ pub async fn workspace_adopt_vault_password(
         None => log::warn!("a sync run is in flight; lockbox {workspace_id} syncs on its next"),
     }
     Ok(())
+}
+
+fn move_in(
+    root: &Path,
+    id: &str,
+    old_key: VaultKey,
+    app_key: &[u8],
+    vault_password: &str,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let kit = crate::recovery::primary_kit(root, app_key).is_some();
+    let dir = workspace::dir_of(root, id);
+    let (material, _) = super::auth::move_onto(&dir, id, old_key, vault_password, kit)?;
+    appkey::fill_kit_gap(root, app_key, id, &material);
+    Ok(material)
 }
 
 #[cfg(test)]
@@ -521,6 +530,49 @@ mod tests {
 
         assert!(matches!(adoption, Adoption::Rekey(_)));
         assert_eq!(lockout(dir.path()), LockoutState::default());
+    }
+
+    #[test]
+    fn a_moved_lockbox_is_bound_and_given_the_kit_only_when_the_vault_has_one() {
+        use crate::crypto::recovery::RecoveryCode;
+        use crate::recovery;
+
+        for kit in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let app_key = [7u8; 32];
+            let code = RecoveryCode::generate();
+            if kit {
+                let bound = KdfParams::argon2id(&[7; 32], 256, 1, 1)
+                    .bind("main")
+                    .unwrap();
+                let bound = bound.to_json().unwrap();
+                let key = VaultKey::from_material(Zeroizing::new(app_key.to_vec()), true);
+                std::fs::write(root.path().join(storage::KDF_SIDECAR_FILE), &bound).unwrap();
+                let slot = recovery::path_in(root.path());
+                recovery::create_kit(&slot, &bound, &key, &code, 9).unwrap();
+            }
+            let dir = workspace::dir_of(root.path(), "b1");
+            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            std::fs::rename(lockbox_under("own-pw").keep(), &dir).unwrap();
+            let old_key = verify_password_in(&dir, "own-pw").unwrap();
+
+            let material = move_in(root.path(), "b1", old_key, &app_key, "vault-pw").unwrap();
+
+            let key = verify_password_in(&dir, "vault-pw").unwrap();
+            assert_eq!(key.biometric_material(), &**material);
+            let kdf = std::fs::read_to_string(dir.join(storage::KDF_SIDECAR_FILE)).unwrap();
+            let params = KdfParams::from_json(&kdf).unwrap();
+            if kit {
+                let store = auth::open_closed(&dir, &key).unwrap();
+                let vault_id = crate::store::identity::vault_id(&store).unwrap();
+                assert_eq!(params.lockbox(), vault_id.as_deref());
+                assert!(params.is_bound());
+                assert_eq!(recovery::open_with_code(&dir, &code).unwrap(), material);
+            } else {
+                assert_eq!((params.algo(), params.gen()), ("argon2id", 1));
+                assert!(!recovery::path_in(&dir).exists());
+            }
+        }
     }
 
     // The trap: an earlier move re-keyed the lockbox and the unlock or switch

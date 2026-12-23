@@ -290,7 +290,9 @@ pub async fn workspace_create(
     let _step = begin_step(&state)?;
 
     let root = storage::root_dir(&app)?;
-    verify_master_password(&app, &root, &state, password.clone()).await?;
+    let app_key = verify_master_password(&app, &root, &state, password.clone()).await?;
+    // Only a bound key can be given the vault's kit.
+    let kit = crate::recovery::primary_kit(&root, &app_key).is_some();
     let id = crate::crypto::random_hex_id();
 
     // The open session comes out on a lease and the paths move as one step
@@ -312,7 +314,7 @@ pub async fn workspace_create(
         (active, lease, inherited)
     };
 
-    let created = match create_vault_in(&app, &root, &id, password, inherited.as_ref()).await {
+    let created = match create_vault_in(&app, &root, &id, password, kit, inherited.as_ref()).await {
         Ok(created) => created,
         Err(e) => {
             // Leave no trace of a workspace that never opened: the user is put
@@ -354,12 +356,16 @@ pub async fn workspace_create(
         return Err(e);
     }
 
+    let material = Zeroizing::new(key.biometric_material().to_vec());
+    // Before the session opens, so a lock that landed meanwhile does not leave
+    // it without the kit, and its first sync carries it.
+    appkey::fill_kit_gap(&root, &app_key, &id, &material);
+
     // The new vault continues the session the previous one was taken from. If
     // that session was locked while the vault was being created, it stays
     // locked: the workspace exists and is recorded, and the next unlock opens
     // it, but it does not open itself behind a lock the user asked for.
     let syncing = inherited.is_some();
-    let material = Zeroizing::new(key.biometric_material().to_vec());
     let (_, _, _, claim) = previous.split();
     let Some(opened) = crate::session::continue_lease(&app, claim, key, store, syncing) else {
         return Err(Error::Locked);
@@ -1342,26 +1348,26 @@ pub(crate) fn derive_in(dir: &Path, password: &str) -> Result<VaultKey> {
 // comes first: `create_vault` writes the KDF sidecar before SQLCipher opens
 // anything, and the sidecar must land in the new workspace, not beside it.
 //
-// With an account to inherit, the vault is also named and connected here, so a
-// failure in either leaves the caller one `discard` from a clean slate. The id
-// is returned for the registry; `None` is a local vault, which has none.
+// With an account to inherit, the vault is also connected here, so a failure
+// leaves the caller one `discard` from a clean slate. The vault id is returned
+// for the registry; `None` is a local vault, which has no pack to record.
 async fn create_vault_in(
     app: &AppHandle,
     root: &Path,
     id: &str,
     password: Zeroizing<String>,
+    bound: bool,
     inherited: Option<&sync::Tokens>,
 ) -> Result<(VaultKey, SqliteStore, Option<String>)> {
     let dir = workspace::dir_of(root, id);
     crate::store::create_private_dir(&dir)?;
-    let (key, store) = create_off_thread(app, password).await?;
+    let (key, store) = create_off_thread(app, password, bound).await?;
     let Some(tokens) = inherited else {
         return Ok((key, store, None));
     };
     // The id before the tokens, as every other stamp-and-seal here orders them:
     // nothing is sealed under a key a failure would then discard.
-    let vault_id = crate::crypto::random_hex_id();
-    crate::store::identity::adopt_vault_id(&store, &vault_id).map_err(store_err)?;
+    let vault_id = crate::auth::settled_vault_id(&store)?;
     sync::persist_tokens(app, &key.cryptor(), tokens)?;
     Ok((key, store, Some(vault_id)))
 }
@@ -1371,7 +1377,7 @@ async fn create_vault_in(
 // blocking work. The vault id the workspace answers to comes back with it (see
 // [`install_pack`]).
 //
-// `restore_at` is handed the new workspace's paths outright, since its core runs
+// `restore_with` is handed the new workspace's paths outright, since its core runs
 // without an `AppHandle`. The token file of a pack that came with an account is
 // not: `persist_tokens` resolves through whichever workspace is active, which is
 // why the paths are repointed before this runs — that is what puts the account
@@ -1423,15 +1429,16 @@ fn install_pack(
     password: &str,
     filed_as: Option<&str>,
 ) -> Result<(VaultKey, SqliteStore, Vec<EntryMetaDto>, String)> {
-    let (key, store) = restore::restore_at(
+    let (key, store) = restore::restore_with(
         &dir.join(storage::DB_FILE),
         &dir.join(storage::KDF_SIDECAR_FILE),
         bytes,
-        password,
+        restore::Secret::Password(password),
+        filed_as,
     )?;
     let vault_id = match filed_as {
         Some(vault_id) => vault_id.to_string(),
-        // `restore_at` wrote the pack's descriptor before it opened anything,
+        // `restore_with` wrote the pack's descriptor before it opened anything,
         // so a restored vault always answers to an id.
         None => answers_to(&store, dir)?
             .ok_or_else(|| Error::Other("the restored vault has no key descriptor".into()))?,
@@ -1468,12 +1475,20 @@ fn descriptor_id_in(dir: &Path) -> Result<Option<String>> {
     }
 }
 
-// A vault id for a key descriptor: its domain-separated SHA-256, cut to the
-// 16 bytes of hex a minted id has (`crypto::random_hex_id`). Nothing is
-// disclosed by it — the descriptor sits in plaintext at the head of every pack
-// and backup of the vault — and its salt keeps two vaults' ids apart.
+// A vault id for a key descriptor: the lockbox a bound one names, or else its
+// domain-separated SHA-256, cut to the 16 bytes of hex a minted id has
+// (`crypto::random_hex_id`). Nothing is disclosed by it — the descriptor sits
+// in plaintext at the head of every pack and backup of the vault — and its
+// salt keeps two vaults' ids apart.
 fn descriptor_vault_id(descriptor: &str) -> String {
     use sha2::{Digest, Sha256};
+    if let Some(lockbox) = KdfParams::from_json(descriptor)
+        .ok()
+        .as_ref()
+        .and_then(KdfParams::lockbox)
+    {
+        return lockbox.to_string();
+    }
     let digest = Sha256::new()
         .chain_update(b"rowel vault id from a key descriptor\0")
         .chain_update(descriptor.as_bytes())
@@ -1592,7 +1607,8 @@ fn guard_restored_vault(
 /// asked, the open one and the locked ones alike, with no key.
 ///
 /// What it cannot see is a source whose password changed after the backup was
-/// taken: a re-key writes a new descriptor. That one is left to its id.
+/// taken: a re-key writes a new descriptor. That one is left to its id, unless
+/// its key is bound, which names its lockbox.
 ///
 /// For a backup file only ([`Source::guard_opened`]). A pack in an account is
 /// filed under an id of its own, asked about before its download; two packs an
@@ -2613,6 +2629,45 @@ mod tests {
             identity::vault_id(&store).unwrap().as_deref(),
             Some("9f3c1a2b")
         );
+    }
+
+    #[test]
+    fn a_pack_under_a_bound_key_is_the_lockbox_the_key_is_bound_to() {
+        let root = tmp_root();
+        let first = KdfParams::argon2id(&[7; 32], 256, 1, 1)
+            .bind("cafe")
+            .unwrap();
+        let key = VaultKey::Argon2 {
+            master: crate::crypto::derive(BACKUP_PASSWORD.as_bytes(), &first).unwrap(),
+        };
+        let bytes = sync::pack::pack_empty(
+            &*key.sqlcipher_key(),
+            &first.to_json().unwrap(),
+            &tmp_root().join("scratch"),
+        )
+        .unwrap();
+
+        let misfiled = new_dir(&root, "c3d4");
+        assert!(install_pack(&misfiled, &bytes, BACKUP_PASSWORD, Some("beef")).is_err());
+        assert_eq!(fs::read_dir(&misfiled).unwrap().count(), 0);
+
+        let dir = new_dir(&root, "d4e5");
+        let (_, store, _, vault_id) = install_pack(&dir, &bytes, BACKUP_PASSWORD, None).unwrap();
+        assert_eq!(vault_id, "cafe");
+        assert_eq!(identity::vault_id(&store).unwrap().as_deref(), Some("cafe"));
+        assert!(guard_backup_source(&root, &dir).is_ok());
+
+        let source = new_dir(&root, "b2c3");
+        fs::write(
+            source.join(storage::KDF_SIDECAR_FILE),
+            first.next_generation().to_json().unwrap(),
+        )
+        .unwrap();
+        record(&root, vec![lockbox("b2c3", Some("Work"), None)]);
+        assert!(matches!(
+            guard_backup_source(&root, &dir),
+            Err(Error::VaultAlreadyOpen)
+        ));
     }
 
     // Installed, open or closed, the file has done what it was chosen for: its

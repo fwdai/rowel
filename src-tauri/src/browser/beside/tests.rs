@@ -130,6 +130,7 @@ fn extension(name: &str, key: &str) -> Client {
     Client {
         name: name.into(),
         key: key.into(),
+        auth_key: None,
         kind: ClientKind::Extension,
         platform: None,
         created_at_ms: 0,

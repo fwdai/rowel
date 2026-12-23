@@ -219,6 +219,7 @@ pub fn client(name: &str, key: &str, kind: ClientKind, platform: &str) -> Client
     Client {
         name: name.into(),
         key: key.into(),
+        auth_key: None,
         kind,
         platform: Some(platform.into()),
         created_at_ms: 0,

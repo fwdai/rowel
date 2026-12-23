@@ -3,6 +3,8 @@
 
 use serde_json::json;
 
+use crate::proof::Identity;
+
 use super::{
     agent_actions, agent_associated, associated, error_code, http_context, refused_at_the_door,
     secret_carrying_actions, sidecar_associated, stripe_ref, stripe_target, uses_of, ClientKind,
@@ -33,7 +35,10 @@ fn either_switch_keeps_the_broker_up_and_only_its_clients_can_pair() {
             assert_eq!(status["hash"], "abc123");
             let mut request = json!({ "key": peer.public_key(), "idKey": "new" });
             if kind != ClientKind::Extension {
+                let identity = Identity::generate();
                 request["hello"] = json!({ "kind": kind });
+                request["idKey"] = identity.public_key().into();
+                request["keyProof"] = peer.channel().key_proof(&identity).unwrap().into();
             }
             let reply = peer.send(&mut connection, "associate", request);
             let allowed = if kind == ClientKind::Extension {

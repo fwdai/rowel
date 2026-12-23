@@ -94,7 +94,12 @@ impl Host for AppHost {
     // asking them again. A key the vault already lets in is its record, with
     // no dialog either: the user answered for it once. A dialog another ask
     // holds is "ask again shortly", as it is for a grant.
-    fn associate(&self, key: &str, who: &Hello) -> std::result::Result<Client, Refusal> {
+    fn associate(
+        &self,
+        key: &str,
+        possessed: bool,
+        who: &Hello,
+    ) -> std::result::Result<Client, Refusal> {
         let app = &self.0;
         self.client_access().check(who.kind)?;
         let state = app.state::<AppState>();
@@ -104,11 +109,14 @@ impl Host for AppHost {
             let store = session
                 .store_at(epoch)
                 .map_err(|_| Code::DatabaseNotOpened)?;
-            clients_in(store).into_iter().find(|c| c.key == key)
+            clients_in(store).into_iter().find(|c| c.goes_by(key))
         };
         if let Some(known) = known {
             self.client_access().check(known.kind)?;
-            return Ok(known);
+            return known
+                .answers_to(key, possessed)
+                .then_some(known)
+                .ok_or(Code::AssociationFailed.into());
         }
         let pairing = match ask(app, key, who) {
             Ok(Some(pairing)) => pairing,
@@ -118,8 +126,20 @@ impl Host for AppHost {
         // The switch may have changed while the consent dialog was open.
         self.client_access().check(who.kind)?;
         let driven_by_agent = pairing.driven_by_agent && who.kind == ClientKind::Extension;
-        host::remember_client(self, epoch, key, who, pairing.name, driven_by_agent)
-            .map_err(Refusal::from)
+        host::remember_client(
+            self,
+            epoch,
+            key,
+            possessed,
+            who,
+            pairing.name,
+            driven_by_agent,
+        )
+        .map_err(Refusal::from)
+    }
+
+    fn bind_client(&self, key: &str, auth_key: &str) -> std::result::Result<Client, Code> {
+        host::bind_client(self, key, auth_key)
     }
 
     fn client_seen(&self, key: &str) {

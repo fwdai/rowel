@@ -507,6 +507,7 @@ pub fn client(name: &str, key: &str, hello: &Hello) -> Client {
     Client {
         name: name.into(),
         key: key.into(),
+        auth_key: None,
         kind: hello.kind,
         platform: hello.platform.clone(),
         created_at_ms: 0,
@@ -565,12 +566,15 @@ impl Host for Mock {
     }
     // The real hosts' order: the Agents switch, a key already let in (its
     // record, nobody asked), a dialog another ask holds, then the user.
-    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Refusal> {
+    fn associate(&self, key: &str, possessed: bool, who: &Hello) -> Result<Client, Refusal> {
         if who.kind != ClientKind::Extension && !self.agents_enabled.get() {
             return Err(Code::AgentsDisabled.into());
         }
-        if let Some(known) = self.clients.borrow().iter().find(|c| c.key == key) {
-            return Ok(known.clone());
+        if let Some(known) = self.clients.borrow().iter().find(|c| c.goes_by(key)) {
+            return known
+                .answers_to(key, possessed)
+                .then(|| known.clone())
+                .ok_or(Code::AssociationFailed.into());
         }
         if self.associate_busy.get() > 0 {
             self.associate_busy.set(self.associate_busy.get() - 1);
@@ -583,9 +587,28 @@ impl Host for Mock {
         if self.remember_fails.get() {
             return Err(Code::AssociationFailed.into());
         }
-        let stored = client(&name, key, who);
+        let stored = Client {
+            auth_key: possessed.then(|| key.to_string()),
+            ..client(&name, key, who)
+        };
         self.clients.borrow_mut().push(stored.clone());
         Ok(stored)
+    }
+    fn bind_client(&self, key: &str, auth_key: &str) -> Result<Client, Code> {
+        let mut clients = self.clients.borrow_mut();
+        let taken = clients.iter().any(|c| c.key != key && c.goes_by(auth_key));
+        if self.remember_fails.get() || taken {
+            return Err(Code::AssociationFailed);
+        }
+        let unbound = |c: &&mut Client| {
+            c.key == key && c.auth_key.is_none() && c.kind != ClientKind::Extension
+        };
+        let client = clients
+            .iter_mut()
+            .find(unbound)
+            .ok_or(Code::AssociationFailed)?;
+        client.auth_key = Some(auth_key.to_string());
+        Ok(client.clone())
     }
     fn client_seen(&self, key: &str) {
         self.seen.borrow_mut().push(key.to_string());

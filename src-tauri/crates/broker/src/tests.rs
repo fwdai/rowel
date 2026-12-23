@@ -16,6 +16,7 @@ use crate::grant::{
 use crate::hub::Hub;
 use crate::lockbox::{logins_in, save_login_in};
 use crate::passkeys::{Assertion, Registration};
+use crate::proof::Identity;
 use crate::protocol::{increment, Code, NONCE_LEN, VERSION};
 use crate::reference::Reference;
 use crate::signal::{Signal, ROWEL_SIGNAL};
@@ -31,6 +32,7 @@ use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
 // Passkeys through the extension, end to end.
 mod ceremonies;
+mod proving;
 mod switches;
 
 // --- what the host claims to be --------------------------------------------------
@@ -293,6 +295,7 @@ fn extension_client(name: &str, key: &str) -> Client {
     Client {
         name: name.into(),
         key: key.into(),
+        auth_key: None,
         kind: ClientKind::Extension,
         platform: None,
         created_at_ms: 0,
@@ -471,6 +474,7 @@ fn a_client_row_from_before_kinds_reads_as_an_extension() {
     let agent = Client {
         name: "Claude".into(),
         key: "agent-key".into(),
+        auth_key: None,
         kind: ClientKind::Agent,
         platform: Some("claude-code".into()),
         created_at_ms: 1_700_000_000_000,
@@ -512,22 +516,18 @@ fn a_hello_reads_with_every_field_optional() {
 #[test]
 fn associate_with_a_hello_stores_the_kind_and_platform_and_names_the_client() {
     let (extension, mut connection) = ready();
-    let response = extension.send(
-        &mut connection,
-        "associate",
-        json!({
-            "key": extension.public_key(),
-            "idKey": "agent-key",
-            "hello": { "kind": "agent", "platform": "claude-code", "version": "1.2.0", "capabilities": ["grants"] },
-        }),
+    let (message, agent_key) = proved_associate(
+        &extension,
+        json!({ "kind": "agent", "platform": "claude-code", "version": "1.2.0", "capabilities": ["grants"] }),
     );
+    let response = extension.send(&mut connection, "associate", message);
     assert_eq!(response["id"], "Chrome");
     assert_eq!(response["hash"], "abc123");
     assert_eq!(
         response["brokerCapabilities"],
         json!(["grants", "signals", "resolve", "has-passkey"])
     );
-    assert_eq!(response["clientId"], "agent-key");
+    assert_eq!(response["clientId"], agent_key.as_str());
     assert_eq!(
         sorted_keys(&response),
         [
@@ -545,7 +545,7 @@ fn associate_with_a_hello_stores_the_kind_and_platform_and_names_the_client() {
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].kind, ClientKind::Agent);
     assert_eq!(stored[0].platform.as_deref(), Some("claude-code"));
-    assert_eq!(stored[0].key, "agent-key");
+    assert_eq!(stored[0].key, agent_key);
 }
 
 /// The scripted host, remembering every `Hello` an `associate` brought it.
@@ -569,9 +569,9 @@ impl Host for Recording {
     fn clients(&self) -> Vec<Client> {
         self.inner.clients()
     }
-    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Refusal> {
+    fn associate(&self, key: &str, possessed: bool, who: &Hello) -> Result<Client, Refusal> {
         self.hellos.borrow_mut().push(who.clone());
-        self.inner.associate(key, who)
+        self.inner.associate(key, possessed, who)
     }
     fn client_seen(&self, key: &str) {
         self.inner.client_seen(key)
@@ -674,20 +674,16 @@ fn a_proof_inside_the_hello_reaches_the_host_whole() {
         hellos: RefCell::new(Vec::new()),
     });
     extension.exchange(&mut connection);
-    let response = extension.send(
-        &mut connection,
-        "associate",
+    let (message, agent_key) = proved_associate(
+        &extension,
         json!({
-            "key": extension.public_key(),
-            "idKey": "agent-key",
-            "hello": {
-                "kind": "agent",
-                "platform": "cli",
-                "proof": { "kind": "oidc", "token": "eyJhbGciOi.claims.signature", "nonce": "n-1" },
-            },
+            "kind": "agent",
+            "platform": "cli",
+            "proof": { "kind": "oidc", "token": "eyJhbGciOi.claims.signature", "nonce": "n-1" },
         }),
     );
-    assert_eq!(response["clientId"], "agent-key");
+    let response = extension.send(&mut connection, "associate", message);
+    assert_eq!(response["clientId"], agent_key.as_str());
     let hellos = connection.host().hellos.borrow();
     assert_eq!(hellos.len(), 1);
     assert_eq!(hellos[0].kind, ClientKind::Agent);
@@ -756,15 +752,9 @@ fn a_hello_that_does_not_read_fails_the_association() {
 #[test]
 fn what_a_hello_says_is_bounded() {
     let (extension, mut connection) = ready();
-    extension.send(
-        &mut connection,
-        "associate",
-        json!({
-            "key": extension.public_key(),
-            "idKey": "agent-key",
-            "hello": { "kind": "agent", "platform": "p".repeat(100) },
-        }),
-    );
+    let hello = json!({ "kind": "agent", "platform": "p".repeat(100) });
+    let (message, _) = proved_associate(&extension, hello);
+    extension.send(&mut connection, "associate", message);
     let stored = connection.host().clients.borrow();
     assert_eq!(stored[0].platform.as_deref(), Some("p".repeat(64).as_str()));
 }
@@ -775,15 +765,9 @@ fn what_a_hello_says_is_bounded() {
 #[test]
 fn a_platform_is_stored_as_a_dialog_can_show_it() {
     let (extension, mut connection) = ready();
-    extension.send(
-        &mut connection,
-        "associate",
-        json!({
-            "key": extension.public_key(),
-            "idKey": "agent-key",
-            "hello": { "kind": "agent", "platform": "claude\u{200B}-code\u{202E}\n" },
-        }),
-    );
+    let hello = json!({ "kind": "agent", "platform": "claude\u{200B}-code\u{202E}\n" });
+    let (message, _) = proved_associate(&extension, hello);
+    extension.send(&mut connection, "associate", message);
     let stored = connection.host().clients.borrow();
     assert_eq!(stored[0].platform.as_deref(), Some("claude -code  "));
 }
@@ -1418,6 +1402,18 @@ fn agent_connection(answer: GrantAnswer) -> (Extension, Connection<Mock>) {
         json!({ "id": "Chrome", "key": "id-key" }),
     );
     (extension, connection)
+}
+
+/// An `associate` saying `hello` under a key the client proves, and the key.
+fn proved_associate(client: &Extension, hello: Value) -> (Value, String) {
+    let identity = Identity::generate();
+    let message = json!({
+        "key": client.public_key(),
+        "idKey": identity.public_key(),
+        "keyProof": client.channel().key_proof(&identity).unwrap(),
+        "hello": hello,
+    });
+    (message, identity.public_key())
 }
 
 fn sorted_keys(response: &Value) -> Vec<&str> {
@@ -3862,13 +3858,15 @@ fn a_peer_exchanges_keys_and_calls_through_the_sealed_channel() {
 
     // Associate as an agent through it, with the session key it repeats.
     let key = peer.public_key();
-    let let_in = peer
-        .call(
-            "associate",
-            json!({ "key": key, "idKey": "agent-key", "hello": { "kind": "agent", "platform": "cli" } }),
-        )
-        .unwrap();
-    assert_eq!(let_in["clientId"], "agent-key");
+    let agent = Identity::generate();
+    let message = json!({
+        "key": key,
+        "idKey": agent.public_key(),
+        "keyProof": peer.key_proof(&agent).unwrap(),
+        "hello": { "kind": "agent", "platform": "cli" },
+    });
+    let let_in = peer.call("associate", message).unwrap();
+    assert_eq!(let_in["clientId"], agent.public_key().as_str());
     let visible = peer.call("list-visible", json!({})).unwrap();
     assert_eq!(visible["items"], json!([]));
 }
@@ -4313,8 +4311,8 @@ fn a_token_not_served_has_a_code_for_each_reason() {
 fn an_associate_the_dialog_could_not_take_says_when_to_ask_again() {
     let (extension, mut connection) = ready();
     connection.host().associate_busy.set(1);
-    let hello = json!({ "kind": "agent", "platform": "codex" });
-    let message = json!({ "key": extension.public_key(), "idKey": "agent-key", "hello": hello });
+    let (message, _) =
+        proved_associate(&extension, json!({ "kind": "agent", "platform": "codex" }));
     let busy = extension.send(&mut connection, "associate", message.clone());
     assert_eq!(error_code(&busy), Code::ActionCancelledOrDenied as u8);
     assert_eq!(busy["retryAfterMs"], 1);

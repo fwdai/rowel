@@ -72,9 +72,13 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   it opens the vault without the password. Someone holding the sheet needs a
   copy of the vault too (the device, a backup, or access to the cloud
   account), and nothing else. There is nothing to guess: the code is 128
-  random bits. Replacing or removing the kit, or changing the master
-  password, ends it for every copy made from then on; a copy taken before
-  stays open to that code ([The recovery slot](#the-recovery-slot)).
+  random bits. Replacing or removing the kit, or changing the master password,
+  ends it for what is written afterwards, in every lockbox on the device that
+  does it and on every device that has followed: not even write access to the
+  cloud account lets an ended code take such a device back to a key it opens.
+  A copy taken before stays open to that code, a device that does not hold the
+  lockbox yet can be served one, and a lockbox the change did not reach keeps
+  the code ([The recovery slot](#the-recovery-slot)).
 - **The clipboard while a secret is on it.** Other apps can read it until it
   is cleared. On iOS a lock does not clear it: a copied secret stays until
   the expiry set when it was copied, which is the chosen timeout, or 24
@@ -123,6 +127,14 @@ Each of these is described in the section named.
   back an old copy of a lockbox. A copy older than 90 days brings back items
   deleted since. After a master-password change, old revisions stay sealed
   under the old password. ([Rollback](#rollback-through-a-providers-revision-history))
+- **An ended recovery code, with access to the account.** A device that has
+  not followed the change that ended the code is still on the key it opens,
+  and a lockbox created there meanwhile is given that code and keeps it. So
+  does a lockbox the device making the change does not hold. Reading the
+  account is enough to open those. Someone who can also write to it can serve
+  an old copy of a lockbox to a device that does not hold it yet, and read
+  what that device then writes. Devices that have followed refuse the old
+  copy. ([What an ended code can still do](#what-an-ended-code-can-still-do))
 - **A share link is a bearer secret.** Anyone holding it can open the share
   until the file is deleted. The 24-hour expiry is enforced by Rowel clients.
   The key in the link still decrypts the file for as long as it exists.
@@ -207,6 +219,7 @@ the options page and set to "never".
   - [One master password for every lockbox](#one-master-password-for-every-lockbox)
   - [A master-password change on a synced lockbox](#a-master-password-change-on-a-synced-lockbox)
   - [The recovery slot](#the-recovery-slot)
+  - [What an ended code can still do](#what-an-ended-code-can-still-do)
 - [The running app](#the-running-app)
   - [Process hardening](#process-hardening)
   - [Screen capture](#screen-capture)
@@ -585,21 +598,51 @@ One KDF pass covers all of them, and no subkey reveals another.
 
 **The descriptor.** The parameters and salt must be readable before the
 database can be opened, so they are in a plaintext sidecar beside it,
-`vault.kdf.json` (`storage::KDF_SIDECAR_FILE`): an algorithm tag, three costs
-and a salt. `create_vault` writes it before the database exists and
-`derive_key` reads it on every unlock. The same descriptor is mirrored into
-`meta`, and it is the header of a `.rowel` pack, so another device can derive
-the key for the snapshot inside.
+`vault.kdf.json` (`storage::KDF_SIDECAR_FILE`): an algorithm tag, three costs,
+a salt, the key's generation once it has been rekeyed, and for a bound key
+(below) the id of its lockbox and a nonce. `create_vault` writes it before the
+database exists and `derive_key` reads it on every unlock. The same descriptor
+is mirrored into `meta`, and it is the header of a `.rowel` pack, so another
+device can derive the key for the snapshot inside.
+
+**Bound keys.** A lockbox that has, or has had, a recovery kit is keyed by a
+*bound* descriptor (`KdfParams::Argon2idBound`, tag `argon2id-bound`). Its
+master key is not the Argon2id output but `HKDF-SHA256` of it, with the
+lockbox's vault id, the key's generation and a random nonce as context
+(`crypto::kdf::bind_master`). The nonce is fresh for every key, so no two
+bound keys are the same, whatever they were made from. Such a master is good
+for one lockbox at one generation. It says nothing about the Argon2id output,
+the password, or any other bound master, and a descriptor with its id,
+generation or nonce edited names a different key. That matters because a
+recovery code hands out a master without the password
+([The recovery slot](#the-recovery-slot)). A lockbox that never had a kit
+stays on the plain `argon2id` descriptor, where the generation is a label that
+does not enter the derivation. Once bound, a lockbox stays bound: every later
+rekey keeps the id and takes the next generation
+(`KdfParams::next_generation`). Bound generations are counted from the
+lockbox's first bound key, which is generation 1 whatever the unbound
+descriptor said: anyone who can write the account could have set that label,
+to the last number there is if they liked, and left later keys no room to be
+later.
 
 **Where each derivation runs.**
 
 - `session::create_vault` mints `KdfParams::default_argon2id`, writes the
   sidecar and derives the master key.
 - `session::derive_key` re-derives it from the sidecar on every unlock.
-- A restore derives from the descriptor in the pack's header.
+- A restore derives from the descriptor in the pack's header. A pack from an
+  account whose descriptor is bound to another id than the one it is filed
+  under is refused.
+- Making a recovery kit binds a key without a derivation: the salt and costs
+  stay, the nonce is new and the generation is 1 (`KdfParams::bind`), and the
+  new master comes from the one the device holds, so no password is needed.
+  Binding the same key a second time, on this device or another, gives a
+  different one. A lockbox made before vault ids existed is given one first,
+  for its key to name.
 - A password change writes fresh parameters with a new salt and the next
   generation, and keeps the old key in the retired-keys list (see
   [A master-password change on a synced lockbox](#a-master-password-change-on-a-synced-lockbox)).
+  Replacing or removing a recovery kit does the same under the same password.
   An interrupted change rolls the database, the sidecar, the retired-keys
   list and the recovery slot the change ended back together.
 
@@ -788,9 +831,11 @@ backoff, and a successful recovery resets that backoff as an unlock does.
 When the vault syncs, one copy outlives the unlock for a bounded time. A
 second `Zeroizing` copy of the password is moved into a blocking-pool task
 that tries it against the packs in the connected account that this device
-lacks, and adds the ones it opens as lockboxes (`commands/autojoin.rs`). The
-copy is used for those Argon2id derivations, is never written anywhere, and
-is scrubbed when the task ends.
+lacks, and adds the ones it opens as lockboxes (`commands/autojoin.rs`). A
+pack bound to another id than the one it is filed under is not added, and no
+recovery code is sealed into a lockbox that is. The copy is used for those
+Argon2id derivations, is never written anywhere, and is scrubbed when the
+task ends.
 
 - The task starts no new candidate after 60 seconds (`JOIN_BUDGET`).
 - The copy therefore lives for at most that budget plus the one download in
@@ -1107,7 +1152,8 @@ the one the primary opens with, and no lockbox is sealed under the app key on
 the strength of any other (`commands/vault_password.rs`).
 
 - **Create.** The typed password is proved against the app key before
-  anything is made.
+  anything is made. In a vault with a recovery kit the lockbox is created
+  under a bound key and given the kit.
 - **Open or install with a typed password** (a lockbox's lock screen, a
   restore from a connected account). The lockbox first proves the password
   itself. The password is then derived under the primary's descriptor and
@@ -1122,9 +1168,13 @@ the strength of any other (`commands/vault_password.rs`).
   `workspace_adopt_vault_password` proves both passwords (each under its own
   backoff), rekeys the lockbox under the master password with a fresh salt
   and its next generation, reseals its sync-account file, and only then seals
-  its key under the app key.
+  its key under the app key. In a vault with a recovery kit the new key is
+  bound, and the lockbox is given the kit.
 - **Auto-join** only tries a password that has just been proved to be the
-  master password, so what it adds needs no prompt.
+  master password, so what it adds needs no prompt. That the password opens a
+  pack says nothing about the pack being current: an old copy opens with an
+  unchanged password too, so nothing of the vault's is sealed into what it
+  adds.
 
 **Ordering.** Every step that settles which key is the app key and then reads
 or writes sidecars by it (a proof filling the ring, a password change
@@ -1150,16 +1200,19 @@ a slot, and when the vault had a kit a new one is offered at once
 Design: [password-change-sync-design.md](./password-change-sync-design.md).
 
 **Key epochs.** Every rekey moves the lockbox to a new *key epoch*: a
-descriptor with a fresh salt and a generation one past the old
-(`KdfParams::gen`). The epoch left behind, its descriptor verbatim and its
-key, is kept beside the database in `vault.retired.sealed`: newest first, at
-most three, sealed with AES-256-GCM under a subkey of the current key
-(`VaultKey::retired_keys_key`) with the lockbox id as associated data. Only a
-holder of the current key can read it, and it is never uploaded. It is
-written inside the rekey procedure and rolled back with the sidecar. A list
-that does not open reads as empty, which costs only the merge of an old-epoch
-pack. (Deleting the primary promotes another lockbox and changes its id, so
-its list stops opening, with the same effect.)
+descriptor with a generation one past the old (`KdfParams::gen`) and a fresh
+salt. (Binding a key when a kit is made is the one rekey that keeps the salt,
+and it starts the count again at 1; its nonce makes the key new all the same.)
+Making, replacing and removing a recovery kit are rekeys, and reach the other
+devices as a password change does. The epoch left behind, its descriptor
+verbatim and its key, is kept beside the database in `vault.retired.sealed`:
+newest first, at most three, sealed with AES-256-GCM under a subkey of the
+current key (`VaultKey::retired_keys_key`) with the lockbox id as associated
+data. Only a holder of the current key can read it, and it is never uploaded.
+It is written inside the rekey procedure and rolled back with the sidecar. A
+list that does not open reads as empty, which costs only the merge of an
+old-epoch pack. (Deleting the primary promotes another lockbox and changes its
+id, so its list stops opening, with the same effect.)
 
 **The changing device.** It syncs once before the change and starts a run
 after it. That run opens the account's pack with the retired key, merges it
@@ -1181,40 +1234,74 @@ stops matching when a change replaces the descriptor.
 - **Before the device has seen the new epoch**, a retired-epoch pack is a
   slower device's push that landed before the change reached the account. It
   is merged.
-- **After**, it can only be an old revision put back, a pack sealed with the
-  replaced password by someone who still knows it, a replace confirmed on a
-  device that never adopted the change, or a push from such a device that
-  crossed the change on Google Drive, where an upload is not conditional. It
-  is refused as
-  `VaultUnderRetiredPassword`: nothing merged, nothing pushed, and the
-  replace described below is offered.
+- **After**, it can only be an old revision put back, a pack sealed under the
+  replaced key by someone who still knows its password or holds an ended
+  recovery code for it, a replace confirmed on a device that never adopted the
+  change, or a push from such a device that crossed the change on Google
+  Drive, where an upload is not conditional. It is refused as
+  `VaultUnderRetiredPassword`: nothing merged, nothing pushed, and the replace
+  described below is offered.
 
-Without that refusal, anyone holding one of the three replaced passwords and
-write access to the account's folder could seal a pack that every device
-merges, including a purge that erases items permanently.
+Without that refusal, anyone holding one of the three replaced passwords, or a
+recovery code that opened one of the three replaced keys, and write access to
+the account's folder could seal a pack that every device merges, including a
+purge that erases items permanently.
 
-**A pack whose header is neither current nor retired** is classified by
-generation. The same or later generation is "changed on another device"
-(`PasswordChangedRemotely`). An earlier one is "under a password this device
-replaced and no longer has the key of" (`VaultUnderRetiredPassword`). Two
-generation-0 descriptors are another install's vault. None of these runs
-pushes.
+**A pack whose header is neither current nor retired** is classified by one
+rule, `KdfParams::succession`. A successor is "changed on another device"
+(`PasswordChangedRemotely`). An earlier key is "under a password this device
+has already replaced" (`VaultUnderRetiredPassword`), and is never moved to. A
+foreign one is another vault. None of these runs pushes. Headers are matched
+as parsed descriptors, not as text (`crypto::same_descriptor`), so one
+respaced or reordered is still the current or retired key it names.
+
+- **A bound lockbox** follows only a descriptor bound to the same lockbox that
+  comes strictly after its own. The keys of one lockbox stand in one order, by
+  generation, then nonce, then salt, and it is the same on every device; any
+  key that is not later is earlier. Two devices that rekey at once so settle
+  on one of the two keys, and the other stays behind for good. Were each to
+  follow the other, whoever holds the code of the key that lost could bring
+  both devices back to it. Another lockbox's id is foreign. Every unbound
+  descriptor is earlier, whatever generation it claims: the header is writable
+  by anyone who can write the account, and an unbound descriptor derives the
+  same key under any generation.
+- **An unbound lockbox** follows every descriptor bound to the vault id it is
+  filed under, whatever the generations say, and takes one bound to any other
+  id as foreign. A lockbox goes from unbound to bound and never back, so a
+  device whose unbound generation has run ahead still follows the kit. Two
+  unbound descriptors are ordered by generation, and two at generation 0 are
+  different installs' vaults. That generation is a label anyone who can write
+  the account can edit. It is enough there, because no recovery code hands out
+  an unbound key: a pack the typed password opens was sealed by someone who
+  knew that password.
+
+**A password changed on a device that is behind** does not win over a bound
+key. On a device that has not followed a first kit, the change makes another
+unbound key, which no bound device follows. The device itself is asked for the
+password the bound key is under, which is the one from before its change, and
+is then on that password again, with its edits kept. Between two bound keys
+made apart the order decides, and the losing change is undone the same way. A
+change made because the old password leaked has to be made again once the
+device has followed.
 
 **A "delete everywhere" marker** opens under the current marker key or any
 retired epoch's, with no such bound. A forged one stops sync and nothing
 more, which any write access to the folder can already do.
 
-**Adopting the new password** (`sync_adopt_password`). The account's header
-is attacker-writable. The typed password is derived under that header, which
-the KDF ceilings bound to a 1 GiB derive at worst, and is proved only by
-opening the pack's snapshot with the result. That shows the pack was sealed
-by someone who knew the password. A wrong password leaks nothing and counts
-against the unlock backoff, which is consulted first. The adopted header
-becomes the sidecar byte for byte, through the procedure a local change
-runs. Lockboxes beside it that the ring holds and that share the password
-follow. The rest are reported. The procedure ends the device's recovery
-slot, which was the replaced key's, and the run that follows the adopt takes
-the one in the account's header if it verifies under the adopted key (see
+**Adopting the new password** (`sync_adopt_password`). The account's header is
+attacker-writable. The password is not tried against a header that is not a
+successor under the rule above, so a password that has not changed cannot take
+a device back to an old key. Under one that is, the typed password is derived,
+which the KDF ceilings bound to a 1 GiB derive at worst, and is proved only by
+opening the pack's snapshot with the result. That shows the pack was sealed by
+someone who knew the password or, for a bound key, held the master of that
+lockbox at that generation. A wrong password leaks nothing and counts against
+the unlock backoff, which is consulted first. The adopted header becomes the
+sidecar byte for byte, through the procedure a local change runs. Lockboxes
+beside it that the ring holds and that share the password follow. The rest are
+reported. The procedure ends the device's recovery slot, which was the
+replaced key's, and the run that follows the adopt takes the one in the
+account's header if it verifies under the adopted key (see
 [The recovery slot](#the-recovery-slot)).
 
 **Replacing the account's copy** (`sync_replace_remote`). Allowed only while
@@ -1236,6 +1323,33 @@ random recovery code open the lockbox in place of a lost master password. A
 the user (`commands/recovery.rs`): every lockbox the key ring holds gets a
 slot opened by the same code.
 
+A slot gives whoever holds the lockbox's master the code, and whoever holds
+the code the master. The second half makes an ended code dangerous: it still
+yields the master of an old copy, which opens like any key the password
+derived, with the password never known. If a device took "the vault password
+opens it" as proof that a pack is current, that old copy, put back into the
+account, could draw the device onto a key the holder of the old sheet has, or
+draw the vault's current code into a slot that person can read. Three rules
+keep an ended code ended:
+
+1. **A slot is only ever sealed over a bound master, and only honoured beside
+   one** ([Key derivation](#key-derivation)). What a code hands out is one key
+   of one lockbox. It cannot be relabelled as a later generation or as another
+   lockbox, since the edited header names a key its holder does not have, and
+   a bound lockbox takes every unbound header as earlier. Its nonce means that
+   no device arrives at it again. An adopt derives only for a successor.
+2. **A lockbox is the id its key is bound to.** A restore from an account, a
+   join and an auto-join refuse a bound pack filed under any other id, and a
+   backup file restores under the id in its descriptor. An old copy of a
+   lockbox cannot come in as a new one.
+3. **Only making a kit, and creating a lockbox or moving one onto the vault
+   password, seal a code, and only over a key minted on this device.**
+   Joining, auto-joining, restoring and unlocking never do. A key that arrived
+   from outside bound may be one an ended code opens, and sealing the current
+   code under it would hand that code over. One that arrived unbound is not:
+   no code has opened an unbound key, and binding it makes a key no code has
+   opened either.
+
 - **What it is.** Two blobs. The lockbox's master key, sealed with
   AES-256-GCM under a key the code derives (HKDF-SHA256 under the slot's own
   random salt; the code is 128 random bits, so there is no guessing for
@@ -1246,14 +1360,28 @@ slot opened by the same code.
   before anything is tried with it.
 - **Where it is.** In `vault.recovery.json` beside the database, owner-only,
   and in the header of every pack of the lockbox (`sync/pack.rs`, format 2). A
-  lockbox with no slot packs as format 1, byte for byte as before. A header is
+  pack under a bound descriptor is format 2 with or without a slot. A lockbox
+  that never had a kit packs as format 1, byte for byte as before. A header is
   plaintext, and anyone who can write the account can write one.
 - **What makes one authentic.** A slot verifies under a key when its
   code-and-time blob opens under that key's recovery subkey and the master
   blob opens under the code inside to that key's master exactly. Only a
   holder of the master writes one that verifies: a forged slot, one copied
   from another lockbox, and one sealed under a replaced password all fail.
-  Nothing that fails is kept.
+  Nothing that fails is kept, and neither is a slot beside an unbound
+  descriptor.
+- **A slot from before keys were bound.** No released build wrote a slot
+  beside an unbound descriptor; development builds did. Such a slot is
+  honoured by one thing only: a recovery on the device that holds it, so its
+  owner is not locked out. The recovery puts the vault on a new password,
+  which ends the slot. It is not synced, taken from a pack, sealed over or
+  shown as the vault's kit; a kit begun beside one rekeys the vault first, and
+  the rekey removes the file. A lockbox that arrives with one while a code is
+  on screen is left out of that kit. Its code opened the unbound master
+  itself, though, and that master derives the bound key of any lockbox,
+  generation and nonce under the same salt, for as long as the password stays
+  what it was. A vault that made a kit on such a build needs its master
+  password changed once.
 - **Which one is kept.** Of the slot a device holds and the one in a pack that
   opened under its current key, the later of those that verify, by the time
   sealed inside. A tie settles the same way on every device. A missing slot
@@ -1261,44 +1389,60 @@ slot opened by the same code.
   when nothing else differs.
 - **It ends with the key it was sealed under.** Every rekey deletes the slot,
   inside the procedure that snapshots and rolls back the sidecar: a password
-  change, a move onto the vault password, and the adopt of a change made on
-  another device. It is never sealed again under the new master. Whoever held
-  the old master could read the code out of the slot, and whoever knew the old
-  password and could write the account could have put a slot of their own in
-  the header, which every device would have taken as authentic. Carried onto
-  the new master, either would open the lockbox after the very change meant to
-  lock that person out. So there is no record of a removal either: removing a
-  slot is a rekey. A pack under a retired epoch is merged, never installed,
-  and its slot is not looked at.
+  change, a kit replaced or removed, a move onto the vault password, and the
+  adopt of a change made on another device. It is never sealed again under the
+  new master. Whoever held the old master could read the code out of the slot,
+  and whoever knew the old password and could write the account could have put
+  a slot of their own in the header, which every device would have taken as
+  authentic. Carried onto the new master, either would open the lockbox after
+  the very change meant to lock that person out. So there is no record of a
+  removal either: removing a slot is a rekey. A pack under a retired epoch is
+  merged, never installed, and its slot is not looked at.
 - **Restore** (from an account, a backup file, auto-join): the header's slot
   is kept once the password has opened the pack and the slot verifies under
-  the key it derived.
-- **Making a kit** (Settings › Security, or offered at setup, after a
-  password change and after a recovery), for a vault that has none: a vault
-  with a kit replaces it, since a second code beside the first would end
-  neither. The master password is proved under the unlock backoff; where it
-  was typed moments before (the session setup made, a change, a replace, a
-  recovery) the session may begin one kit without it. The code is generated
-  in Rust and held there, zeroized, until the user types one of its six
-  groups back; only then is anything written. A flow left half way, a lock
-  and a lockbox switch all drop the code with nothing written. The kit is
-  then sealed into every lockbox the ring holds, the primary first (when the
-  primary's cannot be written, none is), and each is synced.
-- **Gaps.** A lockbox that joins the ring under the vault password with no
-  slot that verifies under its key (created, restored, auto-joined, moved
-  onto the vault password, or opened with it) is given the primary's
-  code, stamped with the primary kit's time. One with a slot of its own is
-  left alone even when its code differs, so two devices cannot trade slots
-  back and forth. One a primary unlock opens from its sealed copy is not
-  given it: an adopt of a password changed elsewhere can have rekeyed it
-  while this device's primary is still on the password it replaced, and the
-  primary's code, which whoever held that password may know, would then
-  reach the new key.
-- **Replacing or removing a kit** is a rekey of every lockbox under the same
-  password: a fresh salt and the next generation for each, so the kit ends
-  as every slot does, and the user's other devices ask for the password
-  once. A replace then makes a new kit. A password change and a recovery end
-  the kit the same way, and a new one is offered after either.
+  the key it derived. A lockbox that arrives without one is not given one.
+- **Making a kit** (Settings › Security, or offered at setup, after a password
+  change and after a recovery), for a vault that has none: a vault with a kit
+  replaces it, since a second code beside the first would end neither. The
+  master password is proved under the unlock backoff; where it was typed
+  moments before (the session setup made, a change, a replace, a recovery) the
+  session may begin one kit without it. With a typed password the open lockbox
+  is synced first, and no kit is begun while the account is on a key the
+  device has yet to follow: it would be a second key beside the account's, for
+  one of the two to lose. The code is generated in Rust and held
+  there, zeroized, until the user types one of its six groups back; only then
+  is the code sealed into anything. A flow left half way, a lock and a lockbox
+  switch all drop the code. On that confirmation every lockbox the ring holds
+  that is still on an unbound key is bound, which needs no password, and the
+  kit is sealed over the new keys, the primary first (when the primary's
+  cannot be bound or written, none is). That takes in a lockbox that joined
+  unbound while the code was on screen. Each is then synced, and the user's
+  other devices ask for the unchanged password once.
+- **Making one when a lockbox is already bound** (a kit was removed before,
+  say, or a bound lockbox was joined from the account) rekeys first, exactly
+  as a replace does, before the code is made. A key that is bound already is
+  sealed over only if this flow minted it, in that rekey or in the password
+  change, replace or recovery the kit follows (`recovery::Minted`). A lockbox
+  that arrives bound while the code is on screen is left out.
+- **A lockbox created later**, or moved onto the vault password, in a vault
+  with a kit gets a bound key minted on the device and the primary's code with
+  it. That is the code this device holds, which on a device that has not
+  followed a replace or a removal is the ended one
+  ([What an ended code can still do](#what-an-ended-code-can-still-do)).
+- **Gaps.** A lockbox that reaches a device any other way after the kit was
+  made (joined, auto-joined or restored without a slot of its own) stays
+  without one until the kit is next replaced. The code does not open it. On a
+  device whose ring holds it, a recovery still carries it over; anywhere else
+  it needs the password.
+- **Replacing or removing a kit** is a rekey of every lockbox on the device
+  under the same password: a fresh salt and nonce and the next generation for
+  each, still bound to the same lockbox, so the kit ends as every slot does,
+  and the user's other devices ask for the password once. The new master
+  cannot be derived from the old one, and the old one cannot be presented as
+  its successor. A removed kit leaves its lockboxes bound. A lockbox the
+  device does not hold is not rekeyed, and keeps the slot it has. A replace
+  then makes a new kit. A password change and a recovery end the kit the same
+  way, and a new one is offered after either.
 - **Recovery** (the lock screen's "Forgot password?"). The code, checked
   for a typo first, opens the primary's slot to the app key; the open of the
   database is the proof. The vault then opens as a biometric unlock opens
@@ -1323,7 +1467,24 @@ What a slot means for the rest of this document:
 - **A code is ended by a new master, and by nothing else.** Writing a
   different slot over one does not end the first: its code and any older copy
   of it (a revision the provider kept, a backup file) still open the master
-  the lockbox is on. A rekey does, for everything written from then on.
+  the lockbox is on. A rekey does, for everything written from then on by the
+  devices that have followed it.
+- **Two devices that each make a kit before syncing end up with one.** Each
+  kit is on a key of its own, and at the same generation the order of the keys
+  picks one, not the time either was made. The other device is asked for the
+  password once, follows, and takes the slot in the account. The code written
+  down for its own kit is ended, though the user has only just saved it, and
+  opens nothing but copies already made with its slot. When the pack of the
+  key that lost reaches the account first, the device on the key that leads
+  stops there: it cannot open that pack, is never moved to it, and pushes
+  nothing over it. It reports the account as under a password it has already
+  replaced, which is the nearest thing it can say, and waits for the user to
+  replace the account's copy from it; the other device, which saw only its own
+  pack until then, follows after that with its edits kept. A first kit is not
+  begun on a device that knows the account is ahead, so it takes two devices
+  that have not seen each other's key. A replace and a removal are not held
+  back by what the account says, since whoever can write there could then
+  keep a code from being ended.
 - **Old copies keep old slots.** A revision the provider kept and a backup
   file hold the slot they were written with, and its code opens that copy, as
   the password of the time does.
@@ -1331,11 +1492,11 @@ What a slot means for the rest of this document:
   a device and not yet synced is ended by a password change on another, and
   the code written down for it opens nothing once the first device adopts the
   change.
-- **Someone who knows the current password and can write the account can add
-  a slot of their own.** It verifies, so every device takes it, and it opens
-  the lockbox for as long as the lockbox stays on that master. They could
-  read the lockbox with the password already; what the slot adds ends with
-  the next rekey.
+- **Someone who knows the current password and can write the account can add a
+  slot of their own** to a lockbox under a bound key. It verifies, so every
+  device takes it, and it opens the lockbox for as long as the lockbox stays
+  on that master. They could read the lockbox with the password already; what
+  the slot adds ends with the next rekey.
 - **Before unlock the app reads only whether there is a slot.** The kit's
   status and the lock screen's "Forgot password?" offer are read off the
   primary's sidecar; nothing in it is opened until a code is typed.
@@ -1345,12 +1506,86 @@ What a slot means for the rest of this document:
   and is not kept by the UI after the dialog closes.
 - **Time is the writing device's clock.** A device whose clock runs ahead wins
   a race between two slots made close together.
-- **A build that cannot read a header refuses the pack.** A pack with a slot
-  is format 2, which builds from before recovery slots refuse as written by a
-  newer version, for cloud sync, nearby sync and restores alike. Extensions
-  this build cannot read in full are refused the same way: a device writes
-  the account back from what it holds, so reading around them would drop
-  them.
+- **A build that cannot read a header refuses the pack.** A pack under a bound
+  descriptor is format 2, which builds from before recovery slots refuse as
+  written by a newer version, for cloud sync, nearby sync and restores alike,
+  rather than derive the unbound key and report a wrong password. A vault that
+  makes a kit therefore needs every one of its devices updated, and still does
+  once the kit is removed. A format 1 pack with a bound descriptor is refused
+  as damaged: no build writes one. Extensions this build cannot read in full
+  are refused the same way: a device writes the account back from what it
+  holds, so reading around them would drop them.
+
+### What an ended code can still do
+
+This is about someone who holds a code that a replace, a removal or a password
+change has ended, and who can also write to the cloud account or the shared
+folder, where revision history supplies the old packs. The code tells them
+neither the password nor the current key. Against a device that has followed
+the change, for a lockbox the change rekeyed:
+
+- **An old pack filed as a new lockbox** is bound to another id, and is
+  refused.
+- **An old pack relabelled with a later generation** is refused. Bound, the
+  edited header names a key they do not hold: the device asks for the
+  password, and the pack does not open with it. At the device's own generation
+  it is one of two keys the order has already settled, so it is refused
+  outright or asked about and not opened. Unbound, it is earlier than any
+  bound key, and nothing is derived for it.
+- **An old pack put back as it was**, or with its header respaced, is under an
+  earlier key, and is refused once the device has seen the account on the
+  current one. That holds for the key that lost when two devices rekeyed at
+  once, and for a generation run up in the account before there was a kit.
+- **The copy from before the first kit** is under a key no code opens. A
+  device that is still on it, or is set up from it, and makes a kit there
+  binds it to a key of its own, which the ended code does not open. Such a
+  device has still not followed, and what is said of one below holds for it.
+- **A pack whose slot was stripped** draws no code out of a device: nothing
+  that arrives bound is sealed over without a rekey.
+
+What is left:
+
+- **Old copies.** The code still opens every pack that carried its slot, with
+  the data as of then.
+- **A device that does not hold the lockbox yet** (a new install, or a
+  lockbox not joined there) has nothing to compare a pack with. It can be
+  served an old copy under the right id, and the unchanged password opens it.
+  The holder of that copy's code can then read what the device writes to the
+  lockbox until it follows the current key. A copy on an unbound key names no
+  lockbox, so it can be the copy of another lockbox under the same password,
+  filed under this one's id: the device then holds that lockbox's items as
+  this one, and can be led from there onto an ended key of this one.
+- **A lockbox created on a device that has not followed**, or moved onto the
+  vault password there, is given the code that device still holds, which is
+  the ended one. A device set up from an old copy is the same case. Following
+  later does not mend it: the lockbox is on a key of its own that nothing has
+  succeeded, so it is not rekeyed, and other devices that join it keep its
+  slot. The ended code goes on opening it, with read access to the account
+  alone, until the kit is next replaced, or the password changed, from a
+  device that holds it.
+- **A lockbox the replacing device does not hold.** A replace, a removal and a
+  password change rekey the lockboxes on the device doing it. One that is only
+  on another device, or only in the account, keeps its key and its slot, and
+  the ended code opens it in the same way and for as long.
+- **A device that has not followed yet** is on the ended key until it does.
+  It can be led to a key later than its own and older than the current, if
+  the code opens that one: the prompt is the usual one and the unchanged
+  password is right. A kit of its own does not change that. A device set up
+  from an old copy counts its bound keys from 1 again, so every ended key of a
+  later generation is later than its own, and following one ends the kit it
+  made; the code of that kit is not sealed over the key it is led to. The
+  current pack, once it is back in the account, prompts it again.
+- **The moments before a change reaches the account.** Until a device has
+  seen the account on its new key, it merges a pack under one it has just
+  retired
+  ([A master-password change on a synced lockbox](#a-master-password-change-on-a-synced-lockbox)).
+
+After replacing a kit because its sheet was lost, open the app on every device
+and enter the password where it is asked for, before creating a lockbox on any
+of them or moving one onto the vault password. If one was created before its
+device followed, or the replacing device did not hold every lockbox, replace
+the kit again from a device that has followed and holds them all, and follow
+on the others.
 
 ## The running app
 
@@ -1460,13 +1695,15 @@ account. A backup of a lockbox already on the device is refused:
   cannot be read that way refuses the restore until it has been opened once,
   because it could be the backup's source.
 - **By key descriptor.** A vault made before vaults carried ids is backed up
-  with none. The descriptor carries the vault's random salt and is in
-  plaintext beside every lockbox, so a lockbox on the device under the same
-  descriptor is the backup's source whatever id either has. An id-less backup
-  is filed under an id derived from the descriptor, so it cannot be restored
-  twice.
-- **Limit.** The descriptor does not recognize a source whose password
-  changed after the backup was taken. That source is known by its id alone.
+  with none. (A bound descriptor names its lockbox's id, so such a backup is
+  never without one, and is restored under it.) The descriptor carries the
+  vault's random salt and is in plaintext beside every lockbox, so a lockbox
+  on the device under the same descriptor is the backup's source whatever id
+  either has. An id-less backup is filed under an id derived from the
+  descriptor, so it cannot be restored twice.
+- **Limit.** The descriptor does not recognize a source whose password or
+  recovery kit changed after the backup was taken. That source is known by its
+  id alone.
 
 **Import a legacy vault into the open lockbox** (`import_swftx`,
 `commands/vault.rs`). A `.swftx` from the Electron-era app is independently
@@ -1516,9 +1753,10 @@ write in a sync folder, is made by the Rust core, not the webview.
 ### What the account holds
 
 - **One pack per lockbox**, `<vault-id>.rowel`: the plaintext KDF descriptor
-  (algorithm, costs, salt, generation), the lockbox's recovery slot when it
-  has one (ciphertext, see [The recovery slot](#the-recovery-slot)), then a
-  SQLCipher snapshot of the lockbox.
+  (algorithm, costs, salt, generation, and for a bound key the same vault id
+  the file is named by), the lockbox's recovery slot when it has one
+  (ciphertext, see [The recovery slot](#the-recovery-slot)), then a SQLCipher
+  snapshot of the lockbox.
 - **Possibly a deletion marker**, `<vault-id>.deleted` (below).
 - **On Google Drive, share files** (see
   [Sharing a secret](#sharing-a-secret)).
@@ -2050,7 +2288,10 @@ opens no socket for it.
   key, and is not removed, gets the new KDF salt and an empty lockbox when
   it asks. That is a target for guessing the new password offline at
   Argon2id's cost. No row of the lockbox goes with it. A change made because
-  a device was lost still needs a strong new password.
+  a device was lost still needs a strong new password. An ended recovery code
+  and a copy that carried its slot also yield a retired key, so their holder
+  can ask for the same. A device still on that key proves it as its current
+  one and syncs with them until it has followed the change.
 - **The identity key is a file.** A process running as the same user can
   copy it and present the device's id from elsewhere. The id alone is
   trusted with no lockbox.
@@ -2879,8 +3120,40 @@ writes the arguments of `rowel run` and can start it as often as it likes.
 ### The command line's keys
 
 The command line holds two kinds of key. *Agent* keys are what `rowel mcp`
-presents, and they cannot resolve a value. The *sidecar* key can, and the
+uses, and they cannot resolve a value. The *sidecar* key can, and the
 model-facing surface never holds it.
+
+- **Proved, not presented.** Each key is a pair. The lockbox stores the
+  public half; the private half stays in the command line's store, and every
+  connection carries a proof of it bound to that connection's two session
+  keys (`rowel_broker::proof`). A record that proves is let in by that proof
+  alone: not by its public key at `test-associate` or `associate`, and not
+  by a key carried beside a request, which is still how an extension is let
+  in. A new key exchange on a connection ends what was proved on it. A new
+  agent or sidecar is let in only if it proves its key; only an extension
+  is let in on a key it presents.
+- **What a broker that is not the app learns.** `ROWEL_BROKER` and the
+  socket in the data directory decide where the command line connects, and a
+  process of the same user controls both. Such a broker is sent the public
+  key and a proof good for its own session only. If it carries the frames on
+  to the app instead, the proof holds for a session it can neither read nor
+  speak on; it can still drop or repeat the sealed frames it carries.
+- **Keys from before.** A key minted by an earlier release has no private
+  half, and a lockbox that let it in lets in whoever presents it. The
+  command line never sends such a key again: it proves a new pair and shows,
+  with a MAC bound to the session, that it knows the old key, and the
+  lockbox binds the record to the pair, on the log. A lockbox the updated
+  command line has not reached yet still accepts the old key from anyone
+  who lifted it earlier, and that holder can bind the record to a pair of
+  its own first; the command line is then a stranger there and asks to be
+  let in again. A host says it checks proofs inside the sealed channel, and
+  one that does not is told nothing of the key.
+- **The store.** Where the platform has a secure store, a record is
+  written there or not at all: a store that can be read and not written
+  does not push a key into a file, and a private half found in the file is
+  not used. In the lockbox, the key each client proves is kept in a row of
+  its own, so a build from before this one, which rewrites the clients' row,
+  cannot strip it.
 
 - **One agent key per platform** (Claude Code, Codex, Cursor), so each has
   its own name, standing rules and audit rows. The platform is what the MCP
@@ -3151,7 +3424,7 @@ live socket, and no two brokers write one lockbox under one install id.
 
 - **Same-user local processes.** A process running as the same OS user can
   read the extension's association key from the browser profile, or the
-  command line's keys from where they are stored, and present them. Only the
+  command line's keys from where they are stored, and use them. Only the
   macOS keychain prompts on a foreign read. Grants, approval modes, the
   floors, full-command-line targets and the rate limits bound what a stolen
   key gets; they do not remove it. A stolen *agent* key gets the right to
@@ -3711,6 +3984,11 @@ after 90 days so that a lockbox does not grow without bound.
   that has not yet seen the change merges it and reseals it under the
   current password (see
   [A master-password change on a synced lockbox](#a-master-password-change-on-a-synced-lockbox)).
+- **After a recovery kit is replaced or removed.** Old revisions hold the slot
+  they were written with, and its code opens them. Devices that have followed
+  refuse one put back. A device that does not hold the lockbox yet cannot
+  tell it from the current copy
+  ([What an ended code can still do](#what-an-ended-code-can-still-do)).
 
 Rowel treats the cloud account as the user's own and does not defend against
 its owner. The guard is strong authentication on that account, and deleting

@@ -274,12 +274,6 @@ fn open_all_in(state: &AppState, root: &Path, app_key: &[u8]) {
     // one checked above — the only writes that replace it wait on the sidecar
     // lock this holds — so the check is repeated only as the last word against
     // a writer added later.
-    //
-    // A lockbox opened here from its sidecar is not given the vault's kit
-    // (`fill_kit_gap`): it may be on a password this device's primary has not
-    // caught up with, an adopt of a change made elsewhere having re-keyed it
-    // alone, and the primary's code would then reach a key it was never meant
-    // to open.
     let session = state.session.lock();
     if !session.is_live() {
         return;
@@ -410,7 +404,6 @@ fn adopt_in(state: &AppState, root: &Path, id: &str, material: &[u8]) -> Result<
     match app_key {
         Some(app_key) => {
             wrap(root, id, &app_key, material)?;
-            fill_kit_gap(root, &app_key, id, material);
             Ok(Adoption::Sealed)
         }
         None => Ok(Adoption::Unsealed),
@@ -548,17 +541,16 @@ fn seal_under_in(
         }
         return Err(e);
     }
-    fill_kit_gap(root, app_key, id, material);
     Ok(())
 }
 
 /// The vault's recovery kit, given to lockbox `id` under `material` when it
-/// has no slot of its own (`recovery::fill_gap`), so that every lockbox the
-/// vault password opens answers to one code. Only where the caller has just
-/// had `material` from the password `app_key` came from: a lockbox created,
-/// joined or moved onto the vault password, or opened with it. Best effort; a
-/// lockbox it cannot be written for keeps what it had.
-fn fill_kit_gap(root: &Path, app_key: &[u8], id: &str, material: &[u8]) {
+/// has no slot of its own (`recovery::fill_gap`). Only where the caller has
+/// just minted `material` on this device: a lockbox created, or moved onto the
+/// vault password. Never for one that arrived (joined, restored, opened): its
+/// key may be one an older code opens. Best effort; a lockbox it cannot be
+/// written for keeps what it had.
+pub fn fill_kit_gap(root: &Path, app_key: &[u8], id: &str, material: &[u8]) {
     if id == PRIMARY_ID {
         return;
     }
@@ -822,65 +814,102 @@ mod tests {
         assert_eq!(sealed_under(&root, "x", OLD_KEY), X_KEY, "sealed now");
     }
 
-    // The vault's kit reaches a lockbox that joins the ring with the vault
-    // password and no slot of its own: one added beside the open one, and one
-    // moved onto the vault password. One with a slot of its own keeps it. One
-    // a primary unlock opens from its sidecar is left as it is: an adopt may
-    // have put it on a password the primary here has not caught up with.
     #[test]
-    fn a_lockbox_joining_with_the_vault_password_is_given_the_vaults_kit_unless_it_has_one() {
+    fn a_lockbox_that_arrives_is_never_given_the_vaults_kit_and_one_minted_here_is() {
         use crate::crypto::recovery::RecoveryCode;
+        use crate::crypto::KdfParams;
         use crate::recovery;
-        const V_KEY: &[u8] = &[0x56; 32];
-        const W_KEY: &[u8] = &[0x57; 32];
 
         let root = tmp_root();
         let state = live_state(&root);
-        for id in ["v", "w"] {
-            fs::create_dir_all(workspace::dir_of(&root, id)).unwrap();
-        }
-        let kdf = crate::crypto::KdfParams::argon2id(&[7; 32], 256, 1, 1)
-            .to_json()
-            .unwrap();
-        for id in [PRIMARY_ID, "v", "w", "x", "y"] {
-            fs::write(
-                workspace::dir_of(&root, id).join(storage::KDF_SIDECAR_FILE),
-                &kdf,
-            )
-            .unwrap();
-        }
         let dir = |id: &str| workspace::dir_of(&root, id);
+        let plain = KdfParams::argon2id(&[7; 32], 256, 1, 1);
+        let bound = |id: &str| plain.bind(id).unwrap().to_json().unwrap();
+        for (id, kdf) in [
+            (PRIMARY_ID, bound("main")),
+            ("plain", plain.to_json().unwrap()),
+            ("stripped", bound("stripped")),
+            ("own", bound("own")),
+            ("x", bound("x")),
+            ("moved", bound("moved")),
+        ] {
+            fs::create_dir_all(dir(id)).unwrap();
+            fs::write(dir(id).join(storage::KDF_SIDECAR_FILE), kdf).unwrap();
+        }
         let key =
             |material: &[u8]| VaultKey::from_material(Zeroizing::new(material.to_vec()), true);
+        let slot = |id: &str| recovery::path_in(&dir(id));
         let code = RecoveryCode::generate();
-        recovery::create_kit(&recovery::path_in(&root), &kdf, &key(OLD_KEY), &code, 9).unwrap();
+        recovery::create_kit(&slot(PRIMARY_ID), &bound("main"), &key(OLD_KEY), &code, 9).unwrap();
         let own = RecoveryCode::generate();
-        recovery::create_kit(&recovery::path_in(&dir("x")), &kdf, &key(X_KEY), &own, 1).unwrap();
-        wrap(&root, "y", OLD_KEY, Y_KEY).unwrap();
+        recovery::create_kit(&slot("own"), &bound("own"), &key(X_KEY), &own, 1).unwrap();
+        wrap(&root, "x", OLD_KEY, X_KEY).unwrap();
 
         open_all_in(&state, &root, OLD_KEY);
-        assert_eq!(&**state.keyring.lock().get("y").unwrap(), Y_KEY);
-        assert!(
-            !recovery::path_in(&dir("y")).exists(),
-            "opened from its sidecar"
-        );
-
-        for (id, material) in [("v", V_KEY), ("x", X_KEY)] {
+        assert_eq!(&**state.keyring.lock().get("x").unwrap(), X_KEY);
+        for (id, material) in [("plain", X_KEY), ("stripped", Y_KEY), ("own", X_KEY)] {
             assert_eq!(
                 adopt_in(&state, &root, id, material).unwrap(),
                 Adoption::Sealed
             );
         }
-        seal_under_in(&state, &root, "w", OLD_KEY, W_KEY).unwrap();
-
-        for (id, material) in [("v", V_KEY), ("w", W_KEY)] {
-            assert_eq!(
-                &*recovery::open_with_code(&dir(id), &code).unwrap(),
-                material
-            );
+        seal_under_in(&state, &root, "moved", OLD_KEY, Y_KEY).unwrap();
+        for id in ["x", "plain", "stripped", "moved"] {
+            assert!(!slot(id).exists(), "{id} was given a code");
         }
-        assert_eq!(&*recovery::open_with_code(&dir("x"), &own).unwrap(), X_KEY);
-        assert!(recovery::open_with_code(&dir("x"), &code).is_err());
+        assert_eq!(
+            &*recovery::open_with_code(&dir("own"), &own).unwrap(),
+            X_KEY
+        );
+
+        fill_kit_gap(&root, OLD_KEY, "moved", Y_KEY);
+        assert_eq!(
+            &*recovery::open_with_code(&dir("moved"), &code).unwrap(),
+            Y_KEY
+        );
+        fill_kit_gap(&root, OLD_KEY, "plain", X_KEY);
+        assert!(!slot("plain").exists());
+    }
+
+    #[test]
+    fn a_lockbox_created_beside_a_kit_is_bound_and_given_it() {
+        use crate::crypto::recovery::RecoveryCode;
+        use crate::crypto::KdfParams;
+        use crate::recovery;
+        use crate::store::identity;
+
+        let root = tmp_root();
+        let create = |id: &str, bound: bool| {
+            let dir = workspace::dir_of(&root, id);
+            fs::create_dir_all(&dir).unwrap();
+            let sidecar = dir.join(storage::KDF_SIDECAR_FILE);
+            let db = dir.join(storage::DB_FILE);
+            let (key, store) = crate::session::create_vault_at(&sidecar, &db, "pw", bound).unwrap();
+            let kdf = KdfParams::from_json(&fs::read_to_string(&sidecar).unwrap()).unwrap();
+            let id = identity::vault_id(&store).unwrap().unwrap();
+            (dir, key.biometric_material().to_vec(), kdf, id)
+        };
+
+        let (_, app_key, kdf, vault_id) = create(PRIMARY_ID, true);
+        assert_eq!(kdf.lockbox(), Some(&*vault_id));
+        let code = RecoveryCode::generate();
+        recovery::create_kit(
+            &recovery::path_in(&root),
+            &kdf.to_json().unwrap(),
+            &VaultKey::from_material(Zeroizing::new(app_key.clone()), true),
+            &code,
+            9,
+        )
+        .unwrap();
+
+        let (dir, material, kdf, vault_id) = create("x", true);
+        assert_eq!(kdf.lockbox(), Some(&*vault_id));
+        fill_kit_gap(&root, &app_key, "x", &material);
+        assert_eq!(&*recovery::open_with_code(&dir, &code).unwrap(), &material);
+
+        let (_, _, kdf, _) = create("y", false);
+        assert_eq!((kdf.algo(), kdf.gen()), ("argon2id", 0));
+        assert!(!kdf.to_json().unwrap().contains("gen"));
     }
 
     // The server connections and the enrollment key are sealed under the app
