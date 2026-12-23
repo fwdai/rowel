@@ -14,7 +14,7 @@ const secretParam = (query: string): string => {
  * field instead of saved and shown as an empty dial with no explanation.
  */
 const SUPPORTED: Record<string, (param: string) => boolean> = {
-  digits: p => /^\d+$/.test(p) && Number(p) >= 6 && Number(p) <= 10,
+  digits: p => /^\d+$/.test(p) && Number(p) >= 6 && Number(p) <= 9,
   period: p => /^\d+$/.test(p) && Number(p) >= 1 && Number(p) <= 300,
   algorithm: p => ['sha1', 'sha256', 'sha512'].includes(p.toLowerCase())
 }

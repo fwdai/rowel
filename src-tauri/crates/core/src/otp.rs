@@ -29,7 +29,12 @@ pub const DEFAULT_PERIOD: u64 = 30;
 /// the point is to refuse nonsense (0 digits, a 0-second window) rather than
 /// to have an opinion. Importers refuse anything outside them too, so a stored
 /// value is never something `parse` would later refuse.
-pub const DIGITS: RangeInclusive<u32> = 6..=10;
+///
+/// Nine digits is the generator's own limit, not a taste: it carries a code
+/// in 32 bits, 10^10 does not fit, and it panics rather than truncate. Every
+/// count in the range is generated for in the tests below, so the range
+/// cannot be widened past what the generator does.
+pub const DIGITS: RangeInclusive<u32> = 6..=9;
 pub const PERIOD: RangeInclusive<u64> = 1..=300;
 
 /// The hash a code is derived from. The three RFC 6238 names; Steam and the
@@ -306,7 +311,8 @@ fn totp(params: &OtpParams) -> Result<Totp, OtpError> {
             OtpAlgorithm::Sha256 => Algorithm::SHA256,
             OtpAlgorithm::Sha512 => Algorithm::SHA512,
         })
-        // `DIGITS` caps the count at 10, so the cast cannot truncate.
+        // Every reader holds the count to `DIGITS`, which the cast and the
+        // generator's 32-bit code both have room for.
         .with_digits(params.digits as u8)
         .with_skew(1)
         .with_step_duration(params.period)
@@ -380,6 +386,35 @@ mod tests {
         assert_eq!(code_at(&eight, 1_111_111_109).unwrap().code, "07081804");
         assert_eq!(code_at(RFC_SEED, 59).unwrap().code, "287082");
         assert_eq!(code_at(RFC_SEED, 60).unwrap().time, 30);
+    }
+
+    // The bug this guards against: the range allowed 10 digits, which the
+    // generator panics on, and nothing accepting a value ever generated from
+    // it — so the first code asked for took down whatever thread asked. Every
+    // combination the readers accept has to come out as a code.
+    #[test]
+    fn generates_for_everything_it_accepts() {
+        for digits in DIGITS {
+            for algorithm in [
+                OtpAlgorithm::Sha1,
+                OtpAlgorithm::Sha256,
+                OtpAlgorithm::Sha512,
+            ] {
+                for period in [*PERIOD.start(), *PERIOD.end()] {
+                    let params = validated(OtpParams {
+                        secret: SEED.into(),
+                        digits,
+                        period,
+                        algorithm,
+                    })
+                    .unwrap();
+                    let stored = to_stored(&params);
+                    let code = code_at(&stored, 1_111_111_109).unwrap().code;
+                    assert_eq!(code.len(), digits as usize, "{stored}");
+                    assert!(code.chars().all(|c| c.is_ascii_digit()), "{stored}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -462,6 +497,7 @@ mod tests {
     fn rejects_parameters_it_cannot_generate_for() {
         for bad in [
             format!("otpauth://totp/A?secret={SEED}&digits=4"),
+            format!("otpauth://totp/A?secret={SEED}&digits=10"),
             format!("otpauth://totp/A?secret={SEED}&digits=12"),
             format!("otpauth://totp/A?secret={SEED}&digits=six"),
             format!("otpauth://totp/A?secret={SEED}&period=0"),
@@ -519,6 +555,7 @@ mod tests {
             params(SEED, 8, 60)
         );
         assert!(validated(params(SEED, 4, 30)).is_err());
+        assert!(validated(params(SEED, 10, 30)).is_err());
         assert!(validated(params(SEED, 6, 0)).is_err());
         assert!(validated(params("not-base32!", 6, 30)).is_err());
         assert!(validated(params("", 6, 30)).is_err());
