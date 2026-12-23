@@ -58,6 +58,7 @@ pub fn client() -> Client {
     Client {
         name: CLIENT_NAME.to_string(),
         key: CLIENT_KEY.to_string(),
+        auth_key: None,
         kind: ClientKind::Agent,
         platform: None,
         created_at_ms: 0,

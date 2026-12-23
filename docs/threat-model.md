@@ -3120,8 +3120,40 @@ writes the arguments of `rowel run` and can start it as often as it likes.
 ### The command line's keys
 
 The command line holds two kinds of key. *Agent* keys are what `rowel mcp`
-presents, and they cannot resolve a value. The *sidecar* key can, and the
+uses, and they cannot resolve a value. The *sidecar* key can, and the
 model-facing surface never holds it.
+
+- **Proved, not presented.** Each key is a pair. The lockbox stores the
+  public half; the private half stays in the command line's store, and every
+  connection carries a proof of it bound to that connection's two session
+  keys (`rowel_broker::proof`). A record that proves is let in by that proof
+  alone: not by its public key at `test-associate` or `associate`, and not
+  by a key carried beside a request, which is still how an extension is let
+  in. A new key exchange on a connection ends what was proved on it. A new
+  agent or sidecar is let in only if it proves its key; only an extension
+  is let in on a key it presents.
+- **What a broker that is not the app learns.** `ROWEL_BROKER` and the
+  socket in the data directory decide where the command line connects, and a
+  process of the same user controls both. Such a broker is sent the public
+  key and a proof good for its own session only. If it carries the frames on
+  to the app instead, the proof holds for a session it can neither read nor
+  speak on; it can still drop or repeat the sealed frames it carries.
+- **Keys from before.** A key minted by an earlier release has no private
+  half, and a lockbox that let it in lets in whoever presents it. The
+  command line never sends such a key again: it proves a new pair and shows,
+  with a MAC bound to the session, that it knows the old key, and the
+  lockbox binds the record to the pair, on the log. A lockbox the updated
+  command line has not reached yet still accepts the old key from anyone
+  who lifted it earlier, and that holder can bind the record to a pair of
+  its own first; the command line is then a stranger there and asks to be
+  let in again. A host says it checks proofs inside the sealed channel, and
+  one that does not is told nothing of the key.
+- **The store.** Where the platform has a secure store, a record is
+  written there or not at all: a store that can be read and not written
+  does not push a key into a file, and a private half found in the file is
+  not used. In the lockbox, the key each client proves is kept in a row of
+  its own, so a build from before this one, which rewrites the clients' row,
+  cannot strip it.
 
 - **One agent key per platform** (Claude Code, Codex, Cursor), so each has
   its own name, standing rules and audit rows. The platform is what the MCP
@@ -3392,7 +3424,7 @@ live socket, and no two brokers write one lockbox under one install id.
 
 - **Same-user local processes.** A process running as the same OS user can
   read the extension's association key from the browser profile, or the
-  command line's keys from where they are stored, and present them. Only the
+  command line's keys from where they are stored, and use them. Only the
   macOS keychain prompts on a foreign read. Grants, approval modes, the
   floors, full-command-line targets and the rate limits bound what a stolen
   key gets; they do not remove it. A stolen *agent* key gets the right to

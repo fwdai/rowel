@@ -73,7 +73,8 @@ function next(nonce: Uint8Array): Uint8Array {
 
 export class Agent {
   private readonly keys = nacl.box.keyPair();
-  private readonly idKey = b64(nacl.box.keyPair().publicKey);
+  private readonly identity = nacl.box.keyPair();
+  private readonly idKey = b64(this.identity.publicKey);
   private hostKey?: Uint8Array;
   private buffer = Buffer.alloc(0);
   private waiting: { resolve: (frame: Json) => void; reject: (error: Error) => void }[] = [];
@@ -179,6 +180,24 @@ export class Agent {
     return this.call("associate", { key: b64(this.keys.publicKey), idKey: this.idKey });
   }
 
+  /**
+   * The proof an agent or sidecar is let in by (`rowel_broker::proof`): a box
+   * from the identity key to the host's session key over both session keys
+   * and the identity key, sent as the nonce and then the box.
+   */
+  private keyProof(): string {
+    if (!this.hostKey) throw new Error("[e2e] a key proof needs the key exchange first");
+    const transcript = Buffer.concat([
+      Buffer.from("rowel client key proof v1", "utf8"),
+      this.keys.publicKey,
+      this.hostKey,
+      this.identity.publicKey,
+    ]);
+    const nonce = nacl.randomBytes(24);
+    const sealed = nacl.box(transcript, nonce, this.hostKey, this.identity.secretKey);
+    return b64(Buffer.concat([nonce, sealed]));
+  }
+
   /** What this agent's rules and grants let it see in the open lockbox. */
   listVisible(): Promise<Json> {
     return this.call("list-visible");
@@ -189,6 +208,7 @@ export class Agent {
     return this.call("associate", {
       key: b64(this.keys.publicKey),
       idKey: this.idKey,
+      keyProof: this.keyProof(),
       hello: { kind: "agent", platform },
     });
   }

@@ -372,6 +372,7 @@ fn client(name: &str, key: &str, kind: ClientKind) -> Client {
     Client {
         name: name.into(),
         key: key.into(),
+        auth_key: None,
         kind,
         platform: None,
         created_at_ms: 0,

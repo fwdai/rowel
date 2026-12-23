@@ -502,4 +502,248 @@ mod tests {
         ));
         assert!(!is_signal(b"not json"));
     }
+
+    // --- a broker that is not the app (H-2) --------------------------------
+    //
+    // An agent with a shell sets `ROWEL_BROKER` to a listener of its own.
+    // What that listener collects must be good for nothing at the real broker.
+
+    use crate::agent::{Agent, AgentError, Broker as _};
+    use crate::keys::{ClientKey, Keys, Role};
+    use rowel_broker::client::ChannelError;
+    use rowel_broker::grant::{Mode, Target};
+    use rowel_broker::protocol::{self, Code, Session, KEY_PROOFS};
+    use rowel_broker::testing::{error_code, Extension};
+    use serde_json::{Map, Value};
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+
+    const OLD_KEY: &str = "sidecar-key-from-before";
+    const NAME: &str = "Rowel CLI";
+
+    /// A listener that answers the key exchange, says in the sealed channel
+    /// whether it checks proofs, and passes on, opened, every other sealed
+    /// message it is sent.
+    fn collecting(proofs: bool) -> (Broker, mpsc::Receiver<Map<String, Value>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (collected, lifted) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                let mut socket = tungstenite::accept(stream).unwrap();
+                let mut session = Session::new();
+                while let Ok(Message::Binary(body)) = socket.read() {
+                    let Ok(Value::Object(request)) = serde_json::from_slice(&body) else {
+                        break;
+                    };
+                    let action = request["action"].as_str().unwrap_or_default().to_string();
+                    let reply = if action == "change-public-keys" {
+                        session.exchange(&request)
+                    } else {
+                        let (message, nonce) = session.open(&request).unwrap();
+                        if action == "get-databasehash" {
+                            let mut said = Map::new();
+                            said.insert("hash".into(), "abc123".into());
+                            if proofs {
+                                said.insert(KEY_PROOFS.into(), "true".into());
+                            }
+                            session.seal(&action, &nonce, said)
+                        } else {
+                            if collected.send(message).is_err() {
+                                return;
+                            }
+                            protocol::error_reply(&action, Code::AssociationFailed)
+                        }
+                    };
+                    let reply = serde_json::to_vec(&reply).unwrap();
+                    if socket.send(Message::binary(reply)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let broker = Broker::parse(&format!("ws://{address}")).unwrap();
+        (broker, lifted)
+    }
+
+    fn sidecar_file(dir: &tempfile::TempDir) -> PathBuf {
+        dir.path().join("rowel").join("sidecar.json")
+    }
+
+    fn sidecar_at(broker: Broker, file: PathBuf) -> Agent<Socket> {
+        Agent::sidecar(
+            Box::new(move || connect_to(&broker)),
+            Keys::in_file(Role::Sidecar, file),
+        )
+    }
+
+    fn granting(mock: Mock) -> Connection<Mock> {
+        Connection::new(mock.granting_at(
+            "g1",
+            "stripe",
+            Mode::Header,
+            Target::Http {
+                host: "api.stripe.com".into(),
+                path: "/v1/*".into(),
+                methods: vec!["GET".into()],
+            },
+        ))
+    }
+
+    fn resolve() -> Value {
+        json!({
+            "grantId": "g1",
+            "ref": "rowel://lb/stripe/apiKey",
+            "context": { "target": { "http": {
+                "host": "api.stripe.com", "path": "/v1/balance", "method": "GET"
+            } } },
+        })
+    }
+
+    /// Replays each collected message, then offers every collected string
+    /// as a key. `real` may be the very connection the sidecar proved its
+    /// key on: the stranger's key exchange there is what a relay could do.
+    fn nothing_collected_is_let_in(real: &mut Connection<Mock>, collected: &[Map<String, Value>]) {
+        let mut stranger = Extension::new();
+        stranger.exchange(real);
+        let mut strings = Vec::new();
+        for message in collected {
+            let action = message["action"].as_str().unwrap().to_string();
+            let reply = stranger.send(real, &action, Value::Object(message.clone()));
+            assert_eq!(
+                error_code(&reply),
+                Code::AssociationFailed as u8,
+                "{action} repeated at the real broker: {reply}"
+            );
+            strings.extend(message.values().filter_map(Value::as_str).map(String::from));
+        }
+        for id in &strings {
+            for key in &strings {
+                let mut request = resolve();
+                request["keys"] = json!([{ "id": id, "key": key }]);
+                let reply = stranger.send(real, "resolve", request);
+                assert_eq!(
+                    error_code(&reply),
+                    Code::AssociationFailed as u8,
+                    "resolve under {key} as {id}: {reply}"
+                );
+                let reply = stranger.send(real, "test-associate", json!({ "id": id, "key": key }));
+                assert_eq!(error_code(&reply), Code::AssociationFailed as u8);
+            }
+        }
+    }
+
+    #[test]
+    fn a_broker_that_is_not_the_app_collects_nothing_the_app_lets_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = sidecar_file(&dir);
+        let keys = Keys::in_file(Role::Sidecar, file.clone());
+        let stored = keys.load_or_mint(NAME).unwrap();
+
+        let mut real = granting(Mock::unlocked());
+        let mut sidecar = Extension::new();
+        sidecar.exchange(&mut real);
+        let identity = stored.identity().unwrap();
+        let let_in = sidecar.send(
+            &mut real,
+            "associate",
+            json!({
+                "key": sidecar.public_key(),
+                "idKey": stored.key,
+                "keyProof": sidecar.channel().key_proof(&identity).unwrap(),
+                "hello": { "kind": "sidecar", "platform": "cli" },
+            }),
+        );
+        assert_eq!(let_in["clientId"], stored.key.as_str(), "{let_in}");
+        assert_eq!(
+            sidecar.send(&mut real, "resolve", resolve())["value"],
+            "sk_test_mock"
+        );
+
+        let (broker, lifted) = collecting(true);
+        assert!(sidecar_at(broker, file).list_visible().is_err());
+        let collected: Vec<_> = lifted.try_iter().collect();
+        assert!(!collected.is_empty(), "the listener was introduced to");
+        assert_eq!(collected[0]["key"], stored.key.as_str());
+        let secret = identity.secret();
+        for message in &collected {
+            let sent = Value::Object(message.clone()).to_string();
+            assert!(!sent.contains(secret.as_str()), "the private half was sent");
+        }
+        nothing_collected_is_let_in(&mut real, &collected);
+    }
+
+    #[test]
+    fn a_key_from_before_keys_were_proved_is_never_sent_to_any_broker() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = sidecar_file(&dir);
+        Keys::in_file(Role::Sidecar, file.clone())
+            .save(&ClientKey::new(OLD_KEY, NAME))
+            .unwrap();
+
+        let (broker, lifted) = collecting(true);
+        assert!(sidecar_at(broker, file.clone()).list_visible().is_err());
+        let collected: Vec<_> = lifted.try_iter().collect();
+        assert!(collected.iter().any(|m| m.contains_key("legacyProof")));
+        for message in &collected {
+            let sent = Value::Object(message.clone()).to_string();
+            assert!(!sent.contains(OLD_KEY), "the old key was sent: {sent}");
+        }
+
+        let mut real = granting(Mock::unlocked().known_sidecar(NAME, OLD_KEY));
+        nothing_collected_is_let_in(&mut real, &collected);
+        assert_eq!(real.host().clients.borrow()[0].auth_key, None);
+
+        // The sidecar itself, at the app.
+        let link = crate::testing::Shared(std::sync::Arc::new(std::sync::Mutex::new(real)));
+        let connector = link.clone();
+        let mut own = Agent::sidecar(
+            Box::new(move || Ok(connector.clone())),
+            Keys::in_file(Role::Sidecar, file.clone()),
+        );
+        own.list_visible().unwrap();
+        let mut real = link.0.lock().unwrap();
+        let pair = Keys::in_file(Role::Sidecar, file).load().unwrap().unwrap();
+        let proved = pair.identity().unwrap().public_key();
+        {
+            let clients = real.host().clients.borrow();
+            assert_eq!(clients.len(), 1);
+            assert_eq!(clients[0].key, OLD_KEY, "the rules still name it");
+            assert_eq!(clients[0].auth_key.as_deref(), Some(proved.as_str()));
+        }
+
+        // Whoever lifted the old key earlier is too late with it.
+        let mut late = Extension::new();
+        late.exchange(&mut real);
+        let mut request = resolve();
+        request["keys"] = json!([{ "id": NAME, "key": OLD_KEY }]);
+        let reply = late.send(&mut real, "resolve", request);
+        assert_eq!(error_code(&reply), Code::AssociationFailed as u8);
+        let reply = late.send(
+            &mut real,
+            "test-associate",
+            json!({ "id": NAME, "key": OLD_KEY }),
+        );
+        assert_eq!(error_code(&reply), Code::AssociationFailed as u8);
+    }
+
+    #[test]
+    fn a_host_that_checks_no_proof_is_told_nothing_of_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = sidecar_file(&dir);
+        Keys::in_file(Role::Sidecar, file.clone())
+            .save(&ClientKey::new(OLD_KEY, NAME))
+            .unwrap();
+        let (broker, lifted) = collecting(false);
+        let error = sidecar_at(broker, file).list_visible().unwrap_err();
+        assert!(
+            matches!(error, AgentError::Channel(ChannelError::Outdated)),
+            "{error:?}"
+        );
+        assert_eq!(error.kind(), "outdated");
+        assert!(error.to_string().contains("update Rowel"), "{error}");
+        assert_eq!(lifted.try_iter().count(), 0, "something was sent");
+    }
+
+    // ======================================================================
 }

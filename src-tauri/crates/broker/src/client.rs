@@ -16,12 +16,18 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use crypto_box::{aead::Aead, Nonce, PublicKey, SalsaBox, SecretKey};
 use serde_json::{json, Map, Value};
 
-use crate::protocol::{increment, str_of, Code, NONCE_LEN};
+use crate::proof::{self, Identity};
+use crate::protocol::{increment, str_of, Code, KEY_PROOFS, NONCE_LEN};
 
 /// Our X25519 key pair, and the host's box once the keys are exchanged.
 pub struct Channel {
     secret: SecretKey,
-    host: Option<SalsaBox>,
+    host: Option<Host>,
+}
+
+struct Host {
+    sealed: SalsaBox,
+    key: String,
 }
 
 impl Default for Channel {
@@ -75,13 +81,35 @@ impl Channel {
         {
             return Err(ChannelError::BadReply);
         }
+        let key = str_of(reply, "publicKey");
         let public = STANDARD
-            .decode(str_of(reply, "publicKey"))
+            .decode(key)
             .ok()
             .and_then(|bytes| PublicKey::from_slice(&bytes).ok())
             .ok_or(ChannelError::BadReply)?;
-        self.host = Some(SalsaBox::new(&public, &self.secret));
+        self.host = Some(Host {
+            sealed: SalsaBox::new(&public, &self.secret),
+            key: key.to_string(),
+        });
         Ok(str_of(reply, "version").to_string())
+    }
+
+    pub fn key_proof(&self, identity: &Identity) -> Result<String, ChannelError> {
+        let host = self.host.as_ref().ok_or(ChannelError::NotExchanged)?;
+        identity
+            .prove(&self.public_key(), &host.key)
+            .ok_or(ChannelError::Sealing)
+    }
+
+    pub fn legacy_proof(&self, legacy: &str, identity: &Identity) -> Result<String, ChannelError> {
+        let host = self.host.as_ref().ok_or(ChannelError::NotExchanged)?;
+        proof::legacy_proof(
+            legacy,
+            &self.public_key(),
+            &host.key,
+            &identity.public_key(),
+        )
+        .ok_or(ChannelError::Sealing)
     }
 
     /// A sealed request for `action` carrying `message` (`action` is set
@@ -92,7 +120,7 @@ impl Channel {
         action: &str,
         message: Value,
     ) -> Result<(Value, [u8; NONCE_LEN]), ChannelError> {
-        let sealed = self.host.as_ref().ok_or(ChannelError::NotExchanged)?;
+        let sealed = &self.host.as_ref().ok_or(ChannelError::NotExchanged)?.sealed;
         let mut inner = match message {
             Value::Object(map) => map,
             Value::Null => Map::new(),
@@ -125,7 +153,7 @@ impl Channel {
         nonce: &[u8; NONCE_LEN],
         reply: &Value,
     ) -> Result<Map<String, Value>, ChannelError> {
-        let sealed = self.host.as_ref().ok_or(ChannelError::NotExchanged)?;
+        let sealed = &self.host.as_ref().ok_or(ChannelError::NotExchanged)?.sealed;
         let reply = reply.as_object().ok_or(ChannelError::BadReply)?;
         if let Some(refused) = Refused::read(reply) {
             return Err(ChannelError::Refused(refused));
@@ -176,6 +204,8 @@ pub enum ChannelError {
     /// The message could not be sealed, which is a request that is not an
     /// object or one JSON cannot carry.
     Sealing,
+    /// The host does not check key proofs.
+    Outdated,
     /// The host refused, in the clear.
     Refused(Refused),
 }
@@ -186,6 +216,10 @@ impl fmt::Display for ChannelError {
             ChannelError::NotExchanged => write!(f, "keys not exchanged"),
             ChannelError::BadReply => write!(f, "malformed reply from the host"),
             ChannelError::Sealing => write!(f, "request could not be sealed"),
+            ChannelError::Outdated => write!(
+                f,
+                "this Rowel is older than its command line and cannot check its key; update Rowel"
+            ),
             ChannelError::Refused(refused) => write!(f, "{refused}"),
         }
     }
@@ -237,6 +271,9 @@ pub struct Peer<T: Transport> {
     channel: Channel,
     client_id: String,
     version: String,
+    /// Whether the host said, inside the sealed channel, that it checks key
+    /// proofs.
+    proofs: bool,
 }
 
 impl<T: Transport> Peer<T> {
@@ -252,6 +289,7 @@ impl<T: Transport> Peer<T> {
             channel,
             client_id: client_id.to_string(),
             version,
+            proofs: false,
         })
     }
 
@@ -263,6 +301,28 @@ impl<T: Transport> Peer<T> {
     /// Our session public key, which `associate` repeats inside its message.
     pub fn public_key(&self) -> String {
         self.channel.public_key()
+    }
+
+    /// A host that does not check proofs is told nothing of the key: it would
+    /// let in whoever repeats what it was told.
+    fn proving_host(&mut self) -> Result<(), PeerError> {
+        if !self.proofs {
+            let reply = self.call("get-databasehash", json!({}))?;
+            self.proofs = str_of(&reply, KEY_PROOFS) == "true";
+        }
+        self.proofs
+            .then_some(())
+            .ok_or(ChannelError::Outdated.into())
+    }
+
+    pub fn key_proof(&mut self, identity: &Identity) -> Result<String, PeerError> {
+        self.proving_host()?;
+        Ok(self.channel.key_proof(identity)?)
+    }
+
+    pub fn legacy_proof(&mut self, legacy: &str, identity: &Identity) -> Result<String, PeerError> {
+        self.proving_host()?;
+        Ok(self.channel.legacy_proof(legacy, identity)?)
     }
 
     /// One sealed request and its opened reply, or why there is none: the

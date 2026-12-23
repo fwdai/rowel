@@ -5151,6 +5151,7 @@ dependencies = [
  "crypto_box",
  "dirs",
  "hex",
+ "hmac",
  "interprocess",
  "log",
  "p256",

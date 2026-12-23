@@ -616,13 +616,16 @@ impl Host for HeadlessHost {
     // Otherwise the person is asked with the session lock let go, and the
     // key is written only if the session that asked is still the one open
     // (`host::remember_client`).
-    fn associate(&self, key: &str, who: &Hello) -> Result<Client, Refusal> {
+    fn associate(&self, key: &str, possessed: bool, who: &Hello) -> Result<Client, Refusal> {
         self.touch();
         let epoch = {
             let session = self.session();
             let store = session.store()?;
-            if let Some(known) = clients_in(store).into_iter().find(|c| c.key == key) {
-                return Ok(known);
+            if let Some(known) = clients_in(store).into_iter().find(|c| c.goes_by(key)) {
+                return known
+                    .answers_to(key, possessed)
+                    .then_some(known)
+                    .ok_or(Code::AssociationFailed.into());
             }
             session.epoch
         };
@@ -634,7 +637,12 @@ impl Host for HeadlessHost {
             Some(Answer::Pairing(Some(name))) => name,
             _ => return Err(Code::ActionCancelledOrDenied.into()),
         };
-        host::remember_client(self, epoch, key, who, name, false).map_err(Refusal::from)
+        host::remember_client(self, epoch, key, possessed, who, name, false).map_err(Refusal::from)
+    }
+
+    fn bind_client(&self, key: &str, auth_key: &str) -> Result<Client, Code> {
+        self.touch();
+        host::bind_client(self, key, auth_key)
     }
 
     fn client_seen(&self, key: &str) {

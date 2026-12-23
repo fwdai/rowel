@@ -418,6 +418,7 @@ impl AgentError {
             AgentError::Unreachable(_) => "unreachable".to_string(),
             AgentError::Keys(_) => "key_file".to_string(),
             AgentError::Identity(_) => "workload_identity".to_string(),
+            AgentError::Channel(ChannelError::Outdated) => "outdated".to_string(),
             AgentError::Channel(_) => "protocol".to_string(),
             AgentError::Refused(refused) => refused
                 .code
@@ -438,6 +439,7 @@ impl fmt::Display for AgentError {
             }
             AgentError::Keys(e) => write!(f, "the client key could not be used: {e}"),
             AgentError::Identity(e) => write!(f, "the workload identity could not be proved: {e}"),
+            AgentError::Channel(e @ ChannelError::Outdated) => write!(f, "{e}"),
             AgentError::Channel(e) => write!(f, "the app answered out of protocol: {e}"),
             AgentError::Refused(r) if r.code == Some(Code::AgentsDisabled) => {
                 f.write_str(AGENTS_DISABLED)
@@ -452,10 +454,32 @@ impl fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
+/// What an association carries of `key`: its public half and proofs made
+/// for this connection. Never a pre-proof key itself, and nothing at all to
+/// a host that does not check proofs: the broker is whatever the
+/// environment names, and either would let it in as this client elsewhere.
+fn shown<T: Transport>(
+    peer: &mut Peer<T>,
+    key: &ClientKey,
+    field: &str,
+) -> Result<Map<String, Value>, PeerError> {
+    let identity = key.identity().ok_or(ChannelError::Sealing)?;
+    let mut shown = Map::new();
+    shown.insert(field.into(), identity.public_key().into());
+    shown.insert("keyProof".into(), peer.key_proof(&identity)?.into());
+    if let Some(legacy) = &key.legacy_key {
+        let proof = peer.legacy_proof(legacy, &identity)?;
+        shown.insert("legacyProof".into(), proof.into());
+    }
+    Ok(shown)
+}
+
 /// `test-associate` under `key`: the host knows this key under this name, or
 /// refuses with `AssociationFailed`.
 pub fn test_associate<T: Transport>(peer: &mut Peer<T>, key: &ClientKey) -> Result<(), PeerError> {
-    peer.call("test-associate", json!({ "id": key.name, "key": key.key }))
+    let mut message = shown(peer, key, "key")?;
+    message.insert("id".into(), key.name.as_str().into());
+    peer.call("test-associate", Value::Object(message))
         .map(|_| ())
 }
 
@@ -486,7 +510,13 @@ pub fn associate<T: Transport>(
         capabilities,
         proof,
     };
-    let message = json!({ "key": peer.public_key(), "idKey": key.key, "hello": hello });
+    let mut message = shown(peer, key, "idKey")?;
+    message.insert("key".into(), peer.public_key().into());
+    message.insert(
+        "hello".into(),
+        serde_json::to_value(hello).map_err(|_| ChannelError::Sealing)?,
+    );
+    let message = Value::Object(message);
     let budget = Budget::new(Duration::from_millis(PENDING_BUDGET_MS));
     loop {
         match peer.call("associate", message.clone()) {
@@ -641,8 +671,7 @@ impl<T: Transport> Agent<T> {
 }
 
 /// [`Withdraw`] for an [`Agent`]'s requests: a connection of its own, made
-/// when first needed, on which the agent's key is offered beside the
-/// request (`keys`, as the extension offers its own), so no second
+/// when first needed and let in under the agent's key, so no second
 /// association is asked for.
 pub struct Withdrawal<T: Transport> {
     connect: Arc<dyn Fn() -> io::Result<T> + Send + Sync>,
@@ -660,18 +689,15 @@ impl<T: Transport> Withdraw for Withdrawal<T> {
         if self.peer.is_none() {
             let connected = (self.connect)()
                 .map_err(PeerError::Io)
-                .and_then(|transport| Peer::connect(transport, CLIENT_ID));
+                .and_then(|transport| Peer::connect(transport, CLIENT_ID))
+                .and_then(|mut peer| test_associate(&mut peer, &key).map(|()| peer));
             match connected {
                 Ok(peer) => self.peer = Some(peer),
                 Err(_) => return true,
             }
         }
         let peer = self.peer.as_mut().expect("connected above");
-        let message = json!({
-            "runId": self.run_id,
-            "keys": [{ "id": key.name, "key": key.key }],
-        });
-        match peer.call("withdraw-request", message) {
+        match peer.call("withdraw-request", json!({ "runId": self.run_id })) {
             Ok(_) => true,
             Err(PeerError::Refused(refused)) => refused.code != Some(Code::IncorrectAction),
             Err(_) => {
@@ -1009,12 +1035,17 @@ mod tests {
         listed(&mut harness.agent).unwrap();
         let connection = harness.host();
         let clients = connection.host().clients.borrow();
+        // The lockbox forgot the pre-proof key, so the new record is filed
+        // under the pair's public half.
+        let stored = harness.keys().load().unwrap().unwrap();
+        let proved = stored.identity().unwrap().public_key();
         assert_eq!(clients.len(), 1);
-        assert_eq!(clients[0].key, AGENT_KEY);
+        assert_eq!(clients[0].key, proved);
+        assert_eq!(clients[0].auth_key.as_deref(), Some(proved.as_str()));
         assert_eq!(clients[0].name, "Claude again");
         drop(clients);
         drop(connection);
-        assert_eq!(harness.keys().load().unwrap().unwrap().name, "Claude again");
+        assert_eq!(stored.name, "Claude again");
     }
 
     // A refusal to let it in again is the answer, not a loop: one dialog per
