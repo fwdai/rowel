@@ -384,6 +384,20 @@ pub async fn workspace_create(
     })
 }
 
+/// Where a lockbox made now would sync, or `None` when it would stay on this
+/// device: the provider of the account [`workspace_create`] would give it
+/// ([`users_account`]), resolved by the same read so the form can say it
+/// ahead of the press and never name an account a create would pass over.
+#[tauri::command]
+pub fn workspace_create_destination(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<sync::Provider>> {
+    let root = storage::root_dir(&app)?;
+    let _paths = state.workspace_lock.lock().unwrap();
+    Ok(users_account(&app, &state, &root)?.map(|tokens| tokens.provider))
+}
+
 /// The account a lockbox the user makes is given: where their own lockboxes
 /// sync, which is not a question about whichever lockbox is open. The open
 /// one's when it has one ([`open_account`]); otherwise that of the first other

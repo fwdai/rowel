@@ -3195,28 +3195,31 @@ describe('Settings › workspaces › new', () => {
   })
 
   // A new lockbox is the user's, and goes where theirs sync, whichever one
-  // is open: with an org lockbox in front that is not its company's server.
-  it('says a new lockbox syncs where the lockboxes of the user sync', async () => {
+  // is open: the backend says where, from the accounts a create would read,
+  // so with an org lockbox in front it is never its company's server.
+  it('says a new lockbox syncs where the backend says a create would put it', async () => {
     seedApp({
       workspaces: [
-        { id: 'w-org', name: 'Deploy', server: 'https://rowel.acme.example' },
-        { id: 'w2', name: 'Work', synced: true, provider: 'dropbox' },
-        { id: 'default', name: null, synced: true, provider: 'googleDrive' }
+        { id: 'default', name: null, synced: true, provider: 'googleDrive' },
+        { id: 'w-org', name: 'Deploy', server: 'https://rowel.acme.example' }
       ],
       activeWorkspace: 'w-org'
     })
     act(() => report({ configured: true, provider: 'rowelServer' }))
+    mockCommand('workspace_create_destination', () => 'googleDrive')
     await openNew()
 
     const preview = screen.getByTestId('workspace-new-preview')
-    expect(preview).toHaveTextContent('Syncs to Google Drive')
+    await waitFor(() => expect(preview).toHaveTextContent('Syncs to Google Drive'))
     expect(preview).not.toHaveTextContent('Rowel Server')
   })
 
-  it('says nothing of syncing when no lockbox of the user syncs', async () => {
+  // Not the open lockbox's own connection, and not a guess from the list: a
+  // lockbox whose account a create would pass over is not named.
+  it('says nothing of syncing when a create would leave it on this device', async () => {
     seedApp({
       workspaces: [
-        { id: 'default', name: null },
+        { id: 'default', name: null, synced: true, provider: 'googleDrive' },
         { id: 'w-org', name: 'Deploy', server: 'https://rowel.acme.example' }
       ],
       activeWorkspace: 'w-org'
@@ -3224,6 +3227,7 @@ describe('Settings › workspaces › new', () => {
     act(() => report({ configured: true, provider: 'rowelServer' }))
     await openNew()
 
+    await waitFor(() => expect(calls('workspace_create_destination')).toHaveLength(1))
     const preview = screen.getByTestId('workspace-new-preview')
     expect(preview).toHaveTextContent('Empty · encrypted')
     expect(preview).not.toHaveTextContent('Syncs to')
