@@ -2933,7 +2933,9 @@ model-facing surface never holds it.
   - *The app* has one sidecar, the `rowel-cli` it carries. When a sidecar
     asks, the app runs that program from beside its own executable (never
     the copy on the user's `PATH`, which is in their profile) and enrols the
-    key the program prints (`rowel-cli sidecar-key`, `agents::enrol`). The
+    key the program prints (`rowel-cli sidecar-key`, `agents::enrol`). A
+    portable copy carries no such program, so it runs none and enrols no
+    sidecar: a file of that name beside it is not the app's. The
     program keeps the key it holds only when it is the one the app already
     had from it — the one it printed earlier in this run of the app, or the
     one the open lockbox's sidecar is enrolled under — and otherwise mints a

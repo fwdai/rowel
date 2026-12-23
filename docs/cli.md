@@ -102,7 +102,10 @@ this tool, so no answer of yours makes a sidecar. Rowel enrols its own:
   command after a fresh install, and the first after the record was
   replaced, reads its key again and carries on. Use the `rowel` the app
   installs: a `rowel-cli` kept somewhere else keeps its keys in the same
-  place and works, and it is always the app's own copy that is asked.
+  place and works, and it is always the app's own copy that is asked. A
+  portable copy of the app carries no command line tool, so it enrols no
+  sidecar and runs nothing in its place: `rowel run` and `rowel proxy` need
+  the installed app, or a `rowel serve`.
 - **`rowel serve`** enrols the keys its operator lists under `sidecars` in
   its config ([`serve.md`](serve.md#the-config-file)); `rowel status` shows
   the key to list.

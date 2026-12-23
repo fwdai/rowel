@@ -117,12 +117,18 @@ pub fn refresh(local_data: &Path) {
 /// machine — and to the Rowel installed on it, whose copy a refresh from here
 /// would replace.
 fn sidecar() -> Option<PathBuf> {
-    if crate::storage::portable_root().is_some() {
+    let portable = crate::storage::portable_root().is_some();
+    sidecar_of(&std::env::current_exe().ok()?, portable)
+}
+
+/// The sidecar of the app whose executable is `exe`: the one beside it,
+/// unless the app is a `portable` copy, which carries none — a file of that
+/// name beside a portable copy is not the app's.
+fn sidecar_of(exe: &Path, portable: bool) -> Option<PathBuf> {
+    if portable {
         return None;
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| bundled_beside(&exe))
+    bundled_beside(exe)
 }
 
 /// The key of the tool this app carries, as the tool says it when run from
@@ -130,13 +136,14 @@ fn sidecar() -> Option<PathBuf> {
 /// (`rowel_broker::agents::enrol::Carried`). The tool keeps the key it holds
 /// when that is `expected`, and otherwise mints one in its place.
 ///
-/// Always the binary beside the executable, never the copy the `rowel`
-/// command may point at: that copy is in the user's profile, where other
-/// programs can write, and the key enrolled is whatever the program run here
-/// says. `None` when there is no tool there, or it did not answer.
+/// Always the sidecar the app carries ([`sidecar`]), never the copy the
+/// `rowel` command may point at: that copy is in the user's profile, where
+/// other programs can write, and the key enrolled is whatever the program
+/// run here says. A portable copy carries no sidecar, so it runs nothing
+/// and enrols none: a `rowel-cli` beside it was put there by someone else.
+/// `None` when there is no tool, or it did not answer.
 pub fn sidecar_key(expected: Option<&str>) -> Option<ToolKey> {
-    let exe = std::env::current_exe().ok()?;
-    sidecar_key_from(&bundled_beside(&exe)?, expected)
+    sidecar_key_from(&sidecar()?, expected)
 }
 
 /// How long the tool has to say its key. It reads and writes one record
@@ -377,6 +384,26 @@ mod tests {
         assert_eq!(super::sidecar_key_from(&babbles, None), None);
         let missing = dir.path().join("nothing-here");
         assert_eq!(super::sidecar_key_from(&missing, None), None);
+
+        // A portable copy carries no tool: a file of the tool's name beside
+        // it is somebody else's, and is neither found nor run. The same
+        // file beside an installed app is the app's, and is.
+        let ran = dir.path().join("ran");
+        let planted = tool(&format!(
+            r#"touch '{}'; echo '{{"found":null,"key":"planted"}}'"#,
+            ran.display()
+        ));
+        let exe = dir.path().join("rowel");
+        assert_eq!(super::sidecar_of(&exe, true), None);
+        let said =
+            super::sidecar_of(&exe, true).and_then(|tool| super::sidecar_key_from(&tool, None));
+        assert_eq!(said, None);
+        assert!(!ran.exists(), "nothing beside a portable copy is run");
+        assert_eq!(super::sidecar_of(&exe, false), Some(planted.clone()));
+        let said =
+            super::sidecar_of(&exe, false).and_then(|tool| super::sidecar_key_from(&tool, None));
+        assert_eq!(said.map(|said| said.key).as_deref(), Some("planted"));
+        assert!(ran.exists());
 
         // One that never answers is given up on, not waited for.
         let mut hangs = std::process::Command::new("sleep");
