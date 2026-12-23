@@ -6,7 +6,7 @@
 //! real workspace directories (database, sidecar, retired list), the re-key
 //! saga (`auth::rekey`, `auth::rekey_workspace`), the engine (`engine::sync`
 //! over `PackRemote`), the adopt's proof (`key_for_pack`), and the restore
-//! (`restore::restore_at`) — all over one `FakeStore`.
+//! (`restore::restore_with`) — all over one `FakeStore`.
 //!
 //! The same two devices are what the audit log's sync is proved on (design
 //! section 09, "Sync"): each writes its own chain, and a run carries both.
@@ -120,11 +120,12 @@ impl Device {
     ) -> Result<Self> {
         let dir = tempfile::tempdir().unwrap();
         let bytes = account.bytes(&layout::vault_file_name(vault)).unwrap();
-        let (key, store) = restore::restore_at(
+        let (key, store) = restore::restore_with(
             &dir.path().join(storage::DB_FILE),
             &dir.path().join(storage::KDF_SIDECAR_FILE),
             &bytes,
-            password,
+            restore::Secret::Password(password),
+            Some(vault),
         )?;
         // As every restore stamps it, off the pack's file name.
         identity::adopt_vault_id(&store, vault).unwrap();
@@ -168,9 +169,22 @@ impl Device {
         recovery::path_in(self.path())
     }
 
+    pub(crate) fn bind(&mut self) {
+        let bound = auth::bound_key(self.store(), &self.key, &self.sidecar()).unwrap();
+        if let Some((key, params)) = bound {
+            self.rekey(key, &params.to_json().unwrap());
+        }
+    }
+
+    fn next_params(&self) -> String {
+        let current = KdfParams::from_json(&self.sidecar()).unwrap();
+        current.next_generation().to_json().unwrap()
+    }
+
     /// A recovery slot made on this device at `at_ms`, and the code that
     /// opens it.
-    pub(crate) fn make_kit(&self, at_ms: i64) -> RecoveryCode {
+    pub(crate) fn make_kit(&mut self, at_ms: i64) -> RecoveryCode {
+        self.bind();
         recovery::testing::make_slot(&self.recovery_path(), &self.key, at_ms)
     }
 
@@ -279,6 +293,7 @@ impl LocalVault for Device {
             &self.key,
             &retired::load(self.path(), &self.key, self.id),
             None,
+            self.vault_id()?.as_deref(),
             &self.scratch(),
             Provider::GoogleDrive,
         )
@@ -825,14 +840,14 @@ fn a_recovery_slot_ends_with_the_key_it_was_sealed_under() {
     // old key, stamped far ahead, and writes it into the account. Both devices
     // take it: under the old key it is as authentic as the user's.
     let planted_code = RecoveryCode::generate();
-    let planted = RecoverySlot::seal(&derive(OLD, &gen0), &planted_code, NOW * 2).unwrap();
+    let planted = RecoverySlot::seal(&a.key, &planted_code, NOW * 2).unwrap();
     plant(&account, &planted);
     for device in [&a, &b] {
         device.sync(&account).unwrap();
         assert_eq!(device.slot().as_ref(), Some(&planted));
     }
 
-    let gen1 = params(42, 1);
+    let gen1 = a.next_params();
     a.rekey(derive(NEW, &gen1), &gen1);
     assert_eq!(a.slot(), None, "ended with the old key");
     assert!(a.sync(&account).unwrap().rekeyed_remote);
@@ -887,7 +902,7 @@ fn a_replaced_kit_locks_the_old_code_out_and_the_other_device_follows() {
     let mut b = Device::restore("b", "v1", &account, OLD).unwrap();
     let old_copy = b.slot().unwrap();
 
-    let gen1 = params(52, 1);
+    let gen1 = a.next_params();
     a.rekey(derive(OLD, &gen1), &gen1);
     let new_code = a.make_kit(NOW + 10);
     assert!(a.sync(&account).unwrap().rekeyed_remote);
@@ -1203,3 +1218,5 @@ mod audit_log {
         }
     }
 }
+
+mod bound;

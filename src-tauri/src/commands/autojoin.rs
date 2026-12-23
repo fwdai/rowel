@@ -300,7 +300,8 @@ fn join_one(
 
 /// The restored vault's files, in `dir`, connected: the pack installed under
 /// `password`, the vault stamped with the id its file name gave it (as every
-/// restore stamps it), and the account sealed under the new key — into `dir`
+/// restore stamps it, and refused when its key is bound to another), and the
+/// account sealed under the new key — into `dir`
 /// outright, since the active paths belong to the open workspace and stay put.
 ///
 /// The name comes back with it: the vault carries its own (see
@@ -315,11 +316,12 @@ fn install(
     tokens: &Tokens,
 ) -> Result<(String, VaultKey)> {
     crate::store::create_private_dir(dir)?;
-    let (key, store) = restore::restore_at(
+    let (key, store) = restore::restore_with(
         &dir.join(storage::DB_FILE),
         &dir.join(storage::KDF_SIDECAR_FILE),
         bytes,
-        password,
+        restore::Secret::Password(password),
+        Some(vault_id),
     )?;
     crate::store::identity::adopt_vault_id(&store, vault_id).map_err(store_err)?;
     let name = match crate::store::identity::vault_name(&store).map_err(store_err)? {
@@ -425,6 +427,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(name, "Lockbox 9f3c1a");
+    }
+
+    #[test]
+    fn a_pack_bound_to_another_lockbox_is_not_installed() {
+        let bound = params().bind("9f3c1a2b").unwrap();
+        let key = VaultKey::Argon2 {
+            master: crypto::derive(PASSWORD.as_bytes(), &bound).unwrap(),
+        };
+        let bytes = pack::pack_empty(
+            &*key.sqlcipher_key(),
+            &bound.to_json().unwrap(),
+            &tmp_dir().join("scratch"),
+        )
+        .unwrap();
+        let installed = |filed_as| {
+            let dir = tmp_dir().join("workspace");
+            let installed = install(&dir, &bytes, PASSWORD, filed_as, &Tokens::default());
+            (installed.map(drop), std::fs::read_dir(dir).unwrap().count())
+        };
+        assert!(matches!(installed("c0ffee"), (Err(Error::Other(_)), 0)));
+        assert!(installed("9f3c1a2b").0.is_ok());
     }
 
     // The open vault counts as held even before a sync has recorded it: a pack

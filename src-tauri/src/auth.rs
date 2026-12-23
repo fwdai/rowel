@@ -13,12 +13,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::crypto::{KdfParams, PayloadCipher, VaultKey};
+use crate::crypto::{self, KdfParams, PayloadCipher, VaultKey};
 use crate::error::{Error, Result};
 use crate::session::{backfill_derived_columns, record_kdf_meta, store_err};
 use crate::state::AppState;
 use crate::storage;
-use crate::store::{Attachment, Record, SqliteStore, StoreError, VaultStore};
+use crate::store::{identity, Attachment, Record, SqliteStore, StoreError, VaultStore};
 
 // --- Failed-unlock backoff (T-AUTH-3) ---------------------------------------
 //
@@ -397,14 +397,44 @@ pub fn rekey_workspace(
     params_json: &str,
 ) -> Result<()> {
     let paths = RekeyPaths::in_dir(dir);
-    let store = SqliteStore::open(&paths.db, &*old_key.sqlcipher_key()).map_err(|e| match e {
-        StoreError::WrongKey => Error::InvalidPassword,
-        StoreError::SchemaNewer => Error::VaultTooNew,
-        e => Error::Other(format!("could not open the vault: {e}")),
-    })?;
+    let store = open_closed(dir, &old_key)?;
     rekey(store, old_key, new_key, params_json, &paths, workspace_id)
         .map_err(|rollback| rollback.error)?;
     Ok(())
+}
+
+pub(crate) fn open_closed(dir: &Path, key: &VaultKey) -> Result<SqliteStore> {
+    SqliteStore::open(&dir.join(storage::DB_FILE), &*key.sqlcipher_key()).map_err(|e| match e {
+        StoreError::WrongKey => Error::InvalidPassword,
+        StoreError::SchemaNewer => Error::VaultTooNew,
+        e => Error::Other(format!("could not open the vault: {e}")),
+    })
+}
+
+/// The key and descriptor that bind the lockbox in `store` to its own id, made
+/// from `key` with no password. `None` when there is nothing to bind.
+pub(crate) fn bound_key(
+    store: &SqliteStore,
+    key: &VaultKey,
+    kdf_params_json: &str,
+) -> Result<Option<(VaultKey, KdfParams)>> {
+    let params = KdfParams::from_json(kdf_params_json)?;
+    let (VaultKey::Argon2 { master }, KdfParams::Argon2id { .. }) = (key, &params) else {
+        return Ok(None);
+    };
+    let Some(bound) = params.bind(&settled_vault_id(store)?) else {
+        return Ok(None);
+    };
+    let master = crypto::bind_master(master, &bound)?;
+    Ok(Some((VaultKey::Argon2 { master }, bound)))
+}
+
+/// The vault id, minted here for a lockbox made before ids existed.
+pub(crate) fn settled_vault_id(store: &SqliteStore) -> Result<String> {
+    match identity::vault_id(store).map_err(store_err)? {
+        Some(id) => Ok(id),
+        None => identity::assign_vault_id(store).map_err(store_err),
+    }
 }
 
 // Put the pre-change pair back and reopen it under the old key. The connection

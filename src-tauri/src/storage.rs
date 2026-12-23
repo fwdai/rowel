@@ -508,13 +508,6 @@ pub fn read_kdf_sidecar(app: &AppHandle) -> Result<Option<String>> {
     Ok(Some(fs::read_to_string(path)?))
 }
 
-// Write (or overwrite) the KDF descriptor sidecar. The sidecar is the single
-// source of truth for opening the vault, so the write is durable + atomic: a
-// crash never leaves it truncated.
-pub fn write_kdf_sidecar(app: &AppHandle, json: &str) -> Result<()> {
-    atomic_write_file(&kdf_sidecar_path(app)?, json)
-}
-
 // Remove a SQLite database and its WAL/SHM siblings, ignoring whatever is
 // already absent. The failed-restore rollback must leave no *half* a database
 // behind: a stale `-wal` beside a missing or recreated main file is its own

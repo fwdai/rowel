@@ -25,7 +25,7 @@ use super::pack::{self, PackError};
 use super::Provider;
 use crate::app::APP_NAME;
 use crate::crypto::recovery::RecoverySlot;
-use crate::crypto::{KdfParams, VaultKey};
+use crate::crypto::{same_descriptor, KdfParams, Succession, VaultKey};
 use crate::error::{Error, Result};
 use crate::retired::RetiredKey;
 use crate::session::{store_err, Session};
@@ -568,8 +568,11 @@ impl LocalVault for SessionVault {
     // decode rather than across it: opening the snapshot is not measured in
     // rows.
     fn decode(&self, pack_bytes: &[u8]) -> Result<Snapshot> {
-        let seen = self.with_store(remote_kdf_of)?;
-        let snapshot = self.keys.decode(pack_bytes, seen.as_deref())?;
+        let (seen, lockbox) =
+            self.with_store(|store| Ok((remote_kdf_of(store)?, vault_id_of(store)?)))?;
+        let snapshot = self
+            .keys
+            .decode(pack_bytes, seen.as_deref(), lockbox.as_deref())?;
         self.with_store(|store| {
             note_opened(
                 store,
@@ -582,7 +585,8 @@ impl LocalVault for SessionVault {
     }
 
     fn decode_direct(&self, pack_bytes: &[u8]) -> Result<Snapshot> {
-        self.keys.decode(pack_bytes, None)
+        self.keys
+            .decode(pack_bytes, None, self.vault_id()?.as_deref())
     }
 
     fn merge(&self, incoming: &Snapshot) -> Result<usize> {
@@ -737,7 +741,8 @@ impl LocalVault for WorkspaceVault {
     }
 
     fn decode_direct(&self, pack_bytes: &[u8]) -> Result<Snapshot> {
-        self.keys.decode(pack_bytes, None)
+        self.keys
+            .decode(pack_bytes, None, self.vault_id()?.as_deref())
     }
 
     fn merge(&self, incoming: &Snapshot) -> Result<usize> {
@@ -814,13 +819,19 @@ struct PackKeys {
 
 impl PackKeys {
     // `seen` is the epoch the vault last saw the account on.
-    fn decode(&self, pack_bytes: &[u8], seen: Option<&str>) -> Result<Snapshot> {
+    fn decode(
+        &self,
+        pack_bytes: &[u8],
+        seen: Option<&str>,
+        lockbox: Option<&str>,
+    ) -> Result<Snapshot> {
         decode_pack(
             pack_bytes,
             &self.kdf_params_json,
             &self.vault_key,
             &self.retired,
             seen,
+            lockbox,
             &self.scratch,
             self.provider,
         )
@@ -943,7 +954,7 @@ fn adopt_name_in(store: &SqliteStore, name: &str, at_ms: i64) -> Result<()> {
 ///   under the current epoch. Its recovery slot is left behind.
 /// - The same once `seen` is the current descriptor: refused as
 ///   [`Error::VaultUnderRetiredPassword`], nothing opened.
-/// - Anything else is refused, and the generations say why ([`epoch_error`]).
+/// - Anything else is refused, and [`epoch_error`] says why.
 ///
 /// The descriptor check is not redundant with the open below. A pack from a
 /// *different* vault — a second install that ran setup instead of restoring —
@@ -951,25 +962,32 @@ fn adopt_name_in(store: &SqliteStore, name: &str, at_ms: i64) -> Result<()> {
 /// exactly the way it reports corruption. Distinguishing them here is what
 /// stops the app telling someone their remote vault is damaged when it is
 /// merely someone else's, or that its password changed.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_pack(
     bytes: &[u8],
     local_kdf_params_json: &str,
     key: &VaultKey,
     retired: &[RetiredKey],
     seen: Option<&str>,
+    lockbox: Option<&str>,
     scratch_dir: &Path,
     provider: Provider,
 ) -> Result<Snapshot> {
     let unpacked = pack::unpack(bytes).map_err(remote_pack_error)?;
     let header = unpacked.kdf_params_json.as_str();
-    if header == local_kdf_params_json {
+    if same_descriptor(header, local_kdf_params_json) {
         let mut snapshot =
             records_from_snapshot(&unpacked.snapshot, &*key.sqlcipher_key(), scratch_dir)?;
         snapshot.recovery = unpacked.recovery;
         return Ok(snapshot);
     }
-    let Some(epoch) = retired.iter().find(|r| r.kdf == header) else {
-        return Err(epoch_error(header, local_kdf_params_json, provider));
+    let Some(epoch) = retired.iter().find(|r| same_descriptor(&r.kdf, header)) else {
+        return Err(epoch_error(
+            header,
+            local_kdf_params_json,
+            lockbox,
+            provider,
+        ));
     };
     // A device still on a retired password pulls before it pushes and stops
     // at `PasswordChangedRemotely` on the current epoch, so once the account
@@ -1010,6 +1028,7 @@ pub(crate) fn decode_in(
         key,
         retired,
         seen.as_deref(),
+        vault_id_of(store)?.as_deref(),
         scratch_dir,
         provider,
     )?;
@@ -1039,26 +1058,29 @@ fn note_opened(
 }
 
 /// Why a pack under a descriptor this device neither uses nor has retired
-/// cannot be read, told by the key generations on either side.
+/// cannot be read, told by how it stands to this device's own
+/// ([`KdfParams::succession`]), for the vault filed under `lockbox`.
 ///
-/// - Neither has one: the vault of another install, as it has always been.
-/// - The account's is the same or later: another device re-keyed (equal and
-///   non-zero is two changes made concurrently), and this one has to adopt.
-/// - The account's is earlier: an epoch this device retired and no longer has
-///   the key of. Pushing would overwrite what is in it, so nothing is pushed.
+/// - A later key of this vault: another device re-keyed, and this one has to
+///   adopt.
+/// - An earlier one: an epoch this device retired and no longer has the key
+///   of, or a header claiming a place the vault's own key rules out. Pushing
+///   would overwrite what is in it, so nothing is pushed.
+/// - Not a key of this vault: another install's, or another lockbox's.
 ///
 /// A header that does not parse is the other install's too.
-pub(crate) fn epoch_error(header: &str, local_kdf_params_json: &str, provider: Provider) -> Error {
-    let Ok(remote) = KdfParams::from_json(header) else {
-        return Error::Other(foreign_vault_error(provider));
-    };
-    let local_gen = KdfParams::from_json(local_kdf_params_json)
-        .map(|p| p.gen())
-        .unwrap_or(0);
-    match (remote.gen(), local_gen) {
-        (0, 0) => Error::Other(foreign_vault_error(provider)),
-        (remote, local) if remote >= local => Error::PasswordChangedRemotely,
-        _ => Error::VaultUnderRetiredPassword,
+pub(crate) fn epoch_error(
+    header: &str,
+    local_kdf_params_json: &str,
+    lockbox: Option<&str>,
+    provider: Provider,
+) -> Error {
+    let succession = KdfParams::from_json(local_kdf_params_json)
+        .and_then(|local| Ok(local.succession(lockbox, &KdfParams::from_json(header)?)));
+    match succession {
+        Ok(Succession::Successor) => Error::PasswordChangedRemotely,
+        Ok(Succession::Earlier) => Error::VaultUnderRetiredPassword,
+        Ok(Succession::Foreign) | Err(_) => Error::Other(foreign_vault_error(provider)),
     }
 }
 
@@ -1317,6 +1339,7 @@ mod tests {
                 &self.key,
                 &self.retired,
                 None,
+                self.vault_id()?.as_deref(),
                 &self.scratch,
                 Provider::GoogleDrive,
             )
@@ -2671,11 +2694,11 @@ mod tests {
     #[test]
     fn two_unchanged_vaults_that_differ_are_still_foreign() {
         assert_eq!(
-            epoch_error(&epoch(1, 0).1, &epoch(2, 0).1, Provider::GoogleDrive).kind(),
+            epoch_error(&epoch(1, 0).1, &epoch(2, 0).1, None, Provider::GoogleDrive).kind(),
             "other"
         );
         assert!(matches!(
-            epoch_error("not json", &epoch(2, 1).1, Provider::GoogleDrive),
+            epoch_error("not json", &epoch(2, 1).1, None, Provider::GoogleDrive),
             Error::Other(_)
         ));
     }
@@ -2686,14 +2709,31 @@ mod tests {
     // the name is: the later of the two sides wins, and the side holding it
     // pushes until the account has it too.
 
+    fn bound_kdf_json() -> String {
+        let mut bound = KdfParams::from_json(&kdf_json())
+            .unwrap()
+            .bind("v1")
+            .unwrap();
+        if let KdfParams::Argon2idBound { nonce, .. } = &mut bound {
+            *nonce = "n0".into();
+        }
+        bound.to_json().unwrap()
+    }
+
+    fn bound(recs: &[Record]) -> Device {
+        let device = Device::keyed(vault_key(), bound_kdf_json());
+        device.store.import(recs).unwrap();
+        device
+    }
+
     fn remote_slot(remote: &FakeRemote) -> Option<RecoverySlot> {
         pack::unpack(&remote.content().unwrap()).unwrap().recovery
     }
 
     #[test]
     fn a_recovery_slot_reaches_the_other_device_and_then_there_is_nothing_to_say() {
-        let a = Device::seeded(&[record("1", 200, b"one")]);
-        let b = Device::new();
+        let a = bound(&[record("1", 200, b"one")]);
+        let b = bound(&[]);
         let remote = FakeRemote::default();
         a.make_kit(1_000);
 
@@ -2708,8 +2748,8 @@ mod tests {
     // newer slot here is enough to push, and the other device takes it.
     #[test]
     fn a_newer_slot_alone_is_enough_to_push() {
-        let a = Device::seeded(&[record("1", 200, b"one")]);
-        let b = Device::new();
+        let a = bound(&[record("1", 200, b"one")]);
+        let b = bound(&[]);
         let remote = FakeRemote::default();
         a.make_kit(1_000);
         sync(&remote, &a, NOW).unwrap();
@@ -2729,7 +2769,7 @@ mod tests {
     // nobody are none of them taken; the device's own goes back up over them.
     #[test]
     fn a_slot_in_the_account_that_does_not_win_is_not_taken_and_is_replaced() {
-        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let a = bound(&[record("1", 200, b"one")]);
         let remote = FakeRemote::default();
         a.make_kit(1_000);
         sync(&remote, &a, NOW).unwrap();
@@ -2762,7 +2802,7 @@ mod tests {
         }
 
         // A device with no slot of its own takes nothing from a forged header.
-        let b = Device::new();
+        let b = bound(&[]);
         remote.put(with(&foreign));
         sync(&remote, &b, NOW).unwrap();
         assert_eq!(b.slot(), None);
@@ -2773,8 +2813,9 @@ mod tests {
     // looked at, and the push that reseals the pack carries this device's.
     #[test]
     fn the_slot_of_a_pack_under_a_retired_epoch_is_ignored() {
-        let (old_key, old_kdf) = epoch(1, 0);
-        let (new_key, new_kdf) = epoch(2, 1);
+        let old = KdfParams::argon2id(&[1; 32], 256, 1, 1).bind("v1").unwrap();
+        let (old_key, old_kdf) = (epoch(1, 0).0, old.to_json().unwrap());
+        let (new_key, new_kdf) = (epoch(2, 1).0, old.next_generation().to_json().unwrap());
         let slow = Device::keyed(old_key, old_kdf.clone());
         slow.make_kit(NOW);
         let remote = FakeRemote::with(slow.pack_bytes());

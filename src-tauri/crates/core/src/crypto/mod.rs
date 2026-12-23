@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 use crate::models::Entry;
 
 pub mod kdf;
-pub use kdf::{derive, KdfParams};
+pub use kdf::{bind_master, derive, same_descriptor, KdfParams, Succession};
 
 pub mod device_box;
 pub mod pq;

@@ -6,7 +6,10 @@
 //!   moments before) and shows a fresh code, held in memory only;
 //!   [`recovery_kit_confirm`] takes one group of it typed back and only then
 //!   seals a kit with it into every lockbox the ring holds. A flow left half way
-//!   writes nothing, and every session end drops it.
+//!   writes no kit, and every session end drops it.
+//! - **What it is sealed over** is only a key minted in the flow ([`Minted`]):
+//!   whoever holds a lockbox's key reads the code out of its slot, and a key
+//!   that arrived may be one an old code opens.
 //! - **Replacing or removing one** re-keys every lockbox under the same
 //!   password, ending the kit: the old code and any old copy of the slot open
 //!   only a master the vault no longer uses. A kit is never made by re-sealing
@@ -20,7 +23,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use zeroize::Zeroizing;
 
-use super::auth::{open_off_thread, rekey_vault, Beside};
+use super::auth::{bind_lockbox, open_off_thread, rekey_vault, Beside};
 use super::blocking;
 use super::setup::begin_step;
 use crate::auth::{self, LockoutState};
@@ -28,7 +31,7 @@ use crate::crypto::recovery::{RecoveryCode, GROUPS};
 use crate::crypto::VaultKey;
 use crate::error::{Error, Result};
 use crate::models::UnlockResult;
-use crate::recovery::{self, Pending};
+use crate::recovery::{self, Minted, Pending};
 use crate::state::AppState;
 use crate::workspace::{self, PRIMARY_ID};
 use crate::{appkey, storage};
@@ -66,33 +69,70 @@ pub struct Recovered {
 /// Begin a kit for the open vault, which has none: prove `password` as the
 /// vault password — under the primary's backoff, as every typed proof is —
 /// or, with none, spend the grant the session has from setup, a password
-/// change, a kit replaced or a recovery. The code comes back for display and
-/// stays in memory; nothing is written until [`recovery_kit_confirm`].
+/// change, a kit replaced or a recovery. A vault with a lockbox some earlier
+/// code may open ([`needs_fresh_keys`]) is re-keyed first. The code comes back
+/// for display and stays in memory; no kit is written until
+/// [`recovery_kit_confirm`].
 #[tauri::command]
 pub async fn recovery_kit_begin(
     password: Option<Zeroizing<String>>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<KitDraft> {
-    let _step = begin_step(&state)?;
+    let step = begin_step(&state)?;
     let epoch = super::unlocked_epoch(&state)?;
     let root = storage::root_dir(&app)?;
     supported(&root)?;
     let app_key = state.keyring.lock().unwrap().app_key();
     no_kit_yet(&root, app_key.as_deref().map(|key| &key[..]))?;
-    match password {
+    let ring = state.keyring.lock().unwrap().all();
+    // A grant follows a re-key or setup made moments ago; a typed password does
+    // not, and a lockbox whose key its server holds takes no key from a kit.
+    if password.is_some() && crate::org::lockboxes::held_by_server(&app)?.is_none() {
+        super::sync::sync_before_new_key(&app, &state).await?;
+    }
+    let (epoch, minted) = match password {
+        Some(password) if needs_fresh_keys(&root, &ring) => {
+            let unchanged = rekey_in_place(&app, &state, &step, &root, password).await?;
+            if !unchanged.is_empty() {
+                log::warn!("lockboxes left out of the kit being made: {unchanged:?}");
+            }
+            regranted(&state)?
+        }
         Some(password) => {
             super::vault_password::verify_master_password(&app, &root, &state, password).await?;
+            (epoch, Minted::new())
         }
         None => {
-            if !state.recovery_kit.lock().unwrap().take_grant(epoch) {
-                return Err(Error::Other(
-                    "type your master password to make a recovery kit".into(),
-                ));
-            }
+            let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
+            let minted = granted.ok_or_else(|| {
+                Error::Other("type your master password to make a recovery kit".into())
+            })?;
+            (epoch, minted)
         }
+    };
+    Ok(begin(&state, epoch, minted))
+}
+
+// The grant a re-key has just left, with the session it was left to: a re-key
+// takes the session out and puts it back an epoch on (`Session::take_out`).
+// `Locked` when a lock landed during it.
+fn regranted(state: &AppState) -> Result<(crate::session::Epoch, Minted)> {
+    let epoch = super::unlocked_epoch(state)?;
+    let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
+    Ok((epoch, granted.ok_or(Error::Locked)?))
+}
+
+// The draft put back for another try, unless the session it belongs to has ended.
+fn keep_waiting(state: &AppState, pending: Pending) {
+    if super::unlocked_epoch(state).is_ok_and(|now| now == pending.epoch) {
+        state.recovery_kit.lock().unwrap().begin(pending);
     }
-    Ok(begin(&state, epoch))
+}
+
+fn needs_fresh_keys(root: &std::path::Path, ring: &[(String, Zeroizing<Vec<u8>>)]) -> bool {
+    ring.iter()
+        .any(|(id, _)| recovery::needs_fresh_key(&workspace::dir_of(root, id)))
 }
 
 // A vault with a kit is given another only by replacing it, which re-keys:
@@ -108,7 +148,7 @@ fn no_kit_yet(root: &std::path::Path, app_key: Option<&[u8]>) -> Result<()> {
 }
 
 // A fresh code for the session `epoch`, held until it is confirmed.
-fn begin(state: &AppState, epoch: crate::session::Epoch) -> KitDraft {
+fn begin(state: &AppState, epoch: crate::session::Epoch, minted: Minted) -> KitDraft {
     let code = RecoveryCode::generate();
     let group = rand::thread_rng().gen_range(0..GROUPS);
     let draft = KitDraft {
@@ -116,19 +156,21 @@ fn begin(state: &AppState, epoch: crate::session::Epoch) -> KitDraft {
         group: group + 1,
         created_at: auth::now_ms(),
     };
-    state
-        .recovery_kit
-        .lock()
-        .unwrap()
-        .begin(Pending { code, group, epoch });
+    state.recovery_kit.lock().unwrap().begin(Pending {
+        code,
+        group,
+        epoch,
+        minted,
+    });
     draft
 }
 
-/// The user typed `group` back: when it is the group asked for, the kit is
-/// sealed into every lockbox the ring holds that can have one, and each is
+/// The user typed `group` back: when it is the group asked for, each lockbox
+/// that is not on a bound key yet is put on one ([`bind_everywhere`]) and the kit
+/// is sealed into every lockbox the ring holds that can have one, and each is
 /// synced so the user's other devices get it. A wrong group keeps the code
 /// waiting for another try, and so does a kit the main lockbox could not be
-/// given: nothing was written then, and the same code can be confirmed again.
+/// given: no kit was written then, and the same code can be confirmed again.
 #[tauri::command]
 pub async fn recovery_kit_confirm(
     group: String,
@@ -146,7 +188,7 @@ pub async fn recovery_kit_confirm(
         blocking(move || Ok(super::sync::wait_for_claim(&app.state::<AppState>()))).await?
     }
     .ok_or(Error::SyncBusy)?;
-    let pending = state
+    let mut pending = state
         .recovery_kit
         .lock()
         .unwrap()
@@ -162,24 +204,22 @@ pub async fn recovery_kit_confirm(
     // on screen. The draft is dropped with the refusal; its code seals nothing.
     let app_key = state.keyring.lock().unwrap().app_key();
     no_kit_yet(&root, app_key.as_deref().map(|key| &key[..]))?;
-    let ring = state.keyring.lock().unwrap().all();
+    let ring = bind_everywhere(&app, &state, &root, &mut pending.minted).await;
+    // Binding the open lockbox moves the session an epoch on, and the draft with it.
+    pending.epoch = super::unlocked_epoch(&state)?;
     let now_ms = auth::now_ms();
     // The draft goes to the blocking pool with the code and comes back with
     // it, so it is still there to put back.
     let (pending, written) = {
         let (root, ring) = (root.clone(), ring.clone());
         blocking(move || {
-            let written = seal_everywhere(&root, &ring, &pending.code, now_ms);
+            let written = seal_everywhere(&root, &ring, &pending.minted, &pending.code, now_ms);
             Ok((pending, written))
         })
         .await?
     };
     if written.is_empty() {
-        // Unless the session ended meanwhile, which drops the draft as any
-        // other session end does.
-        if super::unlocked_epoch(&state).is_ok_and(|now| now == epoch) {
-            state.recovery_kit.lock().unwrap().begin(pending);
-        }
+        keep_waiting(&state, pending);
         return Err(Error::Other(
             "the recovery kit could not be written for the main lockbox".into(),
         ));
@@ -190,40 +230,71 @@ pub async fn recovery_kit_confirm(
     Ok(())
 }
 
-// The kit sealed into each lockbox of `ring` that can have one; the ids it
-// was written for. The main lockbox first: a recovery opens the vault through
+async fn bind_everywhere(
+    app: &AppHandle,
+    state: &AppState,
+    root: &std::path::Path,
+    minted: &mut Minted,
+) -> Vec<(String, Zeroizing<Vec<u8>>)> {
+    let mut ring = state.keyring.lock().unwrap().all();
+    ring.sort_by_key(|(id, _)| id != PRIMARY_ID);
+    for (id, material) in &mut ring {
+        if recovery::has_unbound_slot(&workspace::dir_of(root, id)) {
+            log::warn!("lockbox {id} is on a key an older code may open; it is left out");
+            continue;
+        }
+        match bind_lockbox(app, state, root, id).await {
+            Ok(Some((bound, descriptor))) => {
+                *material = bound;
+                minted.insert(id.clone(), descriptor);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                log::warn!("lockbox {id} could not be readied for the recovery kit: {e}");
+                if id == PRIMARY_ID {
+                    return Vec::new();
+                }
+            }
+        }
+    }
+    ring
+}
+
+// The kit sealed into each lockbox of `ring` that is on a key in `minted`; the
+// ids it was written for. The main lockbox first: a recovery opens the vault through
 // its kit, so when it cannot be given one, none is written anywhere and
 // nothing comes back. Another lockbox that cannot be written is logged and
 // left out: a recovery on this device still reaches it through the ring, and
-// it is given the kit the next time it joins under the vault password
-// (`appkey::fill_kit_gap`) or the kit is replaced.
+// it is given a kit when the vault's is replaced.
 fn seal_everywhere(
     root: &std::path::Path,
     ring: &[(String, Zeroizing<Vec<u8>>)],
+    minted: &Minted,
     code: &RecoveryCode,
     now_ms: i64,
 ) -> Vec<String> {
     let Some((_, primary)) = ring.iter().find(|(id, _)| id == PRIMARY_ID) else {
         return Vec::new();
     };
-    if !seal_one(root, PRIMARY_ID, primary, code, now_ms) {
+    if !seal_one(root, PRIMARY_ID, primary, minted, code, now_ms) {
         return Vec::new();
     }
     let mut written = vec![PRIMARY_ID.to_string()];
     for (id, material) in ring.iter().filter(|(id, _)| id != PRIMARY_ID) {
-        if seal_one(root, id, material, code, now_ms) {
+        if seal_one(root, id, material, minted, code, now_ms) {
             written.push(id.clone());
         }
     }
     written
 }
 
-// The kit sealed into lockbox `id` under `material`, when it can have one and
-// the write went through.
+// The kit sealed into lockbox `id` under `material`, when its key is one of
+// `minted` and the write went through.
 fn seal_one(
     root: &std::path::Path,
     id: &str,
     material: &Zeroizing<Vec<u8>>,
+    minted: &Minted,
     code: &RecoveryCode,
     now_ms: i64,
 ) -> bool {
@@ -232,6 +303,10 @@ fn seal_one(
         return false;
     };
     if !recovery::carries(&kdf) {
+        return false;
+    }
+    if minted.get(id) != Some(&kdf) {
+        log::warn!("lockbox {id} is on a key this kit did not make; it is left out of it");
         return false;
     }
     let key = VaultKey::from_material(material.clone(), true);
@@ -305,7 +380,7 @@ pub async fn recovery_kit_replace(
     // Its own statement: `begin` takes the same lock, and a guard held to the
     // end of one that also called it would never be let go.
     let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
-    let kit = granted.then(|| begin(&state, epoch));
+    let kit = granted.map(|minted| begin(&state, epoch, minted));
     Ok(KitRekeyed { unchanged, kit })
 }
 
@@ -515,7 +590,7 @@ fn supported(root: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::auth::rekey_one;
+    use crate::commands::auth::{bind_closed, rekey_one};
     use crate::crypto::KdfParams;
     use crate::store::SqliteStore;
     use std::path::Path;
@@ -541,6 +616,93 @@ mod tests {
         Zeroizing::new(key.biometric_material().to_vec())
     }
 
+    fn bind_all(root: &Path, ring: &mut [(String, Zeroizing<Vec<u8>>)]) -> Minted {
+        let mut minted = Minted::new();
+        for (id, material) in ring {
+            let dir = workspace::dir_of(root, id);
+            if let Some((bound, descriptor)) = bind_closed(&dir, id, material.clone()).unwrap() {
+                *material = bound;
+                minted.insert(id.clone(), descriptor);
+            }
+        }
+        minted
+    }
+
+    fn unlocked(dir: &Path) -> AppState {
+        let state = AppState::default();
+        unlocked_again(&state, dir);
+        state
+    }
+
+    fn unlocked_again(state: &AppState, dir: &Path) -> crate::session::Epoch {
+        let key = VaultKey::legacy_from_password("pw");
+        let store = SqliteStore::open(&dir.join("vault.db"), &*key.sqlcipher_key()).unwrap();
+        let mut session = state.session.lock().unwrap();
+        session.set(key, store, false);
+        session.epoch()
+    }
+
+    // What a re-key or a bind of the open lockbox does to the session.
+    fn taken_out_and_put_back(state: &AppState) -> crate::session::Epoch {
+        let mut session = state.session.lock().unwrap();
+        let lease = session.take_out().unwrap();
+        assert!(session.restore(lease));
+        session.epoch()
+    }
+
+    #[test]
+    fn a_kit_begun_after_its_re_key_belongs_to_the_session_the_re_key_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = unlocked(dir.path());
+        let began_in = super::super::unlocked_epoch(&state).unwrap();
+        let now = taken_out_and_put_back(&state);
+        let minted = Minted::from([("b1".to_string(), "kdf".to_string())]);
+        state
+            .recovery_kit
+            .lock()
+            .unwrap()
+            .grant(now, minted.clone());
+        let flow = || state.recovery_kit.lock().unwrap();
+        assert!(flow().take_grant(began_in).is_none());
+
+        let (epoch, granted) = regranted(&state).unwrap();
+        assert!(epoch == now && granted == minted);
+        begin(&state, epoch, granted);
+        assert!(flow().take_pending(began_in).is_none());
+        assert!(flow().take_pending(now).is_some());
+        assert!(matches!(regranted(&state), Err(Error::Locked)));
+    }
+
+    #[test]
+    fn a_draft_is_kept_for_another_try_only_by_the_session_it_belongs_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = unlocked(dir.path());
+        let began_in = super::super::unlocked_epoch(&state).unwrap();
+        let flow = || state.recovery_kit.lock().unwrap();
+        let draft = |epoch| {
+            begin(&state, epoch, Minted::new());
+            flow().take_pending(epoch).unwrap()
+        };
+        let now = taken_out_and_put_back(&state);
+        keep_waiting(&state, draft(began_in));
+        assert!(flow().take_pending(began_in).is_none() && flow().take_pending(now).is_none());
+        keep_waiting(&state, draft(now));
+        let pending = flow().take_pending(now).unwrap();
+
+        state.session.lock().unwrap().clear_for_test();
+        keep_waiting(&state, pending);
+        assert!(flow().take_pending(now).is_none());
+
+        let reopened = unlocked_again(&state, dir.path());
+        keep_waiting(&state, draft(now));
+        assert!(flow().take_pending(now).is_none() && flow().take_pending(reopened).is_none());
+    }
+
+    fn descriptor(root: &Path, id: &str) -> KdfParams {
+        let sidecar = workspace::dir_of(root, id).join(storage::KDF_SIDECAR_FILE);
+        KdfParams::from_json(&std::fs::read_to_string(sidecar).unwrap()).unwrap()
+    }
+
     fn opens(dir: &Path, password: &str) -> bool {
         super::super::workspace::verify_password_in(dir, password).is_ok()
     }
@@ -559,25 +721,152 @@ mod tests {
             KdfParams::external("kid", 1).to_json().unwrap(),
         )
         .unwrap();
-        let ring = vec![
+        let org_key = Zeroizing::new(vec![3; 32]);
+        drop(SqliteStore::open(
+            &org.join(storage::DB_FILE),
+            &*VaultKey::from_material(org_key.clone(), true).sqlcipher_key(),
+        ));
+        let mut ring = vec![
             (PRIMARY_ID.to_string(), primary.clone()),
             ("b1".to_string(), beside.clone()),
-            ("0r9".to_string(), Zeroizing::new(vec![3; 32])),
+            ("0r9".to_string(), org_key),
         ];
         let code = RecoveryCode::generate();
 
-        let written = seal_everywhere(root.path(), &ring, &code, 1_000);
+        let minted = bind_all(root.path(), &mut ring);
+        let written = seal_everywhere(root.path(), &ring, &minted, &code, 1_000);
 
         assert_eq!(written, [PRIMARY_ID, "b1"]);
-        for (id, material) in [(PRIMARY_ID, &primary), ("b1", &beside)] {
+        for ((id, material), unbound) in ring.iter().zip([&primary, &beside]) {
+            assert_ne!(material, unbound);
             let dir = workspace::dir_of(root.path(), id);
             assert_eq!(recovery::open_with_code(&dir, &code).unwrap(), *material);
         }
         assert!(!recovery::path_in(&org).exists());
         assert_eq!(
-            recovery::primary_kit(root.path(), &primary).map(|(_, at)| at),
+            recovery::primary_kit(root.path(), &ring[0].1).map(|(_, at)| at),
             Some(1_000)
         );
+    }
+
+    #[test]
+    fn a_first_kit_binds_the_lockbox_it_is_sealed_into() {
+        let root = tempfile::tempdir().unwrap();
+        let unbound = lockbox(root.path(), PRIMARY_ID, "pw", 1);
+        let before = descriptor(root.path(), PRIMARY_ID);
+        let mut ring = [(PRIMARY_ID.to_string(), unbound.clone())];
+
+        let minted = bind_all(root.path(), &mut ring);
+        let code = RecoveryCode::generate();
+        seal_everywhere(root.path(), &ring, &minted, &code, 1_000);
+
+        let master = recovery::open_with_code(root.path(), &code).unwrap();
+        assert_eq!(master, ring[0].1);
+        assert_ne!(master, unbound);
+        assert!(opens(root.path(), "pw"));
+        let store = auth::open_closed(root.path(), &VaultKey::from_material(master, true)).unwrap();
+        let id = crate::store::identity::vault_id(&store).unwrap().unwrap();
+        let after = descriptor(root.path(), PRIMARY_ID);
+        assert_eq!((after.lockbox(), after.gen()), (Some(id.as_str()), 1));
+        let salt = |params: &KdfParams| serde_json::to_value(params).unwrap()["salt"].clone();
+        assert_eq!(salt(&after), salt(&before));
+
+        let held = ring[0].1.clone();
+        assert!(bind_closed(root.path(), PRIMARY_ID, held)
+            .unwrap()
+            .is_none());
+        assert_eq!(descriptor(root.path(), PRIMARY_ID), after);
+    }
+
+    #[test]
+    fn a_legacy_lockbox_is_not_bound() {
+        let root = tempfile::tempdir().unwrap();
+        let key = VaultKey::legacy_from_password("pw");
+        let db = root.path().join(storage::DB_FILE);
+        drop(SqliteStore::open(&db, &*key.sqlcipher_key()).unwrap());
+        let held = Zeroizing::new(key.biometric_material().to_vec());
+        assert!(bind_closed(root.path(), PRIMARY_ID, held)
+            .unwrap()
+            .is_none());
+        assert!(opens(root.path(), "pw"));
+        assert!(!root.path().join(storage::KDF_SIDECAR_FILE).exists());
+    }
+
+    #[test]
+    fn a_kit_is_not_sealed_over_a_key_its_flow_did_not_make() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ring = vec![
+            (
+                PRIMARY_ID.to_string(),
+                lockbox(root.path(), PRIMARY_ID, "pw", 1),
+            ),
+            ("b1".to_string(), lockbox(root.path(), "b1", "pw", 2)),
+        ];
+        assert!(!needs_fresh_keys(root.path(), &ring), "never had a kit");
+
+        let mut minted = bind_all(root.path(), &mut ring);
+        let old = RecoveryCode::generate();
+        seal_everywhere(root.path(), &ring, &minted, &old, 1_000);
+        assert!(needs_fresh_keys(root.path(), &ring));
+        assert!(needs_fresh_keys(root.path(), &ring[1..]), "or a sibling");
+
+        let beside = workspace::dir_of(root.path(), "b1");
+        minted.remove("b1");
+        let code = RecoveryCode::generate();
+        let before = std::fs::read(recovery::path_in(&beside)).unwrap();
+        assert_eq!(
+            seal_everywhere(root.path(), &ring, &minted, &code, 2_000),
+            [PRIMARY_ID]
+        );
+        assert_eq!(std::fs::read(recovery::path_in(&beside)).unwrap(), before);
+        assert!(seal_everywhere(root.path(), &ring, &Minted::new(), &code, 3_000).is_empty());
+
+        let current = Beside::Password(Zeroizing::new("pw".into()));
+        let old_masters: Vec<_> = ring.iter().map(|(_, material)| material.clone()).collect();
+        let mut minted = Minted::new();
+        for (id, material) in &mut ring {
+            let dir = workspace::dir_of(root.path(), id);
+            let was = descriptor(root.path(), id);
+            let (fresh, kdf) = rekey_one(&dir, id, Some(material.clone()), &current, "pw").unwrap();
+            assert_eq!(descriptor(root.path(), id).lockbox(), was.lockbox());
+            assert!(!recovery::path_in(&dir).exists());
+            *material = fresh;
+            minted.insert(id.clone(), kdf);
+        }
+        let new = RecoveryCode::generate();
+        assert_eq!(
+            seal_everywhere(root.path(), &ring, &minted, &new, 4_000),
+            [PRIMARY_ID, "b1"]
+        );
+        for ((id, material), old_master) in ring.iter().zip(old_masters) {
+            let dir = workspace::dir_of(root.path(), id);
+            assert_ne!(*material, old_master);
+            assert!(recovery::open_with_code(&dir, &old).is_err());
+            assert_eq!(recovery::open_with_code(&dir, &new).unwrap(), *material);
+            assert!(auth::open_closed(&dir, &VaultKey::from_material(old_master, true)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_vault_without_a_kit_never_leaves_the_plain_descriptor() {
+        let root = tempfile::tempdir().unwrap();
+        let key = lockbox(root.path(), PRIMARY_ID, "pw", 1);
+        let current = Beside::Password(Zeroizing::new("pw".into()));
+        let (material, kdf) = rekey_one(root.path(), PRIMARY_ID, Some(key), &current, NEW).unwrap();
+
+        assert!(kdf.starts_with(r#"{"algo":"argon2id","#), "{kdf}");
+        assert_eq!(descriptor(root.path(), PRIMARY_ID).gen(), 1);
+        let key = VaultKey::from_material(material, true);
+        let store = auth::open_closed(root.path(), &key).unwrap();
+        let bytes = crate::sync::pack::pack_store(
+            &store,
+            &*key.sqlcipher_key(),
+            &kdf,
+            None,
+            &root.path().join("scratch"),
+        )
+        .unwrap();
+        assert!(bytes.starts_with(b"SWSY\x01"), "format 1");
     }
 
     // A kit is begun only for a vault that has none, read with the app key
@@ -589,8 +878,11 @@ mod tests {
         assert!(no_kit_yet(root.path(), Some(&primary)).is_ok());
         assert!(no_kit_yet(root.path(), None).is_ok());
 
-        let ring = [(PRIMARY_ID.to_string(), primary.clone())];
-        seal_everywhere(root.path(), &ring, &RecoveryCode::generate(), 1_000);
+        let mut ring = [(PRIMARY_ID.to_string(), primary)];
+        let minted = bind_all(root.path(), &mut ring);
+        let primary = ring[0].1.clone();
+        let code = RecoveryCode::generate();
+        seal_everywhere(root.path(), &ring, &minted, &code, 1_000);
         assert!(no_kit_yet(root.path(), Some(&primary)).is_err());
         assert!(no_kit_yet(root.path(), None).is_err());
 
@@ -605,35 +897,35 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let primary = lockbox(root.path(), PRIMARY_ID, "pw", 1);
         let beside = lockbox(root.path(), "b1", "pw", 2);
-        let ring = vec![
-            ("b1".to_string(), beside.clone()),
+        let mut ring = vec![
+            ("b1".to_string(), beside),
             (PRIMARY_ID.to_string(), primary),
         ];
+        let minted = bind_all(root.path(), &mut ring);
         let code = RecoveryCode::generate();
         // A directory where the main lockbox's slot would go: its write fails.
         let slot = recovery::path_in(&workspace::dir_of(root.path(), PRIMARY_ID));
         std::fs::create_dir(&slot).unwrap();
 
-        assert!(seal_everywhere(root.path(), &ring, &code, 1_000).is_empty());
+        assert!(seal_everywhere(root.path(), &ring, &minted, &code, 1_000).is_empty());
         let beside_dir = workspace::dir_of(root.path(), "b1");
         assert!(!recovery::path_in(&beside_dir).exists());
 
         // The same code, once the write can go through.
         std::fs::remove_dir(&slot).unwrap();
         assert_eq!(
-            seal_everywhere(root.path(), &ring, &code, 1_000),
+            seal_everywhere(root.path(), &ring, &minted, &code, 1_000),
             [PRIMARY_ID, "b1"]
         );
         assert_eq!(
             recovery::open_with_code(&beside_dir, &code).unwrap(),
-            beside
+            ring[0].1
         );
 
         // A ring that does not hold the main lockbox writes nothing either.
-        let other = lockbox(root.path(), "b2", "pw", 3);
-        assert!(
-            seal_everywhere(root.path(), &[("b2".to_string(), other)], &code, 1_000).is_empty()
-        );
+        let mut other = [("b2".to_string(), lockbox(root.path(), "b2", "pw", 3))];
+        let minted = bind_all(root.path(), &mut other);
+        assert!(seal_everywhere(root.path(), &other, &minted, &code, 1_000).is_empty());
     }
 
     // The recovery on a vault of three: the code opens the primary's kit to
@@ -648,21 +940,24 @@ mod tests {
         let beside = lockbox(root.path(), "b1", "lost", 2);
         let stranger = lockbox(root.path(), "b2", "lost", 3);
         let code = RecoveryCode::generate();
-        let ring = vec![
-            (PRIMARY_ID.to_string(), primary.clone()),
+        let mut ring = vec![
+            (PRIMARY_ID.to_string(), primary),
             ("b1".to_string(), beside),
+            ("b2".to_string(), stranger),
         ];
-        seal_everywhere(root.path(), &ring, &code, 1_000);
+        let minted = bind_all(root.path(), &mut ring);
+        seal_everywhere(root.path(), &ring[..2], &minted, &code, 1_000);
         assert!(seal_one(
             root.path(),
             "b2",
-            &stranger,
+            &ring[2].1,
+            &minted,
             &RecoveryCode::generate(),
             1_000
         ));
 
         let app_key = recovery::open_with_code(root.path(), &code).unwrap();
-        assert_eq!(app_key, primary);
+        assert_eq!(app_key, ring[0].1);
         let current = Beside::Code(code.clone());
         let rekeyed = |id: &str, held: Option<Zeroizing<Vec<u8>>>| {
             let dir = workspace::dir_of(root.path(), id);
@@ -691,6 +986,32 @@ mod tests {
     }
 
     #[test]
+    fn a_kit_from_before_keys_were_bound_still_recovers_its_vault() {
+        let root = tempfile::tempdir().unwrap();
+        let primary = lockbox(root.path(), PRIMARY_ID, "lost", 1);
+        let beside = lockbox(root.path(), "b1", "lost", 2);
+        let code = RecoveryCode::generate();
+        for (id, material) in [(PRIMARY_ID, &primary), ("b1", &beside)] {
+            let key = VaultKey::from_material(material.clone(), true);
+            let slot = crate::crypto::recovery::RecoverySlot::seal(&key, &code, 1_000).unwrap();
+            let dir = workspace::dir_of(root.path(), id);
+            recovery::save(&recovery::path_in(&dir), &slot).unwrap();
+        }
+        assert_eq!(recovery::status(root.path(), None).state, "kit");
+
+        let app_key = recovery::open_with_code(root.path(), &code).unwrap();
+        assert_eq!(app_key, primary);
+        let current = Beside::Code(code.clone());
+        for (id, held) in [(PRIMARY_ID, Some(app_key)), ("b1", None)] {
+            let dir = workspace::dir_of(root.path(), id);
+            rekey_one(&dir, id, held, &current, NEW).unwrap();
+            assert!(opens(&dir, NEW) && !opens(&dir, "lost"), "{id}");
+            assert!(!recovery::path_in(&dir).exists(), "{id}'s kit was ended");
+        }
+        assert_eq!(recovery::status(root.path(), None).state, "none");
+    }
+
+    #[test]
     fn a_code_that_is_not_one_is_told_apart_from_one_with_a_typo() {
         let text = RecoveryCode::generate().to_text();
         let check = |code: &str| recovery_code_check(Zeroizing::new(code.to_string()));
@@ -705,5 +1026,88 @@ mod tests {
             check("not a code"),
             Err(Error::RecoveryCodeMalformed)
         ));
+    }
+
+    #[test]
+    fn a_lockbox_that_joins_while_the_code_is_on_screen_is_bound_to_a_key_of_its_own() {
+        use crate::store::identity;
+        use crate::sync::{pack, restore};
+        // Lockbox "beef" on another device: legacy pack, then its first kit.
+        let other = tempfile::tempdir().unwrap();
+        let mut theirs = [("b9".to_string(), lockbox(other.path(), "b9", "pw", 9))];
+        let dir9 = workspace::dir_of(other.path(), "b9");
+        let key9 = VaultKey::from_material(theirs[0].1.clone(), true);
+        let store = auth::open_closed(&dir9, &key9).unwrap();
+        identity::adopt_vault_id(&store, "beef").unwrap();
+        let kdf9 = std::fs::read_to_string(dir9.join(storage::KDF_SIDECAR_FILE)).unwrap();
+        let legacy_pack = pack::pack_store(
+            &store,
+            &*key9.sqlcipher_key(),
+            &kdf9,
+            None,
+            &dir9.join("scratch"),
+        )
+        .unwrap();
+        drop(store);
+        let minted9 = bind_all(other.path(), &mut theirs);
+        let ended = RecoveryCode::generate();
+        assert!(seal_one(
+            other.path(),
+            "b9",
+            &theirs[0].1,
+            &minted9,
+            &ended,
+            1
+        ));
+        let attacker = recovery::open_with_code(&dir9, &ended).unwrap();
+
+        // This device: a replace has re-keyed the ring and shown the new code.
+        let root = tempfile::tempdir().unwrap();
+        let mut ring = vec![(
+            PRIMARY_ID.to_string(),
+            lockbox(root.path(), PRIMARY_ID, "pw", 1),
+        )];
+        bind_all(root.path(), &mut ring);
+        let current = Beside::Password(Zeroizing::new("pw".into()));
+        let (fresh, kdf) = rekey_one(
+            root.path(),
+            PRIMARY_ID,
+            Some(ring[0].1.clone()),
+            &current,
+            "pw",
+        )
+        .unwrap();
+        ring[0].1 = fresh;
+        let mut minted = Minted::from([(PRIMARY_ID.to_string(), kdf)]);
+        let new = RecoveryCode::generate();
+
+        // Auto-join lands (`autojoin::install`), with the pre-kit pack of "beef".
+        let dir = workspace::dir_of(root.path(), "b1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (key, store) = restore::restore_with(
+            &dir.join(storage::DB_FILE),
+            &dir.join(storage::KDF_SIDECAR_FILE),
+            &legacy_pack,
+            restore::Secret::Password("pw"),
+            Some("beef"),
+        )
+        .unwrap();
+        identity::adopt_vault_id(&store, "beef").unwrap();
+        drop(store);
+        ring.push((
+            "b1".into(),
+            Zeroizing::new(key.biometric_material().to_vec()),
+        ));
+
+        minted.extend(bind_all(root.path(), &mut ring));
+        seal_everywhere(root.path(), &ring, &minted, &new, 2_000);
+
+        let slot = recovery::load(&recovery::path_in(&dir)).unwrap();
+        let read = slot.read(&VaultKey::from_material(attacker, true));
+        let app_key = read
+            .ok()
+            .and_then(|(_, code)| recovery::open_with_code(root.path(), &code).ok());
+        assert!(app_key.is_none());
+        assert_eq!(recovery::open_with_code(&dir, &new).unwrap(), ring[1].1);
     }
 }
