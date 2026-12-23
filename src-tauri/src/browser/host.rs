@@ -165,6 +165,9 @@ impl Host for AppHost {
         asked: Option<&Client>,
     ) -> std::result::Result<Client, Refusal> {
         self.client_access().check(ClientKind::Sidecar)?;
+        // The first thing a sidecar says in a session may be this: the
+        // switches are read before the enrolment looks at them.
+        agents::initialise(&self.0);
         let state = self.0.state::<AppState>();
         let epoch = commands::unlocked_epoch(&state).map_err(|_| Code::DatabaseNotOpened)?;
         CARRIED
