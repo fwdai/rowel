@@ -115,6 +115,25 @@ describe('Settings › Browser extension', () => {
     expect(screen.queryByTestId('settings-browser-client')).not.toBeInTheDocument()
   })
 
+  // The command line tool the app enrolled is the one client given values.
+  // One let in at the dialog by an earlier version is given none, and is
+  // listed as what that leaves it.
+  it('lists a command line tool as one only when the app enrolled it', async () => {
+    const tool = { kind: 'sidecar', platform: 'cli', createdAtMs: 1 } as const
+    mockCommand('browser_status', () =>
+      status({
+        clients: [
+          { ...tool, name: 'Rowel CLI', key: 'A', enrolled: true },
+          { ...tool, name: 'rowel run', key: 'B' }
+        ]
+      })
+    )
+    await openSection()
+    const [enrolled, fromTheDialog] = screen.getAllByTestId('settings-browser-client-kind')
+    expect(enrolled).toHaveTextContent('Command line tool · Rowel CLI')
+    expect(fromTheDialog).toHaveTextContent('Agent · Rowel CLI')
+  })
+
   // Agents are listed with the extensions, each saying what it is and what
   // it runs on, and Forget works the same for either.
   it('lists an agent by its kind and platform, and forgets it the same way', async () => {

@@ -60,6 +60,12 @@ export interface BrowserClient {
    * every fill it asks for is a grant, whatever its own agent mode says.
    */
   drivenByAgent?: boolean
+  /**
+   * A command line tool the app enrolled itself: the only client a secret's
+   * value is released to. One let in at the dialog by an earlier version is
+   * without it, and is given no values.
+   */
+  enrolled?: boolean
 }
 
 /**
@@ -108,7 +114,8 @@ export const ASSOCIATE_TIMEOUT_MS = 60_000
 /**
  * A client asking to connect: this ask's own `id`, its identification public
  * key, what it says it is, and — for an agent — the platform it runs on, for
- * the dialog to name it by.
+ * the dialog to name it by. An extension or an agent: a command line tool,
+ * which is handed values, is never let in by asking the user.
  */
 export interface AssociateAsk {
   id: string

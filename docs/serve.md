@@ -176,6 +176,7 @@ broker.
       "expiresAtMs": null
     }
   ],
+  "sidecars": ["<client key>"],
   "askTimeoutMs": 120000,
   "idleLockMs": null,
   "listen": {
@@ -210,6 +211,27 @@ broker.
   says. The engine evaluates the baseline (any agent, any item, any target,
   `ask`, 15 minutes), then these, then the lockbox's own rules — the ones
   written by answering "for N days".
+- `sidecars`: the keys of the sidecars this broker lets in, each as `rowel
+  status` prints it (`key …` under `sidecar key:`) on the box that will run
+  `rowel run` or `rowel proxy`. A sidecar is the one client a value is handed
+  to, so which keys are sidecars is yours to say here and nothing else says
+  it: a client that asks as a sidecar under a listed key, and proves it, is
+  let in with nobody asked and a row in the log, and one under any other key
+  is refused — no ask is queued, and `rowel approve` cannot let one in. The
+  broker's log names the key that was refused. A sidecar let in by `rowel
+  approve` before this list existed resolves nothing until its key is
+  listed; it is then the client it was, with the rules that name it. Taking
+  a key off the list stops it being enrolled anywhere new; a lockbox that
+  already enrolled it goes on letting it in. The list is the operator's
+  word only as far as the file is the operator's: like the rules beside it,
+  it is read again whenever the file changes, so whoever can write
+  `serve.json` can list a key. That is this broker's trust model throughout
+  (the user who runs it); an agent kept from values belongs on another
+  account or another box. On a box that also runs the app, the tool's key is
+  the app's to replace: it has the tool mint the key it enrols, at first use
+  and again whenever the key it finds is not one it already had from the
+  tool, and a broker that lists the old key then refuses the tool until the
+  new one (`rowel status`) is listed.
 - `askTimeoutMs`: how long an ask waits for `rowel approve` before it is
   refused as `timeout` (default 120 s, spec `03 §4`). `--ask-timeout
   <seconds>` overrides.
@@ -240,7 +262,7 @@ rowel serve: [a1b2c3d4…] Claude Code (agent) asks to use "Stripe (live)" in he
 ```
 rowel approve [--data-dir <path>]                              # list what is waiting, one line per ask
 rowel approve <id> [--item <id>] [--days N | --run]            # allow a grant: the item (needed when several match), for N days or this run
-rowel approve <id> [--name <name>]                             # let a client in, under a name (default: the platform's label)
+rowel approve <id> [--name <name>]                             # let an agent or an extension in, under a name (default: the platform's label)
 rowel approve <id> [--account <n>]                             # a passkey ceremony, as account n (default 0)
 rowel approve <id> --deny
 ```
@@ -273,8 +295,8 @@ rowel admin lock                                 # seal a running broker until i
 All take `--data-dir <path>`. `rules add` prints the new rule's id, and
 refuses a `*.` host over a public suffix (`*.com`, `*.github.io`); `rules
 list` prints each rule in words. The client key an `--agent` names is the
-one `rowel status` reports for the agent or the sidecar on the box that will
-connect, or the key an association ask announced.
+one `rowel status` prints for the agent or the sidecar on the box that will
+connect.
 
 ## The WebSocket and TLS
 
@@ -286,9 +308,10 @@ agent's side set `ROWEL_BROKER=wss://host:port` (and `ROWEL_BROKER_CA` for a
 CA of your own), or `ws://localhost:port` for a broker on the agent's own
 machine — the CLI refuses `ws://` to any other host, since the channel's key
 exchange is not authenticated — before `rowel mcp`, `rowel run`, `rowel proxy` — see
-[`cli.md`](cli.md#reaching-a-broker). Each key — the sidecar's, and each
-agent platform's — is let in the first time it is seen, through an
-association ask answered with `rowel approve`.
+[`cli.md`](cli.md#reaching-a-broker). Each agent platform's key is let in
+the first time it is seen, through an association ask answered with `rowel
+approve`. The sidecar's is let in by the config's `sidecars` list and by
+nothing else.
 
 Anyone who can reach the port can open a connection and hold an association
 ask for its timeout, so what a stranger can cost the broker is bounded:

@@ -37,9 +37,31 @@ const SIDECAR_KEY: &str = "sidecar-key";
 const STRIPE: &str = "stripe-item";
 const CARD: &str = "card-item";
 
+/// The pair the sidecar of [`seeded`] proves, the same one every time.
+fn sidecar_pair() -> Identity {
+    static PAIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let secret = PAIR.get_or_init(|| Identity::generate().secret().to_string());
+    Identity::from_secret(secret).unwrap()
+}
+
 /// A data directory with an API key, a card and a login in the vault, the
-/// agent and the sidecar let in, and the lockbox's agent access on.
+/// agent let in and the sidecar enrolled under the pair it proves
+/// ([`sidecar_pair`]), and the lockbox's agent access on.
 fn seeded() -> DataDir {
+    let data = seeded_before_proofs();
+    let opened = data.open();
+    let mut clients = rowel_broker::lockbox::clients_in(&opened.store);
+    for client in clients.iter_mut().filter(|c| c.key == SIDECAR_KEY) {
+        client.auth_key = Some(sidecar_pair().public_key());
+        client.enrolled = true;
+    }
+    rowel_broker::lockbox::write_clients(&opened.store, &clients).unwrap();
+    data
+}
+
+/// [`seeded`], with the sidecar as a release before keys were proved left
+/// it: let in at an ask, by whoever presents its key, and enrolled by nobody.
+fn seeded_before_proofs() -> DataDir {
     let data = DataDir::new();
     let opened = data.open();
     testing::seed_api_key(&opened, STRIPE, "Stripe (live)", "sk_live_123456789");
@@ -56,7 +78,10 @@ fn seeded() -> DataDir {
         &opened,
         &[
             testing::client("Claude Code", AGENT_KEY, ClientKind::Agent, "claude-code"),
-            testing::client("Rowel CLI", SIDECAR_KEY, ClientKind::Sidecar, "cli"),
+            rowel_broker::actions::Client {
+                enrolled: false,
+                ..testing::client("Rowel CLI", SIDECAR_KEY, ClientKind::Sidecar, "cli")
+            },
         ],
     );
     data.set_agents(true);
@@ -105,8 +130,12 @@ fn peer(host: &HeadlessHost, key: &str) -> Peer<Connection<HeadlessHost>> {
         "Rowel CLI"
     };
     let mut peer = Peer::connect(Connection::new(host.clone()), "rowel-mcp").unwrap();
-    peer.call("test-associate", json!({ "id": name, "key": key }))
-        .unwrap();
+    let mut message = json!({ "id": name, "key": key });
+    if key == SIDECAR_KEY {
+        // A sidecar is let in, and given values, only on a key it proves.
+        message = proving(&mut peer, &sidecar_pair(), None, message, "key");
+    }
+    peer.call("test-associate", message).unwrap();
     peer
 }
 
@@ -1632,18 +1661,27 @@ fn bound(
 
 #[test]
 fn clients_from_before_are_bound_in_the_lockbox_and_keep_their_rules() {
-    let data = seeded();
-    config_with(&data, vec![stripe_rule(AGENT_KEY, Approval::Auto)]);
+    let data = seeded_before_proofs();
+    let (agent_pair, sidecar_pair) = (Identity::generate(), Identity::generate());
+    // The sidecar's new key is the operator's to list: binding its record
+    // to the pair does not make it one that is given values.
+    Config {
+        rules: vec![stripe_rule(AGENT_KEY, Approval::Auto)],
+        sidecars: vec![sidecar_pair.public_key()],
+        ..Config::default()
+    }
+    .save(&config::path_in(&data.root))
+    .unwrap();
     let notices = Notices::default();
     let host = data.host(&notices);
-    let (agent_pair, sidecar_pair) = (Identity::generate(), Identity::generate());
 
     let mut agent = bound(&host, "Claude Code", AGENT_KEY, &agent_pair);
     let reply = agent
         .call("request-grant", header_request("check the balance"))
         .unwrap();
     assert_eq!(reply["state"], "active", "the rule names the key it had");
-    let mut sidecar = bound(&host, "Rowel CLI", SIDECAR_KEY, &sidecar_pair);
+    let (mut sidecar, let_in) = asked_as_sidecar(&host, &sidecar_pair, Some(SIDECAR_KEY));
+    assert_eq!(let_in.unwrap()["clientId"], SIDECAR_KEY);
     let resolve = json!({
         "grantId": reply["grantId"],
         "ref": format!("rowel://default/{STRIPE}/apiKey"),
@@ -1661,10 +1699,15 @@ fn clients_from_before_are_bound_in_the_lockbox_and_keep_their_rules() {
         .into_iter()
         .filter(|(event, _)| event == "associated")
         .collect();
-    assert_eq!(logged.len(), 2, "each binding is on the log");
-    assert!(logged
-        .iter()
-        .all(|(_, detail)| detail.as_deref().is_some_and(|d| d.contains("bound"))));
+    let saying = |word: &str| {
+        let says = |(_, detail): &&(String, Option<String>)| {
+            detail.as_deref().is_some_and(|d| d.contains(word))
+        };
+        logged.iter().filter(says).count()
+    };
+    assert_eq!(saying("bound"), 2, "each binding is on the log");
+    assert_eq!(saying("enrolled"), 1, "and the sidecar's enrolment");
+    assert_eq!(logged.len(), 3);
 
     let stored = rowel_broker::lockbox::clients_in(&data.open().store);
     assert_eq!(stored.len(), 2, "no record was added");
@@ -1705,7 +1748,15 @@ fn clients_from_before_are_bound_in_the_lockbox_and_keep_their_rules() {
     let again = stranger.call("test-associate", message);
     assert_eq!(refused(again.unwrap_err()), Code::AssociationFailed);
 
-    let mut later = bound(&host, "Rowel CLI", SIDECAR_KEY, &sidecar_pair);
+    let mut later = Peer::connect(Connection::new(host.clone()), "rowel-mcp").unwrap();
+    let message = proving(
+        &mut later,
+        &sidecar_pair,
+        None,
+        json!({ "id": "Rowel CLI" }),
+        "key",
+    );
+    later.call("test-associate", message).unwrap();
     later.call("resolve", resolve).unwrap();
 }
 
@@ -1720,7 +1771,7 @@ fn an_association_that_proves_its_key_is_stored_as_proving() {
         let (host, pair) = (host.clone(), Identity::from_secret(&pair.secret()).unwrap());
         thread::spawn(move || {
             let mut peer = Peer::connect(Connection::new(host), "rowel-mcp").unwrap();
-            let hello = json!({ "kind": "sidecar", "platform": "cli" });
+            let hello = json!({ "kind": "agent", "platform": "codex" });
             let message = json!({ "key": peer.public_key(), "hello": hello });
             let message = proving(&mut peer, &pair, None, message, "idKey");
             peer.call("associate", message)
@@ -1738,7 +1789,7 @@ fn an_association_that_proves_its_key_is_stored_as_proving() {
     let stored = rowel_broker::lockbox::clients_in(&data.open().store);
     let client = stored.iter().find(|c| c.key == key).unwrap();
     assert_eq!(client.auth_key.as_deref(), Some(key.as_str()));
-    assert_eq!(client.kind, ClientKind::Sidecar);
+    assert_eq!(client.kind, ClientKind::Agent);
 
     let mut stranger = Peer::connect(Connection::new(host.clone()), "rowel-mcp").unwrap();
     let presented = stranger.call("test-associate", json!({ "id": reply["id"], "key": key }));
@@ -1747,6 +1798,121 @@ fn an_association_that_proves_its_key_is_stored_as_proving() {
     let proved = proving(&mut later, &pair, None, json!({ "id": reply["id"] }), "key");
     later.call("test-associate", proved).unwrap();
     later.call("list-visible", json!({})).unwrap();
+}
+
+fn sidecars_listed(data: &DataDir, keys: &[&str]) {
+    Config {
+        sidecars: keys.iter().map(|key| key.to_string()).collect(),
+        ..Config::default()
+    }
+    .save(&config::path_in(&data.root))
+    .unwrap();
+}
+
+type Reply = Result<serde_json::Map<String, Value>, PeerError>;
+
+/// `associate` as a sidecar proving `pair`, and what came of it.
+fn asked_as_sidecar(
+    host: &HeadlessHost,
+    pair: &Identity,
+    legacy: Option<&str>,
+) -> (Peer<Connection<HeadlessHost>>, Reply) {
+    let mut peer = Peer::connect(Connection::new(host.clone()), "rowel-mcp").unwrap();
+    let hello = json!({ "kind": "sidecar", "platform": "cli" });
+    let message = json!({ "key": peer.public_key(), "hello": hello });
+    let message = proving(&mut peer, pair, legacy, message, "idKey");
+    let reply = peer.call("associate", message);
+    (peer, reply)
+}
+
+fn stripe_resolve(grant_id: &str) -> Value {
+    json!({
+        "grantId": grant_id,
+        "ref": format!("rowel://{}/{STRIPE}/apiKey", workspace::PRIMARY_ID),
+        "context": { "target": { "http": {
+            "host": "api.stripe.com", "path": "/v1/balance", "method": "GET"
+        } } },
+    })
+}
+
+// H-3: a sidecar is handed values, so no answer to an ask makes one. The
+// operator names the keys that are sidecars, and one of those is let in with
+// nobody asked.
+#[test]
+fn a_sidecar_is_let_in_by_the_operators_list_and_never_by_an_ask() {
+    let data = seeded();
+    let (listed, unlisted) = (Identity::generate(), Identity::generate());
+    sidecars_listed(&data, &[&listed.public_key()]);
+    let host = data.host(&Notices::default());
+
+    let (mut stranger, refusal) = asked_as_sidecar(&host, &unlisted, None);
+    assert_eq!(refused(refusal.unwrap_err()), Code::AssociationFailed);
+    assert!(host.pending().is_empty(), "nobody is asked to let it in");
+    let reply = stranger.call("list-visible", json!({}));
+    assert_eq!(refused(reply.unwrap_err()), Code::AssociationFailed);
+
+    let (mut sidecar, reply) = asked_as_sidecar(&host, &listed, None);
+    assert_eq!(reply.unwrap()["id"], "Rowel CLI");
+    assert!(host.pending().is_empty());
+    let stored = rowel_broker::lockbox::clients_in(&data.open().store);
+    let client = stored.iter().find(|c| c.key == listed.public_key());
+    assert!(client.is_some_and(|c| c.resolves()), "{stored:?}");
+    sidecar.call("list-visible", json!({})).unwrap();
+    assert!(
+        data.rows()
+            .iter()
+            .any(|(event, detail)| event == "associated"
+                && detail.as_deref().is_some_and(|d| d.contains("enrolled"))),
+        "the enrolment is on the log"
+    );
+}
+
+// A sidecar somebody let in at an ask, before the list: it resolves nothing
+// under a grant it holds, and asking again does not change that. Once the
+// operator lists the key it proves it is the record it was, with the rule
+// that names it.
+#[test]
+fn a_sidecar_from_an_ask_resolves_nothing_until_its_key_is_listed() {
+    let data = seeded_before_proofs();
+    let rule = stripe_rule(SIDECAR_KEY, Approval::Auto);
+    config_with(&data, vec![rule.clone()]);
+    let pair = Identity::generate();
+    {
+        let host = data.host(&Notices::default());
+        // As it was let in: its key beside the request is all it shows.
+        let shown = json!([{ "id": "Rowel CLI", "key": SIDECAR_KEY }]);
+        let mut bearer = Peer::connect(Connection::new(host.clone()), "rowel-mcp").unwrap();
+        let mut request = header_request("balance");
+        request["keys"] = shown.clone();
+        let grant = bearer.call("request-grant", request).unwrap();
+        let mut resolve = stripe_resolve(grant["grantId"].as_str().unwrap());
+        resolve["keys"] = shown;
+        let reply = bearer.call("resolve", resolve);
+        assert_eq!(refused(reply.unwrap_err()), Code::NotPermittedForKind);
+
+        let (_, refusal) = asked_as_sidecar(&host, &pair, Some(SIDECAR_KEY));
+        assert_eq!(refused(refusal.unwrap_err()), Code::AssociationFailed);
+        assert!(host.pending().is_empty());
+        host.seal(Seal::Lock);
+    }
+
+    Config {
+        rules: vec![rule],
+        sidecars: vec![pair.public_key()],
+        ..Config::default()
+    }
+    .save(&config::path_in(&data.root))
+    .unwrap();
+    let host = data.host(&Notices::default());
+    let (mut sidecar, reply) = asked_as_sidecar(&host, &pair, Some(SIDECAR_KEY));
+    assert_eq!(reply.unwrap()["clientId"], SIDECAR_KEY, "the record it had");
+    let grant = sidecar
+        .call("request-grant", header_request("balance"))
+        .unwrap();
+    assert_eq!(grant["state"], "active", "its rule still names it");
+    let resolve = stripe_resolve(grant["grantId"].as_str().unwrap());
+    let value = sidecar.call("resolve", resolve).unwrap();
+    assert_eq!(value["value"], "sk_live_123456789");
 }
 
 // The agent stops waiting and withdraws its run's request from a second

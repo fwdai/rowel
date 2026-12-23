@@ -106,6 +106,19 @@ fn minted(config_home: &Path, role: Role, name: &str) -> String {
     key
 }
 
+/// The sidecar's key: a pair in the config directory, as the tool mints
+/// one, whose public half the vault's sidecar is enrolled under — a sidecar
+/// is given values only on a key it proves, so there is none from before
+/// keys were proved to find itself known.
+fn minted_pair(config_home: &Path, name: &str) -> String {
+    let role = Role::Sidecar;
+    let key = ClientKey::mint(name);
+    Keys::in_file(role, config_home.join("rowel").join(role.file_name()))
+        .save(&key)
+        .unwrap();
+    key.key
+}
+
 fn rule(id: &str, agent: &str, mode: Mode, target: Target) -> Rule {
     Rule {
         id: id.into(),
@@ -265,7 +278,7 @@ fn serve_mcp_approve_and_proxy_end_to_end() {
     let data = DataDir::new();
     let config_home = data.root.join("config");
     let agent_key = minted(&config_home, Role::Agent, "Claude Code");
-    let sidecar_key = minted(&config_home, Role::Sidecar, "Rowel CLI");
+    let sidecar_key = minted_pair(&config_home, "Rowel CLI");
     {
         let opened = data.open();
         testing::seed_api_key(&opened, STRIPE, "Stripe (live)", KEY_VALUE);
@@ -278,12 +291,15 @@ fn serve_mcp_approve_and_proxy_end_to_end() {
                     rowel_broker::actions::ClientKind::Agent,
                     "claude-code",
                 ),
-                testing::client(
-                    "Rowel CLI",
-                    &sidecar_key,
-                    rowel_broker::actions::ClientKind::Sidecar,
-                    "cli",
-                ),
+                rowel_broker::actions::Client {
+                    auth_key: Some(sidecar_key.clone()),
+                    ..testing::client(
+                        "Rowel CLI",
+                        &sidecar_key,
+                        rowel_broker::actions::ClientKind::Sidecar,
+                        "cli",
+                    )
+                },
             ],
         );
     }

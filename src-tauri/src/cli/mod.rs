@@ -5,9 +5,10 @@
 //! A release bundle carries the binary as a Tauri sidecar, beside the app's
 //! own executable (`MacOS/rowel-cli` in the `.app`, the install directory on
 //! Windows and Linux); a dev build finds whatever `cargo build -p rowel-cli`
-//! left in the same `target/debug`. Nothing here runs it — the tool speaks to
-//! the app over the extension host's socket like any other client — so all
-//! this module decides is paths and files.
+//! left in the same `target/debug`. The tool speaks to the app over the
+//! extension host's socket like any other client, so this module decides
+//! paths and files — and runs the tool for one thing, the key the app enrols
+//! as its sidecar ([`sidecar_key`]).
 //!
 //! How `rowel` reaches the tool depends on the platform:
 //!
@@ -27,7 +28,10 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
+use rowel_broker::agents::enrol::ToolKey;
 use serde::Serialize;
 
 #[cfg(unix)]
@@ -113,12 +117,90 @@ pub fn refresh(local_data: &Path) {
 /// machine — and to the Rowel installed on it, whose copy a refresh from here
 /// would replace.
 fn sidecar() -> Option<PathBuf> {
-    if crate::storage::portable_root().is_some() {
+    let portable = crate::storage::portable_root().is_some();
+    sidecar_of(&std::env::current_exe().ok()?, portable)
+}
+
+/// The sidecar of the app whose executable is `exe`: the one beside it,
+/// unless the app is a `portable` copy, which carries none — a file of that
+/// name beside a portable copy is not the app's.
+fn sidecar_of(exe: &Path, portable: bool) -> Option<PathBuf> {
+    if portable {
         return None;
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| bundled_beside(&exe))
+    bundled_beside(exe)
+}
+
+/// The key of the tool this app carries, as the tool says it when run from
+/// beside this executable: what the app enrols as its sidecar
+/// (`rowel_broker::agents::enrol::Carried`). The tool keeps the key it holds
+/// when that is `expected`, and otherwise mints one in its place.
+///
+/// Always the sidecar the app carries ([`sidecar`]), never the copy the
+/// `rowel` command may point at: that copy is in the user's profile, where
+/// other programs can write, and the key enrolled is whatever the program
+/// run here says. A portable copy carries no sidecar, so it runs nothing
+/// and enrols none: a `rowel-cli` beside it was put there by someone else.
+/// `None` when there is no tool, or it did not answer.
+pub fn sidecar_key(expected: Option<&str>) -> Option<ToolKey> {
+    sidecar_key_from(&sidecar()?, expected)
+}
+
+/// How long the tool has to say its key. It reads and writes one record
+/// under a lock file any program of the user's can hold, and an enrolment
+/// waits on it with every other enrolment waiting behind.
+const SIDECAR_KEY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `command`'s output, or an error once it has run for `limit`, the process
+/// ended. For a command that says a line or two: its output is read once it
+/// has exited.
+fn output_within(mut command: Command, limit: Duration) -> io::Result<std::process::Output> {
+    let mut child = command.stdout(Stdio::piped()).spawn()?;
+    let deadline = Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "it did not finish in time",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output()
+}
+
+fn sidecar_key_from(tool: &Path, expected: Option<&str>) -> Option<ToolKey> {
+    let mut command = Command::new(tool);
+    command
+        .arg("sidecar-key")
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
+    if let Some(expected) = expected {
+        command.args(["--expect", expected]);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = match output_within(command, SIDECAR_KEY_TIMEOUT) {
+        Ok(output) => output,
+        Err(e) => {
+            log::warn!("command line tool: {} did not answer: {e}", tool.display());
+            return None;
+        }
+    };
+    if !output.status.success() {
+        log::warn!(
+            "command line tool: no sidecar key: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
 }
 
 /// The sidecar beside the executable `exe`, when it is there.
@@ -274,6 +356,65 @@ fn platform_uninstall(_bundled: &Path, local_data: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    // What the app enrols is what the program beside it prints, asked for
+    // the key the app expects of it; a tool that fails or says anything
+    // else gives the app no key to enrol.
+    #[cfg(unix)]
+    #[test]
+    fn the_sidecar_key_is_what_the_tool_beside_the_app_says() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tool = |body: &str| {
+            let path = dir.path().join(super::BINARY);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let says = tool(r#"echo "{\"found\":\"$3\",\"key\":\"minted\"}""#);
+        let said = super::sidecar_key_from(&says, Some("expected")).unwrap();
+        assert_eq!(said.found.as_deref(), Some("expected"), "it was told");
+        assert_eq!(said.key, "minted");
+        let said = super::sidecar_key_from(&says, None).unwrap();
+        assert_eq!(said.found.as_deref(), Some(""));
+
+        let fails = tool(r#"echo '{"found":null,"key":"minted"}'; exit 1"#);
+        assert_eq!(super::sidecar_key_from(&fails, None), None);
+        let babbles = tool("echo ready");
+        assert_eq!(super::sidecar_key_from(&babbles, None), None);
+        let missing = dir.path().join("nothing-here");
+        assert_eq!(super::sidecar_key_from(&missing, None), None);
+
+        // A portable copy carries no tool: a file of the tool's name beside
+        // it is somebody else's, and is neither found nor run. The same
+        // file beside an installed app is the app's, and is.
+        let ran = dir.path().join("ran");
+        let planted = tool(&format!(
+            r#"touch '{}'; echo '{{"found":null,"key":"planted"}}'"#,
+            ran.display()
+        ));
+        let exe = dir.path().join("rowel");
+        assert_eq!(super::sidecar_of(&exe, true), None);
+        let said =
+            super::sidecar_of(&exe, true).and_then(|tool| super::sidecar_key_from(&tool, None));
+        assert_eq!(said, None);
+        assert!(!ran.exists(), "nothing beside a portable copy is run");
+        assert_eq!(super::sidecar_of(&exe, false), Some(planted.clone()));
+        let said =
+            super::sidecar_of(&exe, false).and_then(|tool| super::sidecar_key_from(&tool, None));
+        assert_eq!(said.map(|said| said.key).as_deref(), Some("planted"));
+        assert!(ran.exists());
+
+        // One that never answers is given up on, not waited for.
+        let mut hangs = std::process::Command::new("sleep");
+        hangs.arg("30");
+        let started = std::time::Instant::now();
+        let limit = std::time::Duration::from_millis(100);
+        let error = super::output_within(hangs, limit).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
     use super::*;
 
     // Only a binary under the mount `APPDIR` names is in the AppImage: an

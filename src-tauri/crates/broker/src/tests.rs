@@ -32,6 +32,7 @@ use rowel_core::store::{migrate, SqliteStore, VaultStore};
 
 // Passkeys through the extension, end to end.
 mod ceremonies;
+mod enrolling;
 mod proving;
 mod switches;
 
@@ -302,6 +303,7 @@ fn extension_client(name: &str, key: &str) -> Client {
         last_seen_at_ms: None,
         agent_id: None,
         driven_by_agent: false,
+        enrolled: false,
     }
 }
 
@@ -481,6 +483,7 @@ fn a_client_row_from_before_kinds_reads_as_an_extension() {
         last_seen_at_ms: Some(1_700_000_001_000),
         agent_id: Some("def-1".into()),
         driven_by_agent: false,
+        enrolled: false,
     };
     let wire = serde_json::to_value(&agent).unwrap();
     assert_eq!(
@@ -2524,17 +2527,41 @@ const SIDECAR_KEY: &str = "sidecar-key";
 /// `answer`.
 fn sidecar_associated(mock: Mock, answer: GrantAnswer) -> (Extension, Connection<Mock>) {
     let mut extension = Extension::new();
+    let mock = mock.known_sidecar("rowel", SIDECAR_KEY);
+    let enrolled = sidecar_identity().public_key();
+    let filed = |c: &&mut Client| c.key == SIDECAR_KEY;
+    if let Some(sidecar) = mock.clients.borrow_mut().iter_mut().find(filed) {
+        sidecar.auth_key = Some(enrolled);
+    }
     let mut connection = Connection::new(Mock {
         grant_answer: answer,
-        ..mock.known_sidecar("rowel", SIDECAR_KEY)
+        ..mock
     });
     extension.exchange(&mut connection);
-    extension.send(
-        &mut connection,
-        "test-associate",
-        json!({ "id": "rowel", "key": SIDECAR_KEY }),
-    );
+    prove_sidecar(&extension, &mut connection);
     (extension, connection)
+}
+
+/// The pair the sidecar "rowel" was enrolled under, the same every time.
+fn sidecar_identity() -> crate::proof::Identity {
+    let secret = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+    crate::proof::Identity::from_secret(&secret).unwrap()
+}
+
+/// `test-associate` as the sidecar "rowel", proving the key it was enrolled
+/// under: a sidecar is let in, and given values, on nothing less. Its
+/// record is the one filed under [`SIDECAR_KEY`].
+fn prove_sidecar(sidecar: &Extension, connection: &mut Connection<Mock>) -> Value {
+    let identity = sidecar_identity();
+    sidecar.send(
+        connection,
+        "test-associate",
+        json!({
+            "id": "rowel",
+            "key": identity.public_key(),
+            "keyProof": sidecar.channel().key_proof(&identity).unwrap(),
+        }),
+    )
 }
 
 /// The placeholder for `field` of the GitHub login, in the open lockbox.

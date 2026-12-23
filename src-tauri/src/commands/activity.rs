@@ -543,6 +543,7 @@ mod tests {
             last_seen_at_ms,
             agent_id: None,
             driven_by_agent: false,
+            enrolled: false,
         }
     }
 

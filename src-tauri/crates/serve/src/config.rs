@@ -35,6 +35,12 @@ pub struct Config {
     /// The operator's standing rules, as `rowel_broker::policy::Rule`
     /// serializes; each carries its own id.
     pub rules: Vec<Rule>,
+    /// The keys of the sidecars this broker lets in, each as `rowel status`
+    /// shows it on the box that will connect. A sidecar is handed values, so
+    /// which keys are sidecars is the operator's to say here: one that asks
+    /// under a listed key, and proves it, is enrolled with nobody asked, and
+    /// no answer to an ask makes one.
+    pub sidecars: Vec<String>,
     pub ask_timeout_ms: u64,
     /// Seal the lockbox after this long without a request; `null` never.
     pub idle_lock_ms: Option<u64>,
@@ -65,6 +71,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             rules: Vec::new(),
+            sidecars: Vec::new(),
             ask_timeout_ms: DEFAULT_ASK_TIMEOUT_MS,
             idle_lock_ms: None,
             listen: Listen::default(),

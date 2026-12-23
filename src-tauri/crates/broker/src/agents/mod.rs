@@ -60,6 +60,7 @@
 
 mod audit;
 mod engine;
+pub mod enrol;
 pub mod host;
 mod state;
 #[cfg(test)]

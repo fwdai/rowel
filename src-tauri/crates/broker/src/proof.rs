@@ -149,6 +149,12 @@ fn transcript(
     Some(transcript)
 }
 
+/// Whether `key` reads as a key: what a host checks of one it is about to
+/// file a client under.
+pub fn is_key(key: &str) -> bool {
+    raw_key(key).is_some()
+}
+
 fn raw_key(key: &str) -> Option<[u8; KEY_LEN]> {
     STANDARD.decode(key).ok()?.try_into().ok()
 }
