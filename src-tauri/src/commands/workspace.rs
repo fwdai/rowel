@@ -266,14 +266,16 @@ fn restore(state: &AppState, active: String, previous: Lease) {
 /// The new vault is empty, so the result needs no listing — it is what the
 /// caller of a first unlock expects, with nothing in it yet.
 ///
-/// It inherits the open workspace's Google account, when there is one: the
+/// It is given the account the user's own lockboxes sync through, when there
+/// is one ([`users_account`]), whichever lockbox is open: the
 /// tokens are sealed under the new key, and the vault is given its id here so
 /// that its first sync addresses a pack of its own rather than being turned
 /// away as a nameless vault beside the account's others (`sync::plan_vault_id`).
 /// That first sync — run by the frontend's `enterMain`, as after the first
 /// run's create — is what creates the pack, and what puts the new vault in
 /// front of every other device on the account. A workspace made on a device
-/// that does not sync is exactly what it was: local, sync off.
+/// where no lockbox of the user's syncs is exactly what it was: local, sync
+/// off.
 #[tauri::command]
 pub async fn workspace_create(
     name: String,
@@ -312,7 +314,7 @@ pub async fn workspace_create(
     let (previous_active, previous, inherited) = {
         let _paths = state.workspace_lock.lock().unwrap();
         guard_sync_idle(&state)?;
-        let inherited = open_account(&app, &state)?.map(|(tokens, _)| tokens);
+        let inherited = users_account(&app, &state, &root)?;
         let lease = state.session.lock().unwrap().take_out()?;
         let active = std::mem::replace(&mut *state.active_workspace.lock().unwrap(), id.clone());
         (active, lease, inherited)
@@ -382,9 +384,59 @@ pub async fn workspace_create(
     })
 }
 
-/// The open workspace's Google account, with the connection generation it was
-/// read under: `None` when it has none, and an error when it has one that
-/// cannot be read. Read under the caller's `workspace_lock`, through the paths
+/// The account a lockbox the user makes is given: where their own lockboxes
+/// sync, which is not a question about whichever lockbox is open. The open
+/// one's when it has one ([`open_account`]); otherwise that of the first other
+/// lockbox of theirs that has one, the primary before the rest
+/// ([`account_beside`]). So a lockbox made with an org lockbox in front, or
+/// one that stays on this device, lands where the user's others are, and one
+/// made on a device where nothing of theirs syncs is local, sync off.
+///
+/// The caller holds `workspace_lock`.
+fn users_account(app: &AppHandle, state: &AppState, root: &Path) -> Result<Option<sync::Tokens>> {
+    if let Some((tokens, _)) = open_account(app, state)? {
+        return Ok(Some(tokens));
+    }
+    let active = state.active_workspace.lock().unwrap().clone();
+    // The ring under the session guard, as everything that opens a lockbox
+    // from it reads it: a lock lands wholly before this or wholly after.
+    let _session = state.session.lock().unwrap();
+    let ring = state.keyring.lock().unwrap();
+    let registry = Registry::load(root);
+    Ok(account_beside(root, &registry, &active, |id| ring.get(id)))
+}
+
+/// The account of the first lockbox in `registry` other than `active` that
+/// syncs through one of the user's own (`sync::account_in`), the primary
+/// before the rest. `key_of` is the ring: a lockbox it holds no key for is
+/// passed over, as one that syncs nowhere and an org lockbox are.
+fn account_beside(
+    root: &Path,
+    registry: &Registry,
+    active: &str,
+    key_of: impl Fn(&str) -> Option<Zeroizing<Vec<u8>>>,
+) -> Option<sync::Tokens> {
+    let (primary, rest): (Vec<_>, Vec<_>) = registry
+        .workspaces
+        .iter()
+        .filter(|workspace| workspace.id != active)
+        .partition(|workspace| workspace.id == workspace::PRIMARY_ID);
+    primary.into_iter().chain(rest).find_map(|workspace| {
+        let dir = workspace::dir_of(root, &workspace.id);
+        // Asked of the name first: no key is spent on a lockbox with no
+        // account to read.
+        storage::sync_provider_in(&dir).filter(|provider| !provider.holds_keys())?;
+        let has_sidecar = dir.join(storage::KDF_SIDECAR_FILE).exists();
+        let key = VaultKey::from_material(key_of(&workspace.id)?, has_sidecar);
+        sync::account_in(&dir, &key.cryptor())
+    })
+}
+
+/// The open workspace's own account, with the connection generation it was
+/// read under: `None` when it has none — it syncs nowhere, or it is an org
+/// lockbox, whose server is no account of the user's (`sync::current_account`)
+/// — and an error when it has one that cannot be read. Read under the
+/// caller's `workspace_lock`, through the paths
 /// as they stand. The generation is read in the same step as the tokens
 /// (`sync::current_account`), so a caller that writes refreshed tokens back can
 /// never be handed dropped credentials under a generation that still passes.
@@ -400,9 +452,13 @@ fn open_account(app: &AppHandle, state: &AppState) -> Result<Option<(sync::Token
         return Ok(None);
     }
     drop(session);
+    let provider = sync::sealed_provider(app);
+    if provider.holds_keys() {
+        return Ok(None);
+    }
     sync::current_account(app, &cryptor)
         .map(Some)
-        .ok_or_else(|| Error::Other(account_unreadable_error(sync::sealed_provider(app))))
+        .ok_or_else(|| Error::Other(account_unreadable_error(provider)))
 }
 
 // Surfaced verbatim in the form, so it has to read as a sentence. The provider
@@ -496,7 +552,8 @@ pub async fn workspace_restore_from_pending(
 /// under the restored vault's key exactly as a pending account would be. The
 /// device ends up with one account in two workspaces, which is what an account
 /// connected once is meant to reach. A workspace that does not sync has no
-/// account to restore from and is refused before anything is downloaded.
+/// account to restore from and is refused before anything is downloaded; so
+/// is an org lockbox, whose server holds no vault of the user's.
 #[tauri::command]
 pub async fn workspace_restore_from_account(
     name: String,
@@ -1719,6 +1776,86 @@ mod tests {
         assert_eq!(tile_color(Some(" rose ".into())).as_deref(), Some("rose"));
         assert_eq!(tile_color(Some("   ".into())), None);
         assert_eq!(tile_color(None), None);
+    }
+
+    fn listed(id: &str, server: Option<&str>) -> Workspace {
+        Workspace {
+            id: id.into(),
+            name: None,
+            vault_id: None,
+            item_count: None,
+            color: None,
+            agents: false,
+            server: server.map(String::from),
+            fill_when_not_open: true,
+        }
+    }
+
+    // The key material the ring would hold for lockbox `id`.
+    fn ring_key(id: &str) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(vec![id.len() as u8; 32])
+    }
+
+    // Lockbox `id` under `root` as it is on disk: its key descriptor, and the
+    // account it syncs through when it has one, sealed under its key.
+    fn lockbox_on_disk(root: &Path, id: &str, kdf: &KdfParams, provider: Option<sync::Provider>) {
+        let dir = workspace::dir_of(root, id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(storage::KDF_SIDECAR_FILE), kdf.to_json().unwrap()).unwrap();
+        let Some(provider) = provider else {
+            return;
+        };
+        let tokens = sync::Tokens {
+            provider,
+            access_token: Some("token".into()),
+            account: Some("https://rowel.acme.example".into()),
+            ..Default::default()
+        };
+        let key = VaultKey::from_material(ring_key(id), true);
+        sync::persist_tokens_in(&dir, &key.cryptor(), &tokens).unwrap();
+    }
+
+    // A lockbox the user makes goes where their own lockboxes sync, whichever
+    // lockbox is open: with an org lockbox in front that is another lockbox's
+    // account, the primary's before the rest, and never the company's server.
+    #[test]
+    fn a_new_lockbox_is_given_the_users_own_account_and_never_a_server() {
+        use sync::Provider;
+        let root = tmp_root();
+        let own = KdfParams::default_argon2id();
+        let org = KdfParams::external("kid-1", 1);
+        let url = "https://rowel.acme.example";
+        lockbox_on_disk(&root, PRIMARY_ID, &own, Some(Provider::Dropbox));
+        lockbox_on_disk(&root, "family", &own, Some(Provider::GoogleDrive));
+        lockbox_on_disk(&root, "notes", &own, None);
+        lockbox_on_disk(&root, "acme", &org, Some(Provider::RowelServer));
+        lockbox_on_disk(&root, "acme-2", &org, Some(Provider::RowelServer));
+        let registry = Registry {
+            active: "acme".into(),
+            workspaces: vec![
+                listed("acme-2", Some(url)),
+                listed("notes", None),
+                listed("family", None),
+                listed(PRIMARY_ID, None),
+                listed("acme", Some(url)),
+            ],
+        };
+        let ring = |id: &str| Some(ring_key(id));
+        let found = |active: &str, key_of: &dyn Fn(&str) -> Option<Zeroizing<Vec<u8>>>| {
+            account_beside(&root, &registry, active, key_of).map(|tokens| tokens.provider)
+        };
+
+        // The primary's first, though the registry lists it last.
+        assert_eq!(found("acme", &ring), Some(Provider::Dropbox));
+        // Not the open lockbox's own, which the caller has already asked.
+        assert_eq!(found(PRIMARY_ID, &ring), Some(Provider::GoogleDrive));
+        // One the ring holds no key for is passed over.
+        let without_primary = |id: &str| (id != PRIMARY_ID).then(|| ring_key(id));
+        assert_eq!(found("acme", &without_primary), Some(Provider::GoogleDrive));
+        // And with nothing of the user's syncing, there is none: the other
+        // org lockbox's server is not one.
+        let orgs_only = |id: &str| id.starts_with("acme").then(|| ring_key(id));
+        assert_eq!(found("acme", &orgs_only), None);
     }
 
     // A key of the right shape; nothing here derives or opens anything with it.

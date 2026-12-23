@@ -2,6 +2,8 @@ import { useTranslation } from 'react-i18next'
 import {
   useApp,
   restoreWorkspaceFromPending,
+  selectActiveWorkspace,
+  selectWorkspaces,
   setupAccountSelect,
   switchWorkspaceAccount
 } from '@/store'
@@ -27,11 +29,15 @@ interface Props {
 // moves it on, and — once connected — what it holds and the way out. Drawn from
 // the press of a Connect on (`Providers` is the choice before it); one account
 // per workspace, so a vault on Drive moves to Dropbox by disconnecting and
-// connecting the other.
+// connecting the other. An org lockbox's is its company's server, which came
+// with it and is the one place it syncs: the card says so and offers no way
+// out, which is removing the lockbox from this device.
 export default function AccountCard({ probing, offered, restoring }: Props) {
   const { t } = useTranslation()
   const sync = useApp(state => state.sync)
   const account = useApp(state => state.setupAccount)
+  const active = useApp(selectActiveWorkspace)
+  const server = useApp(selectWorkspaces).find(workspace => workspace.id === active)?.server
 
   // A connected vault says whose it is; a connect under way is with whichever
   // provider was pressed.
@@ -43,7 +49,13 @@ export default function AccountCard({ probing, offered, restoring }: Props) {
 
   return (
     <div data-testid="settings-drive-row" className={cx(CARD, HERO_WASH)}>
-      <Header provider={provider} probing={probing} offered={offered} restoring={restoring} />
+      <Header
+        provider={provider}
+        server={server}
+        probing={probing}
+        offered={offered}
+        restoring={restoring}
+      />
 
       {offered && (
         <div className="flex flex-col gap-3 px-5 pb-5">
@@ -66,7 +78,7 @@ export default function AccountCard({ probing, offered, restoring }: Props) {
       {sync.configured && (
         <>
           <Stats lastSynced={lastSynced} />
-          <Footer />
+          {!server && <Footer />}
         </>
       )}
     </div>

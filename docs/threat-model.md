@@ -1513,6 +1513,15 @@ An org lockbox syncs through its company's Rowel Server instead (see
 [Org lockboxes](#org-lockboxes)). Every sync request, and every read and
 write in a sync folder, is made by the Rust core, not the webview.
 
+The two never mix. An account is only ever given to a lockbox it may carry:
+a Rowel Server to a lockbox whose key that server holds, and an account of
+the user's to every other. The one check sits where a lockbox's account is
+written (`sync::account`), so a create, a restore and a connect all pass
+through it, in both directions. A lockbox the user makes is given the
+account their own lockboxes sync through, whichever lockbox is open, and
+never an org lockbox's server. An org lockbox's server is neither
+disconnected nor replaced: it leaves by being removed from the device.
+
 ### What the account holds
 
 - **One pack per lockbox**, `<vault-id>.rowel`: the plaintext KDF descriptor
@@ -3311,7 +3320,9 @@ The server is one process and one data directory, holding a company's org
 lockboxes as SQLCipher files and a metadata database beside them. It can
 read every org lockbox, since it holds each master key wrapped under its
 root key (a 32-byte key file, derived per tenant with HKDF, AES-GCM with the
-lockbox id as associated data). It never sees a member's personal lockboxes.
+lockbox id as associated data). It never sees a member's personal lockboxes:
+that part the device enforces, by never making a server the account of a
+lockbox whose key a password derives (see [Cloud sync](#cloud-sync)).
 
 - **Keys at rest and in memory.** A master key is unwrapped on first use and
   recorded as a `key_unwrapped` row. An unwrap whose row will not write is

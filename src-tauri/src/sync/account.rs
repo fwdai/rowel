@@ -407,6 +407,7 @@ impl<'a> TokenFile<'a> {
     /// the generation is what autojoin and a workspace restore read as "the
     /// account was disconnected".
     fn connect(&self, cryptor: &Cryptor, tokens: &Tokens) -> Result<()> {
+        ensure_carries(&self.dir, self.provider)?;
         let sealed = seal(cryptor, tokens)?;
         let mut generation = self.generation.lock().unwrap();
         if storage::remove_other_token_files_in(&self.dir, self.provider)? {
@@ -580,7 +581,35 @@ pub fn write_tokens(app: &AppHandle, cryptor: &Cryptor, tokens: &Tokens) -> Resu
 /// way ([`storage::write_token_file_in`]); no generation to move, since no
 /// refresh runs against a workspace that is not the active one.
 pub fn write_tokens_in(dir: &std::path::Path, cryptor: &Cryptor, tokens: &Tokens) -> Result<()> {
+    ensure_carries(dir, tokens.provider)?;
     storage::write_token_file_in(dir, tokens.provider, &seal(cryptor, tokens)?)
+}
+
+/// Refuse to make `provider` the account of the lockbox in `dir` unless it may
+/// carry it ([`Provider::carries`]): a Rowel Server for a lockbox whose key
+/// that server holds, storage of the user's own for every other.
+///
+/// Asked by both writes that give a lockbox its account, before either
+/// touches a file, so no flow that hands an account on — a create, a restore,
+/// a connect — has to know the rule to keep it. The lockbox's side is its KDF
+/// sidecar, which every one of them has written by then.
+fn ensure_carries(dir: &std::path::Path, provider: Provider) -> Result<()> {
+    let server_held = crate::workspace::is_server_held(dir);
+    if provider.carries(server_held) {
+        return Ok(());
+    }
+    // Surfaced verbatim where a connect fails, so each reads as a sentence.
+    Err(Error::Other(if server_held {
+        format!(
+            "an org lockbox syncs through its Rowel Server and never through {}",
+            provider.subject()
+        )
+    } else {
+        format!(
+            "a lockbox of your own never syncs through a {}",
+            provider.display_name()
+        )
+    }))
 }
 
 /// Which provider the active workspace syncs through, read off its token
@@ -603,7 +632,7 @@ pub fn is_configured(app: &AppHandle, cryptor: &Cryptor) -> bool {
 
 /// Whether `tokens` are an account at all: a grant for a provider that signs
 /// in, or merely the name of one that does not.
-fn holds_an_account(tokens: &Tokens) -> bool {
+pub(super) fn holds_an_account(tokens: &Tokens) -> bool {
     !tokens.provider.signs_in_with_oauth()
         || tokens.access_token.is_some()
         || tokens.refresh_token.is_some()
@@ -2145,6 +2174,57 @@ mod tests {
         write_tokens_in(&dir, &key, &tokens("g-2")).unwrap();
         assert!(!dir.join(Provider::Dropbox.token_file_name()).exists());
         assert_eq!(storage::sync_provider_in(&dir), Some(Provider::GoogleDrive));
+    }
+
+    fn server_tokens() -> Tokens {
+        Tokens {
+            provider: Provider::RowelServer,
+            account: Some("https://rowel.acme.example".into()),
+            ..Tokens::default()
+        }
+    }
+
+    // A workspace directory holding the sidecar of an org lockbox.
+    fn tmp_org_dir() -> PathBuf {
+        let dir = tmp_workspace_dir();
+        let kdf = crate::crypto::KdfParams::external("kid-1", 1)
+            .to_json()
+            .unwrap();
+        std::fs::write(dir.join(storage::KDF_SIDECAR_FILE), kdf).unwrap();
+        dir
+    }
+
+    // A lockbox of the user's own is never given a server as its account,
+    // beside the open one or as the open one, and what it had stays.
+    #[test]
+    fn a_server_is_never_made_the_account_of_a_lockbox_of_the_users_own() {
+        let dir = tmp_workspace_dir();
+        let key = cryptor("pw");
+        write_tokens_in(&dir, &key, &tokens("g-1")).unwrap();
+
+        assert!(write_tokens_in(&dir, &key, &server_tokens()).is_err());
+        let generation = Mutex::new(0);
+        let server = TokenFile::new(dir.clone(), Provider::RowelServer, &generation);
+        assert!(server.connect(&key, &server_tokens()).is_err());
+
+        assert_eq!(storage::sync_provider_in(&dir), Some(Provider::GoogleDrive));
+        assert_eq!(*generation.lock().unwrap(), 0);
+    }
+
+    // And an org lockbox is never given anything but its server.
+    #[test]
+    fn an_org_lockbox_is_never_given_an_account_of_the_users_own() {
+        let dir = tmp_org_dir();
+        let key = cryptor("pw");
+        write_tokens_in(&dir, &key, &server_tokens()).unwrap();
+
+        assert!(write_tokens_in(&dir, &key, &dropbox_tokens("d-1")).is_err());
+        let generation = Mutex::new(0);
+        let google = TokenFile::new(dir.clone(), Provider::GoogleDrive, &generation);
+        assert!(google.connect(&key, &tokens("g-1")).is_err());
+
+        assert_eq!(storage::sync_provider_in(&dir), Some(Provider::RowelServer));
+        assert_eq!(*generation.lock().unwrap(), 0);
     }
 
     // --- Dropbox's client through the shared flow ---

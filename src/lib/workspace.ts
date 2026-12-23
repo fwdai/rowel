@@ -109,6 +109,30 @@ export const workspaceProvider = (
       : registeredProvider(workspace)
 
 /**
+ * Where a lockbox the user makes will sync, or null when it stays on this
+ * device: where their own lockboxes sync, whichever one is open. The open
+ * one's account when it has one of theirs; otherwise that of the first other
+ * lockbox of theirs that syncs, the primary before the rest. Never an org
+ * lockbox's server, open or not: that is the company's, and a lockbox made
+ * here is the user's. The backend's rule (`workspace_create`), said ahead of
+ * the press.
+ */
+export const newLockboxProvider = (
+  workspaces: Workspace[],
+  { active, sync }: { active: string; sync: SyncStatus }
+): Provider | null => {
+  const open = workspaces.find(workspace => workspace.id === active)
+  const here = open?.server ? null : syncProvider(sync)
+  if (here) return here
+  const others = workspaces.filter(workspace => workspace.id !== active && !workspace.server)
+  const primaryFirst = [
+    ...others.filter(workspace => workspace.id === PRIMARY_WORKSPACE),
+    ...others.filter(workspace => workspace.id !== PRIMARY_WORKSPACE)
+  ]
+  return primaryFirst.map(registeredProvider).find(provider => provider !== null) ?? null
+}
+
+/**
  * Where a lockbox's copies are, as the connected account's page tells them
  * apart: on this device and in the account (`both`), on this device alone
  * (`device`), or in the account alone (`account`).

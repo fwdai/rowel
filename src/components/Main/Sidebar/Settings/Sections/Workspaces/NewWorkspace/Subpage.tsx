@@ -1,10 +1,15 @@
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { createWorkspace, lockSettings, selectWorkspaces, useApp } from '@/store'
+import {
+  createWorkspace,
+  lockSettings,
+  selectActiveWorkspace,
+  selectWorkspaces,
+  useApp
+} from '@/store'
 import { describeError } from '@/api/errors'
 import { syncsTo } from '@/components/elements/providerCopy'
-import { syncProvider } from '@/api/sync'
-import { workspaceLabel } from '@/lib/workspace'
+import { newLockboxProvider, workspaceLabel } from '@/lib/workspace'
 import { firstUnusedColor, type WorkspaceColor } from '@/lib/workspaceColor'
 import { cx } from '@/utils/cx'
 import Field from '@/components/elements/Field'
@@ -29,8 +34,10 @@ export default function NewWorkspaceSubpage() {
   const { t } = useTranslation()
   const passwordId = useId()
   const workspaces = useApp(selectWorkspaces)
-  // A new workspace joins the open one's account.
-  const provider = useApp(state => syncProvider(state.sync))
+  // A new lockbox joins the account the user's own lockboxes sync through.
+  const active = useApp(selectActiveWorkspace)
+  const sync = useApp(state => state.sync)
+  const provider = newLockboxProvider(workspaces, { active, sync })
   const [name, setName] = useState('')
   const [color, setColor] = useState<WorkspaceColor>(() =>
     firstUnusedColor(workspaces.map(workspace => workspace.color))

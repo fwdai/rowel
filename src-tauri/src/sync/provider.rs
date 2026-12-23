@@ -52,16 +52,43 @@ impl Provider {
 
     /// The providers this build can connect from the account pickers: every
     /// one but those the platform rules out ([`Provider::supported`]), and
-    /// never the Rowel Server — an org lockbox is connected from Settings ›
-    /// Lockboxes › Rowel Server, where the member signs in and picks the
-    /// lockboxes the server offers; it is not an account a vault of the
-    /// user's own is pushed into. What `app_status` tells the frontend to
-    /// offer.
+    /// never one that holds its lockboxes' keys ([`Provider::holds_keys`]) —
+    /// an org lockbox is connected from Settings › Lockboxes › Rowel Server,
+    /// where the member signs in and picks the lockboxes the server offers.
+    /// What `app_status` tells the frontend to offer.
     pub fn available() -> Vec<Provider> {
         Self::ALL
             .into_iter()
-            .filter(|p| p.supported() && *p != Provider::RowelServer)
+            .filter(|p| p.supported() && !p.holds_keys())
             .collect()
+    }
+
+    /// Whether the provider holds the key of every lockbox it carries: a
+    /// company's Rowel Server, which mints an org lockbox's master and keeps a
+    /// copy. Every other provider is storage of the user's own, holding packs
+    /// it cannot open.
+    ///
+    /// The two never mix, in either direction, and that is this one fact
+    /// asked of both sides: a provider carries a lockbox only when it holds
+    /// keys and the lockbox's key is server-held, or neither
+    /// ([`Provider::carries`]). So a server is never an account a lockbox of
+    /// the user's own is given, and an org lockbox never syncs anywhere but
+    /// its server.
+    pub fn holds_keys(self) -> bool {
+        match self {
+            Provider::RowelServer => true,
+            Provider::GoogleDrive
+            | Provider::Dropbox
+            | Provider::ICloud
+            | Provider::Folder
+            | Provider::WebDav => false,
+        }
+    }
+
+    /// Whether the provider may carry a lockbox whose key is, or is not,
+    /// held by a server (`workspace::is_server_held`, the KDF sidecar's say).
+    pub fn carries(self, server_held: bool) -> bool {
+        self.holds_keys() == server_held
     }
 
     /// Whether this build can sync through the provider at all. Google,
@@ -318,5 +345,17 @@ mod tests {
     fn the_server_is_looked_up_but_never_offered() {
         assert!(Provider::ALL.contains(&Provider::RowelServer));
         assert!(!Provider::available().contains(&Provider::RowelServer));
+    }
+
+    // The server carries the lockboxes whose key it holds and no other, and
+    // every other provider carries the rest and none of the server's.
+    #[test]
+    fn a_provider_carries_only_the_lockboxes_whose_key_holder_it_matches() {
+        for provider in Provider::ALL {
+            let server = provider == Provider::RowelServer;
+            assert_eq!(provider.holds_keys(), server);
+            assert_eq!(provider.carries(true), server);
+            assert_eq!(provider.carries(false), !server);
+        }
     }
 }

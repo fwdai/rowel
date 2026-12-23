@@ -1128,6 +1128,26 @@ describe('Settings › sync', () => {
     await userEvent.click(screen.getByTestId('settings-drive-disconnect'))
     expect(calls('sync_disconnect')).toHaveLength(1)
   })
+
+  // An org lockbox syncs through its company's server and nowhere else: the
+  // card names the server, and there is no disconnecting it.
+  it('offers no way out of the server an org lockbox syncs through', async () => {
+    seedApp({
+      workspaces: [
+        { id: 'default', name: null },
+        { id: 'w-org', name: 'Deploy', server: 'https://rowel.acme.example' }
+      ],
+      activeWorkspace: 'w-org'
+    })
+    await openCloud()
+    act(() => report({ configured: true, provider: 'rowelServer' }))
+
+    expect(screen.getByTestId('settings-account-description')).toHaveTextContent(
+      'Org lockbox · synced through rowel.acme.example'
+    )
+    expect(screen.getByTestId('settings-sync-now')).toBeInTheDocument()
+    expect(screen.queryByTestId('settings-drive-disconnect')).not.toBeInTheDocument()
+  })
 })
 
 // The cloud page lists the lockboxes beside the account: the ones it holds
@@ -3172,6 +3192,41 @@ describe('Settings › workspaces › new', () => {
     expect(calls('workspace_create')).toEqual([
       { name: 'Family', password: 'master-pass', color: 'indigo' }
     ])
+  })
+
+  // A new lockbox is the user's, and goes where theirs sync, whichever one
+  // is open: with an org lockbox in front that is not its company's server.
+  it('says a new lockbox syncs where the lockboxes of the user sync', async () => {
+    seedApp({
+      workspaces: [
+        { id: 'w-org', name: 'Deploy', server: 'https://rowel.acme.example' },
+        { id: 'w2', name: 'Work', synced: true, provider: 'dropbox' },
+        { id: 'default', name: null, synced: true, provider: 'googleDrive' }
+      ],
+      activeWorkspace: 'w-org'
+    })
+    act(() => report({ configured: true, provider: 'rowelServer' }))
+    await openNew()
+
+    const preview = screen.getByTestId('workspace-new-preview')
+    expect(preview).toHaveTextContent('Syncs to Google Drive')
+    expect(preview).not.toHaveTextContent('Rowel Server')
+  })
+
+  it('says nothing of syncing when no lockbox of the user syncs', async () => {
+    seedApp({
+      workspaces: [
+        { id: 'default', name: null },
+        { id: 'w-org', name: 'Deploy', server: 'https://rowel.acme.example' }
+      ],
+      activeWorkspace: 'w-org'
+    })
+    act(() => report({ configured: true, provider: 'rowelServer' }))
+    await openNew()
+
+    const preview = screen.getByTestId('workspace-new-preview')
+    expect(preview).toHaveTextContent('Empty · encrypted')
+    expect(preview).not.toHaveTextContent('Syncs to')
   })
 
   it('keeps Create disabled until both the name and the password are in', async () => {
