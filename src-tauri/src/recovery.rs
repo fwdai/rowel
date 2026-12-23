@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn a_flow_belongs_to_one_session_and_ends_with_it() {
         let state = crate::state::AppState::default();
-        let epoch = state.session.lock().unwrap().epoch();
+        let epoch = state.session.lock().epoch();
         let mut flow = KitFlow::default();
         flow.grant(epoch);
         assert!(flow.take_grant(epoch));
@@ -496,8 +496,8 @@ mod tests {
         // not the next one's, even when nothing cleared it.
         flow.begin(pending());
         flow.grant(epoch);
-        state.session.lock().unwrap().clear_for_test();
-        let next = state.session.lock().unwrap().epoch();
+        state.session.lock().clear_for_test();
+        let next = state.session.lock().epoch();
         assert_ne!(next, epoch);
         assert!(flow.take_pending(next).is_none());
         assert!(!flow.take_grant(next));

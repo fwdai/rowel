@@ -241,11 +241,11 @@ impl Beside {
     /// session, unless it has ended. Under the session guard, so it lands
     /// before a lock drops what is kept or not at all.
     pub fn remember(&self, state: &AppState, clients: &[Client]) {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         if session.epoch() != self.epoch {
             return;
         }
-        state.roaming_beside.lock().unwrap().0 = Some(Kept {
+        state.roaming_beside.lock().0 = Some(Kept {
             epoch: self.epoch,
             lockboxes: self.roaming(),
             clients: clients.to_vec(),
@@ -355,7 +355,7 @@ pub fn roaming_clients(app: &AppHandle, open: impl FnOnce() -> Vec<Client>) -> V
     if beside.roaming().is_empty() {
         return roaming;
     }
-    let kept = state.roaming_beside.lock().unwrap().get(&beside);
+    let kept = state.roaming_beside.lock().get(&beside);
     let read = kept.or_else(|| {
         let (clients, whole) = {
             let reading = sync::read_beside(&state)?;
@@ -379,7 +379,7 @@ pub fn roaming_hash(app: &AppHandle, held: &[String]) -> Option<String> {
 /// Drop what the session kept of the lockboxes beside the open one. Called
 /// as every session ends, under its guard.
 pub fn session_ended(app: &AppHandle) {
-    app.state::<AppState>().roaming_beside.lock().unwrap().0 = None;
+    app.state::<AppState>().roaming_beside.lock().0 = None;
 }
 
 #[cfg(test)]

@@ -189,16 +189,15 @@ async fn transfer(
 fn prepare(app: &AppHandle, target_id: &str, epoch: Epoch) -> Result<(Held, Ciphers)> {
     let state = app.state::<AppState>();
     let root = storage::root_dir(app)?;
-    let _paths = state.workspace_lock.lock().unwrap();
+    let _paths = state.workspace_lock.lock();
     let active = workspace::active_id(app);
     let dir = target_of(&root, &Registry::load(&root), &active, target_id)?;
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     session.store_at(epoch)?;
     let from = Ciphers::of(&session.key()?);
     let material = state
         .keyring
         .lock()
-        .unwrap()
         .get(target_id)
         .ok_or_else(not_unlocked)?;
     Ok((
@@ -321,7 +320,7 @@ fn transfer_all(
 }
 
 fn read_stored(state: &AppState, epoch: Epoch, id: &str) -> Result<Stored> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let store = session.store_at(epoch)?;
     let record = store.get(id).map_err(store_err)?.ok_or(Error::NotFound)?;
     let files = store
@@ -438,7 +437,7 @@ fn refiled(
 /// sync and is final there, and a write that fails leaves the item as it was. Refused when the item or its files changed since
 /// they were read, since the change would go with it.
 fn remove_moved(state: &AppState, epoch: Epoch, moved: &Stored) -> Result<()> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let store = session.store_at(epoch)?;
     let id = &moved.record.id;
     let row = store.row_meta(id).map_err(store_err)?;

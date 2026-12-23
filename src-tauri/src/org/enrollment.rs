@@ -202,13 +202,8 @@ pub(crate) fn load_or_create_for(app: &tauri::AppHandle) -> Result<EnrollmentKey
     use tauri::Manager;
     let state = app.state::<crate::state::AppState>();
     let root = storage::root_dir(app)?;
-    let _sidecars = state.sidecars.lock().unwrap();
-    let app_key = state
-        .keyring
-        .lock()
-        .unwrap()
-        .app_key()
-        .ok_or(Error::Locked)?;
+    let _sidecars = state.sidecars.lock();
+    let app_key = state.keyring.lock().app_key().ok_or(Error::Locked)?;
     load_or_create(&root, &app_key)
 }
 

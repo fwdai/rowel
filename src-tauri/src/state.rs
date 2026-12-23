@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chrono::{SecondsFormat, Utc};
 use serde::Serialize;
 
 use crate::error::Error;
+use crate::mutex::Mutex;
 use crate::session::Session;
 
 /// Why a mobile consent flow was started — which decides what happens once the
@@ -195,6 +196,8 @@ pub struct SyncStatus {
     pub seq: u64,
 }
 
+/// Every lock here is a [`crate::mutex::Mutex`]: a request that panics under
+/// one fails alone, and the vault can still be locked after it.
 pub struct AppState {
     pub session: Mutex<Session>,
     /// The app-level unlock: every workspace's key once the app is open, so a
@@ -337,8 +340,8 @@ impl AppState {
     pub fn sync_run<R>(&self, with: impl FnOnce(&mut SyncRun) -> R) -> R {
         // The id is read and released before the map is locked, so the two are
         // never held at once and no order between them has to be agreed on.
-        let active = self.active_workspace.lock().unwrap().clone();
-        with(self.sync_runs.lock().unwrap().entry(active).or_default())
+        let active = self.active_workspace.lock().clone();
+        with(self.sync_runs.lock().entry(active).or_default())
     }
 }
 
@@ -388,7 +391,7 @@ mod tests {
     // session goes and the paths — and with them the run state — point
     // elsewhere (`commands::workspace::workspace_select`).
     fn switch_to(state: &AppState, id: &str) {
-        *state.active_workspace.lock().unwrap() = id.to_string();
+        *state.active_workspace.lock() = id.to_string();
     }
 
     // Every transition the app makes goes through `SyncRun::transition`, so the

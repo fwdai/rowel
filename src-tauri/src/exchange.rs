@@ -30,7 +30,7 @@
 //! each end. Nothing reads what is held at one moment to act on it at another.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use serde::Serialize;
 use tauri::AppHandle;
@@ -38,6 +38,7 @@ use zeroize::Zeroizing;
 
 use crate::commands::import::MAX_BYTES;
 use crate::error::{Error, Result};
+use crate::mutex::Mutex;
 
 /// Which transfer: the count of changes when it came, so never reused within
 /// a run of the app.
@@ -123,13 +124,13 @@ fn failed(reason: &str) {
 }
 
 fn hold(delivered: Delivered) {
-    let held = SLOT.lock().unwrap().set(Some(delivered));
+    let held = SLOT.lock().set(Some(delivered));
     announce(held);
 }
 
 /// What is held now.
 pub fn held() -> Held {
-    SLOT.lock().unwrap().told()
+    SLOT.lock().told()
 }
 
 /// The document of `arrival`, which stays held: a preview reads it and the
@@ -137,7 +138,7 @@ pub fn held() -> Held {
 /// as its reason, and forgotten. Any other arrival is refused: it has been
 /// replaced, imported or let go of.
 pub fn document(arrival: Arrival) -> Result<Zeroizing<Vec<u8>>> {
-    let mut slot = SLOT.lock().unwrap();
+    let mut slot = SLOT.lock();
     match &slot.held {
         Some((held, Delivered::Document(document))) if *held == arrival => Ok(document.clone()),
         Some((held, Delivered::Failed(reason))) if *held == arrival => {
@@ -156,7 +157,7 @@ pub fn document(arrival: Arrival) -> Result<Zeroizing<Vec<u8>>> {
 /// A session opened: what is held, and what arrives while it is open, is
 /// offered to it.
 pub fn session_opened() {
-    SLOT.lock().unwrap().offered = true;
+    SLOT.lock().offered = true;
 }
 
 /// A session ended, or the vault was sent to the lock screen with none open.
@@ -164,7 +165,7 @@ pub fn session_opened() {
 /// was offered, and a transfer that arrived over the lock screen stays.
 pub fn session_ended() {
     let gone = {
-        let mut slot = SLOT.lock().unwrap();
+        let mut slot = SLOT.lock();
         if !std::mem::take(&mut slot.offered) || slot.held.is_none() {
             return;
         }
@@ -177,7 +178,7 @@ pub fn session_ended() {
 /// the import ran, is a different transfer and stays.
 pub fn release(arrival: Arrival) {
     let gone = {
-        let mut slot = SLOT.lock().unwrap();
+        let mut slot = SLOT.lock();
         if !matches!(slot.held, Some((held, _)) if held == arrival) {
             return;
         }
@@ -252,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_transfer_is_held_by_number_until_its_import() {
-        let _serial = SERIAL.lock().unwrap();
+        let _serial = SERIAL.lock();
         // Whatever an earlier test left: no session, nothing held.
         session_opened();
         session_ended();
@@ -310,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_transfer_goes_with_the_session_it_was_offered_to() {
-        let _serial = SERIAL.lock().unwrap();
+        let _serial = SERIAL.lock();
         session_opened();
         session_ended();
 

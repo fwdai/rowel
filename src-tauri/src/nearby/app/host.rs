@@ -34,14 +34,8 @@ impl AppHost {
         let workspaces = Registry::load(root).workspaces;
         let active = active_id(&self.app);
         let state = self.app.state::<AppState>();
-        let open = state
-            .session
-            .lock()
-            .unwrap()
-            .key()
-            .ok()
-            .map(|key| material(&key));
-        let ring = state.keyring.lock().unwrap();
+        let open = state.session.lock().key().ok().map(|key| material(&key));
+        let ring = state.keyring.lock();
         workspaces
             .into_iter()
             .filter_map(|w| {
@@ -65,7 +59,7 @@ impl AppHost {
     fn located(&self, id: &str) -> Option<Held> {
         let root = storage::root_dir(&self.app).ok()?;
         let state = self.app.state::<AppState>();
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         find(self.held(&root), id)
     }
 
@@ -138,7 +132,7 @@ impl Host for AppHost {
         let state = self.app.state::<AppState>();
         let root = storage::root_dir(&self.app)?;
         let (_claim, held) = {
-            let _paths = state.workspace_lock.lock().unwrap();
+            let _paths = state.workspace_lock.lock();
             (self.claim()?, find(self.held(&root), id))
         };
         // Dropped before the claim, so the lockbox closes before another run opens it.

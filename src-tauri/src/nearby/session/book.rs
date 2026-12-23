@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 
 use chrono::{SecondsFormat, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error as AppError;
+use crate::mutex::Mutex;
 
 // One count for the process, so a status read before a change is older than the one it announced.
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -148,16 +148,16 @@ impl Book {
     }
 
     pub fn status(&self) -> NearbyStatus {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock();
         self.status_of(&inner)
     }
 
     pub fn enabled(&self) -> bool {
-        self.inner.lock().unwrap().stored.enabled
+        self.inner.lock().stored.enabled
     }
 
     pub fn refuses(&self, id: &str) -> bool {
-        let stored = &self.inner.lock().unwrap().stored;
+        let stored = &self.inner.lock().stored;
         stored.removed.contains(id) || stored.paused.contains(id)
     }
 
@@ -201,7 +201,7 @@ impl Book {
     }
 
     pub(super) fn attach(&self) -> u64 {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock();
         inner.generation += 1;
         inner.live = Live::default();
         self.changed(&mut inner, false);
@@ -209,7 +209,7 @@ impl Book {
     }
 
     pub(super) fn detach(&self, generation: u64) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock();
         if inner.generation != generation {
             return;
         }
@@ -256,7 +256,7 @@ impl Book {
 
     // `change` says whether it touched what is kept.
     fn live(&self, generation: u64, change: impl FnOnce(&mut Inner) -> bool) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock();
         if inner.generation == generation {
             let persist = change(&mut inner);
             self.changed(&mut inner, persist);
@@ -264,7 +264,7 @@ impl Book {
     }
 
     fn change(&self, change: impl FnOnce(&mut Stored)) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock();
         change(&mut inner.stored);
         self.changed(&mut inner, true);
     }
@@ -364,8 +364,8 @@ mod tests {
         let book = Book::new(
             Stored::default(),
             "Studio Mac".into(),
-            Box::new(move |stored| k.lock().unwrap().push(stored.clone())),
-            Box::new(move |status| s.lock().unwrap().push(status)),
+            Box::new(move |stored| k.lock().push(stored.clone())),
+            Box::new(move |status| s.lock().push(status)),
         );
         (book, kept, shown)
     }
@@ -440,7 +440,7 @@ mod tests {
             row(&book).last_synced_at.as_deref(),
             Some("2023-11-14T22:13:20.000Z")
         );
-        let last = kept.lock().unwrap().last().cloned().unwrap();
+        let last = kept.lock().last().cloned().unwrap();
         assert_eq!(last.devices[0].last_synced_ms, Some(1_700_000_000_000));
     }
 
@@ -489,10 +489,10 @@ mod tests {
         book.seen("d1", "Laptop", "beos");
         book.here(g, here(&["d1"]));
         book.record(g, "d1", Some(Outcome::Synced), 5);
-        let shown = shown.lock().unwrap();
+        let shown = shown.lock();
         assert!(shown.windows(2).all(|w| w[0].seq < w[1].seq));
         assert_eq!(book.status().seq, shown.last().unwrap().seq);
-        let last = kept.lock().unwrap().last().cloned().unwrap();
+        let last = kept.lock().last().cloned().unwrap();
         assert!(last.enabled);
         assert_eq!(last.devices[0].platform, "linux");
         assert_eq!(last.devices[0].last_synced_ms, Some(5));
@@ -507,7 +507,7 @@ mod tests {
         book.seen("d1", "Laptop", "macos");
         assert!(book.refuses("d1"));
         assert!(book.status().devices.is_empty());
-        let last = kept.lock().unwrap().last().cloned().unwrap();
+        let last = kept.lock().last().cloned().unwrap();
         assert_eq!(last.removed, ["d1".to_string()].into());
         assert!(last.paused.is_empty());
     }

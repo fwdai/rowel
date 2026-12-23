@@ -139,7 +139,7 @@ pub fn audit_agent_activity(app: AppHandle) -> Result<AgentActivity> {
     let this_device = storage::install_id(&app);
     let rules = agents::list_rules(&app)?;
     let (rows, titles, clients) = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let store = session.store()?;
         let rows = recent_rows(store, now).map_err(store_err)?;
         (rows, agents::titles_in(store), browser::clients_in(store))
@@ -159,7 +159,7 @@ pub async fn audit_verify(app: AppHandle) -> Result<AuditVerification> {
     let this_device = storage::install_id(&app);
     let rows = {
         let state = app.state::<AppState>();
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         session.store()?.audit_all().map_err(store_err)?
     };
     super::blocking(move || Ok(verify_chains(&rows, &this_device))).await

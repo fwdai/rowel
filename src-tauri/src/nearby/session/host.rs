@@ -1,12 +1,12 @@
 //! What the session manager needs from the app; the app's is `nearby::app::host`.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use zeroize::Zeroizing;
 
 use crate::crypto::VaultKey;
 use crate::error::Result;
+use crate::mutex::Mutex;
 use crate::nearby::exchange::Absorbed;
 use crate::nearby::trust::lockbox_id;
 use crate::sync::engine::LocalVault;
@@ -58,7 +58,7 @@ pub struct Kept(Mutex<HashMap<String, Vec<Sealed>>>);
 
 impl Kept {
     pub fn sealed_under(&self, id: &str) -> Vec<String> {
-        let kept = self.0.lock().unwrap();
+        let kept = self.0.lock();
         let packs = kept.get(id).into_iter().flatten();
         packs
             .map(|(sealed_under, _)| sealed_under.clone())
@@ -66,13 +66,13 @@ impl Kept {
     }
 
     pub fn packs(&self, id: &str) -> Vec<Vec<u8>> {
-        let kept = self.0.lock().unwrap();
+        let kept = self.0.lock();
         let packs = kept.get(id).into_iter().flatten();
         packs.map(|(_, pack)| pack.clone()).collect()
     }
 
     pub fn keep(&self, id: &str, sealed_under: &str, pack: Vec<u8>) {
-        let mut kept = self.0.lock().unwrap();
+        let mut kept = self.0.lock();
         let packs = kept.entry(id.to_string()).or_default();
         packs.retain(|(held, _)| held != sealed_under);
         packs.push((sealed_under.to_string(), pack));
@@ -82,7 +82,7 @@ impl Kept {
     }
 
     pub fn clear(&self) {
-        self.0.lock().unwrap().clear();
+        self.0.lock().clear();
     }
 }
 

@@ -56,7 +56,7 @@ impl Host for AppHost {
 
     fn database_hash(&self) -> Option<String> {
         let state = self.0.state::<AppState>();
-        let unlocked = state.session.lock().unwrap().is_unlocked();
+        let unlocked = state.session.lock().is_unlocked();
         if !unlocked {
             return None;
         }
@@ -67,7 +67,7 @@ impl Host for AppHost {
 
     fn session(&self) -> u64 {
         let state = self.0.state::<AppState>();
-        let epoch = state.session.lock().unwrap().epoch();
+        let epoch = state.session.lock().epoch();
         epoch.into()
     }
 
@@ -100,7 +100,7 @@ impl Host for AppHost {
         let state = app.state::<AppState>();
         let epoch = commands::unlocked_epoch(&state).map_err(|_| Code::DatabaseNotOpened)?;
         let known = {
-            let session = state.session.lock().unwrap();
+            let session = state.session.lock();
             let store = session
                 .store_at(epoch)
                 .map_err(|_| Code::DatabaseNotOpened)?;
@@ -125,7 +125,7 @@ impl Host for AppHost {
     fn client_seen(&self, key: &str) {
         let state = self.0.state::<AppState>();
         let now = agents::now_ms();
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         if let Ok(store) = session.store() {
             mark_seen(store, key, now);
         }
@@ -136,7 +136,7 @@ impl Host for AppHost {
     fn logins_for(&self, page_url: &str, host: &str, reach: Reach) -> Vec<Login> {
         let state = self.0.state::<AppState>();
         let (epoch, logins) = {
-            let session = state.session.lock().unwrap();
+            let session = state.session.lock();
             let (Ok(cipher), Ok(store)) = (session.payload_cipher(), session.store()) else {
                 return Vec::new();
             };
@@ -154,7 +154,7 @@ impl Host for AppHost {
             return beside::totp(&self.0, lockbox, item);
         }
         let state = self.0.state::<AppState>();
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let cipher = session.payload_cipher().ok()?;
         totp_in(session.store().ok()?, &cipher, id)
     }
@@ -188,7 +188,7 @@ impl Host for AppHost {
         }
         let state = self.0.state::<AppState>();
         let (epoch, entries) = {
-            let session = state.session.lock().unwrap();
+            let session = state.session.lock();
             let cipher = session.payload_cipher().map_err(save_failed)?;
             let store = session.store().map_err(save_failed)?;
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -215,7 +215,7 @@ impl Host for AppHost {
         // The passkey is on a login — a new one, or the one for the site.
         let entries = {
             let state = self.0.state::<AppState>();
-            let session = state.session.lock().unwrap();
+            let session = state.session.lock();
             let listed = session.store_at(epoch).and_then(session::list_metas);
             listed.map_err(|e| log::warn!("browser host: {e}")).ok()
         };
@@ -379,7 +379,7 @@ impl AgentHost for AppHost {
 
     fn with_session<T>(&self, op: impl FnOnce(Epoch, Option<&SqliteStore>) -> T) -> T {
         let state = self.0.state::<AppState>();
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         op(session.epoch(), session.store().ok())
     }
 
@@ -389,7 +389,7 @@ impl AgentHost for AppHost {
         op: impl FnOnce(Result<(&SqliteStore, &PayloadCipher)>) -> T,
     ) -> T {
         let state = self.0.state::<AppState>();
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let store = match at {
             Some(epoch) => session.store_at(epoch),
             None => session.store(),
@@ -401,7 +401,7 @@ impl AgentHost for AppHost {
     }
 
     fn agents(&self) -> MutexGuard<'_, AgentState> {
-        self.0.state::<AppState>().inner().agents.lock().unwrap()
+        self.0.state::<AppState>().inner().agents.lock()
     }
 
     // Read before any lock is taken, by `agents::initialise` at the start of
@@ -516,7 +516,7 @@ impl AgentHost for AppHost {
             Change::Items => {
                 let state = app.state::<AppState>();
                 let (epoch, entries) = {
-                    let session = state.session.lock().unwrap();
+                    let session = state.session.lock();
                     let listed = session.store().and_then(session::list_metas);
                     let entries = listed.map_err(|e| log::warn!("browser host: {e}")).ok();
                     (session.epoch(), entries)

@@ -226,7 +226,7 @@ pub fn setup_disconnect(state: State<'_, AppState>) -> Result<()> {
     // it makes the redirect, if it ever comes, a stranger the handler ignores.
     #[cfg(mobile)]
     {
-        let mut pending = state.pending_auth.lock().unwrap();
+        let mut pending = state.pending_auth.lock();
         if pending
             .as_ref()
             .is_some_and(|p| p.purpose == crate::state::AuthPurpose::Setup)
@@ -268,7 +268,7 @@ fn report(app: &AppHandle, attempt: u64, probed: Result<(sync::Tokens, Vec<PackI
     // makes publication and the corresponding event one ordered operation: an
     // old callback can finish before a replacement announces "pending", or be
     // discarded after it starts, but can never publish over the newer attempt.
-    let mut pending = state.pending_account.lock().unwrap();
+    let mut pending = state.pending_account.lock();
     if current_attempt(&state) != attempt {
         log::info!("drive setup: dropping a consent the user already abandoned");
         return;
@@ -319,7 +319,7 @@ pub async fn setup_restore_from_account(
 ) -> Result<UnlockResult> {
     guard_no_vault(&app)?;
     let _step = begin_step(&state)?;
-    let ticket = state.session.lock().unwrap().ticket();
+    let ticket = state.session.lock().ticket();
     let mut tokens = peek_pending(&state)?;
 
     // Nothing to refuse on a fresh install: there is no vault here for the
@@ -371,7 +371,7 @@ pub async fn setup_restore_from_file(
 ) -> Result<UnlockResult> {
     guard_no_vault(&app)?;
     let _step = begin_step(&state)?;
-    let ticket = state.session.lock().unwrap().ticket();
+    let ticket = state.session.lock().ticket();
     let chosen = PathBuf::from(&path);
     if !grants.holds(&chosen, Purpose::Backup) {
         return Err(grants::not_chosen());
@@ -413,7 +413,7 @@ pub async fn setup_restore_from_account_with_code(
     let code = crate::crypto::recovery::RecoveryCode::parse(&code)?;
     guard_no_vault(&app)?;
     let step = begin_step(&state)?;
-    let ticket = state.session.lock().unwrap().ticket();
+    let ticket = state.session.lock().ticket();
     let mut tokens = peek_pending(&state)?;
     let (bytes, vault_id) = download(&app, &mut tokens, &file_id, |_| Ok(())).await?;
     replace_pending_tokens(&state, tokens.clone())?;
@@ -456,7 +456,7 @@ pub async fn setup_restore_from_file_with_code(
     let code = crate::crypto::recovery::RecoveryCode::parse(&code)?;
     guard_no_vault(&app)?;
     let step = begin_step(&state)?;
-    let ticket = state.session.lock().unwrap().ticket();
+    let ticket = state.session.lock().ticket();
     let chosen = PathBuf::from(&path);
     if !grants.holds(&chosen, Purpose::Backup) {
         return Err(grants::not_chosen());
@@ -501,7 +501,7 @@ pub async fn setup_restore_from_legacy(
 ) -> Result<UnlockResult> {
     guard_no_vault(&app)?;
     let _step = begin_step(&state)?;
-    let ticket = state.session.lock().unwrap().ticket();
+    let ticket = state.session.lock().ticket();
     let chosen = PathBuf::from(&path);
     if !grants.holds(&chosen, Purpose::Backup) {
         return Err(grants::not_chosen());
@@ -617,7 +617,7 @@ pub async fn setup_create(
     // so running it over an existing vault would leave that vault unopenable.
     guard_no_vault(&app)?;
     let _step = begin_step(&state)?;
-    let ticket = state.session.lock().unwrap().ticket();
+    let ticket = state.session.lock().ticket();
     // Creating without Drive is valid; a stale result from a cancelled or
     // replaced attempt is not.
     let tokens = peek_pending(&state).ok();
@@ -627,7 +627,7 @@ pub async fn setup_create(
     // The password was typed a moment ago: the recovery kit setup offers next
     // is made without it typed again (`commands::recovery`).
     if let Ok(epoch) = super::unlocked_epoch(&state) {
-        state.recovery_kit.lock().unwrap().grant(epoch);
+        state.recovery_kit.lock().grant(epoch);
     }
     Ok(created)
 }
@@ -804,7 +804,7 @@ fn begin_attempt(state: &AppState) -> u64 {
     // returning also orders the old callback's event before the new caller's
     // "pending" event, and retires credentials from the previous attempt.
     let attempt = state.setup_attempt.fetch_add(1, Ordering::SeqCst) + 1;
-    *state.pending_account.lock().unwrap() = None;
+    *state.pending_account.lock() = None;
     attempt
 }
 
@@ -855,7 +855,7 @@ pub(crate) fn peek_pending(state: &AppState) -> Result<sync::Tokens> {
 /// again before writing, so a cancel or replacement account cannot be mistaken
 /// for the account they originally probed.
 pub(crate) fn peek_pending_attempt(state: &AppState) -> Result<(u64, sync::Tokens)> {
-    let pending = state.pending_account.lock().unwrap();
+    let pending = state.pending_account.lock();
     let pending = pending.as_ref().ok_or(Error::AccountNotConnected)?;
     if current_attempt(state) != pending.attempt {
         return Err(Error::AccountNotConnected);
@@ -865,7 +865,7 @@ pub(crate) fn peek_pending_attempt(state: &AppState) -> Result<(u64, sync::Token
 
 /// Keep a refresh-token rotation only for the account that is still pending.
 pub(crate) fn replace_pending_tokens(state: &AppState, tokens: sync::Tokens) -> Result<()> {
-    let mut pending = state.pending_account.lock().unwrap();
+    let mut pending = state.pending_account.lock();
     let pending = pending.as_mut().ok_or(Error::AccountNotConnected)?;
     if current_attempt(state) != pending.attempt {
         return Err(Error::AccountNotConnected);
@@ -879,14 +879,13 @@ pub(crate) fn take_pending(state: &AppState) -> Option<sync::Tokens> {
     state
         .pending_account
         .lock()
-        .unwrap()
         .take()
         .map(|pending| pending.tokens)
 }
 
 /// Forget one particular consent result without disturbing a newer account.
 pub(crate) fn take_pending_attempt(state: &AppState, attempt: u64) -> Option<sync::Tokens> {
-    let mut pending = state.pending_account.lock().unwrap();
+    let mut pending = state.pending_account.lock();
     if pending
         .as_ref()
         .is_some_and(|pending| pending.attempt == attempt)
@@ -914,7 +913,7 @@ mod tests {
 
     fn set_pending(state: &AppState, access: &str) -> u64 {
         let attempt = begin_attempt(state);
-        *state.pending_account.lock().unwrap() = Some(PendingAccount {
+        *state.pending_account.lock() = Some(PendingAccount {
             attempt,
             tokens: tokens(access),
         });

@@ -279,7 +279,7 @@ fn not_signed_in(url: &str) -> Error {
 pub(crate) fn record_sign_in(app: &tauri::AppHandle, connection: Connection) -> Result<()> {
     use tauri::Manager;
     let state = app.state::<crate::state::AppState>();
-    let _sidecars = state.sidecars.lock().unwrap();
+    let _sidecars = state.sidecars.lock();
     let (root, app_key) = app_root_and_key(app)?;
     upsert(&root, &app_key, connection)
 }
@@ -336,7 +336,6 @@ pub(crate) fn app_root_and_key(app: &tauri::AppHandle) -> Result<(PathBuf, Zeroi
         .state::<crate::state::AppState>()
         .keyring
         .lock()
-        .unwrap()
         .app_key()
         .ok_or(Error::Locked)?;
     Ok((root, app_key))
@@ -386,7 +385,7 @@ impl SessionResolver {
             Self::App(app) => {
                 use tauri::Manager;
                 let state = app.state::<crate::state::AppState>();
-                let _sidecars = state.sidecars.lock().unwrap();
+                let _sidecars = state.sidecars.lock();
                 let (root, app_key) = app_root_and_key(app)?;
                 update(&root, &app_key, url, expect, change)
             }

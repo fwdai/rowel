@@ -1,8 +1,6 @@
 //! The unlocked vault: the in-memory session, and the vault-opening helpers
 //! every command reaches for.
 
-use std::sync::Mutex;
-
 use tauri::{AppHandle, Manager};
 
 use crate::crypto::{self, Cryptor, KdfParams, PayloadCipher, VaultKey};
@@ -10,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::events;
 use crate::keyslots::HeldKey;
 use crate::models::EntryMetaDto;
+use crate::mutex::Mutex;
 use crate::state::AppState;
 use crate::storage;
 use crate::store::{EntryMeta, Record, SqliteStore, StoreError, VaultStore};
@@ -367,7 +366,7 @@ pub(crate) fn lock_applies(
     still: impl FnOnce(&Session) -> bool,
 ) -> bool {
     let holds = still(session);
-    let open = session.is_live() || !keyring.lock().unwrap().is_empty();
+    let open = session.is_live() || !keyring.lock().is_empty();
     holds && open
 }
 
@@ -375,7 +374,7 @@ fn end(app: &AppHandle, announce: bool, applies: impl FnOnce(&Session) -> bool) 
     let workspace = crate::workspace::active_id(app);
     let state = app.state::<AppState>();
     let (sealed, ended) = {
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.lock();
         if !applies(&session) {
             return false;
         }
@@ -406,7 +405,7 @@ pub fn open(
     sync_configured: bool,
 ) -> Option<Epoch> {
     let state = app.state::<AppState>();
-    let mut session = state.session.lock().unwrap();
+    let mut session = state.session.lock();
     let opened = session.open(ticket, key, store, sync_configured)?;
     announce_opened(app);
     Some(opened)
@@ -431,7 +430,7 @@ pub fn continue_lease(
 ) -> Option<Epoch> {
     let state = app.state::<AppState>();
     let (opened, ended) = {
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.lock();
         if !session.adopt(claim, key, store, sync_configured) {
             return None;
         }
@@ -452,7 +451,7 @@ pub fn end_in(app: &AppHandle, session: &mut Session) -> Ended {
 /// `vault:locked` for an end not made by [`lock`]. Only under `begin_step`, so
 /// no open can land between that end and the epoch read here.
 pub fn announce_locked(app: &AppHandle) {
-    let epoch = app.state::<AppState>().session.lock().unwrap().epoch();
+    let epoch = app.state::<AppState>().session.lock().epoch();
     events::vault_locked(app, epoch);
 }
 
@@ -490,7 +489,7 @@ fn seal_in(session: &mut Session, keyring: &Mutex<crate::appkey::Keyring>) -> Se
     // first and reads the ring under it (`appkey`, `workspace_select`) — so
     // this either runs wholly before such a step, which then finds the ring
     // empty and stands down, or wholly after it, which it then ends.
-    let held = keyring.lock().unwrap().clear();
+    let held = keyring.lock().clear();
     Sealed {
         live,
         held,
@@ -501,11 +500,13 @@ fn seal_in(session: &mut Session, keyring: &Mutex<crate::appkey::Keyring>) -> Se
 
 #[cfg(test)]
 fn seal(state: &AppState) -> Sealed {
-    seal_in(&mut state.session.lock().unwrap(), &state.keyring)
+    seal_in(&mut state.session.lock(), &state.keyring)
 }
 
 // Called under the session guard that made the change, so announcements keep
-// its order. Memory only, and nothing here may take the session lock.
+// its order. Memory only, and nothing here may take the session lock. Every
+// lock the end of a session takes is a `crate::mutex::Mutex` or recovers from
+// poison itself, so a panic elsewhere cannot leave a session that will not end.
 fn announce_opened(app: &AppHandle) {
     app.state::<crate::grants::PathGrants>().session_opened();
     crate::exchange::session_opened();
@@ -525,7 +526,7 @@ fn announce_opened(app: &AppHandle) {
 fn announce_ended(app: &AppHandle) -> Ended {
     app.state::<crate::grants::PathGrants>().session_ended();
     // A recovery code shown and not yet confirmed goes with the session.
-    app.state::<AppState>().recovery_kit.lock().unwrap().clear();
+    app.state::<AppState>().recovery_kit.lock().clear();
     crate::exchange::session_ended();
     crate::picked::wipe(app);
     crate::autolock::disarm(app);
@@ -1283,11 +1284,11 @@ mod epoch_tests {
         let key = key("shared");
         let store = store_in(&dir, &key);
         let material = key.biometric_material().to_vec();
-        state.keyring.lock().unwrap().insert("w1", &material);
-        state.session.lock().unwrap().set(key, store, false);
+        state.keyring.lock().insert("w1", &material);
+        state.session.lock().set(key, store, false);
 
-        let ring = state.keyring.lock().unwrap().held_for_test("w1").unwrap();
-        let session = state.session.lock().unwrap();
+        let ring = state.keyring.lock().held_for_test("w1").unwrap();
+        let session = state.session.lock();
         let held = session.held_for_test().unwrap();
         assert!(
             held.is_locked(),
@@ -1300,14 +1301,14 @@ mod epoch_tests {
 
         let sealed = seal(&state);
         assert!(sealed.live && sealed.held);
-        assert!(state.session.lock().unwrap().held_for_test().is_none());
-        assert!(state.keyring.lock().unwrap().held_for_test("w1").is_none());
+        assert!(state.session.lock().held_for_test().is_none());
+        assert!(state.keyring.lock().held_for_test("w1").is_none());
     }
 
     #[test]
     fn an_undisturbed_unlock_opens() {
         let state = AppState::default();
-        let ticket = state.session.lock().unwrap().ticket();
+        let ticket = state.session.lock().ticket();
 
         let dir = tempfile::tempdir().unwrap();
         let key = key("first");
@@ -1316,17 +1317,16 @@ mod epoch_tests {
         assert!(state
             .session
             .lock()
-            .unwrap()
             .open(ticket, key, store, false)
             .is_some());
-        assert!(state.session.lock().unwrap().is_unlocked());
+        assert!(state.session.lock().is_unlocked());
     }
 
     // The OS locks while the key is still being derived.
     #[test]
     fn a_lock_while_an_unlock_derives_wins_with_nothing_open() {
         let state = AppState::default();
-        let ticket = state.session.lock().unwrap().ticket();
+        let ticket = state.session.lock().ticket();
 
         let sealed = seal(&state);
         assert!(!sealed.live && !sealed.held, "nothing was open to seal");
@@ -1334,20 +1334,49 @@ mod epoch_tests {
         let dir = tempfile::tempdir().unwrap();
         let key = key("first");
         let store = store_in(&dir, &key);
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.lock();
         assert!(session.open(ticket, key, store, false).is_none());
         assert!(!session.is_live(), "the vault stays as the lock left it");
+    }
+
+    // The bug this guards against: a request panicked while it held the
+    // session lock, which poisoned it, and every lock of the vault after that
+    // panicked on the poison — the key stayed in memory until the app quit.
+    #[test]
+    fn a_panic_under_the_session_and_the_ring_does_not_stop_a_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::default();
+        let key = key("first");
+        let store = store_in(&dir, &key);
+        state.session.lock().set(key, store, false);
+        state.keyring.lock().insert("w1", b"material");
+
+        let request = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _session = state.session.lock();
+                    let _ring = state.keyring.lock();
+                    panic!("a request failed under both");
+                })
+                .join()
+        });
+        assert!(request.is_err());
+
+        let sealed = seal(&state);
+        assert!(sealed.live && sealed.held);
+        assert!(!state.session.lock().is_live());
+        assert!(state.keyring.lock().is_empty());
     }
 
     #[test]
     fn a_lock_while_a_switch_opens_wins_over_the_ring_it_opened_from() {
         let state = AppState::default();
-        state.keyring.lock().unwrap().insert("w2", b"material");
-        let ticket = state.session.lock().unwrap().ticket();
+        state.keyring.lock().insert("w2", b"material");
+        let ticket = state.session.lock().ticket();
 
         let sealed = seal(&state);
         assert!(sealed.held && !sealed.live);
-        assert!(state.keyring.lock().unwrap().is_empty());
+        assert!(state.keyring.lock().is_empty());
 
         let dir = tempfile::tempdir().unwrap();
         let key = key("first");
@@ -1355,7 +1384,6 @@ mod epoch_tests {
         assert!(state
             .session
             .lock()
-            .unwrap()
             .open(ticket, key, store, false)
             .is_none());
     }
@@ -1364,7 +1392,7 @@ mod epoch_tests {
     fn a_ticket_taken_after_a_lock_opens() {
         let state = AppState::default();
         seal(&state);
-        let ticket = state.session.lock().unwrap().ticket();
+        let ticket = state.session.lock().ticket();
 
         let dir = tempfile::tempdir().unwrap();
         let key = key("first");
@@ -1372,7 +1400,6 @@ mod epoch_tests {
         assert!(state
             .session
             .lock()
-            .unwrap()
             .open(ticket, key, store, false)
             .is_some());
     }
@@ -1384,7 +1411,7 @@ mod epoch_tests {
         let open = |dir: &tempfile::TempDir| {
             let key = key("first");
             let store = store_in(dir, &key);
-            let mut session = state.session.lock().unwrap();
+            let mut session = state.session.lock();
             let ticket = session.ticket();
             session.open(ticket, key, store, false).unwrap()
         };

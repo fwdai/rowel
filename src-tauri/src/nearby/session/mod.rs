@@ -14,7 +14,7 @@ mod tests;
 
 use std::net::{IpAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rand::RngCore;
@@ -22,6 +22,7 @@ use rand::RngCore;
 use self::book::Outcome;
 use self::conns::Conns;
 use self::schedule::{Dial, Schedule};
+use crate::mutex::Mutex;
 use crate::nearby::discovery::{Advert, Discovery, Event};
 use crate::nearby::identity::{DeviceId, Identity};
 use crate::nearby::trust::NONCE_LEN;
@@ -157,11 +158,11 @@ impl<H: Host> Shared<H> {
     }
 
     fn conns(&self) -> MutexGuard<'_, Conns> {
-        self.conns.lock().unwrap()
+        self.conns.lock()
     }
 
     fn schedule(&self) -> MutexGuard<'_, Schedule> {
-        self.schedule.lock().unwrap()
+        self.schedule.lock()
     }
 
     fn syncing(&self, id: &str) {
@@ -174,7 +175,7 @@ impl<H: Host> Shared<H> {
     }
 
     fn lockboxes(&self) -> Arc<Vec<Lockbox>> {
-        self.lockboxes.lock().unwrap().clone()
+        self.lockboxes.lock().clone()
     }
 
     fn advertise(&self) {
@@ -210,7 +211,7 @@ impl<H: Host> Shared<H> {
             return;
         }
         let fresh = Arc::new(fresh);
-        *self.lockboxes.lock().unwrap() = fresh.clone();
+        *self.lockboxes.lock() = fresh.clone();
         self.advertise();
         self.schedule().rekeyed(&fresh);
         self.show_here();

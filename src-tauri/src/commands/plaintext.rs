@@ -64,7 +64,7 @@ pub async fn plaintext_move_env(
     // Under the session lock, so nothing comes between the item and the file.
     let meta = blocking(move || {
         let state = app.state::<AppState>();
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let store = session.store_at(epoch)?;
         let id = plaintext::move_env(&file, &seen, &slot, store, &session.payload_cipher()?)?;
         meta_dto_of(store, &id)

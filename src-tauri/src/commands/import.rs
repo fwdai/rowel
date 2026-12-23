@@ -241,7 +241,7 @@ type Writer = (Option<PayloadCipher>, Option<crate::session::Epoch>);
 // the cipher: the write is only accepted by the session the cipher belongs to
 // (see `Session::store_at`).
 fn writer(state: &AppState, dry_run: bool) -> Result<Writer> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     Ok(match dry_run {
         true => {
             session.key()?;
@@ -300,7 +300,7 @@ async fn import(
 
     // The store lives behind the session mutex and is only reachable from this
     // thread, so the duplicate check and the write happen together, here.
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
 
     if dry_run {
         // The vault was open when the preview began (checked above), but the
@@ -640,7 +640,7 @@ pub async fn export_entries(
     // the session lock may not be held across that — the cipher is an owned
     // value precisely so it can leave with the records.
     let (cipher, records) = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         super::vault::prove_password(&session, &candidate)?;
         (session.payload_cipher()?, live_records(session.store()?)?)
     };

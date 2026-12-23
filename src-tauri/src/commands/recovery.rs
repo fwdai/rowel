@@ -78,14 +78,14 @@ pub async fn recovery_kit_begin(
     let epoch = super::unlocked_epoch(&state)?;
     let root = storage::root_dir(&app)?;
     supported(&root)?;
-    let app_key = state.keyring.lock().unwrap().app_key();
+    let app_key = state.keyring.lock().app_key();
     no_kit_yet(&root, app_key.as_deref().map(|key| &key[..]))?;
     match password {
         Some(password) => {
             super::vault_password::verify_master_password(&app, &root, &state, password).await?;
         }
         None => {
-            if !state.recovery_kit.lock().unwrap().take_grant(epoch) {
+            if !state.recovery_kit.lock().take_grant(epoch) {
                 return Err(Error::Other(
                     "type your master password to make a recovery kit".into(),
                 ));
@@ -119,7 +119,6 @@ fn begin(state: &AppState, epoch: crate::session::Epoch) -> KitDraft {
     state
         .recovery_kit
         .lock()
-        .unwrap()
         .begin(Pending { code, group, epoch });
     draft
 }
@@ -149,20 +148,19 @@ pub async fn recovery_kit_confirm(
     let pending = state
         .recovery_kit
         .lock()
-        .unwrap()
         .take_pending(epoch)
         .ok_or(Error::Locked)?;
     if !pending.code.matches_group(pending.group, &group) {
-        state.recovery_kit.lock().unwrap().begin(pending);
+        state.recovery_kit.lock().begin(pending);
         return Err(Error::RecoveryGroupMismatch);
     }
     let root = storage::root_dir(&app)?;
     // Asked again where the kit is written, not only where it was begun: a
     // kit made on another device may have synced in while this one's code was
     // on screen. The draft is dropped with the refusal; its code seals nothing.
-    let app_key = state.keyring.lock().unwrap().app_key();
+    let app_key = state.keyring.lock().app_key();
     no_kit_yet(&root, app_key.as_deref().map(|key| &key[..]))?;
-    let ring = state.keyring.lock().unwrap().all();
+    let ring = state.keyring.lock().all();
     let now_ms = auth::now_ms();
     // The draft goes to the blocking pool with the code and comes back with
     // it, so it is still there to put back.
@@ -178,7 +176,7 @@ pub async fn recovery_kit_confirm(
         // Unless the session ended meanwhile, which drops the draft as any
         // other session end does.
         if super::unlocked_epoch(&state).is_ok_and(|now| now == epoch) {
-            state.recovery_kit.lock().unwrap().begin(pending);
+            state.recovery_kit.lock().begin(pending);
         }
         return Err(Error::Other(
             "the recovery kit could not be written for the main lockbox".into(),
@@ -285,7 +283,7 @@ fn sync_everywhere(
 /// spent ("skip for now").
 #[tauri::command]
 pub fn recovery_kit_cancel(state: State<'_, AppState>) {
-    state.recovery_kit.lock().unwrap().clear();
+    state.recovery_kit.lock().clear();
 }
 
 /// Replace the vault's kit: every lockbox re-keyed under `password`, the
@@ -304,7 +302,7 @@ pub async fn recovery_kit_replace(
     let epoch = super::unlocked_epoch(&state)?;
     // Its own statement: `begin` takes the same lock, and a guard held to the
     // end of one that also called it would never be let go.
-    let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
+    let granted = state.recovery_kit.lock().take_grant(epoch);
     let kit = granted.then(|| begin(&state, epoch));
     Ok(KitRekeyed { unchanged, kit })
 }
@@ -324,7 +322,7 @@ pub async fn recovery_kit_remove(
         return Err(Error::NoRecoveryKit);
     }
     let unchanged = rekey_in_place(&app, &state, &step, &root, password).await?;
-    state.recovery_kit.lock().unwrap().clear();
+    state.recovery_kit.lock().clear();
     Ok(KitRekeyed {
         unchanged,
         kit: None,
@@ -396,7 +394,7 @@ pub async fn recover_with_code(
     super::auth::require_new_password(&new_password)?;
     let code = RecoveryCode::parse(&code)?;
     let step = begin_step(&state)?;
-    let ticket = state.session.lock().unwrap().ticket();
+    let ticket = state.session.lock().ticket();
     let root = storage::root_dir(&app)?;
     // As an unlock does, before anything reads a descriptor: the primary's and
     // the open lockbox's, which are not always the same.
@@ -490,7 +488,7 @@ pub(crate) async fn onto_new_password(
 // The open vault as an unlock answers with it, read from the session as it
 // stands.
 fn opened_now(state: &AppState) -> Result<UnlockResult> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     Ok(UnlockResult {
         entries: crate::session::list_metas(session.store()?)?,
         sync_configured: session.sync_configured,

@@ -235,10 +235,10 @@ fn run(app: &AppHandle) -> Result<()> {
     let into = folder.to_string_lossy().into_owned();
     let step = step_when_free(&state)?;
     let (target, digest, tag, pack, key) = {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         let active = workspace::active_id(app);
         let target = backup_target(&root, &Registry::load(&root), &active, None, |_| true)?;
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let state_digest = session
             .store()?
             .state_digest()
@@ -261,7 +261,7 @@ fn run(app: &AppHandle) -> Result<()> {
     let packed = pack();
     drop(step);
     {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         if *key != *session.key()?.sqlcipher_key() {
             return Ok(());
         }
@@ -278,7 +278,7 @@ fn run(app: &AppHandle) -> Result<()> {
     {
         // Noted against the lockbox that was packed, found by its descriptor
         // as a manual backup's note is (`commands::vault::record_saved`).
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         if let Some(id) = workspace::sealed_under(&root, &target.sealed_under) {
             let dir = workspace::dir_of(&root, &id);
             let outcome = match written {

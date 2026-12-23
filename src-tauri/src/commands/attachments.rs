@@ -143,7 +143,7 @@ fn header(request: &tauri::ipc::Request<'_>, name: &str) -> Result<String> {
 /// The live attachments of one entry, oldest first.
 #[tauri::command]
 pub fn attachment_list(entry_id: String, state: State<'_, AppState>) -> Result<Vec<AttachmentDto>> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     Ok(session
         .store()?
         .list_attachments(&entry_id)
@@ -241,7 +241,7 @@ pub fn attachment_usage(state: State<'_, AppState>) -> Result<AttachmentUsage> {
 /// Remove an attachment for good (see `VaultStore::remove_attachment`).
 #[tauri::command]
 pub fn attachment_delete(id: String, state: State<'_, AppState>) -> Result<()> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     session.store()?.remove_attachment(&id).map_err(store_err)
 }
 
@@ -258,7 +258,7 @@ fn begin_add(
     entry_id: &str,
     path: &Path,
 ) -> Result<(Epoch, AttachmentCipher, u64)> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let (epoch, cipher, room) = begin_add_in(&session, entry_id)?;
     if !grants.take(path, Purpose::Attachment) {
         return Err(crate::grants::not_chosen());
@@ -269,7 +269,7 @@ fn begin_add(
 /// The same checks for a file that arrives as bytes, which has no path and so
 /// no grant to spend.
 fn begin_add_bytes(state: &AppState, entry_id: &str) -> Result<(Epoch, AttachmentCipher, u64)> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     begin_add_in(&session, entry_id)
 }
 
@@ -339,7 +339,7 @@ fn seal_bytes(
 /// Write the sealed file into the session the read was for, and only that
 /// one. The entry is asked about again: it may have been archived meanwhile.
 fn finish_add(state: &AppState, epoch: Epoch, attachment: &Attachment) -> Result<AttachmentDto> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     if !session.is_unlocked() || session.epoch() != epoch {
         return Err(Error::Locked);
     }
@@ -357,7 +357,7 @@ fn finish_add(state: &AppState, epoch: Epoch, attachment: &Attachment) -> Result
 }
 
 fn usage(state: &AppState) -> Result<AttachmentUsage> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     Ok(AttachmentUsage {
         used: session.store()?.attachment_bytes().map_err(store_err)?,
         limit: MAX_VAULT_ATTACHMENT_BYTES,
@@ -365,7 +365,7 @@ fn usage(state: &AppState) -> Result<AttachmentUsage> {
 }
 
 fn begin_unseal(state: &AppState, id: &str) -> Result<(Epoch, AttachmentCipher, Attachment)> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let cipher = cipher_of(&session)?;
     let attachment = session
         .store()?
@@ -533,7 +533,7 @@ mod tests {
 
     fn open_with(key: VaultKey, store: SqliteStore) -> AppState {
         let state = AppState::default();
-        state.session.lock().unwrap().set(key, store, false);
+        state.session.lock().set(key, store, false);
         state
     }
 
@@ -768,23 +768,19 @@ mod tests {
         let (epoch, cipher, room) = begin_add(&state, &granted(&path), "e1", &path).unwrap();
         let attachment = seal_file(&cipher, "e1", &path, room).unwrap();
 
-        state.session.lock().unwrap().clear_for_test();
+        state.session.lock().clear_for_test();
         assert!(matches!(
             finish_add(&state, epoch, &attachment),
             Err(Error::Locked)
         ));
 
         let reopened = SqliteStore::open(&db, argon2_key().sqlcipher_key().as_slice()).unwrap();
-        state
-            .session
-            .lock()
-            .unwrap()
-            .set(argon2_key(), reopened, false);
+        state.session.lock().set(argon2_key(), reopened, false);
         assert!(matches!(
             finish_add(&state, epoch, &attachment),
             Err(Error::Locked)
         ));
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         assert!(session
             .store()
             .unwrap()
@@ -803,14 +799,7 @@ mod tests {
         let (epoch, cipher, room) = begin_add(&state, &granted(&path), "e1", &path).unwrap();
         let attachment = seal_file(&cipher, "e1", &path, room).unwrap();
 
-        state
-            .session
-            .lock()
-            .unwrap()
-            .store()
-            .unwrap()
-            .delete("e1")
-            .unwrap();
+        state.session.lock().store().unwrap().delete("e1").unwrap();
         assert!(matches!(
             finish_add(&state, epoch, &attachment),
             Err(Error::NotFound)
@@ -834,7 +823,6 @@ mod tests {
         state
             .session
             .lock()
-            .unwrap()
             .store()
             .unwrap()
             .remove_attachment(&dto.id)

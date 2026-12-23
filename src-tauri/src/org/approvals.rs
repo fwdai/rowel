@@ -88,7 +88,7 @@ pub(crate) fn stop() {
 /// Under the session guard, so a lock can't land between the stop and the start.
 pub(crate) fn restart(app: &AppHandle) {
     let state = app.state::<crate::state::AppState>();
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     stop();
     if session.is_live() {
         start(app);

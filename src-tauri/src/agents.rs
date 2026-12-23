@@ -45,16 +45,16 @@ use crate::{events, settings, storage, workspace};
 /// until the next session.
 pub fn initialise(app: &AppHandle) {
     let state = app.state::<AppState>();
-    if state.agents.lock().unwrap().access.is_some() {
+    if state.agents.lock().access.is_some() {
         return;
     }
     let root = storage::root_dir(app).ok();
-    let _paths = state.workspace_lock.lock().unwrap();
-    let active = state.active_workspace.lock().unwrap().clone();
+    let _paths = state.workspace_lock.lock();
+    let active = state.active_workspace.lock().clone();
     let lockbox_on = root
         .as_deref()
         .is_some_and(|root| workspace::agents_enabled_locked(root, &active));
-    let mut held = state.agents.lock().unwrap();
+    let mut held = state.agents.lock();
     if held.access.is_none() {
         let browser = settings::current(app).browser;
         held.initialise(AccessState {
@@ -106,7 +106,7 @@ const EXPIRY_RECHECK: Duration = Duration::from_secs(30);
 /// nothing left to end. Call after every change to the grants.
 pub fn rearm(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let next = state.agents.lock().unwrap().next_wake_ms();
+    let next = state.agents.lock().next_wake_ms();
     match next {
         Some(at) => {
             let handle = app.clone();
@@ -157,7 +157,7 @@ pub(crate) fn grants_changed(app: &AppHandle) {
 /// up and no request waiting.
 pub fn clear(app: &AppHandle) {
     let state = app.state::<AppState>();
-    state.agents.lock().unwrap().reset();
+    state.agents.lock().reset();
     state.agent_expiry.disarm();
     if let Some(ask_id) = browser::refuse_grant_ask() {
         events::agent_grant_closed(app, &ask_id);
@@ -186,7 +186,7 @@ pub fn revoke_rule(app: &AppHandle, id: &str) -> Result<()> {
     let now = now_ms();
     let writer_id = storage::install_id(app);
     {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         revoke_rule_in(session.store()?, &writer_id, id, now)?;
     }
     events::agents_changed(app);
@@ -199,7 +199,7 @@ pub fn revoke_rule(app: &AppHandle, id: &str) -> Result<()> {
 /// with the names Settings needs beside the ids.
 pub fn list_rules(app: &AppHandle) -> Result<Vec<RuleRow>> {
     let state = app.state::<AppState>();
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     Ok(list_rules_in(session.store()?, now_ms()))
 }
 
@@ -211,11 +211,11 @@ pub fn list_grants(app: &AppHandle) -> Vec<GrantRow> {
     let state = app.state::<AppState>();
     let writer_id = storage::install_id(app);
     let (rows, expired) = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let Ok(store) = session.store() else {
             return Vec::new();
         };
-        let mut agents = state.agents.lock().unwrap();
+        let mut agents = state.agents.lock();
         list_grants_in(Locked {
             store,
             held: &mut agents,

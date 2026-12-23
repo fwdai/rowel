@@ -44,7 +44,7 @@ pub fn accept(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) {
     };
     app.state::<PathGrants>().grant(&path, Purpose::Backup);
     let path = path.to_string_lossy().into_owned();
-    *app.state::<AppState>().pending_open.lock().unwrap() = Some(path.clone());
+    *app.state::<AppState>().pending_open.lock() = Some(path.clone());
     crate::events::file_opened(app, &path);
     // A document opened while the app is up brings the window forward; at
     // launch the reveal choreography does that itself.
@@ -53,7 +53,7 @@ pub fn accept(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) {
 
 /// The parked path, handed over once. See the module docs.
 pub fn take(app: &AppHandle) -> Option<String> {
-    app.state::<AppState>().pending_open.lock().unwrap().take()
+    app.state::<AppState>().pending_open.lock().take()
 }
 
 /// Command-line arguments as paths, resolved against `cwd` — the arguments of

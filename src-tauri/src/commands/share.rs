@@ -27,7 +27,7 @@ pub async fn share_create(
     state: State<'_, AppState>,
 ) -> Result<Created> {
     let (entry, vault_id, cryptor) = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let vault_id = sendable(&session)?;
         let record = session
             .store()?
@@ -118,7 +118,7 @@ fn remote_for(app: &AppHandle, cryptor: Cryptor) -> Result<AnyShareRemote> {
 /// tokens, and the id of the vault asking — which is what says whose shares
 /// these are. Both read under one lock, released before the network call.
 fn sender_credentials(state: &State<'_, AppState>) -> Result<(Cryptor, String)> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let vault_id = sendable(&session)?;
     Ok((session.cryptor()?, vault_id))
 }

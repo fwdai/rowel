@@ -490,7 +490,7 @@ impl SessionVault {
         let kdf_params_json = storage::read_kdf_sidecar(app)?.ok_or_else(no_descriptor)?;
         let state = app.state::<AppState>();
         let (key, material) = {
-            let session = state.session.lock().unwrap();
+            let session = state.session.lock();
             let key = session.key()?;
             (
                 Zeroizing::new(key.sqlcipher_key().to_vec()),
@@ -530,7 +530,7 @@ impl SessionVault {
     // snapshot nobody can open.
     fn with_session<T>(&self, f: impl FnOnce(&Session) -> Result<T>) -> Result<T> {
         let state = self.app.state::<AppState>();
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         if *self.key != *session.key()?.sqlcipher_key() {
             return Err(Error::Other("the vault key changed during sync".into()));
         }
