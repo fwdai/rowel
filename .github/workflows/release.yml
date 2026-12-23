@@ -611,7 +611,7 @@ jobs:
 
   # --- CycloneDX SBOM (T-CI-4) ----------------------------------------
   # Generated once, on Linux, and attached to the release. The Rust SBOM is
-  # authoritative (cargo-cyclonedx over the full Cargo.lock); the JS SBOM is
+  # authoritative (sbom-attest over the rowel crate graph); the JS SBOM is
   # best-effort and never fails the release. Both tools are pinned to exact
   # versions, but cdxgen's own npm dependencies are not, so the two run in a
   # job of their own: a read-only token, no secrets, and nothing written to
@@ -635,14 +635,13 @@ jobs:
         with:
           node-version-file: .nvmrc
 
-      - name: Install cargo-cyclonedx
-        run: cargo install cargo-cyclonedx --version 0.5.9 --locked
+      - name: Install sbom-attest
+        run: cargo install sbom-attest --version 0.4.9 --locked
 
       - name: Generate CycloneDX SBOMs
         run: |
           mkdir -p sbom
-          cargo cyclonedx --manifest-path src-tauri/Cargo.toml --format json
-          mv src-tauri/rowel.cdx.json sbom/rowel-rust.cdx.json
+          sbom-attest generate --locked --manifest-path src-tauri/Cargo.toml --package rowel --cdx sbom/rowel-rust.cdx.json
           npx --yes @cyclonedx/cdxgen@11.11.0 -t npm -o sbom/rowel-js.cdx.json . \
             || echo "JS SBOM generation skipped"
 
