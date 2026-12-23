@@ -119,11 +119,40 @@ fn secret(raw: &str) -> Result<String, OtpError> {
     Ok(secret.to_string())
 }
 
-/// Read a stored value in either spelling. A bare seed takes the defaults; a
-/// URI takes whatever it carries, and an out-of-range parameter is an error
-/// rather than a silent fallback — generating the wrong code is what locks a
-/// user out, which is the whole point of this module.
+/// Read a stored value in either spelling, to generate from. A bare seed takes
+/// the defaults; a URI takes whatever it carries, and an out-of-range
+/// parameter is an error rather than a silent fallback — generating the wrong
+/// code is what locks a user out, which is the whole point of this module.
 pub fn parse(value: &str) -> Result<OtpParams, OtpError> {
+    let params = read(value)?;
+    supported(&params)?;
+    Ok(params)
+}
+
+// Whether a code can be generated for these: the one check every reader that
+// feeds the generator goes through.
+fn supported(params: &OtpParams) -> Result<(), OtpError> {
+    if !DIGITS.contains(&params.digits) {
+        return Err(OtpError(format!(
+            "unsupported otp digits: {}",
+            params.digits
+        )));
+    }
+    if !PERIOD.contains(&params.period) {
+        return Err(OtpError(format!(
+            "unsupported otp period: {}",
+            params.period
+        )));
+    }
+    Ok(())
+}
+
+/// What a stored value says, whether or not a code can be generated from it:
+/// the seed and the parameters as they are spelled, with no range held to.
+/// For handing the value on — an export — where a digit count this generator
+/// refuses is still the user's enrolment, and another reader may take it.
+/// Everything that generates reads through [`parse`] instead.
+pub fn read(value: &str) -> Result<OtpParams, OtpError> {
     let value = value.trim();
     if !value
         .get(..10)
@@ -166,17 +195,13 @@ pub fn parse(value: &str) -> Result<OtpParams, OtpError> {
                 params.digits = val
                     .trim()
                     .parse()
-                    .ok()
-                    .filter(|d| DIGITS.contains(d))
-                    .ok_or_else(|| OtpError(format!("unsupported otp digits: {val}")))?
+                    .map_err(|_| OtpError(format!("unsupported otp digits: {val}")))?
             }
             "period" => {
                 params.period = val
                     .trim()
                     .parse()
-                    .ok()
-                    .filter(|p| PERIOD.contains(p))
-                    .ok_or_else(|| OtpError(format!("unsupported otp period: {val}")))?
+                    .map_err(|_| OtpError(format!("unsupported otp period: {val}")))?
             }
             "algorithm" => params.algorithm = OtpAlgorithm::parse(&val)?,
             _ => {}
@@ -191,18 +216,7 @@ pub fn parse(value: &str) -> Result<OtpParams, OtpError> {
 /// seed normalised as it would be there. So what an import stores is never a
 /// value the generator later refuses.
 pub fn validated(params: OtpParams) -> Result<OtpParams, OtpError> {
-    if !DIGITS.contains(&params.digits) {
-        return Err(OtpError(format!(
-            "unsupported otp digits: {}",
-            params.digits
-        )));
-    }
-    if !PERIOD.contains(&params.period) {
-        return Err(OtpError(format!(
-            "unsupported otp period: {}",
-            params.period
-        )));
-    }
+    supported(&params)?;
     let params = OtpParams {
         secret: secret(&params.secret)?,
         ..params
@@ -491,6 +505,26 @@ mod tests {
         assert!(parse("").is_err());
         assert!(parse("   ").is_err());
         assert!(parse("otpauth://totp/Acme?issuer=Acme").is_err());
+    }
+
+    // A value stored while the range still ran to 10 is in vaults already. No
+    // code comes out of it, and it still says what it says: an export hands
+    // on the seed and the count it was enrolled with.
+    #[test]
+    fn a_value_it_cannot_generate_for_still_reads_as_written() {
+        let stored = format!("otpauth://totp/?secret={SEED}&digits=10&period=30&algorithm=SHA1");
+        assert!(parse(&stored).is_err());
+        assert!(code_at(&stored, 59).is_err());
+        assert_eq!(
+            read(&stored).unwrap(),
+            OtpParams {
+                secret: SEED.into(),
+                digits: 10,
+                ..Default::default()
+            }
+        );
+        assert!(read(&format!("otpauth://totp/A?secret={SEED}&digits=six")).is_err());
+        assert!(read(&format!("otpauth://hotp/A?secret={SEED}&counter=0")).is_err());
     }
 
     #[test]
