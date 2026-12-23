@@ -29,7 +29,12 @@ pub const DEFAULT_PERIOD: u64 = 30;
 /// the point is to refuse nonsense (0 digits, a 0-second window) rather than
 /// to have an opinion. Importers refuse anything outside them too, so a stored
 /// value is never something `parse` would later refuse.
-pub const DIGITS: RangeInclusive<u32> = 6..=10;
+///
+/// Nine digits is the generator's own limit, not a taste: it carries a code
+/// in 32 bits, 10^10 does not fit, and it panics rather than truncate. Every
+/// count in the range is generated for in the tests below, so the range
+/// cannot be widened past what the generator does.
+pub const DIGITS: RangeInclusive<u32> = 6..=9;
 pub const PERIOD: RangeInclusive<u64> = 1..=300;
 
 /// The hash a code is derived from. The three RFC 6238 names; Steam and the
@@ -114,11 +119,40 @@ fn secret(raw: &str) -> Result<String, OtpError> {
     Ok(secret.to_string())
 }
 
-/// Read a stored value in either spelling. A bare seed takes the defaults; a
-/// URI takes whatever it carries, and an out-of-range parameter is an error
-/// rather than a silent fallback — generating the wrong code is what locks a
-/// user out, which is the whole point of this module.
+/// Read a stored value in either spelling, to generate from. A bare seed takes
+/// the defaults; a URI takes whatever it carries, and an out-of-range
+/// parameter is an error rather than a silent fallback — generating the wrong
+/// code is what locks a user out, which is the whole point of this module.
 pub fn parse(value: &str) -> Result<OtpParams, OtpError> {
+    let params = read(value)?;
+    supported(&params)?;
+    Ok(params)
+}
+
+// Whether a code can be generated for these: the one check every reader that
+// feeds the generator goes through.
+fn supported(params: &OtpParams) -> Result<(), OtpError> {
+    if !DIGITS.contains(&params.digits) {
+        return Err(OtpError(format!(
+            "unsupported otp digits: {}",
+            params.digits
+        )));
+    }
+    if !PERIOD.contains(&params.period) {
+        return Err(OtpError(format!(
+            "unsupported otp period: {}",
+            params.period
+        )));
+    }
+    Ok(())
+}
+
+/// What a stored value says, whether or not a code can be generated from it:
+/// the seed and the parameters as they are spelled, with no range held to.
+/// For handing the value on — an export — where a digit count this generator
+/// refuses is still the user's enrolment, and another reader may take it.
+/// Everything that generates reads through [`parse`] instead.
+pub fn read(value: &str) -> Result<OtpParams, OtpError> {
     let value = value.trim();
     if !value
         .get(..10)
@@ -161,17 +195,13 @@ pub fn parse(value: &str) -> Result<OtpParams, OtpError> {
                 params.digits = val
                     .trim()
                     .parse()
-                    .ok()
-                    .filter(|d| DIGITS.contains(d))
-                    .ok_or_else(|| OtpError(format!("unsupported otp digits: {val}")))?
+                    .map_err(|_| OtpError(format!("unsupported otp digits: {val}")))?
             }
             "period" => {
                 params.period = val
                     .trim()
                     .parse()
-                    .ok()
-                    .filter(|p| PERIOD.contains(p))
-                    .ok_or_else(|| OtpError(format!("unsupported otp period: {val}")))?
+                    .map_err(|_| OtpError(format!("unsupported otp period: {val}")))?
             }
             "algorithm" => params.algorithm = OtpAlgorithm::parse(&val)?,
             _ => {}
@@ -186,18 +216,7 @@ pub fn parse(value: &str) -> Result<OtpParams, OtpError> {
 /// seed normalised as it would be there. So what an import stores is never a
 /// value the generator later refuses.
 pub fn validated(params: OtpParams) -> Result<OtpParams, OtpError> {
-    if !DIGITS.contains(&params.digits) {
-        return Err(OtpError(format!(
-            "unsupported otp digits: {}",
-            params.digits
-        )));
-    }
-    if !PERIOD.contains(&params.period) {
-        return Err(OtpError(format!(
-            "unsupported otp period: {}",
-            params.period
-        )));
-    }
+    supported(&params)?;
     let params = OtpParams {
         secret: secret(&params.secret)?,
         ..params
@@ -306,7 +325,8 @@ fn totp(params: &OtpParams) -> Result<Totp, OtpError> {
             OtpAlgorithm::Sha256 => Algorithm::SHA256,
             OtpAlgorithm::Sha512 => Algorithm::SHA512,
         })
-        // `DIGITS` caps the count at 10, so the cast cannot truncate.
+        // Every reader holds the count to `DIGITS`, which the cast and the
+        // generator's 32-bit code both have room for.
         .with_digits(params.digits as u8)
         .with_skew(1)
         .with_step_duration(params.period)
@@ -382,6 +402,37 @@ mod tests {
         assert_eq!(code_at(RFC_SEED, 60).unwrap().time, 30);
     }
 
+    // The bug this guards against: the range allowed 10 digits, which the
+    // generator panics on, and nothing accepting a value ever generated from
+    // it — so the first code asked for took down whatever thread asked. Every
+    // digit count, hash and window the readers accept has to come out as a
+    // code. The seed is not part of that: one that is not base32 reads, and
+    // generating from it is an error rather than a panic.
+    #[test]
+    fn generates_for_every_parameter_it_accepts() {
+        for digits in DIGITS {
+            for algorithm in [
+                OtpAlgorithm::Sha1,
+                OtpAlgorithm::Sha256,
+                OtpAlgorithm::Sha512,
+            ] {
+                for period in [*PERIOD.start(), *PERIOD.end()] {
+                    let params = validated(OtpParams {
+                        secret: SEED.into(),
+                        digits,
+                        period,
+                        algorithm,
+                    })
+                    .unwrap();
+                    let stored = to_stored(&params);
+                    let code = code_at(&stored, 1_111_111_109).unwrap().code;
+                    assert_eq!(code.len(), digits as usize, "{stored}");
+                    assert!(code.chars().all(|c| c.is_ascii_digit()), "{stored}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_bare_secret_takes_the_defaults() {
         assert_eq!(
@@ -453,15 +504,37 @@ mod tests {
 
     #[test]
     fn rejects_an_empty_or_unusable_seed() {
+        assert!(code_at("otpauth://totp/A?secret=!!!!", 59).is_err());
         assert!(parse("").is_err());
         assert!(parse("   ").is_err());
         assert!(parse("otpauth://totp/Acme?issuer=Acme").is_err());
+    }
+
+    // A value stored while the range still ran to 10 is in vaults already. No
+    // code comes out of it, and it still says what it says: an export hands
+    // on the seed and the count it was enrolled with.
+    #[test]
+    fn a_value_it_cannot_generate_for_still_reads_as_written() {
+        let stored = format!("otpauth://totp/?secret={SEED}&digits=10&period=30&algorithm=SHA1");
+        assert!(parse(&stored).is_err());
+        assert!(code_at(&stored, 59).is_err());
+        assert_eq!(
+            read(&stored).unwrap(),
+            OtpParams {
+                secret: SEED.into(),
+                digits: 10,
+                ..Default::default()
+            }
+        );
+        assert!(read(&format!("otpauth://totp/A?secret={SEED}&digits=six")).is_err());
+        assert!(read(&format!("otpauth://hotp/A?secret={SEED}&counter=0")).is_err());
     }
 
     #[test]
     fn rejects_parameters_it_cannot_generate_for() {
         for bad in [
             format!("otpauth://totp/A?secret={SEED}&digits=4"),
+            format!("otpauth://totp/A?secret={SEED}&digits=10"),
             format!("otpauth://totp/A?secret={SEED}&digits=12"),
             format!("otpauth://totp/A?secret={SEED}&digits=six"),
             format!("otpauth://totp/A?secret={SEED}&period=0"),
@@ -519,6 +592,7 @@ mod tests {
             params(SEED, 8, 60)
         );
         assert!(validated(params(SEED, 4, 30)).is_err());
+        assert!(validated(params(SEED, 10, 30)).is_err());
         assert!(validated(params(SEED, 6, 0)).is_err());
         assert!(validated(params("not-base32!", 6, 30)).is_err());
         assert!(validated(params("", 6, 30)).is_err());

@@ -1819,6 +1819,34 @@ fn cxf_round_trips_non_default_totp_parameters() {
     assert_eq!(back.entries[0].otp.as_deref(), Some(stored));
 }
 
+// The bug this guards against: a value we no longer generate for failed the
+// generator's reading on export, so the whole `otpauth://` URI went out as the
+// seed with the default parameters beside it — a credential no reader could
+// use, ours included.
+#[test]
+fn cxf_exports_the_seed_and_parameters_of_a_totp_it_cannot_generate_for() {
+    let entries = [ImportedEntry {
+        kind: EntryKind::Login,
+        title: "Acme".into(),
+        otp: Some(
+            "otpauth://totp/?secret=JBSWY3DPEHPK3PXP&digits=10&period=60&algorithm=SHA256".into(),
+        ),
+        ..Default::default()
+    }];
+    let doc: serde_json::Value = serde_json::from_slice(&to_cxf_json(&entries).unwrap()).unwrap();
+    let totp = doc["accounts"][0]["items"][0]["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "totp")
+        .unwrap()
+        .clone();
+    assert_eq!(totp["secret"], "JBSWY3DPEHPK3PXP");
+    assert_eq!(totp["digits"], 10);
+    assert_eq!(totp["period"], 60);
+    assert_eq!(totp["algorithm"], "sha256");
+}
+
 fn cxf_login_with_totp(totp_members: &str) -> Vec<u8> {
     format!(
         r#"{{"version":{{"major":1,"minor":0}},"accounts":[{{"items":[

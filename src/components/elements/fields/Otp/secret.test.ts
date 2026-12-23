@@ -23,6 +23,8 @@ describe('otpSecret', () => {
     ['a link of a type nobody supports', `otpauth://steam/Acme?secret=${SECRET}`, ''],
     ['a link shouting TOTP', `otpauth://TOTP/Acme?secret=${SECRET}`, SECRET],
     ['a link asking for too few digits', `otpauth://totp/Acme?secret=${SECRET}&digits=4`, ''],
+    ['a link asking for more digits than a code can have', `otpauth://totp/Acme?secret=${SECRET}&digits=10`, ''],
+    ['a link asking for the most digits a code can have', `otpauth://totp/Acme?secret=${SECRET}&digits=9`, SECRET],
     ['a link with a zero-second window', `otpauth://totp/Acme?secret=${SECRET}&period=0`, ''],
     ['a link naming an unknown hash', `otpauth://totp/Acme?secret=${SECRET}&algorithm=md5`, ''],
     ['a link with a supported non-default set', `otpauth://totp/Acme?secret=${SECRET}&digits=8&period=60&algorithm=SHA512`, SECRET],

@@ -75,7 +75,8 @@ pub fn sync_connect(
     provider: Option<sync::Provider>,
     login: Option<Login>,
 ) -> Result<()> {
-    super::setup::connect_pending(&app, provider.unwrap_or_default(), login)
+    refuse_org_lockbox(&app)
+        .and_then(|()| super::setup::connect_pending(&app, provider.unwrap_or_default(), login))
         .inspect_err(|e| failed(&app, e))
 }
 
@@ -98,8 +99,29 @@ pub fn sync_connect(
     provider: Option<sync::Provider>,
     login: Option<Login>,
 ) -> Result<()> {
-    super::setup::connect_pending(&app, &state, provider.unwrap_or_default(), login)
+    refuse_org_lockbox(&app)
+        .and_then(|()| {
+            super::setup::connect_pending(&app, &state, provider.unwrap_or_default(), login)
+        })
         .inspect_err(|e| failed(&app, e))
+}
+
+/// An org lockbox has one place it syncs, which came with it: its company's
+/// server. So the open lockbox's account is neither connected nor dropped
+/// while that lockbox is one — a connect would be an account of the user's
+/// for a lockbox that is not theirs, and a disconnect would leave it cut off
+/// from the only place it can sync, with no connect to bring it back. Said
+/// here, in the commands, so the user is told why; the write that would give
+/// it such an account refuses regardless (`sync::account`).
+fn refuse_org_lockbox(app: &AppHandle) -> Result<()> {
+    match crate::org::lockboxes::held_by_server(app)? {
+        // Surfaced verbatim, so it has to read as a sentence.
+        Some(holder) => Err(Error::Other(format!(
+            "this lockbox syncs through {holder} and nowhere else; to stop, remove it from this \
+             device in Settings › Lockboxes"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Make the account a connect left pending this vault's — if the account will
@@ -271,6 +293,7 @@ pub fn sync_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<()>
     // Only an unlocked vault can be disconnected: the token file is its own,
     // and the paths below resolve to the workspace that is open.
     state.session.lock().cryptor()?;
+    refuse_org_lockbox(&app)?;
     // `?`, and before anything below it: if the delete failed the token file —
     // and the usable refresh token in it — is still on disk, so the vault is
     // still connected. Flipping the session flag or clearing the run state here

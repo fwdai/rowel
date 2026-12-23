@@ -437,6 +437,7 @@ pub fn run() {
             commands::share::share_list,
             commands::workspace::workspace_select,
             commands::workspace::workspace_create,
+            commands::workspace::workspace_create_destination,
             commands::workspace::workspace_connect,
             commands::workspace::workspace_restore_from_pending,
             commands::workspace::workspace_restore_from_account,
