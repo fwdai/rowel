@@ -519,29 +519,28 @@ fn a_binding_that_does_not_keep_lets_nobody_in() {
 }
 
 // Two lockboxes let the same client in before keys were proved. The switch
-// from one to the other happens under a connection that stays up.
+// from one to the other happens under a connection that stays up. An agent,
+// not a sidecar: a sidecar's record is the host's to enrol, and is bound to
+// nothing but the key it was enrolled under.
 #[test]
 fn a_switch_to_another_lockbox_that_knows_the_old_key_binds_it_there_too() {
-    let mut connection = granting(Mock::unlocked().known_sidecar(NAME, SIDECAR_KEY));
+    let mut connection = granting(Mock::unlocked().known_agent(NAME, SIDECAR_KEY, "codex"));
     let identity = Identity::generate();
     let other_lockbox = clients(&connection);
-    let sidecar = on(&mut connection);
-    test_associate_from(&sidecar, &mut connection, &identity, SIDECAR_KEY);
+    let agent = on(&mut connection);
+    test_associate_from(&agent, &mut connection, &identity, SIDECAR_KEY);
 
     *connection.host().clients.borrow_mut() = other_lockbox;
     connection.host().session.set(1);
     assert_eq!(clients(&connection)[0].auth_key, None);
 
-    assert_eq!(
-        sidecar.send(&mut connection, "resolve", resolve())["value"],
-        "sk_test_mock"
-    );
+    let listed = agent.send(&mut connection, "list-visible", json!({}));
+    assert!(listed["items"].is_array(), "{listed}");
     assert_eq!(
         clients(&connection)[0].auth_key,
         Some(identity.public_key())
     );
     let stranger = on(&mut connection);
-    let mut request = resolve();
-    request["keys"] = json!([{ "id": NAME, "key": SIDECAR_KEY }]);
-    refused(&stranger.send(&mut connection, "resolve", request));
+    let request = json!({ "keys": [{ "id": NAME, "key": SIDECAR_KEY }] });
+    refused(&stranger.send(&mut connection, "list-visible", request));
 }
