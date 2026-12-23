@@ -1,9 +1,11 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createWorkspace, lockSettings, selectWorkspaces, useApp } from '@/store'
 import { describeError } from '@/api/errors'
+import type { Provider } from '@/api/provider'
+import { workspaceCreateDestination } from '@/api/workspace'
 import { syncsTo } from '@/components/elements/providerCopy'
-import { syncProvider } from '@/api/sync'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { workspaceLabel } from '@/lib/workspace'
 import { firstUnusedColor, type WorkspaceColor } from '@/lib/workspaceColor'
 import { cx } from '@/utils/cx'
@@ -29,8 +31,18 @@ export default function NewWorkspaceSubpage() {
   const { t } = useTranslation()
   const passwordId = useId()
   const workspaces = useApp(selectWorkspaces)
-  // A new workspace joins the open one's account.
-  const provider = useApp(state => syncProvider(state.sync))
+  // A new lockbox joins the account the user's own lockboxes sync through,
+  // which is the backend's to say: it reads the accounts a create would. Until
+  // it answers, and if it cannot, the preview says nothing of syncing.
+  const [provider, setProvider] = useState<Provider | null>(null)
+  const request = useLatestRequest()
+  useEffect(() => {
+    const current = request()
+    workspaceCreateDestination().then(
+      destination => current() && setProvider(destination),
+      () => undefined
+    )
+  }, [request])
   const [name, setName] = useState('')
   const [color, setColor] = useState<WorkspaceColor>(() =>
     firstUnusedColor(workspaces.map(workspace => workspace.color))

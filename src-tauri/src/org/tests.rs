@@ -746,6 +746,9 @@ fn the_approvals_loop_posts_what_the_person_decides_and_stops_when_told() {
 #[test]
 fn the_server_token_file_round_trips_like_any_providers() {
     let dir = tempfile::tempdir().unwrap();
+    // An org lockbox's directory: the server is the account of no other.
+    let kdf = KdfParams::external("kid-1", 1).to_json().unwrap();
+    std::fs::write(dir.path().join(crate::storage::KDF_SIDECAR_FILE), kdf).unwrap();
     let key = VaultKey::from_material(Zeroizing::new(vec![5u8; 32]), true);
     let cryptor = key.cryptor();
     let tokens = crate::sync::Tokens {
@@ -770,21 +773,18 @@ fn the_server_token_file_round_trips_like_any_providers() {
     assert_eq!(read.account.as_deref(), Some("https://rowel.acme.example"));
     assert!(read.access_token.is_none() && read.refresh_token.is_none());
 
-    // Connecting a drive afterwards retires it, as between any two providers.
+    // A drive connected afterwards is refused, and the server's record stays:
+    // an org lockbox syncs nowhere but its server.
     let drive = crate::sync::Tokens {
         provider: Provider::Dropbox,
         access_token: Some("t".into()),
         ..Default::default()
     };
-    crate::sync::persist_tokens_in(dir.path(), &cryptor, &drive).unwrap();
+    assert!(crate::sync::persist_tokens_in(dir.path(), &cryptor, &drive).is_err());
     assert_eq!(
         crate::storage::token_file_in(dir.path()),
-        Some(Provider::Dropbox)
+        Some(Provider::RowelServer)
     );
-    assert!(!dir
-        .path()
-        .join(Provider::RowelServer.token_file_name())
-        .exists());
 }
 
 /// The master of lockbox `id` as the server lists it to `client`, still

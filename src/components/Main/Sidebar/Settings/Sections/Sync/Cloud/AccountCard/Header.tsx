@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { useApp } from '@/store'
+import { serverHost } from '@/api/org'
 import { providerName, type Provider } from '@/api/provider'
 import { cx } from '@/utils/cx'
 import { META } from '@/components/elements/tokens'
@@ -12,6 +13,8 @@ import Control from './Control'
 interface Props {
   /** The account the card is about, or null before one is picked. */
   provider: Provider | null
+  /** The Rowel Server the open lockbox is its company's on, when it is one. */
+  server?: string | null
   probing: boolean
   offered: boolean
   restoring: boolean
@@ -19,7 +22,7 @@ interface Props {
 
 // The card's top row: whose account, where it stands, and the one control
 // that moves it on.
-export default function Header({ provider, probing, offered, restoring }: Props) {
+export default function Header({ provider, server, probing, offered, restoring }: Props) {
   const { t } = useTranslation()
   const sync = useApp(state => state.sync)
   const name = provider && providerName(provider)
@@ -28,12 +31,17 @@ export default function Header({ provider, probing, offered, restoring }: Props)
   // Where the account is one the user named (a folder's path), it is said in
   // place of "Connected".
   const named = !sync.pending && sync.configured ? sync.account : null
+  // An org lockbox says whose server it is on, in its row's own words
+  // (`workspaceAbout`).
+  const connected = server
+    ? t('Org lockbox · synced through {{host}}', { host: serverHost(server) })
+    : (named ?? t('Connected'))
   // A connection the backend reports outranks a probe the press left pending:
   // the vault is this account's whatever the slice still says.
   const description = sync.pending
     ? waiting
     : sync.configured
-      ? (named ?? t('Connected'))
+      ? connected
       : probing
         ? waiting
         : offered

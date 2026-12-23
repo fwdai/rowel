@@ -53,7 +53,10 @@ use super::workspace::{discard, guard_other_vault};
 /// Try `password` against the vaults the open workspace's account holds and
 /// this device does not. Returns at once; the work runs on the blocking pool
 /// and reports through `workspaces:added` (one per vault) and a refreshed
-/// `workspaces:remote`. A workspace that does not sync has nothing to try.
+/// `workspaces:remote`. A workspace that does not sync has nothing to try, and
+/// neither has an org lockbox: its server is no account of the user's
+/// (`sync::current_account`), and that server's other lockboxes are under no
+/// password.
 pub(crate) fn with_password(app: &AppHandle, password: Zeroizing<String>) {
     let app = app.clone();
     // A blocking-pool thread, not a runtime worker: the Drive calls are driven
@@ -92,12 +95,6 @@ fn join_all(app: &AppHandle, password: &str) -> Result<()> {
         };
         (account, own, tokens)
     };
-    // A Rowel Server's lockboxes are not under any password: they are added
-    // from its Settings section with the key it hands this device
-    // (`commands::org`), so there is nothing here for a password to open.
-    if tokens.provider == sync::Provider::RowelServer {
-        return Ok(());
-    }
     let started = Instant::now();
 
     // No lock held from here on: everything below is network or the new

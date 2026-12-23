@@ -31,6 +31,16 @@ export const workspaceCreate = (
 ): Promise<UnlockResult> => call('workspace_create', { name, password, color: color ?? null })
 
 /**
+ * Where a workspace created now would sync, or `null` when it would stay on
+ * this device: the account the user's own lockboxes sync through, whichever
+ * one is open, and never an org lockbox's server. The backend's answer, from
+ * the same read `workspaceCreate` makes, so the form names what a create will
+ * really use.
+ */
+export const workspaceCreateDestination = (): Promise<Provider | null> =>
+  call('workspace_create_destination')
+
+/**
  * Close whatever is open and make `id` the active workspace. Persisted, so a
  * relaunch lands on it.
  *

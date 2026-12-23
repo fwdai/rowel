@@ -196,6 +196,8 @@ const DEFAULTS: Record<string, Handler> = {
 
   // A new workspace arrives active and unlocked, so it answers like an unlock.
   workspace_create: opened,
+  // Nothing of the user's syncs: a new lockbox would stay on this device.
+  workspace_create_destination: () => null,
   // Onboarding's connect, reached from Settings: the probe's answer comes back
   // as `setup:account:*`, never through this promise.
   workspace_connect: () => undefined,

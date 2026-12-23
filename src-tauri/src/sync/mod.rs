@@ -85,10 +85,15 @@ pub(crate) fn persist_tokens(app: &AppHandle, cryptor: &Cryptor, tokens: &Tokens
     account::write_tokens(app, cryptor, tokens)
 }
 
-/// The open workspace's account, unsealed, with the connection generation it
-/// belongs to — `None` when it has none. What a workspace made or restored
-/// beside this one is given, so that one account connected once reaches every
-/// vault on the device without a second sign-in.
+/// The open lockbox's account as another lockbox of the user's may take it,
+/// unsealed, with the connection generation it belongs to — `None` when it
+/// has none of the user's own. What a workspace made or restored beside this
+/// one is given, so that one account connected once reaches every vault on
+/// the device without a second sign-in.
+///
+/// An org lockbox has none to give: what it syncs through is its company's
+/// server ([`Provider::holds_keys`]), which is that lockbox's alone and never
+/// an account of the user's.
 ///
 /// The two are read as one step under the guard a disconnect bumps and deletes
 /// under, for a caller that will refresh the tokens across round trips of its
@@ -100,8 +105,24 @@ pub(crate) fn persist_tokens(app: &AppHandle, cryptor: &Cryptor, tokens: &Tokens
 pub(crate) fn current_account(app: &AppHandle, cryptor: &Cryptor) -> Option<(Tokens, u64)> {
     let state = app.state::<AppState>();
     let generation = state.sync_generation.lock().unwrap();
-    let tokens = account::read_tokens(app, cryptor)?;
+    let tokens = account::read_tokens(app, cryptor).filter(|t| !t.provider.holds_keys())?;
     Some((tokens, *generation))
+}
+
+/// [`current_account`] for a lockbox that is not the open one: the account of
+/// the user's own sealed in `dir`, unsealed with that lockbox's `cryptor`.
+/// `None` when it has none — it syncs nowhere, it is an org lockbox, or its
+/// token file will not read, which is logged and is no reason to refuse
+/// whatever asked. No generation: nothing refreshes a closed lockbox's tokens
+/// from here, so there is no write-back to guard.
+pub(crate) fn account_in(dir: &std::path::Path, cryptor: &Cryptor) -> Option<Tokens> {
+    match account::read_tokens_in(dir, cryptor) {
+        Ok(tokens) => tokens.filter(|t| !t.provider.holds_keys() && account::holds_an_account(t)),
+        Err(e) => {
+            log::warn!("a lockbox's account was passed over: {e}");
+            None
+        }
+    }
 }
 
 /// [`persist_tokens`] into the workspace directory `dir` rather than the active
@@ -352,7 +373,7 @@ pub fn run(app: &AppHandle, cryptor: Cryptor, marker_key: MarkerKey) -> Result<S
     // A Rowel Server's other lockboxes are not packs a password restores: they
     // are added from the server's own Settings section, with the key it hands
     // this device (`commands::org`), so they are not offered as vaults here.
-    if provider != Provider::RowelServer {
+    if !provider.holds_keys() {
         publish_remote_vaults(app, &resolved.id, resolved.packs);
     }
     sweep_shares(app);
