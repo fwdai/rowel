@@ -596,12 +596,17 @@ mod tests {
     // A server cannot move an org lockbox onto a password by serving a pack
     // under one: the lockbox's key is the server's, so there is nothing to
     // adopt, though the same pack is adopted by a lockbox of the user's own.
+    // The pack is a re-key's, a generation on: only a successor of a lockbox's
+    // own descriptor is adopted at all (`KdfParams::succession`).
     #[test]
     fn an_org_lockbox_adopts_no_password_whatever_its_pack_claims() {
         use crate::store::{identity, SqliteStore};
         const PASSWORD: &str = "correct horse battery staple";
         let scratch = tempfile::tempdir().unwrap();
-        let params = KdfParams::argon2id(b"salt-adopt-0123456789012345678901", 256, 1, 1);
+        let mut params = KdfParams::argon2id(b"salt-adopt-0123456789012345678901", 256, 1, 1);
+        if let KdfParams::Argon2id { gen, .. } = &mut params {
+            *gen = 1;
+        }
         let key = VaultKey::Argon2 {
             master: crypto::derive(PASSWORD.as_bytes(), &params).unwrap(),
         };
