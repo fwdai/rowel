@@ -364,6 +364,13 @@ pub(crate) fn key_for_pack(
     let Ok(sidecar) = fs::read_to_string(dir.join(storage::KDF_SIDECAR_FILE)) else {
         return Ok(None);
     };
+    // An org lockbox's key is its server's, not a password's: no pack of it
+    // is ever under the password being adopted, whatever its header claims,
+    // and taking one would leave a password-derived lockbox syncing through
+    // that server. Asked here, of the open lockbox as of one beside it.
+    if KdfParams::from_json(&sidecar).is_ok_and(|params| params.is_external()) {
+        return Ok(None);
+    }
     let unpacked = pack::unpack(pack_bytes).map_err(engine::remote_pack_error)?;
     let header = unpacked.kdf_params_json;
     if header == sidecar
@@ -568,6 +575,45 @@ mod tests {
         let missing = Some(Error::NoRemoteVault);
         let no_pack = settle(false, &beside(false, false), missing);
         assert!(matches!(no_pack, Err(Error::NoRemoteVault)));
+    }
+
+    // A server cannot move an org lockbox onto a password by serving a pack
+    // under one: the lockbox's key is the server's, so there is nothing to
+    // adopt, though the same pack is adopted by a lockbox of the user's own.
+    #[test]
+    fn an_org_lockbox_adopts_no_password_whatever_its_pack_claims() {
+        use crate::store::{identity, SqliteStore};
+        const PASSWORD: &str = "correct horse battery staple";
+        let scratch = tempfile::tempdir().unwrap();
+        let params = KdfParams::argon2id(b"salt-adopt-0123456789012345678901", 256, 1, 1);
+        let key = VaultKey::Argon2 {
+            master: crypto::derive(PASSWORD.as_bytes(), &params).unwrap(),
+        };
+        let store =
+            SqliteStore::open(&scratch.path().join("vault.db"), &*key.sqlcipher_key()).unwrap();
+        identity::assign_vault_id(&store).unwrap();
+        let pack = pack::pack_store(
+            &store,
+            &*key.sqlcipher_key(),
+            &params.to_json().unwrap(),
+            None,
+            &scratch.path().join("scratch"),
+        )
+        .unwrap();
+
+        let held = VaultKey::from_material(Zeroizing::new(vec![7u8; 32]), true);
+        let adopt = |sidecar: KdfParams| {
+            let lockbox = tempfile::tempdir().unwrap();
+            fs::write(
+                lockbox.path().join(storage::KDF_SIDECAR_FILE),
+                sidecar.to_json().unwrap(),
+            )
+            .unwrap();
+            key_for_pack(lockbox.path(), "w1", &held, &pack, PASSWORD).unwrap()
+        };
+        assert!(adopt(KdfParams::external("kid-1", 1)).is_none());
+        let own = KdfParams::argon2id(b"salt-other-0123456789012345678901", 256, 1, 1);
+        assert!(adopt(own).is_some());
     }
 
     #[test]

@@ -390,7 +390,14 @@ impl<'a> TokenFile<'a> {
     /// file. Atomic, so a crash mid-write leaves the previous grant rather than
     /// a truncated file that reads as "not connected" — and owner-only from
     /// creation. The caller holds the generation guard.
+    ///
+    /// Refused for a provider that may not carry this lockbox
+    /// ([`ensure_carries`]), as a connect is. A write-back resolves its
+    /// directory when it lands, which can be after a switch: a refresh begun
+    /// in one of the user's lockboxes must not leave its account in an org
+    /// lockbox that was opened meanwhile.
     fn write(&self, cryptor: &Cryptor, tokens: &Tokens) -> Result<()> {
+        ensure_carries(&self.dir, self.provider)?;
         storage::atomic_write_private(&self.path(), seal(cryptor, tokens)?.as_bytes())
     }
 
@@ -589,10 +596,11 @@ pub fn write_tokens_in(dir: &std::path::Path, cryptor: &Cryptor, tokens: &Tokens
 /// carry it ([`Provider::carries`]): a Rowel Server for a lockbox whose key
 /// that server holds, storage of the user's own for every other.
 ///
-/// Asked by both writes that give a lockbox its account, before either
-/// touches a file, so no flow that hands an account on — a create, a restore,
-/// a connect — has to know the rule to keep it. The lockbox's side is its KDF
-/// sidecar, which every one of them has written by then.
+/// Asked by every write of a lockbox's account, before it touches a file —
+/// the two that give it one, and the write-back of a refresh or a re-seal
+/// ([`TokenFile::write`]) — so no flow that hands an account on has to know
+/// the rule to keep it. The lockbox's side is its KDF sidecar, which every
+/// one of them has written by then.
 fn ensure_carries(dir: &std::path::Path, provider: Provider) -> Result<()> {
     let server_held = crate::workspace::is_server_held(dir);
     if provider.carries(server_held) {
@@ -2225,6 +2233,29 @@ mod tests {
 
         assert_eq!(storage::sync_provider_in(&dir), Some(Provider::RowelServer));
         assert_eq!(*generation.lock().unwrap(), 0);
+    }
+
+    // A refresh's write-back lands in whichever lockbox is open by then. One
+    // begun in a lockbox of the user's is not written into an org lockbox, in
+    // either direction, and what the lockbox had is left as it was.
+    #[test]
+    fn a_write_back_is_held_to_the_rule_a_connect_is() {
+        let generation = Mutex::new(0);
+        let key = cryptor("pw");
+
+        let org = tmp_org_dir();
+        write_tokens_in(&org, &key, &server_tokens()).unwrap();
+        let stray = TokenFile::new(org.clone(), Provider::GoogleDrive, &generation);
+        assert!(stray.persist_if_current(&key, &tokens("g-1"), 0).is_err());
+        assert!(!org.join(Provider::GoogleDrive.token_file_name()).exists());
+        assert_eq!(storage::sync_provider_in(&org), Some(Provider::RowelServer));
+
+        let own = tmp_workspace_dir();
+        let server = TokenFile::new(own.clone(), Provider::RowelServer, &generation);
+        assert!(server
+            .persist_if_current(&key, &server_tokens(), 0)
+            .is_err());
+        assert_eq!(storage::sync_provider_in(&own), None);
     }
 
     // --- Dropbox's client through the shared flow ---
