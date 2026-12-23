@@ -17,7 +17,9 @@ const NAME_ID = 'browser-associate-name'
  * A client asking to be let in: a browser extension, or an agent. The copy
  * says which, because they are let in to very different things — an
  * extension fills logins, an agent only ever asks to have one used — and an
- * agent is named by the platform it said it runs on. Escape and the backdrop
+ * agent is named by the platform it said it runs on. Nothing let in here is
+ * handed a secret's value by asking for it: the command line tool, which is,
+ * is enrolled by the app itself and never asks here. Escape and the backdrop
  * count as a refusal. The answer goes back to Rust, and the dialog leaves on
  * Rust's clock, as every consent dialog does (`useConsentAnswer`): its answer
  * names the ask it was drawn for, so one that somehow outlives its ask cannot

@@ -96,13 +96,19 @@ pub fn harness(mock: Mock, role: Role, known: bool) -> Harness {
     }
 }
 
-/// A sidecar the host already knows, over `mock`.
+/// A sidecar the host has enrolled, over `mock`: its record is filed under
+/// [`SIDECAR_KEY`] and proves the pair in the key file, as an enrolled
+/// sidecar's always does.
 pub fn known_sidecar(mock: Mock) -> Harness {
-    harness(
-        mock.known_sidecar(SIDECAR_NAME, SIDECAR_KEY),
-        Role::Sidecar,
-        true,
-    )
+    let key = ClientKey::mint(SIDECAR_NAME);
+    let mock = mock.known_sidecar(SIDECAR_NAME, SIDECAR_KEY);
+    let filed = |c: &&mut rowel_broker::actions::Client| c.key == SIDECAR_KEY;
+    if let Some(sidecar) = mock.clients.borrow_mut().iter_mut().find(filed) {
+        sidecar.auth_key = Some(key.key.clone());
+    }
+    let harness = harness(mock, Role::Sidecar, false);
+    harness.keys().save(&key).unwrap();
+    harness
 }
 
 /// A known agent whose grant requests wait on `dialog` until the test

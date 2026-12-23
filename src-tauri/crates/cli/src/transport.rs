@@ -640,7 +640,10 @@ mod tests {
         let keys = Keys::in_file(Role::Sidecar, file.clone());
         let stored = keys.load_or_mint(NAME).unwrap();
 
-        let mut real = granting(Mock::unlocked());
+        let mut real = granting(Mock {
+            enrols: Some(NAME.into()),
+            ..Mock::unlocked()
+        });
         let mut sidecar = Extension::new();
         sidecar.exchange(&mut real);
         let identity = stored.identity().unwrap();
@@ -690,7 +693,12 @@ mod tests {
             assert!(!sent.contains(OLD_KEY), "the old key was sent: {sent}");
         }
 
-        let mut real = granting(Mock::unlocked().known_sidecar(NAME, OLD_KEY));
+        // The lockbox as the earlier release left it: the sidecar let in at
+        // the dialog, which the host now enrols where it stands.
+        let mut real = granting(Mock {
+            enrols: Some(NAME.into()),
+            ..Mock::unlocked().legacy_sidecar(NAME, OLD_KEY)
+        });
         nothing_collected_is_let_in(&mut real, &collected);
         assert_eq!(real.host().clients.borrow()[0].auth_key, None);
 

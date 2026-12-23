@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import type { BrowserClient } from '@/api/browser'
 import { keyFingerprint } from '@/lib/keyFingerprint'
-import { CLIENT_KIND_LABEL, platformLabel } from '@/lib/clientPlatform'
+import { clientKindLabel, platformLabel } from '@/lib/clientPlatform'
 import Button from '@/components/elements/Button'
 import Note from '@/components/elements/Note'
 import SettingsGroup from '@/components/elements/SettingsGroup'
@@ -30,7 +30,7 @@ export default function Clients({
 
   const describe = (client: BrowserClient) => {
     const platform = platformLabel(client.platform)
-    const kind = t(CLIENT_KIND_LABEL[client.kind])
+    const kind = t(clientKindLabel(client))
     return platform ? `${kind} · ${platform}` : kind
   }
 

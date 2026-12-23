@@ -27,6 +27,7 @@ use crate::session::Epoch;
 use crate::state::AppState;
 use crate::store::SqliteStore;
 use crate::{agents, commands, events, session, settings, storage, window, workspace};
+use rowel_broker::agents::enrol::Carried;
 use rowel_broker::agents::host::{self, AgentHost, Change, Unasked};
 use rowel_broker::agents::AgentState;
 use rowel_broker::grant::{
@@ -40,6 +41,9 @@ use rowel_broker::Signal;
 
 /// The open vault, as [`Host`] sees it.
 pub struct AppHost(pub AppHandle);
+
+/// The command line tool this app carries, as the sidecar it enrols.
+static CARRIED: Carried = Carried::new();
 
 impl Host for AppHost {
     fn enabled(&self) -> bool {
@@ -102,6 +106,12 @@ impl Host for AppHost {
     ) -> std::result::Result<Client, Refusal> {
         let app = &self.0;
         self.client_access().check(who.kind)?;
+        // The dialog lets in what is never handed a value by its kind: a
+        // sidecar is enrolled (`enrol`), and the connection does not bring
+        // one here.
+        if who.kind == ClientKind::Sidecar {
+            return Err(Code::AssociationFailed.into());
+        }
         let state = app.state::<AppState>();
         let epoch = commands::unlocked_epoch(&state).map_err(|_| Code::DatabaseNotOpened)?;
         let known = {
@@ -140,6 +150,29 @@ impl Host for AppHost {
 
     fn bind_client(&self, key: &str, auth_key: &str) -> std::result::Result<Client, Code> {
         host::bind_client(self, key, auth_key)
+    }
+
+    // The app's one sidecar is the command line tool it carries, under the
+    // key that tool says when the app runs it from its own bundle
+    // (`cli::sidecar_key`). Nobody is asked: the Agents switch and the
+    // lockbox's agent access are what the person said, and what the sidecar
+    // may then use is still theirs to allow, grant by grant.
+    fn enrol(
+        &self,
+        _session_key: &str,
+        key: &str,
+        _who: &Hello,
+        asked: Option<&Client>,
+    ) -> std::result::Result<Client, Refusal> {
+        self.client_access().check(ClientKind::Sidecar)?;
+        // The first thing a sidecar says in a session may be this: the
+        // switches are read before the enrolment looks at them.
+        agents::initialise(&self.0);
+        let state = self.0.state::<AppState>();
+        let epoch = commands::unlocked_epoch(&state).map_err(|_| Code::DatabaseNotOpened)?;
+        CARRIED
+            .enrol(self, epoch, key, asked, crate::cli::sidecar_key)
+            .map_err(Refusal::from)
     }
 
     fn client_seen(&self, key: &str) {

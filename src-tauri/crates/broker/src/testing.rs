@@ -50,6 +50,14 @@ pub struct Mock {
     /// How many `associate`s find the dialog taken by another ask, and are
     /// told to ask again after a millisecond, before one is put to the user.
     pub associate_busy: Cell<u32>,
+    /// The name the host enrols a sidecar that asks under, whatever key it
+    /// proved; `None` enrols none.
+    pub enrols: Option<String>,
+    /// Every key a sidecar asked to be enrolled under, in order.
+    pub enrol_asks: RefCell<Vec<String>>,
+    /// Run as a sidecar asks to be enrolled, before the answer: what a host
+    /// does on the side, such as the app replacing the tool's key.
+    pub on_enrol: Option<Box<dyn Fn() + Send>>,
     /// The app's Agents switch: off, and an agent is refused at the door.
     pub agents_enabled: Cell<bool>,
     /// The yes cannot be kept: the write fails, or the vault changed hands.
@@ -310,6 +318,9 @@ impl Mock {
             clients: RefCell::new(Vec::new()),
             consent: Some("Chrome".into()),
             associate_busy: Cell::new(0),
+            enrols: None,
+            enrol_asks: RefCell::default(),
+            on_enrol: None,
             agents_enabled: Cell::new(true),
             remember_fails: Cell::new(false),
             seen: RefCell::new(Vec::new()),
@@ -451,6 +462,21 @@ impl Mock {
             platform: Some("cli".into()),
             ..Hello::default()
         };
+        self.clients.borrow_mut().push(Client {
+            enrolled: true,
+            ..client(name, key, &hello)
+        });
+        self
+    }
+
+    /// With a sidecar a person let in at the dialog, before hosts enrolled
+    /// them: stored as one, and not enrolled.
+    pub fn legacy_sidecar(self, name: &str, key: &str) -> Self {
+        let hello = Hello {
+            kind: ClientKind::Sidecar,
+            platform: Some("cli".into()),
+            ..Hello::default()
+        };
         self.clients.borrow_mut().push(client(name, key, &hello));
         self
     }
@@ -514,6 +540,7 @@ pub fn client(name: &str, key: &str, hello: &Hello) -> Client {
         last_seen_at_ms: None,
         agent_id: None,
         driven_by_agent: false,
+        enrolled: false,
     }
 }
 
@@ -600,8 +627,13 @@ impl Host for Mock {
         if self.remember_fails.get() || taken {
             return Err(Code::AssociationFailed);
         }
+        // An enrolled record is bound to nothing but the key it is filed
+        // under, which is the one its sidecar proved to be enrolled.
         let unbound = |c: &&mut Client| {
-            c.key == key && c.auth_key.is_none() && c.kind != ClientKind::Extension
+            c.key == key
+                && c.auth_key.is_none()
+                && c.kind != ClientKind::Extension
+                && (!c.enrolled || c.key == auth_key)
         };
         let client = clients
             .iter_mut()
@@ -609,6 +641,40 @@ impl Host for Mock {
             .ok_or(Code::AssociationFailed)?;
         client.auth_key = Some(auth_key.to_string());
         Ok(client.clone())
+    }
+    // The asker's own key, as a headless broker enrols a key its operator
+    // listed: the record that goes by it, kept, or a new one.
+    fn enrol(
+        &self,
+        _session_key: &str,
+        key: &str,
+        who: &Hello,
+        _asked: Option<&Client>,
+    ) -> Result<Client, Refusal> {
+        self.enrol_asks.borrow_mut().push(key.to_string());
+        if let Some(on_enrol) = &self.on_enrol {
+            on_enrol();
+        }
+        let name = self.enrols.clone().ok_or(Code::AssociationFailed)?;
+        let mut clients = self.clients.borrow_mut();
+        let at = match clients.iter().position(|c| c.goes_by(key)) {
+            Some(at)
+                if clients[at].kind == ClientKind::Extension
+                    || !clients[at].answers_to(key, true) =>
+            {
+                return Err(Code::AssociationFailed.into())
+            }
+            Some(at) => at,
+            None => {
+                clients.push(client(&name, key, who));
+                clients.len() - 1
+            }
+        };
+        let record = &mut clients[at];
+        record.kind = ClientKind::Sidecar;
+        record.enrolled = true;
+        record.auth_key = Some(key.to_string());
+        Ok(record.clone())
     }
     fn client_seen(&self, key: &str) {
         self.seen.borrow_mut().push(key.to_string());

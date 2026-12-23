@@ -379,6 +379,7 @@ fn client(name: &str, key: &str, kind: ClientKind) -> Client {
         last_seen_at_ms: None,
         agent_id: None,
         driven_by_agent: false,
+        enrolled: kind == ClientKind::Sidecar,
     }
 }
 

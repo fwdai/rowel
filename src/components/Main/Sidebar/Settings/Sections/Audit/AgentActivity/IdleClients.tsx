@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { browserForgetClient, type BrowserClient } from '@/api/browser'
 import { useDates } from '@/hooks/useDates'
-import { CLIENT_KIND_LABEL, platformLabel } from '@/lib/clientPlatform'
+import { clientKindLabel, platformLabel } from '@/lib/clientPlatform'
 import Button from '@/components/elements/Button'
 import SettingsGroup from '@/components/elements/SettingsGroup'
 import SettingsRow from '@/components/elements/SettingsRow'
@@ -39,7 +39,7 @@ export default function IdleClients({
           key={client.key}
           testid="settings-agent-idle-client"
           label={client.name}
-          description={[t(CLIENT_KIND_LABEL[client.kind]), platformLabel(client.platform), seen(client)]
+          description={[t(clientKindLabel(client)), platformLabel(client.platform), seen(client)]
             .filter(Boolean)
             .join(' · ')}
           control={

@@ -36,7 +36,8 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use rowel_broker::actions::{Client, Hello, Host, Login, Reach, Refusal, VisibleRef};
+use rowel_broker::actions::{Client, Hello, Host, Login, Reach, Refusal, VisibleRef, SIDECAR_NAME};
+use rowel_broker::agents::enrol::{enrol_client, Enrolment};
 use rowel_broker::agents::host::{self, AgentHost, Change, Unasked};
 use rowel_broker::agents::{self, now_ms, target_text, AccessState, AgentState, Asking, Verdict};
 use rowel_broker::grant::{Approval, GrantReply, GrantRequest, Mode, ResolveContext, VisibleItem};
@@ -643,6 +644,34 @@ impl Host for HeadlessHost {
     fn bind_client(&self, key: &str, auth_key: &str) -> Result<Client, Code> {
         self.touch();
         host::bind_client(self, key, auth_key)
+    }
+
+    // The sidecars are the ones the operator listed (`Config::sidecars`):
+    // the key that asked, when it is one of them. The log names a key that
+    // is not, which is how the operator learns what to list.
+    fn enrol(
+        &self,
+        _session_key: &str,
+        key: &str,
+        who: &Hello,
+        _asked: Option<&Client>,
+    ) -> Result<Client, Refusal> {
+        self.touch();
+        if !self.settings().config.sidecars.iter().any(|k| k == key) {
+            log::info!(
+                "a sidecar asked to be let in under a key the config does not list under \"sidecars\": {key}"
+            );
+            return Err(Code::AssociationFailed.into());
+        }
+        let epoch = self.session().epoch;
+        let enrolment = Enrolment {
+            key,
+            name: SIDECAR_NAME,
+            platform: who.platform.as_deref(),
+            onto: None,
+            sole: false,
+        };
+        enrol_client(self, epoch, &enrolment).map_err(Refusal::from)
     }
 
     fn client_seen(&self, key: &str) {

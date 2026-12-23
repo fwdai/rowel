@@ -146,12 +146,22 @@ pub fn run() -> i32 {
                 Err(PeerError::Refused(refused))
                     if refused.code == Some(Code::AssociationFailed) =>
                 {
-                    format!("not let in yet; {first_use} asks")
+                    // An agent asks a person; a sidecar is enrolled by the
+                    // broker, which asks nobody.
+                    match keys.role() {
+                        Role::Agent => format!("not let in yet; {first_use} asks"),
+                        Role::Sidecar => format!(
+                            "not enrolled yet; the app enrols it at {first_use}, a rowel serve broker once its config lists the key"
+                        ),
+                    }
                 }
                 Err(error) => format!("unknown ({error})"),
             },
         };
         println!("{label:<13} {where_} ({known})");
+        // The public half, which is what an operator lists and a rule
+        // names, and lets nobody in.
+        println!("{:<13} key {}", "", key.key);
     }
 
     if peer.is_some() {
