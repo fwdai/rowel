@@ -2,7 +2,7 @@
 //! terminal, a key file holding the vault's key material, or that material
 //! read once from a file descriptor. The derivation is the app's
 //! (`session::derive_key`): Argon2id through the KDF sidecar beside the
-//! database, the legacy deterministic key when there is no sidecar.
+//! database.
 //!
 //! A lockbox opened here is served from its columns as they are: the app's
 //! best-effort backfill of derived metadata on unlock is app code, and a
@@ -34,13 +34,13 @@ pub enum Unlock {
 }
 
 /// The lockbox, open: the key, the store and the payload cipher derived from
-/// the key, and the KDF descriptor it was derived through (`None` for a
-/// legacy vault), which a step-up ask derives a candidate through again.
+/// the key, and the KDF descriptor it was derived through, which a step-up
+/// ask derives a candidate through again.
 pub struct Opened {
     pub key: VaultKey,
     pub store: SqliteStore,
     pub cipher: PayloadCipher,
-    pub kdf: Option<KdfParams>,
+    pub kdf: KdfParams,
 }
 
 /// Why the lockbox did not open.
@@ -51,6 +51,9 @@ pub enum UnlockError {
     WrongKey,
     /// There is no database in the lockbox's directory.
     NoVault(PathBuf),
+    /// The database has no KDF sidecar beside it, so no key can be derived
+    /// for it: a data directory copied without the file.
+    NoKdfSidecar(PathBuf),
     /// A password change was interrupted: the pre-change snapshot is still
     /// beside the database, and the database and its payloads may be on
     /// different keys until the app's next unlock rolls it back.
@@ -65,6 +68,11 @@ impl fmt::Display for UnlockError {
         match self {
             Self::WrongKey => f.write_str("wrong password, or a key file of another lockbox"),
             Self::NoVault(dir) => write!(f, "no vault in {}", dir.display()),
+            Self::NoKdfSidecar(dir) => write!(
+                f,
+                "{KDF_SIDECAR_FILE} is missing from {}, and the lockbox cannot be opened without it; copy the whole data directory again",
+                dir.display()
+            ),
             Self::RekeyInterrupted(dir) => write!(
                 f,
                 "a password change of this lockbox was interrupted ({} in {}); unlock it in the Rowel app once, which rolls it back, then copy the data directory again",
@@ -85,28 +93,24 @@ impl From<rowel_core::error::Error> for UnlockError {
     }
 }
 
-/// The KDF descriptor of the lockbox at `dir`, or `None` for a legacy vault
-/// without one.
-pub fn kdf_params(dir: &Path) -> Result<Option<KdfParams>, UnlockError> {
+/// The KDF descriptor of the lockbox at `dir`.
+pub fn kdf_params(dir: &Path) -> Result<KdfParams, UnlockError> {
     let path = dir.join(KDF_SIDECAR_FILE);
     if !path.exists() {
-        return Ok(None);
+        return Err(UnlockError::NoKdfSidecar(dir.to_path_buf()));
     }
     let json = std::fs::read_to_string(&path)
         .map_err(|e| UnlockError::Other(format!("cannot read {}: {e}", path.display())))?;
-    Ok(Some(KdfParams::from_json(&json)?))
+    Ok(KdfParams::from_json(&json)?)
 }
 
 /// The key `password` derives to under `kdf`: Argon2id through the sidecar's
-/// parameters, or the legacy scheme when the vault has none. The derivation
-/// the app's unlock runs, so the same password opens the same vault here.
-pub fn derive(password: &str, kdf: Option<&KdfParams>) -> Result<VaultKey, UnlockError> {
-    match kdf {
-        Some(params) => Ok(VaultKey::Argon2 {
-            master: crypto::derive(password.as_bytes(), params)?,
-        }),
-        None => Ok(VaultKey::legacy_from_password(password)),
-    }
+/// parameters. The derivation the app's unlock runs, so the same password
+/// opens the same vault here.
+pub fn derive(password: &str, kdf: &KdfParams) -> Result<VaultKey, UnlockError> {
+    Ok(VaultKey::Argon2 {
+        master: crypto::derive(password.as_bytes(), kdf)?,
+    })
 }
 
 /// Open the lockbox `lockbox_id` under `root` with `unlock`.
@@ -121,9 +125,9 @@ pub fn open(root: &Path, lockbox_id: &str, unlock: &Unlock) -> Result<Opened, Un
     }
     let kdf = kdf_params(&dir)?;
     let key = match unlock {
-        Unlock::Password(password) => derive(password, kdf.as_ref())?,
-        Unlock::KeyFile(path) => VaultKey::from_material(read_key_file(path)?, kdf.is_some()),
-        Unlock::Material(material) => VaultKey::from_material(material.clone(), kdf.is_some()),
+        Unlock::Password(password) => derive(password, &kdf)?,
+        Unlock::KeyFile(path) => VaultKey::from_material(read_key_file(path)?, true),
+        Unlock::Material(material) => VaultKey::from_material(material.clone(), true),
     };
     // Only the store's own key check is a wrong key; an I/O failure keeps its
     // own name, as the app's `open_with_key` keeps them apart.

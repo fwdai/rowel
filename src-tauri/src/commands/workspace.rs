@@ -1398,21 +1398,22 @@ pub(crate) fn verify_password_in(dir: &Path, password: &str) -> Result<VaultKey>
     Ok(key)
 }
 
-// The key `password` derives to for the vault in `dir`, as `session::derive_key`
-// derives one for the active workspace: Argon2id under the descriptor beside
-// the database, or the legacy scheme for a vault written before the sidecar
-// existed. Nothing is opened; whether it is the right key is the caller's
-// question.
+// The key `password` derives to for the vault in `dir`: Argon2id under the
+// descriptor beside the database. No released build wrote a database without
+// one, so a missing descriptor is `KeyFileMissing`, not a password to try.
+// Nothing is opened; whether it is the right key is the caller's question.
 pub(crate) fn derive_in(dir: &Path, password: &str) -> Result<VaultKey> {
-    let sidecar = dir.join(storage::KDF_SIDECAR_FILE);
-    if sidecar.exists() {
-        let params = KdfParams::from_json(&fs::read_to_string(sidecar)?)?;
-        Ok(VaultKey::Argon2 {
-            master: crate::crypto::derive(password.as_bytes(), &params)?,
-        })
-    } else {
-        Ok(VaultKey::legacy_from_password(password))
-    }
+    let json = fs::read_to_string(dir.join(storage::KDF_SIDECAR_FILE)).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Error::KeyFileMissing
+        } else {
+            e.into()
+        }
+    })?;
+    let params = KdfParams::from_json(&json)?;
+    Ok(VaultKey::Argon2 {
+        master: crate::crypto::derive(password.as_bytes(), &params)?,
+    })
 }
 
 // Argon2id + creating the encrypted DB, off the command thread. The directory

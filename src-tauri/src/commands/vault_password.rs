@@ -480,6 +480,29 @@ mod tests {
         assert_eq!(lockout(dir.path()), LockoutState::default());
     }
 
+    // Without its KDF sidecar the lockbox cannot check any password, so the
+    // right one is not called wrong and what stood against the backoff stays.
+    #[test]
+    fn a_missing_key_file_is_no_wrong_password() {
+        let dir = lockbox_under("vault-pw");
+        let key = derive_in(dir.path(), "vault-pw").unwrap();
+        std::fs::remove_file(dir.path().join(storage::KDF_SIDECAR_FILE)).unwrap();
+        let standing = auth::penalize(LockoutState::default(), auth::now_ms()).0;
+        standing.save_in(dir.path()).unwrap();
+
+        let session = prove_in(dir.path(), "vault-pw", held(&key));
+        assert!(matches!(session, Err(Error::KeyFileMissing)));
+        let lockbox = tauri::async_runtime::block_on(prove_lockbox_password(
+            dir.path(),
+            "vault-pw".to_string().into(),
+        ));
+        assert!(matches!(lockbox, Err(Error::KeyFileMissing)));
+        let adoption = prove_for_adoption_in(dir.path(), "vault-pw", "vault-pw");
+        assert!(matches!(adoption, Err(Error::KeyFileMissing)));
+
+        assert_eq!(lockout(dir.path()), standing);
+    }
+
     // A wrong one is counted once each time, on the backoff an unlock reads,
     // until that backoff refuses the next before anything is derived, the
     // right password included.

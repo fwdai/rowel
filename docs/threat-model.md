@@ -648,8 +648,11 @@ later.
 
 **Legacy PBKDF2.** `PBKDF2-HMAC-SHA512` at 100,000 iterations over
 `base64(SHA512(password))` is kept to read legacy `.swftx` backups and to
-open a database that has no sidecar (an interim development build's vault).
-Nothing new is sealed under it. A sidecar-less vault cannot sync:
+name the scheme of a database with no sidecar (an interim development build's
+vault; no released build wrote one). Nothing new is sealed under it. A password
+typed for a database whose sidecar is missing is not tried at all: without the
+salt none can be checked, so the unlock fails as `KeyFileMissing`, which names
+the file to put back. A sidecar-less vault cannot sync:
 `SessionVault::capture` refuses a vault with no descriptor to put in the pack
 header.
 
@@ -666,7 +669,8 @@ Three failed unlocks are free. Each one after that doubles the wait: 2 s, 4
 s, 8 s, up to five minutes (`FREE_ATTEMPTS` and `MAX_DELAY_SECS` in
 `auth.rs`). `commands::auth::unlock` refuses while a lockout stands, and a
 successful unlock resets the counter. Only SQLCipher's wrong-key failure
-counts. An I/O error or a schema-too-new refusal does not.
+counts. An I/O error, a schema-too-new refusal or a missing KDF sidecar does
+not.
 
 - **The state is a plaintext sidecar**, `vault.lock.json`, because a wrong
   password never opens the database the counter would otherwise be in.

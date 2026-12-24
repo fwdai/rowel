@@ -1020,6 +1020,7 @@
   "Add": "Hinzufügen",
   "Disconnect from {{tenant}}?": "Verbindung zu {{tenant}} trennen?",
   "The org lockboxes already on this device stay, but stop syncing. This device will need approving again if you reconnect.": "Org-Schließfächer, die schon auf diesem Gerät sind, bleiben, synchronisieren aber nicht mehr. Beim erneuten Verbinden muss dieses Gerät wieder freigegeben werden.",
+  "This lockbox's key file, vault.kdf.json, is missing, so no password can open it. Put the file back next to vault.db, or restore the lockbox on another device from a backup file or your cloud account.": "Die Schlüsseldatei dieses Schließfachs, vault.kdf.json, fehlt, daher kann kein Passwort es öffnen. Lege die Datei wieder neben vault.db ab oder stelle das Schließfach auf einem anderen Gerät aus einer Sicherungsdatei oder deinem Cloud-Konto wieder her.",
   "This lockbox's key was sealed under a different key, so this device cannot open it.": "Der Schlüssel dieses Schließfachs wurde unter einem anderen Schlüssel versiegelt, dieses Gerät kann es also nicht öffnen.",
   "{{count}} selected_one": "{{count}} ausgewählt",
   "{{count}} selected_other": "{{count}} ausgewählt",

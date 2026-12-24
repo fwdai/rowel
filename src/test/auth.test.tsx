@@ -225,6 +225,30 @@ describe('Auth', () => {
     expect(screen.queryByText('Incorrect Master Password')).not.toBeInTheDocument()
   })
 
+  // A sentence with file names in it, so it is said under the card rather than
+  // in the uppercase status line, after a password or a biometric unlock.
+  it.each(['unlock', 'unlock_biometric'] as const)(
+    'says the key file is missing under the card when %s finds none',
+    async command => {
+      mockCommand(command, () =>
+        Promise.reject({ kind: 'keyFileMissing', message: 'the key file is missing' })
+      )
+      render(<Auth biometric={command === 'unlock_biometric'} />)
+
+      await userEvent.type(
+        screen.getByPlaceholderText('Master Password'),
+        command === 'unlock' ? 'right{Enter}' : '{Enter}'
+      )
+
+      expect(await screen.findByTestId('form-error')).toHaveTextContent(
+        /vault\.kdf\.json, is missing.*from a backup file or your cloud account/
+      )
+      expect(screen.queryByTestId('unlock-error')).not.toBeInTheDocument()
+      expect(screen.queryByText('Incorrect Master Password')).not.toBeInTheDocument()
+      expect(screen.getByPlaceholderText('Master Password')).toBeEnabled()
+    }
+  )
+
   it('disables the input and shows a countdown on too many attempts', async () => {
     mockCommand('unlock', () =>
       Promise.reject({ kind: 'tooManyAttempts', message: 'too many attempts', retryAfterSecs: 2 })

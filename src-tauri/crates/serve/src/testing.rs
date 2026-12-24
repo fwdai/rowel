@@ -136,7 +136,7 @@ pub fn create_vault(root: &Path, lockbox_id: &str, password: &str) -> Opened {
         cipher: key.payload_cipher(),
         key,
         store,
-        kdf: Some(params),
+        kdf: params,
     }
 }
 

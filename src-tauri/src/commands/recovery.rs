@@ -783,7 +783,7 @@ mod tests {
         assert!(bind_closed(root.path(), PRIMARY_ID, held)
             .unwrap()
             .is_none());
-        assert!(opens(root.path(), "pw"));
+        assert!(auth::open_closed(root.path(), &key).is_ok());
         assert!(!root.path().join(storage::KDF_SIDECAR_FILE).exists());
     }
 

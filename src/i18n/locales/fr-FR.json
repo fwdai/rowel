@@ -1038,6 +1038,7 @@
   "Add": "Ajouter",
   "Disconnect from {{tenant}}?": "Se déconnecter de {{tenant}} ?",
   "The org lockboxes already on this device stay, but stop syncing. This device will need approving again if you reconnect.": "Les coffrets d’organisation déjà sur cet appareil restent, mais cessent de se synchroniser. Cet appareil devra être approuvé à nouveau si vous vous reconnectez.",
+  "This lockbox's key file, vault.kdf.json, is missing, so no password can open it. Put the file back next to vault.db, or restore the lockbox on another device from a backup file or your cloud account.": "Le fichier de clé de ce coffret, vault.kdf.json, est introuvable : aucun mot de passe ne peut donc l’ouvrir. Remettez le fichier à côté de vault.db, ou restaurez le coffret sur un autre appareil depuis un fichier de sauvegarde ou votre compte cloud.",
   "This lockbox's key was sealed under a different key, so this device cannot open it.": "La clé de ce coffret a été scellée sous une autre clé : cet appareil ne peut donc pas l’ouvrir.",
   "{{count}} selected_one": "{{count}} sélectionné",
   "{{count}} selected_many": "{{count}} sélectionnés",

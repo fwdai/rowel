@@ -1056,6 +1056,7 @@
   "Add": "Добавить",
   "Disconnect from {{tenant}}?": "Отключиться от {{tenant}}?",
   "The org lockboxes already on this device stay, but stop syncing. This device will need approving again if you reconnect.": "Ячейки организации, которые уже есть на этом устройстве, останутся, но перестанут синхронизироваться. При повторном подключении это устройство нужно будет одобрить снова.",
+  "This lockbox's key file, vault.kdf.json, is missing, so no password can open it. Put the file back next to vault.db, or restore the lockbox on another device from a backup file or your cloud account.": "Файл ключа этой ячейки, vault.kdf.json, отсутствует, поэтому её не откроет ни один пароль. Верните файл на место рядом с vault.db или восстановите ячейку на другом устройстве из файла резервной копии либо из облачного аккаунта.",
   "This lockbox's key was sealed under a different key, so this device cannot open it.": "Ключ этой ячейки запечатан другим ключом, поэтому это устройство не может её открыть.",
   "{{count}} selected_one": "Выбрано: {{count}}",
   "{{count}} selected_few": "Выбрано: {{count}}",

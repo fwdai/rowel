@@ -9,10 +9,11 @@
 //!   Payloads are sealed with AES-256-GCM under the payload key
 //!   ([`PayloadCipher::Aead`]) — one AEAD per entry, no per-payload KDF — and
 //!   attached files under the attachment key ([`AttachmentCipher`]).
-//! - [`VaultKey::Legacy`] — back-compat for interim/dev DBs created before the
-//!   Argon2id wiring, which have no sidecar. Keeps the old deterministic
-//!   SQLCipher key and the per-field PBKDF2 [`Cryptor`] payload format so those
-//!   vaults still open. They take no attachments.
+//! - [`VaultKey::Legacy`] — the scheme of interim/dev DBs created before the
+//!   Argon2id wiring, which have no sidecar: the old deterministic SQLCipher key
+//!   and the per-field PBKDF2 [`Cryptor`] payload format. No released build
+//!   wrote one, and a password unlock without a sidecar is refused
+//!   ([`Error::KeyFileMissing`]). They take no attachments.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use zeroize::Zeroizing;
@@ -55,7 +56,7 @@ pub enum VaultKey {
 
 impl VaultKey {
     /// Build the legacy key material for a password (the deterministic pre-Argon2
-    /// scheme). Used only when a DB exists without a sidecar.
+    /// scheme).
     pub fn legacy_from_password(password: &str) -> Self {
         Self::Legacy {
             secret: Zeroizing::new(hash_secret(password).into_bytes()),

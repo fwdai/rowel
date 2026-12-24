@@ -191,8 +191,7 @@ fn events(rows: &[(String, Option<String>)]) -> Vec<&str> {
 #[test]
 fn the_lockbox_opens_with_the_password_and_refuses_the_wrong_one() {
     let data = DataDir::new();
-    let opened = data.open();
-    assert!(opened.kdf.is_some(), "an Argon2id vault");
+    data.open();
     let wrong = unlock::open(
         &data.root,
         workspace::PRIMARY_ID,
@@ -238,6 +237,18 @@ fn a_key_file_round_trips_and_is_owner_only() {
     )
     .unwrap();
     assert_eq!(&*from_fd.key.sqlcipher_key(), &*opened.key.sqlcipher_key());
+}
+
+#[test]
+fn a_missing_kdf_sidecar_is_not_a_wrong_password() {
+    let data = DataDir::new();
+    std::fs::remove_file(data.root.join(rowel_core::layout::KDF_SIDECAR_FILE)).unwrap();
+    let outcome = unlock::open(
+        &data.root,
+        workspace::PRIMARY_ID,
+        &Unlock::Password(PASSWORD.to_string().into()),
+    );
+    assert!(matches!(outcome, Err(unlock::UnlockError::NoKdfSidecar(_))));
 }
 
 #[test]
