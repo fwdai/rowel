@@ -14,7 +14,7 @@ import { addAttachment, addAttachmentBytes, deleteAttachment } from '@/api/attac
 import { getAudit, type Audit } from '@/api/tools'
 import type { EntryDraft } from '@/kinds/draft'
 import { isKnownKind } from '@/kinds/known'
-import { usePrefs, setPref } from './prefs'
+import { usePrefs, writePref } from './prefs'
 import { useUi, setFilterType, setView } from './ui'
 import { inSession, scheduleSync } from './app'
 
@@ -392,9 +392,12 @@ const withoutBreaches = (audit: Audit): Audit =>
 // Breach monitoring decides what the audit reports, so flipping it re-runs the
 // audit at once. Switched off, the last run's lookups are withdrawn on the
 // spot rather than when the new run lands: nothing is being looked up, so
-// nothing on screen may say what a lookup found.
+// nothing on screen may say what a lookup found. A flip that could not be saved
+// goes back, and the audit is run again for the setting that stands.
 export const setBreachCheck = (on: boolean) => {
-  setPref('breachCheck', on)
+  void writePref('breachCheck', on).then(kept => {
+    if (!kept) void runAudit()
+  })
   if (!on) useVault.setState(state => ({ audit: state.audit && withoutBreaches(state.audit) }))
   void runAudit()
 }

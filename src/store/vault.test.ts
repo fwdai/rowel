@@ -588,6 +588,18 @@ describe('the audit', () => {
     expect(state().audit?.a.breachCount).toBeUndefined()
     expect(calls('get_audit')).toEqual([{ checkBreaches: false }])
   })
+
+  // Monitoring is still on, so the report must not go on saying nothing leaked.
+  it('audits again for the setting that stands when the switch could not be saved', async () => {
+    mockCommand('set_settings', () => Promise.reject({ kind: 'io', message: 'read-only' }))
+    usePrefs.setState({ breachCheck: true })
+
+    setBreachCheck(false)
+    await settled()
+
+    expect(usePrefs.getState().breachCheck).toBe(true)
+    expect(calls('get_audit')).toEqual([{ checkBreaches: false }, { checkBreaches: true }])
+  })
 })
 
 describe('enterMain', () => {
