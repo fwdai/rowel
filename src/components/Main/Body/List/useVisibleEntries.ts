@@ -1,9 +1,44 @@
 import { useMemo } from 'react'
-import type { EntryMeta } from '@/api/types'
-import { useUi, useVault, usePrefs } from '@/store'
+import type { EntryMeta, EntryType } from '@/api/types'
+import { useUi, useVault, usePrefs, type SortMode } from '@/store'
 import { scopeEntries, searchIndex, searchEntries } from '@/services/entries'
 import { useHealthRows } from '@/components/Main/Health/List/useHealthRows'
 import { byTitle, byRecency, byCreated, byKind } from './order'
+
+/**
+ * `compute`, run once for all the components that ask it about the same rows
+ * in one render. The last answer is kept per array and weakly, so a locked
+ * vault's rows are not held on to here.
+ */
+const shared = <A extends unknown[], R>(compute: (rows: EntryMeta[], ...args: A) => R) => {
+  const answers = new WeakMap<EntryMeta[], { args: A; result: R }>()
+  return (rows: EntryMeta[], ...args: A): R => {
+    const last = answers.get(rows)
+    if (last?.args.every((arg, i) => arg === args[i])) return last.result
+    const result = compute(rows, ...args)
+    answers.set(rows, { args, result })
+    return result
+  }
+}
+
+const favoritesOf = shared(rows => rows.filter(entry => entry.favorite))
+
+const scopedOf = shared((rows, type: EntryType | null, tag: string | null) =>
+  scopeEntries(rows, { type, tag })
+)
+
+// One index per set of rows, searched on every keystroke: rebuilt when the
+// rows or the scope change, not when the query does.
+const indexOf = shared(rows => searchIndex(rows))
+
+const visibleOf = shared((scoped, query: string, sort: SortMode) => {
+  // A query comes back ranked by relevance; re-sorting it would throw the
+  // ranking away and bury the closest match under whatever is newest.
+  if (query) return searchEntries(indexOf(scoped), query)
+  return byKind(
+    sort === 'alpha' ? byTitle(scoped) : sort === 'created' ? byCreated(scoped) : byRecency(scoped)
+  )
+})
 
 /**
  * The rows the current view is *about*, before search and the kind scope.
@@ -17,12 +52,9 @@ export const useRows = (): EntryMeta[] => {
   const view = useUi(state => state.view)
   const items = useVault(state => state.items)
   const archive = useVault(state => state.archive)
-  // Memoized so every branch hands back a stable reference — callers put these
-  // rows in `useMemo` deps.
-  const favorites = useMemo(() => items.filter(entry => entry.favorite), [items])
 
   if (view === 'archive') return archive
-  if (view === 'favorites') return favorites
+  if (view === 'favorites') return favoritesOf(items)
   return items
 }
 
@@ -33,7 +65,7 @@ export const useGrouped = (): boolean => {
 }
 
 // The rows the list shows, sectioned by kind here so the keyboard walks them
-// in the order they are drawn. Memoized: the whole column reads it. Health
+// in the order they are drawn. Shared: the whole column reads it. Health
 // lists its rows by what is wrong with them rather than by any of this, and
 // they come from its own list (`useHealthRows`).
 export const useVisibleEntries = () => {
@@ -43,24 +75,11 @@ export const useVisibleEntries = () => {
   // A tag narrows the Tags view and nothing else — `setView` already drops it
   // on the way out, and this is what makes the other views immune regardless.
   const tag = useUi(state => (state.view === 'tags' ? state.filterTag : null))
-  const query = useUi(state => state.query)
+  const query = useUi(state => state.query.trim())
   const sort = usePrefs(state => state.sort)
-  const grouped = useGrouped()
   const rows = useRows()
 
-  const scoped = useMemo(() => scopeEntries(rows, { type, tag }), [rows, type, tag])
-  // One index per set of rows, searched on every keystroke: rebuilt when the
-  // rows or the scope change, not when the query does.
-  const index = useMemo(() => searchIndex(scoped), [scoped])
+  const healthRows = useMemo(() => runs.flat(), [runs])
 
-  return useMemo(() => {
-    if (health) return runs.flat()
-    // A query comes back ranked by relevance; re-sorting it would throw the
-    // ranking away and bury the closest match under whatever is newest.
-    const trimmed = query.trim()
-    if (trimmed) return searchEntries(index, trimmed)
-    const ordered =
-      sort === 'alpha' ? byTitle(scoped) : sort === 'created' ? byCreated(scoped) : byRecency(scoped)
-    return grouped ? byKind(ordered) : ordered
-  }, [health, runs, scoped, index, query, sort, grouped])
+  return health ? healthRows : visibleOf(scopedOf(rows, type, tag), query, sort)
 }
