@@ -60,6 +60,11 @@ impl<H: Host> Manager<H> {
     fn refused(&self) -> usize {
         self.shared.counts.refused.load(Ordering::SeqCst)
     }
+
+    /// Connections this manager has open, dialled or accepted.
+    fn open(&self) -> usize {
+        self.shared.conns().count()
+    }
 }
 
 impl Manager<TestHost> {
@@ -870,6 +875,12 @@ fn a_device_on_a_retired_key_is_handed_an_empty_pack_it_adopts_the_password_from
         na.state_of(&nb) == Some(NearbyDeviceState::NeedsPassword)
             && nb.state_of(&na) == Some(NearbyDeviceState::PasswordChanged)
             && !nb.host.kept.packs(&old.id).is_empty()
+    });
+    // Each dials the other on first sight, and the two connections overlap: one
+    // whose ask went out before the other's pack was kept is owed a pack too.
+    // What is counted is what was handed over once both are closed.
+    eventually("the first connections are closed", || {
+        na.manager.open() + nb.manager.open() == 0
     });
     let handed_over = na.manager.proofs();
     na.manager.request_runs();

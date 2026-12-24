@@ -40,6 +40,11 @@ impl Conns {
         self.open.remove(&id);
     }
 
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.open.len()
+    }
+
     pub fn expire(&self) {
         let now = Instant::now();
         self.shut_where(|c| c.deadline.is_some_and(|d| now >= d));
