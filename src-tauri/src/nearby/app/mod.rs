@@ -4,7 +4,7 @@ mod host;
 
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager as _};
@@ -16,6 +16,7 @@ use super::session::book::NearbyDeviceState;
 use super::session::{Book, Config, Kept, Keys, Manager, Stored};
 use crate::crypto::VaultKey;
 use crate::error::{Error, Result};
+use crate::mutex::Mutex;
 use crate::state::AppState;
 use crate::{events, storage};
 
@@ -132,7 +133,7 @@ pub(super) fn set_enabled(app: &AppHandle, enabled: bool) {
     state.book.set_enabled(enabled);
     let app_state = app.state::<AppState>();
     // Held across the start, so a lock cannot land between the look and it.
-    let session = app_state.session.lock().unwrap();
+    let session = app_state.session.lock();
     if enabled && session.is_unlocked() {
         start(app, state);
     } else if !enabled {
@@ -154,7 +155,7 @@ fn through_manager(
     stopped: impl FnOnce(&Book),
 ) {
     let state = state(app);
-    match &state.running.lock().unwrap().manager {
+    match &state.running.lock().manager {
         Some(manager) => running(manager),
         None => stopped(&state.book),
     }
@@ -166,12 +167,12 @@ fn start(app: &AppHandle, state: &'static NearbyState) {
     let spawned = std::thread::Builder::new()
         .name("nearby-start".into())
         .spawn(move || {
-            let _starting = state.starting.lock().unwrap();
-            if state.running.lock().unwrap().generation != generation {
+            let _starting = state.starting.lock();
+            if state.running.lock().generation != generation {
                 return;
             }
             let started = start_manager(&app, &state.book);
-            let mut running = state.running.lock().unwrap();
+            let mut running = state.running.lock();
             match started {
                 Ok(manager) if running.generation == generation => running.manager = Some(manager),
                 // Stopped, or started again, while this one was starting.
@@ -185,7 +186,7 @@ fn start(app: &AppHandle, state: &'static NearbyState) {
 }
 
 fn stop(state: &NearbyState) -> u64 {
-    let mut running = state.running.lock().unwrap();
+    let mut running = state.running.lock();
     running.generation += 1;
     if let Some(manager) = running.manager.take() {
         manager.stop();

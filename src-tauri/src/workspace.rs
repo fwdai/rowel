@@ -149,7 +149,7 @@ pub(crate) fn agents_enabled_locked(root: &Path, id: &str) -> bool {
 pub fn set_agents(app: &AppHandle, id: &str, enabled: bool) -> Result<()> {
     let root = storage::root_dir(app)?;
     let state = app.state::<AppState>();
-    let _paths = state.workspace_lock.lock().unwrap();
+    let _paths = state.workspace_lock.lock();
     // Strict, as every registry write is: a file that is there and unreadable
     // is refused, not saved over.
     let mut registry = Registry::read(&root)?.unwrap_or_default();
@@ -161,7 +161,7 @@ pub fn set_agents(app: &AppHandle, id: &str, enabled: bool) -> Result<()> {
     }
     #[cfg(desktop)]
     {
-        let of_open = *state.active_workspace.lock().unwrap() == id;
+        let of_open = *state.active_workspace.lock() == id;
         crate::agents::change_access(app, "lockbox", |access| {
             registry.save(&root)?;
             if of_open {
@@ -490,7 +490,7 @@ fn named(name: &str) -> impl FnOnce(&mut Workspace) -> bool + '_ {
 pub fn record_item_count(app: &AppHandle, id: &str, count: u32) {
     let state = app.state::<AppState>();
     let recorded = storage::root_dir(app).and_then(|root| {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         count_in(&root, id, count)
     });
     if let Err(e) = recorded {
@@ -529,8 +529,8 @@ fn counted(count: u32) -> impl FnOnce(&mut Workspace) -> bool {
 pub fn active_name(app: &AppHandle) -> Option<String> {
     let root = storage::root_dir(app).ok()?;
     let state = app.state::<AppState>();
-    let _paths = state.workspace_lock.lock().unwrap();
-    let active = state.active_workspace.lock().unwrap().clone();
+    let _paths = state.workspace_lock.lock();
+    let active = state.active_workspace.lock().clone();
     Registry::load(&root)
         .workspaces
         .into_iter()
@@ -544,8 +544,8 @@ pub fn active_name(app: &AppHandle) -> Option<String> {
 fn update_active(app: &AppHandle, change: impl FnOnce(&mut Workspace) -> bool) -> Result<()> {
     let root = storage::root_dir(app)?;
     let state = app.state::<AppState>();
-    let _paths = state.workspace_lock.lock().unwrap();
-    let active = state.active_workspace.lock().unwrap().clone();
+    let _paths = state.workspace_lock.lock();
+    let active = state.active_workspace.lock().clone();
     update_active_locked(&root, &active, change).map(drop)
 }
 
@@ -559,7 +559,7 @@ fn update_of(
 ) -> Result<bool> {
     let root = storage::root_dir(app)?;
     let state = app.state::<AppState>();
-    let _paths = state.workspace_lock.lock().unwrap();
+    let _paths = state.workspace_lock.lock();
     update_active_locked(&root, id, change)
 }
 
@@ -587,11 +587,7 @@ fn update_active_locked(
 
 /// Which workspace the app's paths currently resolve to.
 pub fn active_id(app: &AppHandle) -> String {
-    app.state::<AppState>()
-        .active_workspace
-        .lock()
-        .unwrap()
-        .clone()
+    app.state::<AppState>().active_workspace.lock().clone()
 }
 
 pub fn is_primary(app: &AppHandle) -> bool {

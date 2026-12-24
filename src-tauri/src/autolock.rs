@@ -1,9 +1,10 @@
+use crate::mutex::Mutex;
 use crate::session::{self, Epoch, Session};
 use crate::state::AppState;
 use crate::timer::Timer;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Manager, WindowEvent};
 
@@ -87,13 +88,13 @@ impl AutoLock {
     }
 
     fn os_lock_status(&self) -> OsLockStatus {
-        *self.os_lock.lock().unwrap()
+        *self.os_lock.lock()
     }
 
     /// `None` when nothing changed.
     #[cfg_attr(not(desktop), allow(dead_code))]
     fn set_os_watched(&self, watched: bool) -> Option<OsLockStatus> {
-        let mut status = self.os_lock.lock().unwrap();
+        let mut status = self.os_lock.lock();
         if status.supported == watched {
             return None;
         }
@@ -107,14 +108,14 @@ impl AutoLock {
     /// The window lost focus at `now`: remember when, so coming back can tell
     /// how long the user was really away.
     fn blur(&self, now: SystemTime, open: Epoch) {
-        *self.blurred_at.lock().unwrap() = Some((now, open));
+        *self.blurred_at.lock() = Some((now, open));
     }
 
     /// The window came back at `now`. Consumes the stored blur — a resume with
     /// none, or a second resume after one was already spent, has nothing to
     /// measure and so only re-arms. A session opened since keeps its own clock.
     fn resume(&self, now: SystemTime, open: Epoch, timeout: Duration) -> Resume {
-        let blurred = self.blurred_at.lock().unwrap().take();
+        let blurred = self.blurred_at.lock().take();
         if blurred.is_some_and(|(at, left)| left == open && overdue(at, now, timeout)) {
             Resume::Lock
         } else {
@@ -204,8 +205,8 @@ pub fn os_event(app: &AppHandle, event: crate::oslock::Event) {
 /// as an open vault would be.
 pub fn touch(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let session = state.session.lock().unwrap();
-    let held = !state.keyring.lock().unwrap().is_empty();
+    let session = state.session.lock();
+    let held = !state.keyring.lock().is_empty();
     if !session.is_live() && !held {
         return;
     }
@@ -257,7 +258,7 @@ fn idle(app: &AppHandle, arming: u64) {
 pub fn handle_event(app: &AppHandle, event: &WindowEvent) {
     match event {
         WindowEvent::Focused(false) => {
-            let open = app.state::<AppState>().session.lock().unwrap().epoch();
+            let open = app.state::<AppState>().session.lock().epoch();
             app.state::<AutoLock>().blur(SystemTime::now(), open);
             touch(app);
         }
@@ -447,7 +448,7 @@ mod tests {
 
     // What `idle` decides, under the session guard.
     fn would_lock(state: &AppState, autolock: &AutoLock, arming: u64) -> bool {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         session::lock_applies(&session, &state.keyring, |_| autolock.in_force(arming))
     }
 
@@ -458,7 +459,7 @@ mod tests {
             crate::store::SqliteStore::open(&dir.path().join("vault.db"), &*key.sqlcipher_key())
                 .unwrap();
         let state = AppState::default();
-        state.session.lock().unwrap().set(key, store, false);
+        state.session.lock().set(key, store, false);
         (state, dir)
     }
 
@@ -472,7 +473,7 @@ mod tests {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let (answer, answered) = std::sync::mpsc::channel();
         {
-            let _session = state.session.lock().unwrap();
+            let _session = state.session.lock();
             let (state, held) = (state.clone(), autolock.clone());
             autolock.arm_with(Duration::from_millis(10), move |arming| {
                 due.send(()).unwrap();
@@ -482,7 +483,7 @@ mod tests {
         }
         is_due.recv_timeout(Duration::from_secs(5)).unwrap();
         {
-            let _session = state.session.lock().unwrap();
+            let _session = state.session.lock();
             step(&state, &autolock);
         }
         release.send(()).unwrap();

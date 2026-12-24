@@ -79,7 +79,7 @@ pub async fn workspace_select(
         // Read under the lock too: every writer of the registry holds it, so
         // what is saved below is a change to the current file, never to a
         // stale copy.
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         let mut registry = Registry::load(&root);
         if !registry.contains(&id) {
             return Err(Error::NotFound);
@@ -97,13 +97,7 @@ pub async fn workspace_select(
             // itself rather than going through one. Saved with the choice, in
             // the one write. Nothing to count from the lock screen, where the
             // lock already did.
-            let leaving = state
-                .session
-                .lock()
-                .unwrap()
-                .store()
-                .ok()
-                .map(|s| s.count_live());
+            let leaving = state.session.lock().store().ok().map(|s| s.count_live());
             if let Some(Ok(count)) = leaving {
                 let left = registry.active.clone();
                 workspace::count_into(&mut registry, &left, count);
@@ -118,12 +112,12 @@ pub async fn workspace_select(
         // lets a switch back open it without a prompt. All under one guard, so a
         // lock lands before this or refuses the open below.
         let (material, ended, ticket) = {
-            let mut session = state.session.lock().unwrap();
-            let material = state.keyring.lock().unwrap().get(&id);
+            let mut session = state.session.lock();
+            let material = state.keyring.lock().get(&id);
             let ended = crate::session::end_in(&app, &mut session);
             (material, ended, session.ticket())
         };
-        *state.active_workspace.lock().unwrap() = id.clone();
+        *state.active_workspace.lock() = id.clone();
         (material, ended, ticket)
     };
     ended.finish(&app);
@@ -158,7 +152,7 @@ pub async fn workspace_select(
             // where the password that does open it also puts it back in the
             // ring (`auth::unlock`).
             log::warn!("workspace {id} did not open with the key held for it: {e}");
-            state.keyring.lock().unwrap().remove(&id);
+            state.keyring.lock().remove(&id);
             return Ok(land_on_lock_screen(&app));
         }
     };
@@ -221,7 +215,7 @@ fn guard_sync_idle(state: &AppState) -> Result<()> {
 fn guard_sync_flows_idle(state: &AppState) -> Result<()> {
     let busy = state.sync_run(|run| run.pending || run.in_progress);
     #[cfg(mobile)]
-    let busy = busy || state.pending_auth.lock().unwrap().is_some();
+    let busy = busy || state.pending_auth.lock().is_some();
     if busy {
         return Err(Error::SyncBusy);
     }
@@ -237,7 +231,7 @@ pub(crate) fn update_registry<T>(
     root: &Path,
     change: impl FnOnce(&mut Registry) -> Result<T>,
 ) -> Result<T> {
-    let _paths = state.workspace_lock.lock().unwrap();
+    let _paths = state.workspace_lock.lock();
     let mut registry = Registry::load(root);
     let out = change(&mut registry)?;
     registry.save(root)?;
@@ -250,9 +244,9 @@ pub(crate) fn update_registry<T>(
 /// locked it while the lease was out (`Session::restore`); the paths go back
 /// regardless, since they are what a later unlock resolves through.
 fn restore(state: &AppState, active: String, previous: Lease) {
-    let _paths = state.workspace_lock.lock().unwrap();
-    *state.active_workspace.lock().unwrap() = active;
-    state.session.lock().unwrap().restore(previous);
+    let _paths = state.workspace_lock.lock();
+    *state.active_workspace.lock() = active;
+    state.session.lock().restore(previous);
 }
 
 /// Create a workspace under the device's master password and leave it unlocked.
@@ -314,11 +308,11 @@ pub async fn workspace_create(
     // file resolves through the active workspace, and after the repoint that
     // is the new, empty one.
     let (previous_active, previous, inherited) = {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         guard_sync_idle(&state)?;
         let inherited = users_account(&app, &state, &root)?;
-        let lease = state.session.lock().unwrap().take_out()?;
-        let active = std::mem::replace(&mut *state.active_workspace.lock().unwrap(), id.clone());
+        let lease = state.session.lock().take_out()?;
+        let active = std::mem::replace(&mut *state.active_workspace.lock(), id.clone());
         (active, lease, inherited)
     };
 
@@ -400,7 +394,7 @@ pub fn workspace_create_destination(
     state: State<'_, AppState>,
 ) -> Result<Option<sync::Provider>> {
     let root = storage::root_dir(&app)?;
-    let _paths = state.workspace_lock.lock().unwrap();
+    let _paths = state.workspace_lock.lock();
     Ok(users_account(&app, &state, &root)?.map(|tokens| tokens.provider))
 }
 
@@ -417,11 +411,11 @@ fn users_account(app: &AppHandle, state: &AppState, root: &Path) -> Result<Optio
     if let Some((tokens, _)) = open_account(app, state)? {
         return Ok(Some(tokens));
     }
-    let active = state.active_workspace.lock().unwrap().clone();
+    let active = state.active_workspace.lock().clone();
     // The ring under the session guard, as everything that opens a lockbox
     // from it reads it: a lock lands wholly before this or wholly after.
-    let _session = state.session.lock().unwrap();
-    let ring = state.keyring.lock().unwrap();
+    let _session = state.session.lock();
+    let ring = state.keyring.lock();
     let registry = Registry::load(root);
     Ok(account_beside(root, &registry, &active, |id| ring.get(id)))
 }
@@ -466,7 +460,7 @@ fn account_beside(
 /// ahead would make a workspace that quietly lacks the account the user was
 /// promised (or, for a restore, fail later for a less honest reason).
 fn open_account(app: &AppHandle, state: &AppState) -> Result<Option<(sync::Tokens, u64)>> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let cryptor = session.cryptor()?;
     if !session.sync_configured {
         return Ok(None);
@@ -585,7 +579,7 @@ pub async fn workspace_restore_from_account(
     // Under the lock, as `workspace_create` reads it: the token file resolves
     // through the active workspace, which must not move underneath.
     let (tokens, generation) = {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         open_account(&app, &state)?.ok_or(Error::SyncNotConfigured)?
     };
     let source = Source::Account {
@@ -847,7 +841,7 @@ async fn restore_workspace(
     // between can undo them. Sealing tokens the user had just dropped into a
     // new workspace would bring the account back under another name.
     let (previous_active, previous) = {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         guard_sync_idle(state)?;
         if let Source::Account {
             tokens,
@@ -855,14 +849,14 @@ async fn restore_workspace(
             ..
         } = &source
         {
-            let cryptor = state.session.lock().unwrap().cryptor()?;
+            let cryptor = state.session.lock().cryptor()?;
             if !sync::persist_tokens_if_current(app, &cryptor, tokens, *generation)? {
                 return Err(Error::Other(disconnected_mid_restore_error(
                     tokens.provider,
                 )));
             }
         }
-        let lease = state.session.lock().unwrap().take_out()?;
+        let lease = state.session.lock().take_out()?;
         if let Source::Account {
             tokens,
             account: Account::Open { generation },
@@ -871,13 +865,13 @@ async fn restore_workspace(
         {
             if sync::connection_generation(app) != *generation {
                 // The paths have not moved yet, so the session goes straight back.
-                state.session.lock().unwrap().restore(lease);
+                state.session.lock().restore(lease);
                 return Err(Error::Other(disconnected_mid_restore_error(
                     tokens.provider,
                 )));
             }
         }
-        let active = std::mem::replace(&mut *state.active_workspace.lock().unwrap(), id.clone());
+        let active = std::mem::replace(&mut *state.active_workspace.lock(), id.clone());
         (active, lease)
     };
 
@@ -1157,11 +1151,11 @@ fn name_the_open_vault(
     name: &str,
     now_ms: i64,
 ) -> Result<bool> {
-    let _paths = state.workspace_lock.lock().unwrap();
-    if *state.active_workspace.lock().unwrap() != id {
+    let _paths = state.workspace_lock.lock();
+    if *state.active_workspace.lock() != id {
         return Ok(false);
     }
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let Ok(store) = session.store() else {
         return Ok(false);
     };
@@ -1276,7 +1270,7 @@ pub async fn workspace_delete(
     // derive ran), the session ends before its files move, and the paths and
     // the file on disk change together.
     let (ended, was_primary, applied) = {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         let registry = Registry::load(&root);
         let deletion = workspace::deletion_of(&root, &registry, &id)?;
         // The claim above is this delete's own, so only the flows beside it are
@@ -1286,10 +1280,9 @@ pub async fn workspace_delete(
         // The open workspace is left open unless this delete disturbs it: it is
         // the one going away, or the one whose directory is about to become the
         // root. Either way its store has to close before the files move.
-        let active = state.active_workspace.lock().unwrap().clone();
+        let active = state.active_workspace.lock().clone();
         let ends_session = active == id || deletion.promoted.as_deref() == Some(active.as_str());
-        let ended =
-            ends_session.then(|| crate::session::end_in(&app, &mut state.session.lock().unwrap()));
+        let ended = ends_session.then(|| crate::session::end_in(&app, &mut state.session.lock()));
 
         // Staged, so that whichever step a failure lands on, what is left is
         // either the old layout or a record that can be finished without the
@@ -1300,7 +1293,7 @@ pub async fn workspace_delete(
         // reach, and no way to prove a password against either.
         let applied = workspace::apply_deletion(&root, &id, &deletion);
         if applied.is_ok() {
-            *state.active_workspace.lock().unwrap() = deletion.registry.active.clone();
+            *state.active_workspace.lock() = deletion.registry.active.clone();
             // The ring: the deleted workspace's key goes, and a promotion
             // makes the promoted vault's key the app key, with every sidecar
             // resealed under it.
@@ -1323,7 +1316,7 @@ pub async fn workspace_delete(
     // promotion, rows by a workspace id that has moved. Replaced whole by the
     // vault still open, or removed when none is.
     if applied.is_ok() {
-        if state.session.lock().unwrap().is_unlocked() {
+        if state.session.lock().is_unlocked() {
             crate::credential_identities::publish(&app);
         } else {
             crate::credential_identities::clear();
@@ -1609,7 +1602,7 @@ fn settle_name(store: &SqliteStore, typed: String, vault_id: &str) -> Result<Str
 /// A workspace that never synced has no record there — and no pack on Drive to
 /// be restored from, so nothing is missed by that.
 pub(crate) fn guard_other_vault(state: &AppState, root: &Path, vault_id: &str) -> Result<()> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     // Locked, or held out by another whole-vault operation: nothing to compare
     // against live, and the lease below is what will turn that away.
     let open = match session.store() {
@@ -1618,7 +1611,7 @@ pub(crate) fn guard_other_vault(state: &AppState, root: &Path, vault_id: &str) -
     };
     drop(session);
 
-    let active = state.active_workspace.lock().unwrap().clone();
+    let active = state.active_workspace.lock().clone();
     refuse_held(open.as_deref(), &active, root, vault_id)
 }
 
@@ -1730,7 +1723,7 @@ fn unrecorded_vault_id(state: &AppState, root: &Path, id: &str) -> Unrecorded {
     if !db.metadata().is_ok_and(|m| m.len() > 0) {
         return Unrecorded::Empty;
     }
-    let Some(material) = state.keyring.lock().unwrap().get(id) else {
+    let Some(material) = state.keyring.lock().get(id) else {
         return Unrecorded::Unreadable;
     };
     let key = VaultKey::from_material(material, dir.join(storage::KDF_SIDECAR_FILE).exists());
@@ -1897,7 +1890,7 @@ mod tests {
 
     fn open_with(store: SqliteStore) -> AppState {
         let state = AppState::default();
-        state.session.lock().unwrap().set(key(), store, false);
+        state.session.lock().set(key(), store, false);
         state
     }
 
@@ -2010,7 +2003,7 @@ mod tests {
         let state = open_with(store());
 
         assert!(name_the_open_vault(&state, &root, PRIMARY_ID, "Home", 20).unwrap());
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         assert_eq!(
             identity::vault_name(session.store().unwrap()).unwrap(),
             (Some("Home".into()), 20)
@@ -2033,7 +2026,7 @@ mod tests {
         let state = open_with(store);
 
         assert!(name_the_open_vault(&state, &root, PRIMARY_ID, "Home", 20).unwrap());
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let (name, at_ms) = identity::vault_name(session.store().unwrap()).unwrap();
         assert_eq!(name.as_deref(), Some("Home"));
         assert!(identity::name_wins(
@@ -2052,7 +2045,7 @@ mod tests {
         let state = open_with(store);
 
         assert!(name_the_open_vault(&state, &unwritable_root(), PRIMARY_ID, "Home", 20).is_err());
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         assert_eq!(
             identity::vault_name(session.store().unwrap()).unwrap(),
             (Some("Work".into()), 10)
@@ -2065,7 +2058,7 @@ mod tests {
         let state = open_with(store());
 
         assert!(name_the_open_vault(&state, &unwritable_root(), PRIMARY_ID, "Home", 20).is_err());
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         assert_eq!(
             identity::vault_name(session.store().unwrap()).unwrap(),
             (None, 0)
@@ -2113,8 +2106,8 @@ mod tests {
     fn a_lockbox_off_the_vault_password_is_installed_closed() {
         let root = tmp_root();
         let state = open_with(store());
-        let previous = state.session.lock().unwrap().take_out().unwrap();
-        *state.active_workspace.lock().unwrap() = "c3d4".into();
+        let previous = state.session.lock().take_out().unwrap();
+        *state.active_workspace.lock() = "c3d4".into();
         let workspace = Workspace {
             id: "c3d4".into(),
             name: Some("Work".into()),
@@ -2146,8 +2139,8 @@ mod tests {
         let registry = Registry::load(&root);
         assert!(registry.contains("c3d4"));
         assert_eq!(registry.active, PRIMARY_ID, "not the one the app opens");
-        assert_eq!(*state.active_workspace.lock().unwrap(), PRIMARY_ID);
-        assert!(state.session.lock().unwrap().is_unlocked());
+        assert_eq!(*state.active_workspace.lock(), PRIMARY_ID);
+        assert!(state.session.lock().is_unlocked());
     }
 
     const BACKUP_PASSWORD: &str = "correct horse battery staple";
@@ -2256,8 +2249,8 @@ mod tests {
     // The restore's lease and repoint, as `restore_workspace` takes them: the
     // open session out, the paths on the new workspace `id`.
     fn lease_for(state: &AppState, id: &str) -> (String, Lease) {
-        let lease = state.session.lock().unwrap().take_out().unwrap();
-        let active = std::mem::replace(&mut *state.active_workspace.lock().unwrap(), id.into());
+        let lease = state.session.lock().take_out().unwrap();
+        let active = std::mem::replace(&mut *state.active_workspace.lock(), id.into());
         (active, lease)
     }
 
@@ -2326,8 +2319,8 @@ mod tests {
 
         assert!(!dir.exists());
         assert!(!Registry::load(&root).contains("c3d4"));
-        assert!(state.session.lock().unwrap().is_unlocked());
-        assert_eq!(*state.active_workspace.lock().unwrap(), PRIMARY_ID);
+        assert!(state.session.lock().is_unlocked());
+        assert_eq!(*state.active_workspace.lock(), PRIMARY_ID);
         assert!(grants.holds(&backup, Purpose::Backup));
         assert!(read(&backup, &grants).is_ok());
     }
@@ -2375,8 +2368,8 @@ mod tests {
         restore(&state, previous_active, previous);
 
         assert!(!dir.exists());
-        assert!(state.session.lock().unwrap().is_unlocked());
-        assert_eq!(*state.active_workspace.lock().unwrap(), PRIMARY_ID);
+        assert!(state.session.lock().is_unlocked());
+        assert_eq!(*state.active_workspace.lock(), PRIMARY_ID);
     }
 
     // A locked lockbox the registry records as holding the vault is refused the
@@ -2470,7 +2463,6 @@ mod tests {
         state
             .keyring
             .lock()
-            .unwrap()
             .insert("b2c3", key.biometric_material());
         let grants = chosen(&backup);
 
@@ -2488,8 +2480,8 @@ mod tests {
         restore(&state, previous_active, previous);
 
         assert!(!dir.exists());
-        assert!(state.session.lock().unwrap().is_unlocked());
-        assert_eq!(*state.active_workspace.lock().unwrap(), PRIMARY_ID);
+        assert!(state.session.lock().is_unlocked());
+        assert_eq!(*state.active_workspace.lock(), PRIMARY_ID);
         let registry = Registry::load(&root);
         assert!(!registry.contains("c3d4"));
         // The lockbox it was taken from is as it was, and its record too.
@@ -2528,14 +2520,12 @@ mod tests {
         state
             .keyring
             .lock()
-            .unwrap()
             .insert("b2c3", stale.biometric_material());
         assert!(matches!(guard(), Err(Error::Other(_))));
 
         state
             .keyring
             .lock()
-            .unwrap()
             .insert("b2c3", key.biometric_material());
         assert!(guard().is_ok());
     }
@@ -2695,7 +2685,6 @@ mod tests {
         state
             .keyring
             .lock()
-            .unwrap()
             .insert("b2c3", key.biometric_material());
 
         let bytes = read(&backup, &chosen(&backup)).unwrap();

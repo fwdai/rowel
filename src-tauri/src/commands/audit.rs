@@ -23,7 +23,7 @@ pub async fn get_audit(state: State<'_, AppState>, check_breaches: bool) -> Resu
     // Collect the sealed payloads under the lock, then unseal + score off the UI
     // thread with the session payload cipher.
     let (cipher, payloads) = {
-        let s = state.session.lock().unwrap();
+        let s = state.session.lock();
         // The id rides along: a payload only unseals on the row it was sealed for.
         let payloads: Vec<(String, Vec<u8>)> = live_records(s.store()?)?
             .into_iter()

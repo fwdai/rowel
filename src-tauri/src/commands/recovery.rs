@@ -83,9 +83,9 @@ pub async fn recovery_kit_begin(
     let epoch = super::unlocked_epoch(&state)?;
     let root = storage::root_dir(&app)?;
     supported(&root)?;
-    let app_key = state.keyring.lock().unwrap().app_key();
+    let app_key = state.keyring.lock().app_key();
     no_kit_yet(&root, app_key.as_deref().map(|key| &key[..]))?;
-    let ring = state.keyring.lock().unwrap().all();
+    let ring = state.keyring.lock().all();
     // A grant follows a re-key or setup made moments ago; a typed password does
     // not, and a lockbox whose key its server holds takes no key from a kit.
     if password.is_some() && crate::org::lockboxes::held_by_server(&app)?.is_none() {
@@ -104,7 +104,7 @@ pub async fn recovery_kit_begin(
             (epoch, Minted::new())
         }
         None => {
-            let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
+            let granted = state.recovery_kit.lock().take_grant(epoch);
             let minted = granted.ok_or_else(|| {
                 Error::Other("type your master password to make a recovery kit".into())
             })?;
@@ -119,14 +119,14 @@ pub async fn recovery_kit_begin(
 // `Locked` when a lock landed during it.
 fn regranted(state: &AppState) -> Result<(crate::session::Epoch, Minted)> {
     let epoch = super::unlocked_epoch(state)?;
-    let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
+    let granted = state.recovery_kit.lock().take_grant(epoch);
     Ok((epoch, granted.ok_or(Error::Locked)?))
 }
 
 // The draft put back for another try, unless the session it belongs to has ended.
 fn keep_waiting(state: &AppState, pending: Pending) {
     if super::unlocked_epoch(state).is_ok_and(|now| now == pending.epoch) {
-        state.recovery_kit.lock().unwrap().begin(pending);
+        state.recovery_kit.lock().begin(pending);
     }
 }
 
@@ -156,7 +156,7 @@ fn begin(state: &AppState, epoch: crate::session::Epoch, minted: Minted) -> KitD
         group: group + 1,
         created_at: auth::now_ms(),
     };
-    state.recovery_kit.lock().unwrap().begin(Pending {
+    state.recovery_kit.lock().begin(Pending {
         code,
         group,
         epoch,
@@ -191,18 +191,17 @@ pub async fn recovery_kit_confirm(
     let mut pending = state
         .recovery_kit
         .lock()
-        .unwrap()
         .take_pending(epoch)
         .ok_or(Error::Locked)?;
     if !pending.code.matches_group(pending.group, &group) {
-        state.recovery_kit.lock().unwrap().begin(pending);
+        state.recovery_kit.lock().begin(pending);
         return Err(Error::RecoveryGroupMismatch);
     }
     let root = storage::root_dir(&app)?;
     // Asked again where the kit is written, not only where it was begun: a
     // kit made on another device may have synced in while this one's code was
     // on screen. The draft is dropped with the refusal; its code seals nothing.
-    let app_key = state.keyring.lock().unwrap().app_key();
+    let app_key = state.keyring.lock().app_key();
     no_kit_yet(&root, app_key.as_deref().map(|key| &key[..]))?;
     let ring = bind_everywhere(&app, &state, &root, &mut pending.minted).await;
     // Binding the open lockbox moves the session an epoch on, and the draft with it.
@@ -236,7 +235,7 @@ async fn bind_everywhere(
     root: &std::path::Path,
     minted: &mut Minted,
 ) -> Vec<(String, Zeroizing<Vec<u8>>)> {
-    let mut ring = state.keyring.lock().unwrap().all();
+    let mut ring = state.keyring.lock().all();
     ring.sort_by_key(|(id, _)| id != PRIMARY_ID);
     for (id, material) in &mut ring {
         if recovery::has_unbound_slot(&workspace::dir_of(root, id)) {
@@ -360,7 +359,7 @@ fn sync_everywhere(
 /// spent ("skip for now").
 #[tauri::command]
 pub fn recovery_kit_cancel(state: State<'_, AppState>) {
-    state.recovery_kit.lock().unwrap().clear();
+    state.recovery_kit.lock().clear();
 }
 
 /// Replace the vault's kit: every lockbox re-keyed under `password`, the
@@ -379,7 +378,7 @@ pub async fn recovery_kit_replace(
     let epoch = super::unlocked_epoch(&state)?;
     // Its own statement: `begin` takes the same lock, and a guard held to the
     // end of one that also called it would never be let go.
-    let granted = state.recovery_kit.lock().unwrap().take_grant(epoch);
+    let granted = state.recovery_kit.lock().take_grant(epoch);
     let kit = granted.map(|minted| begin(&state, epoch, minted));
     Ok(KitRekeyed { unchanged, kit })
 }
@@ -399,7 +398,7 @@ pub async fn recovery_kit_remove(
         return Err(Error::NoRecoveryKit);
     }
     let unchanged = rekey_in_place(&app, &state, &step, &root, password).await?;
-    state.recovery_kit.lock().unwrap().clear();
+    state.recovery_kit.lock().clear();
     Ok(KitRekeyed {
         unchanged,
         kit: None,
@@ -471,7 +470,7 @@ pub async fn recover_with_code(
     super::auth::require_new_password(&new_password)?;
     let code = RecoveryCode::parse(&code)?;
     let step = begin_step(&state)?;
-    let ticket = state.session.lock().unwrap().ticket();
+    let ticket = state.session.lock().ticket();
     let root = storage::root_dir(&app)?;
     // As an unlock does, before anything reads a descriptor: the primary's and
     // the open lockbox's, which are not always the same.
@@ -565,7 +564,7 @@ pub(crate) async fn onto_new_password(
 // The open vault as an unlock answers with it, read from the session as it
 // stands.
 fn opened_now(state: &AppState) -> Result<UnlockResult> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     Ok(UnlockResult {
         entries: crate::session::list_metas(session.store()?)?,
         sync_configured: session.sync_configured,
@@ -637,14 +636,14 @@ mod tests {
     fn unlocked_again(state: &AppState, dir: &Path) -> crate::session::Epoch {
         let key = VaultKey::legacy_from_password("pw");
         let store = SqliteStore::open(&dir.join("vault.db"), &*key.sqlcipher_key()).unwrap();
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.lock();
         session.set(key, store, false);
         session.epoch()
     }
 
     // What a re-key or a bind of the open lockbox does to the session.
     fn taken_out_and_put_back(state: &AppState) -> crate::session::Epoch {
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.lock();
         let lease = session.take_out().unwrap();
         assert!(session.restore(lease));
         session.epoch()
@@ -657,12 +656,8 @@ mod tests {
         let began_in = super::super::unlocked_epoch(&state).unwrap();
         let now = taken_out_and_put_back(&state);
         let minted = Minted::from([("b1".to_string(), "kdf".to_string())]);
-        state
-            .recovery_kit
-            .lock()
-            .unwrap()
-            .grant(now, minted.clone());
-        let flow = || state.recovery_kit.lock().unwrap();
+        state.recovery_kit.lock().grant(now, minted.clone());
+        let flow = || state.recovery_kit.lock();
         assert!(flow().take_grant(began_in).is_none());
 
         let (epoch, granted) = regranted(&state).unwrap();
@@ -678,7 +673,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = unlocked(dir.path());
         let began_in = super::super::unlocked_epoch(&state).unwrap();
-        let flow = || state.recovery_kit.lock().unwrap();
+        let flow = || state.recovery_kit.lock();
         let draft = |epoch| {
             begin(&state, epoch, Minted::new());
             flow().take_pending(epoch).unwrap()
@@ -689,7 +684,7 @@ mod tests {
         keep_waiting(&state, draft(now));
         let pending = flow().take_pending(now).unwrap();
 
-        state.session.lock().unwrap().clear_for_test();
+        state.session.lock().clear_for_test();
         keep_waiting(&state, pending);
         assert!(flow().take_pending(now).is_none());
 

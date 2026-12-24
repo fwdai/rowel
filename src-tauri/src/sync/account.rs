@@ -333,14 +333,14 @@ struct TokenFile<'a> {
     /// Whose file this is, which names it ([`Provider::token_file_name`]).
     provider: Provider,
     /// `AppState::sync_generation` in the app; a bare mutex in a test.
-    generation: &'a std::sync::Mutex<u64>,
+    generation: &'a crate::mutex::Mutex<u64>,
 }
 
 impl<'a> TokenFile<'a> {
     fn new(
         dir: std::path::PathBuf,
         provider: Provider,
-        generation: &'a std::sync::Mutex<u64>,
+        generation: &'a crate::mutex::Mutex<u64>,
     ) -> Self {
         Self {
             dir,
@@ -416,7 +416,7 @@ impl<'a> TokenFile<'a> {
     fn connect(&self, cryptor: &Cryptor, tokens: &Tokens) -> Result<()> {
         ensure_carries(&self.dir, self.provider)?;
         let sealed = seal(cryptor, tokens)?;
-        let mut generation = self.generation.lock().unwrap();
+        let mut generation = self.generation.lock();
         if storage::remove_other_token_files_in(&self.dir, self.provider)? {
             *generation += 1;
         }
@@ -428,7 +428,7 @@ impl<'a> TokenFile<'a> {
     /// separately would let a disconnect slip between and hand back tokens
     /// stamped with a generation that never held them.
     fn snapshot(&self, cryptor: &Cryptor) -> Result<(u64, Tokens)> {
-        let generation = self.generation.lock().unwrap();
+        let generation = self.generation.lock();
         let tokens = self.read(cryptor).ok_or(Error::SyncNotConfigured)?;
         Ok((*generation, tokens))
     }
@@ -443,7 +443,7 @@ impl<'a> TokenFile<'a> {
     /// provider since, and "disconnected" means no token file at all. An error
     /// means a file is still on disk.
     fn disconnect(&self) -> Result<()> {
-        let mut generation = self.generation.lock().unwrap();
+        let mut generation = self.generation.lock();
         *generation += 1;
         for provider in Provider::ALL {
             storage::remove_if_present(&self.dir.join(provider.token_file_name()))?;
@@ -471,7 +471,7 @@ impl<'a> TokenFile<'a> {
     /// No file is no connection to re-seal: nothing is written and the
     /// generation stands.
     fn reseal(&self, old: &Cryptor, new: &Cryptor) -> Result<()> {
-        let mut generation = self.generation.lock().unwrap();
+        let mut generation = self.generation.lock();
         let Some(provider) = storage::token_file_in(&self.dir) else {
             return Ok(());
         };
@@ -495,7 +495,7 @@ impl<'a> TokenFile<'a> {
         tokens: &Tokens,
         generation: u64,
     ) -> Result<bool> {
-        let current = self.generation.lock().unwrap();
+        let current = self.generation.lock();
         if *current != generation {
             return Ok(false);
         }
@@ -1866,9 +1866,9 @@ mod tests {
     // --- the token file's guarded transitions ---
 
     use crate::crypto::hash_secret;
+    use crate::mutex::Mutex;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Mutex;
 
     fn tmp_dir() -> PathBuf {
         static N: AtomicU64 = AtomicU64::new(0);
@@ -2038,7 +2038,7 @@ mod tests {
 
         file.reseal(&old, &new).unwrap();
 
-        assert_eq!(*generation.lock().unwrap(), 5);
+        assert_eq!(*generation.lock(), 5);
         assert!(!file.path().exists());
     }
 
@@ -2091,14 +2091,14 @@ mod tests {
         let google = google_file(&generation);
         let dropbox = TokenFile::new(google.dir.clone(), Provider::Dropbox, &generation);
         google.connect(&key, &tokens("g-1")).unwrap();
-        assert_eq!(*generation.lock().unwrap(), 4, "nothing was displaced");
+        assert_eq!(*generation.lock(), 4, "nothing was displaced");
 
         let (held_generation, mut held) = google.snapshot(&key).unwrap();
         dropbox.connect(&key, &dropbox_tokens("d-1")).unwrap();
 
         assert!(!google.path().exists());
         assert_eq!(storage::token_file_in(&google.dir), Some(Provider::Dropbox));
-        assert_eq!(*generation.lock().unwrap(), 5);
+        assert_eq!(*generation.lock(), 5);
         held.access_token = Some("g-2-refreshed".into());
         assert!(!google
             .persist_if_current(&key, &held, held_generation)
@@ -2118,7 +2118,7 @@ mod tests {
         let file = google_file(&generation);
         file.connect(&key, &tokens("g-1")).unwrap();
         file.connect(&key, &tokens("g-2")).unwrap();
-        assert_eq!(*generation.lock().unwrap(), 9);
+        assert_eq!(*generation.lock(), 9);
         assert_eq!(
             file.read(&key).unwrap().access_token.as_deref(),
             Some("g-2")
@@ -2137,12 +2137,12 @@ mod tests {
 
         let dropbox = TokenFile::new(picked.dir.clone(), Provider::Dropbox, &generation);
         dropbox.connect(&key, &dropbox_tokens("d-1")).unwrap();
-        assert_eq!(*generation.lock().unwrap(), 3);
+        assert_eq!(*generation.lock(), 3);
 
         picked.disconnect().unwrap();
 
         assert_eq!(storage::token_file_in(&picked.dir), None);
-        assert_eq!(*generation.lock().unwrap(), 4, "bumped once");
+        assert_eq!(*generation.lock(), 4, "bumped once");
     }
 
     // The same race against a password change: the file re-sealed is the one
@@ -2157,7 +2157,7 @@ mod tests {
 
         let dropbox = TokenFile::new(picked.dir.clone(), Provider::Dropbox, &generation);
         dropbox.connect(&old, &dropbox_tokens("d-1")).unwrap();
-        let before = *generation.lock().unwrap();
+        let before = *generation.lock();
 
         picked.reseal(&old, &new).unwrap();
 
@@ -2166,7 +2166,7 @@ mod tests {
         let read = dropbox.read(&new).expect("re-sealed under the new key");
         assert_eq!(read.provider, Provider::Dropbox);
         assert_eq!(read.access_token.as_deref(), Some("d-1"));
-        assert_eq!(*generation.lock().unwrap(), before + 1);
+        assert_eq!(*generation.lock(), before + 1);
     }
 
     // The same rule for a workspace beside the open one.
@@ -2216,7 +2216,7 @@ mod tests {
         assert!(server.connect(&key, &server_tokens()).is_err());
 
         assert_eq!(storage::sync_provider_in(&dir), Some(Provider::GoogleDrive));
-        assert_eq!(*generation.lock().unwrap(), 0);
+        assert_eq!(*generation.lock(), 0);
     }
 
     // And an org lockbox is never given anything but its server.
@@ -2232,7 +2232,7 @@ mod tests {
         assert!(google.connect(&key, &tokens("g-1")).is_err());
 
         assert_eq!(storage::sync_provider_in(&dir), Some(Provider::RowelServer));
-        assert_eq!(*generation.lock().unwrap(), 0);
+        assert_eq!(*generation.lock(), 0);
     }
 
     // A refresh's write-back lands in whichever lockbox is open by then. One

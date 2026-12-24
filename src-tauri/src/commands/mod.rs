@@ -71,7 +71,7 @@ use crate::state::AppState;
 
 /// The open session's epoch, or `Locked`.
 pub(crate) fn unlocked_epoch(state: &AppState) -> Result<Epoch> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     if !session.is_unlocked() {
         return Err(Error::Locked);
     }
@@ -80,7 +80,7 @@ pub(crate) fn unlocked_epoch(state: &AppState) -> Result<Epoch> {
 
 /// `Locked` unless the session `epoch` was taken from is still the open one.
 pub(crate) fn same_session(state: &AppState, epoch: Epoch) -> Result<()> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     if session.is_unlocked() && session.epoch() == epoch {
         Ok(())
     } else {

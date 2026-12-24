@@ -81,9 +81,9 @@ fn join_all(app: &AppHandle, password: &str) -> Result<()> {
     // the reads would leave dropped credentials under a generation that still
     // passes.
     let (account, own_vault_id, mut tokens) = {
-        let _paths = state.workspace_lock.lock().unwrap();
-        let workspace = state.active_workspace.lock().unwrap().clone();
-        let session = state.session.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
+        let workspace = state.active_workspace.lock().clone();
+        let session = state.session.lock();
         let cryptor = session.cryptor()?;
         let own = crate::store::identity::vault_id(session.store()?).map_err(store_err)?;
         let Some((tokens, generation)) = sync::current_account(app, &cryptor) else {
@@ -167,14 +167,14 @@ impl Account {
     /// meanwhile, is not — the copy in memory stays good for the installs, and
     /// the workspace refreshes for itself on its next run.
     fn settle(&self, app: &AppHandle, state: &AppState, tokens: &Tokens) -> Result<bool> {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         if sync::connection_generation(app) != self.generation {
             return Ok(false);
         }
-        if *state.active_workspace.lock().unwrap() != self.workspace {
+        if *state.active_workspace.lock() != self.workspace {
             return Ok(true);
         }
-        let Ok(cryptor) = state.session.lock().unwrap().cryptor() else {
+        let Ok(cryptor) = state.session.lock().cryptor() else {
             return Ok(true);
         };
         sync::persist_tokens_if_current(app, &cryptor, tokens, self.generation)
@@ -198,11 +198,11 @@ impl Account {
         vault_id: &str,
         workspace: Workspace,
     ) -> Result<()> {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         // Before the connection guard: this takes the session lock, and the
         // two are never held together anywhere else.
         guard_other_vault(state, root, vault_id)?;
-        let connection = state.sync_generation.lock().unwrap();
+        let connection = state.sync_generation.lock();
         if *connection != self.generation {
             return Err(Error::SyncNotConfigured);
         }

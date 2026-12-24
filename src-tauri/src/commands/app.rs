@@ -98,7 +98,7 @@ pub fn snapshot(app: &AppHandle) -> Result<AppStatus> {
     // identity. Taken first, as every holder takes it, and held for the whole
     // answer: the reads under it are the registry and a few metadata stats, the
     // same class of I/O the switch itself does while holding it.
-    let _paths = state.workspace_lock.lock().unwrap();
+    let _paths = state.workspace_lock.lock();
     let gate = biometrics::probe();
     let hardware = secure_store::is_supported() && gate.available;
     let marker = storage::biometric_marker(app);
@@ -122,7 +122,7 @@ pub fn snapshot(app: &AppHandle) -> Result<AppStatus> {
     let openable = primary || crate::appkey::is_wrapped(&root, &active_workspace);
     // Enrolling stores the app key, so it has to be in hand: it is whenever the
     // primary is open or has been opened this session.
-    let app_key = state.keyring.lock().unwrap().app_key();
+    let app_key = state.keyring.lock().app_key();
     let app_key_known = primary || app_key.is_some();
     let recovery_kit = crate::recovery::status(&root, app_key.as_deref().map(|key| &key[..]));
     let available = hardware && storage::biometric_enrolled(app) && openable;

@@ -277,7 +277,7 @@ impl RekeyPaths {
     /// read in the same lookup: the retired-keys list is bound to it.
     pub fn resolve_with_id(app: &AppHandle, state: &AppState) -> Result<(Self, String)> {
         let (dir, id) = {
-            let _paths = state.workspace_lock.lock().unwrap();
+            let _paths = state.workspace_lock.lock();
             let id = crate::workspace::active_id(app);
             (crate::workspace::dir_of(&storage::root_dir(app)?, &id), id)
         };

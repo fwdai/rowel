@@ -157,8 +157,8 @@ pub async fn sync_adopt_pending(app: AppHandle, state: State<'_, AppState>) -> R
     // the workspace lock: a switch moves both under that lock, so the pair
     // cannot straddle one. Released before the network call below.
     let (workspace, vault_id) = {
-        let _paths = state.workspace_lock.lock().unwrap();
-        let workspace = state.active_workspace.lock().unwrap().clone();
+        let _paths = state.workspace_lock.lock();
+        let workspace = state.active_workspace.lock().clone();
         (workspace, open_vault_id(&state)?)
     };
     // Asked of the account on a copy of the pending tokens, and with no lock
@@ -175,7 +175,7 @@ pub async fn sync_adopt_pending(app: AppHandle, state: State<'_, AppState>) -> R
     // cannot land between taking this workspace's key and sealing the account
     // under it (see `commands::workspace::guard_sync_idle`).
     let run = {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         // Still the workspace that asked? The tokens belonged to a connect the
         // user walked away from, so they go: a retry from the other workspace
         // would only seal them under the wrong key again. A session that merely
@@ -189,7 +189,7 @@ pub async fn sync_adopt_pending(app: AppHandle, state: State<'_, AppState>) -> R
             )));
         }
         let (cryptor, marker_key) = {
-            let session = state.session.lock().unwrap();
+            let session = state.session.lock();
             let key = session.key()?;
             (key.cryptor(), key.delete_marker_key())
         };
@@ -198,7 +198,7 @@ pub async fn sync_adopt_pending(app: AppHandle, state: State<'_, AppState>) -> R
         // guard through the local write keeps a newer report from being
         // mistaken for this account, while the post-write generation check
         // catches a cancel that arrived during the write itself.
-        let mut pending = state.pending_account.lock().unwrap();
+        let mut pending = state.pending_account.lock();
         let Some(current) = pending.as_mut() else {
             return Err(Error::AccountNotConnected);
         };
@@ -265,7 +265,7 @@ fn still_the_same_workspace(
     workspace: &str,
     vault_id: Option<&str>,
 ) -> Result<bool> {
-    if *state.active_workspace.lock().unwrap() != workspace {
+    if *state.active_workspace.lock() != workspace {
         return Ok(false);
     }
     Ok(open_vault_id(state)?.as_deref() == vault_id)
@@ -273,7 +273,7 @@ fn still_the_same_workspace(
 
 /// The open vault's id, under the session lock alone: it is a read off `meta`.
 fn open_vault_id(state: &AppState) -> Result<Option<String>> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let store = session.store()?;
     crate::store::identity::vault_id(store).map_err(crate::session::store_err)
 }
@@ -292,7 +292,7 @@ fn open_vault_id(state: &AppState) -> Result<Option<String>> {
 pub fn sync_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
     // Only an unlocked vault can be disconnected: the token file is its own,
     // and the paths below resolve to the workspace that is open.
-    state.session.lock().unwrap().cryptor()?;
+    state.session.lock().cryptor()?;
     refuse_org_lockbox(&app)?;
     // `?`, and before anything below it: if the delete failed the token file —
     // and the usable refresh token in it — is still on disk, so the vault is
@@ -301,7 +301,7 @@ pub fn sync_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<()>
     // token refresh awaiting Google meanwhile finds the connection generation
     // changed and skips its write-back (see `AppState::sync_generation`).
     sync::disconnect(&app)?;
-    state.session.lock().unwrap().sync_configured = false;
+    state.session.lock().sync_configured = false;
     // The timestamp goes with the connection: the next one is a new pairing,
     // and "synced 3m ago" from a previous one would be a lie about it.
     update(&app, |run| {
@@ -342,9 +342,9 @@ pub fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
 /// check leaves it at that.
 #[tauri::command]
 pub fn sync_check(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
-    let paths = state.workspace_lock.lock().unwrap();
+    let paths = state.workspace_lock.lock();
     {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         if !(session.is_unlocked() && session.sync_configured) {
             return Ok(());
         }
@@ -406,9 +406,9 @@ fn look_for(run: &SyncRun, owed: bool, vault_id: Option<String>) -> Option<(Stri
 #[tauri::command]
 pub async fn sync_reupload(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
     let (claim, cryptor, vault_id) = {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         let claim = claim_or_busy(&state)?;
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         if !session.sync_configured {
             return Err(Error::SyncNotConfigured);
         }
@@ -458,7 +458,7 @@ pub(super) async fn sync_before_rekey(app: &AppHandle) -> Option<RunClaim> {
             log::warn!("a sync run is still in flight; changing the password without one");
             return Ok(None);
         };
-        let configured = state.session.lock().unwrap().sync_configured;
+        let configured = state.session.lock().sync_configured;
         if configured {
             if let Some((cryptor, marker_key)) = session_keys(&state) {
                 started(&app);
@@ -555,7 +555,7 @@ pub(super) async fn sync_rekeyed(
 /// never connected — neither is a sync failure to put in front of the user.
 pub(crate) fn request_run_if_ready(app: &AppHandle, state: &AppState) {
     let ready = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         session.is_unlocked() && session.sync_configured
     };
     if ready {
@@ -614,14 +614,14 @@ pub(crate) fn start_consent(
     // never be matched again, and its screen would say "waiting" for good. A
     // flow the user walked away from does not block for long — `on_resume`
     // writes it off once the redirect has had its chance to arrive.
-    if let Some(pending) = state.pending_auth.lock().unwrap().as_ref() {
+    if let Some(pending) = state.pending_auth.lock().as_ref() {
         return Err(Error::Other(format!(
             "another {} sign-in is still waiting for its answer; finish or cancel it first",
             pending.provider.account_name()
         )));
     }
     let started = sync::begin(app, provider)?;
-    *state.pending_auth.lock().unwrap() = Some(crate::state::PendingAuth {
+    *state.pending_auth.lock() = Some(crate::state::PendingAuth {
         verifier: started.verifier,
         state: started.state,
         purpose,
@@ -644,7 +644,7 @@ pub(crate) fn start_consent(
 #[cfg(mobile)]
 pub fn on_redirect(app: &AppHandle, url: &url::Url) {
     let state = app.state::<AppState>();
-    let mut slot = state.pending_auth.lock().unwrap();
+    let mut slot = state.pending_auth.lock();
     let Some(pending) = slot.as_ref() else {
         return;
     };
@@ -728,7 +728,6 @@ pub fn on_resume(app: &AppHandle) {
         .state::<AppState>()
         .pending_auth
         .lock()
-        .unwrap()
         .as_ref()
         .map(|p| p.state.clone())
     else {
@@ -745,7 +744,7 @@ pub fn on_resume(app: &AppHandle) {
         .arm(RESUME_GRACE, move || {
             let abandoned = {
                 let state = handle.state::<AppState>();
-                let mut slot = state.pending_auth.lock().unwrap();
+                let mut slot = state.pending_auth.lock();
                 match slot.as_ref() {
                     Some(p) if p.state == nonce => slot.take(),
                     _ => None,
@@ -799,7 +798,7 @@ fn failed(app: &AppHandle, error: &Error) {
 /// wrote, which is what a later unlock reads.
 fn connected(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let mut session = state.session.lock().unwrap();
+    let mut session = state.session.lock();
     // A vault that locked behind the browser has no session to flag; the tokens
     // are on disk, so the next unlock picks the connection up anyway.
     if session.is_unlocked() {
@@ -836,7 +835,7 @@ pub(crate) fn status(app: &AppHandle) -> SyncStatus {
     // The session flag only exists after an unlock; while locked, answer from
     // the persisted (non-secret) settings so e.g. the lock screen can say
     // where the vault lives.
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let configured = if session.is_unlocked() {
         session.sync_configured
     } else {
@@ -918,7 +917,7 @@ fn launch(app: &AppHandle) {
     // Claim and key under the workspace lock, so a switch cannot land between
     // them: the run either starts against the paths it was keyed for, or finds
     // them already moved and does not start at all.
-    let paths = state.workspace_lock.lock().unwrap();
+    let paths = state.workspace_lock.lock();
     let Some(claim) = claim_and_settle(&state) else {
         return;
     };
@@ -1010,7 +1009,7 @@ fn rerun_requested(state: &AppState) -> bool {
 // What a run needs from the key: the cryptor its token file is sealed under,
 // and the subkey a deletion marker has to open under.
 fn session_keys(state: &State<'_, AppState>) -> Option<(Cryptor, sync::MarkerKey)> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let key = session.key().ok()?;
     Some((key.cryptor(), key.delete_marker_key()))
 }
@@ -1051,7 +1050,7 @@ pub(crate) fn announce_merged(app: &AppHandle) {
 // The current entry list, or an empty one if the vault locked in the meantime.
 fn entry_metas(app: &AppHandle) -> Vec<EntryMetaDto> {
     let state = app.state::<AppState>();
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     session
         .store()
         .and_then(list_metas)
@@ -1450,7 +1449,7 @@ mod tests {
             master: zeroize::Zeroizing::new(vec![0u8; 32]),
         };
         let state = AppState::default();
-        state.session.lock().unwrap().set(key, store, false);
+        state.session.lock().set(key, store, false);
         state
     }
 
@@ -1466,7 +1465,7 @@ mod tests {
     #[test]
     fn another_workspace_is_not() {
         let state = open_primary(Some("a1b2"));
-        *state.active_workspace.lock().unwrap() = "b2c3".into();
+        *state.active_workspace.lock() = "b2c3".into();
         assert!(!still_the_same_workspace(&state, PRIMARY_ID, Some("a1b2")).unwrap());
     }
 

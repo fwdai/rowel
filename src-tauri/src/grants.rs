@@ -41,9 +41,9 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use crate::error::Error;
+use crate::mutex::Mutex;
 
 /// What a granted path may be read as — one variant per reading command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +107,7 @@ impl PathGrants {
     /// Which open vault grants are being made under, for
     /// [`PathGrants::grant_picked`].
     pub fn generation(&self) -> u64 {
-        self.held.lock().unwrap().generation
+        self.held.lock().generation
     }
 
     /// A vault became the open one (`session::announce_opened`). If it took
@@ -126,7 +126,7 @@ impl PathGrants {
     // An open vault stopping being the open one takes every grant with it, and
     // a choice made before now records nothing when it arrives.
     fn set_open(&self, open: bool) {
-        let mut held = self.held.lock().unwrap();
+        let mut held = self.held.lock();
         if held.vault_open {
             held.generation += 1;
             held.paths.clear();
@@ -171,7 +171,7 @@ impl PathGrants {
     // the path is resolved.
     fn insert(&self, path: &Path, purpose: Purpose, dropped: bool, generation: u64) -> bool {
         let path = path.canonicalize();
-        let mut held = self.held.lock().unwrap();
+        let mut held = self.held.lock();
         if held.generation != generation {
             return false;
         }
@@ -201,7 +201,7 @@ impl PathGrants {
         let Ok(path) = path.canonicalize() else {
             return false;
         };
-        let mut held = self.held.lock().unwrap();
+        let mut held = self.held.lock();
         match position(&held.paths, &path, purpose) {
             Some(at) => {
                 held.paths.remove(at);
@@ -221,7 +221,7 @@ impl PathGrants {
         let Ok(path) = path.canonicalize() else {
             return false;
         };
-        position(&self.held.lock().unwrap().paths, &path, purpose).is_some()
+        position(&self.held.lock().paths, &path, purpose).is_some()
     }
 }
 

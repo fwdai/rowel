@@ -53,6 +53,7 @@ mod hibp;
 // The locked memory the resident vault keys live in.
 mod keyslots;
 mod locale;
+mod mutex;
 // Nearby sync: two installs on one network, mutually authenticated over TLS,
 // finding each other, proving the lockbox keys they share and syncing those.
 // Desktop only for now; the commands answer `available: false` elsewhere.
@@ -300,7 +301,7 @@ pub fn run() {
             // Which workspace was open last. Read before the window exists, so
             // the lock screen the user lands on is that workspace's.
             let registry = workspace::Registry::load(&root);
-            *app.state::<AppState>().active_workspace.lock().unwrap() = registry.active;
+            *app.state::<AppState>().active_workspace.lock() = registry.active;
 
             window::create(app.handle())?;
             #[cfg(desktop)]

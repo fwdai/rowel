@@ -123,7 +123,7 @@ pub(crate) fn may_fetch(app: &AppHandle, epoch: Epoch) -> bool {
 // and would hold every other command out for them.
 pub(crate) fn with_session<T>(app: &AppHandle, f: impl FnOnce(&Session) -> T) -> T {
     let state = app.state::<AppState>();
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     f(&session)
 }
 

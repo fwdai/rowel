@@ -188,7 +188,7 @@ pub fn org_cancel_connect() -> Result<()> {
 pub fn org_disconnect(url: String, app: AppHandle) -> Result<()> {
     {
         let state = app.state::<AppState>();
-        let _sidecars = state.sidecars.lock().unwrap();
+        let _sidecars = state.sidecars.lock();
         let (root, app_key) = connections::app_root_and_key(&app)?;
         connections::remove(&root, &app_key, &url)?;
     }
@@ -422,7 +422,7 @@ pub async fn org_refresh_lockbox_key(
     // The app key with it, for the sealed copy to be written under when a
     // lock clears the ring during the re-key (`appkey::rekeyed`).
     let (held, app_key) = {
-        let ring = state.keyring.lock().unwrap();
+        let ring = state.keyring.lock();
         (ring.get(&workspace_id), ring.app_key())
     };
     let held = held.ok_or_else(|| {
@@ -513,7 +513,7 @@ async fn rekey_open(
     kdf: String,
 ) -> Result<()> {
     let current_key = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         VaultKey::from_material(
             Zeroizing::new(session.key()?.biometric_material().to_vec()),
             true,

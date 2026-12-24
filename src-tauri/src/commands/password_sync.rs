@@ -193,7 +193,7 @@ pub async fn sync_replace_remote(app: AppHandle, state: State<'_, AppState>) -> 
     // are captured below — and the push would then replace the wrong copy, or
     // one this device could have pulled first.
     let (claim, cryptor, marker_key) = {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         let claim = super::sync::claim_or_busy(&state)?;
         let failed_with = state.sync_run(|run| run.error.as_ref().map(|e| e.kind));
         if !may_replace(failed_with) {
@@ -201,7 +201,7 @@ pub async fn sync_replace_remote(app: AppHandle, state: State<'_, AppState>) -> 
                 "the account's copy can only be replaced when this device cannot open it".into(),
             ));
         }
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         if !session.sync_configured {
             return Err(Error::SyncNotConfigured);
         }
@@ -286,11 +286,11 @@ fn with_nearby(account: Result<Vec<Vec<u8>>>, nearby: Vec<Vec<u8>>) -> Result<Ve
 impl OpenVault {
     fn capture(app: &AppHandle, state: &AppState) -> Result<Self> {
         let (dir, workspace_id) = {
-            let _paths = state.workspace_lock.lock().unwrap();
+            let _paths = state.workspace_lock.lock();
             let id = crate::workspace::active_id(app);
             (crate::workspace::dir_of(&storage::root_dir(app)?, &id), id)
         };
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let key = session.key()?;
         let account = if session.sync_configured {
             let vault_id =
@@ -448,7 +448,7 @@ async fn adopt_beside(
         // The app key with it, for the sealed copy to be written under when a
         // lock clears the ring during the re-key (`appkey::rekeyed`).
         let (held, app_key) = {
-            let ring = state.keyring.lock().unwrap();
+            let ring = state.keyring.lock();
             (ring.get(&id), ring.app_key())
         };
         let Some(held) = held else {
@@ -596,12 +596,17 @@ mod tests {
     // A server cannot move an org lockbox onto a password by serving a pack
     // under one: the lockbox's key is the server's, so there is nothing to
     // adopt, though the same pack is adopted by a lockbox of the user's own.
+    // The pack is a re-key's, a generation on: only a successor of a lockbox's
+    // own descriptor is adopted at all (`KdfParams::succession`).
     #[test]
     fn an_org_lockbox_adopts_no_password_whatever_its_pack_claims() {
         use crate::store::{identity, SqliteStore};
         const PASSWORD: &str = "correct horse battery staple";
         let scratch = tempfile::tempdir().unwrap();
-        let params = KdfParams::argon2id(b"salt-adopt-0123456789012345678901", 256, 1, 1);
+        let mut params = KdfParams::argon2id(b"salt-adopt-0123456789012345678901", 256, 1, 1);
+        if let KdfParams::Argon2id { gen, .. } = &mut params {
+            *gen = 1;
+        }
         let key = VaultKey::Argon2 {
             master: crypto::derive(PASSWORD.as_bytes(), &params).unwrap(),
         };

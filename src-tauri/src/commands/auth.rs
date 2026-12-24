@@ -49,7 +49,7 @@ pub async fn unlock(
     // interrupted one and copy it over a database the saga still has open.
     let _step = super::setup::begin_step(&state)?;
     // Before the derive, so a lock during it refuses the open.
-    let ticket = state.session.lock().unwrap().ticket();
+    let ticket = state.session.lock().ticket();
     // Before the lockout check and before anything reads the sidecar: a crash
     // during a password change can leave the DB and the sidecar disagreeing, and
     // the rollback has to land before either is consulted.
@@ -160,7 +160,7 @@ pub(crate) fn seed_vault_name(app: &AppHandle, state: &AppState) {
     let Some(name) = crate::workspace::active_name(app) else {
         return;
     };
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let Ok(store) = session.store() else {
         return;
     };
@@ -242,7 +242,7 @@ pub async fn unlock_biometric(
     // and an interrupted change rolled back before the sidecar decides how to
     // read the stored material.
     let _step = super::setup::begin_step(&state)?;
-    let ticket = state.session.lock().unwrap().ticket();
+    let ticket = state.session.lock().ticket();
     auth::recover_interrupted_rekey(&app, &state)?;
 
     let Some(marker) = storage::biometric_marker(&app) else {
@@ -404,11 +404,11 @@ pub(crate) fn require_new_password(password: &str) -> Result<()> {
 // own password, with the primary still closed, has no app key to store — the
 // launch probe says so first (`can_enroll`), so this is the backstop.
 fn app_key_material(app: &AppHandle, state: &State<'_, AppState>) -> Result<Zeroizing<Vec<u8>>> {
-    if let Some(material) = state.keyring.lock().unwrap().app_key() {
+    if let Some(material) = state.keyring.lock().app_key() {
         return Ok(material);
     }
     if crate::workspace::is_primary(app) {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         return Ok(Zeroizing::new(session.key()?.biometric_material().to_vec()));
     }
     Err(Error::PrimaryWorkspaceOnly)
@@ -534,7 +534,7 @@ pub(crate) async fn rekey_vault(
     minted.insert(active, descriptor);
 
     if let Ok(epoch) = super::unlocked_epoch(state) {
-        state.recovery_kit.lock().unwrap().grant(epoch, minted);
+        state.recovery_kit.lock().grant(epoch, minted);
     }
     crate::events::recovery_changed(app);
     drop(sync_claim);
@@ -572,7 +572,7 @@ pub(crate) async fn rekey_open_workspace(
     // Read before the saga, so the sealed copy can be written under it even
     // when a lock clears the ring while the database is being re-keyed: a
     // lock does not change the app key.
-    let app_key = state.keyring.lock().unwrap().app_key();
+    let app_key = state.keyring.lock().app_key();
     // Resolved before anything is taken out of the session, so a path that
     // cannot be resolved leaves the vault open and unchanged.
     let (paths, workspace_id) = auth::RekeyPaths::resolve_with_id(app, state)?;
@@ -582,7 +582,7 @@ pub(crate) async fn rekey_open_workspace(
     // vault as live throughout — ends the session, and `adopt` below refuses
     // to put the vault back on top of it.
     let lease = {
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.lock();
         // `current_key` has to be the key this session is open under.
         super::vault::prove_password(&session, &current_key)?;
         session.take_out()?
@@ -615,7 +615,6 @@ pub(crate) async fn rekey_open_workspace(
                     state
                         .session
                         .lock()
-                        .unwrap()
                         .adopt(claim, key, store, sync_configured);
                 }
                 // Even the rollback could not reopen the vault: there is no
@@ -642,7 +641,6 @@ pub(crate) async fn rekey_open_workspace(
     let adopted = state
         .session
         .lock()
-        .unwrap()
         .adopt(claim, new_key, store, sync_configured);
     if !adopted {
         log::info!(
@@ -806,7 +804,7 @@ async fn rekey_beside(
         // The app key with it, for the sealed copy to be written under when a
         // lock clears the ring during the re-key (`appkey::rekeyed`).
         let (held, app_key) = {
-            let ring = state.keyring.lock().unwrap();
+            let ring = state.keyring.lock();
             (ring.get(&id), ring.app_key())
         };
         let (current, new) = (current.clone(), new.clone());
@@ -858,7 +856,7 @@ pub(crate) async fn bind_lockbox(
     let dir = crate::workspace::dir_of(root, id);
     if crate::workspace::active_id(app) != id {
         let (held, app_key) = {
-            let ring = state.keyring.lock().unwrap();
+            let ring = state.keyring.lock();
             (ring.get(id).ok_or(Error::Locked)?, ring.app_key())
         };
         let workspace_id = id.to_string();
@@ -872,7 +870,7 @@ pub(crate) async fn bind_lockbox(
         return Ok(None);
     };
     let (current_key, bound) = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let key = session.key()?;
         let current = Zeroizing::new(key.biometric_material().to_vec());
         (

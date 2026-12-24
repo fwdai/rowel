@@ -104,7 +104,7 @@ async fn check_master_password(
     }
 
     let dir = root.to_path_buf();
-    let app_key = state.keyring.lock().unwrap().app_key();
+    let app_key = state.keyring.lock().app_key();
     let proved = match app_key {
         Some(app_key) => {
             let derived = blocking(move || derive_in(&dir, &password)).await?;
@@ -197,7 +197,7 @@ pub(crate) async fn prove_session_password(
     let key = blocking(move || {
         prove_in(&dir, &password, |candidate| {
             let state = handle.state::<AppState>();
-            let session = state.session.lock().unwrap();
+            let session = state.session.lock();
             super::vault::prove_password(&session, candidate)
         })
     })
@@ -346,9 +346,8 @@ pub async fn workspace_adopt_vault_password(
         return Err(Error::NotFound);
     }
     {
-        let _paths = state.workspace_lock.lock().unwrap();
-        let open = *state.active_workspace.lock().unwrap() == workspace_id
-            && state.session.lock().unwrap().is_live();
+        let _paths = state.workspace_lock.lock();
+        let open = *state.active_workspace.lock() == workspace_id && state.session.lock().is_live();
         if open {
             return Err(Error::Other(
                 "this lockbox is open; lock it before moving it to the vault password".into(),

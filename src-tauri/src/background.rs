@@ -82,7 +82,7 @@ fn observe(name: &NSNotificationName, app: AppHandle, background: bool) {
             let state = app.state::<AppState>();
             loop {
                 let out_of_reach = {
-                    let mut session = state.session.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut session = state.session.lock();
                     if TURN.load(Ordering::SeqCst) != turn {
                         break;
                     }

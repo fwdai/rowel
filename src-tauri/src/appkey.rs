@@ -197,7 +197,7 @@ fn unwrap(root: &Path, id: &str, app_key: &[u8]) -> Result<Option<Zeroizing<Vec<
 // proof itself happens before any of this is called.
 
 fn sidecars(state: &AppState) -> std::sync::MutexGuard<'_, ()> {
-    state.sidecars.lock().unwrap()
+    state.sidecars.lock()
 }
 
 // A sidecar written under an app key the ring holds, or a note of why not.
@@ -226,11 +226,11 @@ fn open_all_in(state: &AppState, root: &Path, app_key: &[u8]) {
     // released: the filesystem work below — a sidecar per workspace — must not
     // hold up every command that needs the session, a lock included.
     let held = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         if !session.is_live() {
             return;
         }
-        let ring = state.keyring.lock().unwrap();
+        let ring = state.keyring.lock();
         // Never over a different app key. This is the key some proof of the
         // primary's password produced — an unlock, the biometric item, the
         // detached try `auth::unlock` makes with another workspace's password
@@ -274,11 +274,11 @@ fn open_all_in(state: &AppState, root: &Path, app_key: &[u8]) {
     // one checked above — the only writes that replace it wait on the sidecar
     // lock this holds — so the check is repeated only as the last word against
     // a writer added later.
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     if !session.is_live() {
         return;
     }
-    let mut ring = state.keyring.lock().unwrap();
+    let mut ring = state.keyring.lock();
     if !ring.accepts_app_key(app_key) {
         log::error!(
             "the app key changed under the sidecar lock; the sidecars just written are stale"
@@ -304,11 +304,11 @@ pub fn replace_app_key(app: &AppHandle, app_key: &[u8]) {
 fn replace_app_key_in(state: &AppState, root: &Path, app_key: &[u8]) {
     let _sidecars = sidecars(state);
     let (replaced, others) = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         if !session.is_live() {
             return;
         }
-        let mut ring = state.keyring.lock().unwrap();
+        let mut ring = state.keyring.lock();
         // The key being retired, read before the ring takes the new one: the
         // install-level files are sealed under it and open under nothing else.
         let replaced = ring.app_key();
@@ -385,7 +385,7 @@ pub fn adopt_or_log(app: &AppHandle, id: &str, material: &[u8]) {
 
 fn adopt_in(state: &AppState, root: &Path, id: &str, material: &[u8]) -> Result<Adoption> {
     if id == PRIMARY_ID {
-        if !state.session.lock().unwrap().is_live() {
+        if !state.session.lock().is_live() {
             return Err(Error::Locked);
         }
         open_all_in(state, root, material);
@@ -393,11 +393,11 @@ fn adopt_in(state: &AppState, root: &Path, id: &str, material: &[u8]) -> Result<
     }
     let _sidecars = sidecars(state);
     let app_key = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         if !session.is_live() {
             return Err(Error::Locked);
         }
-        let mut ring = state.keyring.lock().unwrap();
+        let mut ring = state.keyring.lock();
         ring.insert(id, material);
         ring.app_key()
     };
@@ -456,8 +456,8 @@ fn rekeyed_in(
     }
     let _sidecars = sidecars(state);
     let app_key = {
-        let session = state.session.lock().unwrap();
-        let mut ring = state.keyring.lock().unwrap();
+        let session = state.session.lock();
+        let mut ring = state.keyring.lock();
         if session.is_live() {
             ring.insert(id, material);
         }
@@ -524,8 +524,8 @@ fn seal_under_in(
     }
     let _sidecars = sidecars(state);
     {
-        let session = state.session.lock().unwrap();
-        let mut ring = state.keyring.lock().unwrap();
+        let session = state.session.lock();
+        let mut ring = state.keyring.lock();
         if !ring.accepts_app_key(app_key) {
             log::info!("the app key changed while lockbox {id} was being moved; it stands down");
             return remove_obsolete(root, id);
@@ -576,7 +576,7 @@ pub fn forget(app: &AppHandle, id: &str, promoted: Option<&str>) {
     };
     let state = app.state::<AppState>();
     let _sidecars = sidecars(&state);
-    let mut ring = state.keyring.lock().unwrap();
+    let mut ring = state.keyring.lock();
     let removed = ring.remove(id);
     let Some(promoted) = promoted else {
         return;
@@ -790,7 +790,7 @@ mod tests {
         let state = Arc::new(AppState::default());
         let key = VaultKey::legacy_from_password("primary");
         let store = SqliteStore::open(&root.join("vault.db"), &*key.sqlcipher_key()).unwrap();
-        state.session.lock().unwrap().set(key, store, false);
+        state.session.lock().set(key, store, false);
         state
     }
 
@@ -802,12 +802,12 @@ mod tests {
     fn a_primary_unlock_seals_what_the_ring_holds_and_opens_what_it_does_not() {
         let root = tmp_root();
         let state = live_state(&root);
-        state.keyring.lock().unwrap().insert("x", X_KEY);
+        state.keyring.lock().insert("x", X_KEY);
         wrap(&root, "y", OLD_KEY, Y_KEY).unwrap();
 
         open_all_in(&state, &root, OLD_KEY);
 
-        let ring = state.keyring.lock().unwrap();
+        let ring = state.keyring.lock();
         assert_eq!(&**ring.app_key().unwrap(), OLD_KEY);
         assert_eq!(&**ring.get("y").unwrap(), Y_KEY, "opened from its sidecar");
         drop(ring);
@@ -846,7 +846,7 @@ mod tests {
         wrap(&root, "x", OLD_KEY, X_KEY).unwrap();
 
         open_all_in(&state, &root, OLD_KEY);
-        assert_eq!(&**state.keyring.lock().unwrap().get("x").unwrap(), X_KEY);
+        assert_eq!(&**state.keyring.lock().get("x").unwrap(), X_KEY);
         for (id, material) in [("plain", X_KEY), ("stripped", Y_KEY), ("own", X_KEY)] {
             assert_eq!(
                 adopt_in(&state, &root, id, material).unwrap(),
@@ -921,7 +921,7 @@ mod tests {
 
         let root = tmp_root();
         let state = live_state(&root);
-        state.keyring.lock().unwrap().insert(PRIMARY_ID, OLD_KEY);
+        state.keyring.lock().insert(PRIMARY_ID, OLD_KEY);
         connections::upsert(
             &root,
             OLD_KEY,
@@ -944,7 +944,7 @@ mod tests {
         // The primary deleted and another key proved in its place: the files
         // the old key sealed do not open, and are not left to fail forever —
         // nor deleted: both are moved aside with their bytes.
-        state.keyring.lock().unwrap().clear();
+        state.keyring.lock().clear();
         open_all_in(&state, &root, X_KEY);
         assert!(!root.join(storage::SERVERS_FILE).exists());
         assert!(!root.join(storage::ENROLLMENT_KEY_FILE).exists());
@@ -961,13 +961,13 @@ mod tests {
     fn a_proof_of_an_app_key_the_ring_has_replaced_writes_nothing() {
         let root = tmp_root();
         let state = live_state(&root);
-        state.keyring.lock().unwrap().insert(PRIMARY_ID, NEW_KEY);
-        state.keyring.lock().unwrap().insert("x", X_KEY);
+        state.keyring.lock().insert(PRIMARY_ID, NEW_KEY);
+        state.keyring.lock().insert("x", X_KEY);
 
         open_all_in(&state, &root, OLD_KEY);
 
         assert!(!is_wrapped(&root, "x"), "no sidecar under the retired key");
-        assert_eq!(&**state.keyring.lock().unwrap().app_key().unwrap(), NEW_KEY);
+        assert_eq!(&**state.keyring.lock().app_key().unwrap(), NEW_KEY);
     }
 
     // The window the sidecar lock closes. A proof of the old app key has passed
@@ -982,7 +982,7 @@ mod tests {
     fn a_password_change_waits_for_a_proof_of_the_old_app_key_to_finish() {
         let root = tmp_root();
         let state = live_state(&root);
-        state.keyring.lock().unwrap().insert("x", X_KEY);
+        state.keyring.lock().insert("x", X_KEY);
         wrap(&root, "y", OLD_KEY, Y_KEY).unwrap();
 
         let change: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::default();
@@ -998,13 +998,13 @@ mod tests {
                             Adoption::Sealed
                         );
                         // A lock: the session and the ring end (`session::lock`).
-                        state.session.lock().unwrap().clear_for_test();
-                        state.keyring.lock().unwrap().clear();
+                        state.session.lock().clear_for_test();
+                        state.keyring.lock().clear();
                     })
                 };
                 thread::sleep(Duration::from_millis(200));
                 assert!(
-                    state.keyring.lock().unwrap().accepts_app_key(OLD_KEY),
+                    state.keyring.lock().accepts_app_key(OLD_KEY),
                     "the change is waiting on the proof"
                 );
                 *change.lock().unwrap() = Some(worker);
@@ -1018,7 +1018,7 @@ mod tests {
         assert_eq!(sealed_under(&root, "x", NEW_KEY), X_KEY);
         assert_eq!(sealed_under(&root, "y", NEW_KEY), Y_KEY);
         assert!(
-            state.keyring.lock().unwrap().is_empty(),
+            state.keyring.lock().is_empty(),
             "the lock had the last word"
         );
     }
@@ -1030,17 +1030,17 @@ mod tests {
     fn a_moved_lockbox_is_sealed_with_no_session_and_joins_a_live_ring() {
         let root = tmp_root();
         let state = live_state(&root);
-        state.session.lock().unwrap().clear_for_test();
+        state.session.lock().clear_for_test();
 
         seal_under_in(&state, &root, "x", OLD_KEY, X_KEY).unwrap();
         assert_eq!(sealed_under(&root, "x", OLD_KEY), X_KEY);
-        assert!(state.keyring.lock().unwrap().is_empty());
+        assert!(state.keyring.lock().is_empty());
 
         let root = tmp_root();
         let live = live_state(&root);
         seal_under_in(&live, &root, "y", OLD_KEY, Y_KEY).unwrap();
         assert_eq!(sealed_under(&root, "y", OLD_KEY), Y_KEY);
-        let ring = live.keyring.lock().unwrap();
+        let ring = live.keyring.lock();
         assert_eq!(&**ring.get("y").unwrap(), Y_KEY);
         assert_eq!(&**ring.app_key().unwrap(), OLD_KEY);
     }
@@ -1051,13 +1051,13 @@ mod tests {
     fn a_move_proved_under_a_replaced_app_key_writes_nothing() {
         let root = tmp_root();
         let state = live_state(&root);
-        state.keyring.lock().unwrap().insert(PRIMARY_ID, NEW_KEY);
+        state.keyring.lock().insert(PRIMARY_ID, NEW_KEY);
         fs::create_dir_all(workspace::dir_of(&root, "x")).unwrap();
         wrap(&root, "x", NEW_KEY, b"the key it left").unwrap();
 
         seal_under_in(&state, &root, "x", OLD_KEY, X_KEY).unwrap();
         assert!(!is_wrapped(&root, "x"));
-        assert!(!state.keyring.lock().unwrap().has("x"));
+        assert!(!state.keyring.lock().has("x"));
     }
 
     // An adopt says what it did: `Locked` with no session, the ring alone
@@ -1072,16 +1072,16 @@ mod tests {
             Adoption::Unsealed
         );
         assert!(Adoption::Unsealed.required().is_err());
-        assert!(state.keyring.lock().unwrap().has("x"));
+        assert!(state.keyring.lock().has("x"));
 
-        state.keyring.lock().unwrap().insert(PRIMARY_ID, OLD_KEY);
+        state.keyring.lock().insert(PRIMARY_ID, OLD_KEY);
         assert_eq!(
             adopt_in(&state, &root, "x", X_KEY).unwrap(),
             Adoption::Sealed
         );
         assert_eq!(sealed_under(&root, "x", OLD_KEY), X_KEY);
 
-        state.session.lock().unwrap().clear_for_test();
+        state.session.lock().clear_for_test();
         assert!(matches!(
             adopt_in(&state, &root, "y", Y_KEY),
             Err(Error::Locked)
@@ -1099,7 +1099,7 @@ mod tests {
     fn a_seal_that_fails_is_reported() {
         let root = tmp_root();
         let state = live_state(&root);
-        state.keyring.lock().unwrap().insert(PRIMARY_ID, OLD_KEY);
+        state.keyring.lock().insert(PRIMARY_ID, OLD_KEY);
         fs::create_dir_all(sidecar(&root, "x").join("in-the-way")).unwrap();
         assert!(adopt_in(&state, &root, "x", X_KEY).is_err());
         assert!(rekeyed_in(&state, &root, "x", None, X_KEY).is_err());
@@ -1114,7 +1114,7 @@ mod tests {
         let root = tmp_root();
         let state = live_state(&root);
         fs::create_dir_all(workspace::dir_of(&root, "x")).unwrap();
-        state.keyring.lock().unwrap().insert(PRIMARY_ID, OLD_KEY);
+        state.keyring.lock().insert(PRIMARY_ID, OLD_KEY);
         wrap(&root, "x", OLD_KEY, b"retired").unwrap();
 
         assert_eq!(
@@ -1122,12 +1122,12 @@ mod tests {
             Adoption::Sealed
         );
         assert_eq!(sealed_under(&root, "x", OLD_KEY), X_KEY);
-        assert_eq!(&**state.keyring.lock().unwrap().get("x").unwrap(), X_KEY);
+        assert_eq!(&**state.keyring.lock().get("x").unwrap(), X_KEY);
 
         // A lock lands during the next re-key: the ring is empty, but the app
         // key read before it still seals the copy, and nothing joins the ring.
-        state.session.lock().unwrap().clear_for_test();
-        state.keyring.lock().unwrap().clear();
+        state.session.lock().clear_for_test();
+        state.keyring.lock().clear();
         assert_eq!(
             rekeyed_in(
                 &state,
@@ -1140,7 +1140,7 @@ mod tests {
             Adoption::Sealed
         );
         assert_eq!(sealed_under(&root, "x", OLD_KEY), Y_KEY);
-        assert!(state.keyring.lock().unwrap().is_empty());
+        assert!(state.keyring.lock().is_empty());
 
         // No app key anywhere: the copy of the retired key goes.
         assert_eq!(

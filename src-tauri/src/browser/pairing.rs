@@ -17,7 +17,7 @@ use rowel_broker::lockbox::write_clients;
 /// The clients let into the open vault; none while it is locked.
 pub fn clients(app: &AppHandle) -> Vec<Client> {
     let state = app.state::<AppState>();
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     session.store().map(clients_in).unwrap_or_default()
 }
 
@@ -27,7 +27,7 @@ pub fn clients(app: &AppHandle) -> Vec<Client> {
 /// agent never receives a secret to begin with.
 pub fn set_driven_by_agent(app: &AppHandle, key: &str, driven: bool) -> Result<()> {
     let state = app.state::<AppState>();
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let store = session.store()?;
     let mut clients = clients_in(store);
     let client = clients

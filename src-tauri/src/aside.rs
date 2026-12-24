@@ -92,12 +92,12 @@ type Keyed = Vec<(Workspace, Zeroizing<Vec<u8>>)>;
 /// from it reads it, so a lock lands wholly before this or wholly after.
 fn registry_at(app: &AppHandle, root: &Path, epoch: Epoch) -> Result<(Option<Workspace>, Keyed)> {
     let state = app.state::<AppState>();
-    let _paths = state.workspace_lock.lock().unwrap();
+    let _paths = state.workspace_lock.lock();
     let active = workspace::active_id(app);
     let registry = Registry::load(root);
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     session.store_at(epoch)?;
-    let ring = state.keyring.lock().unwrap();
+    let ring = state.keyring.lock();
     Ok(keyed_in(registry, &active, &ring))
 }
 

@@ -115,7 +115,7 @@ fn unlocked(dir: &Path, entries: &[Entry]) -> (AppState, Epoch) {
     }
     let state = AppState::default();
     let epoch = {
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.lock();
         session.set(key(OPEN), store, false);
         session.epoch()
     };
@@ -123,7 +123,7 @@ fn unlocked(dir: &Path, entries: &[Entry]) -> (AppState, Epoch) {
 }
 
 fn lock(state: &AppState) {
-    state.session.lock().unwrap().clear_for_test();
+    state.session.lock().clear_for_test();
 }
 
 fn extension(name: &str, key: &str) -> Client {
@@ -287,7 +287,7 @@ fn a_lock_ends_everything_read_beside_the_open_lockbox() {
     assert_eq!(beside.totp(&state, &reading(&state), "w1", "gh"), None);
     assert!(beside.roaming_clients(&state, &reading(&state)).is_none());
     beside.remember(&state, &clients);
-    assert!(state.roaming_beside.lock().unwrap().0.is_none());
+    assert!(state.roaming_beside.lock().0.is_none());
     let saved = beside.save(
         &state,
         "w1",
@@ -371,7 +371,7 @@ fn a_code_and_an_update_land_in_the_lockbox_the_login_is_in_and_nowhere_else() {
         Some("s3cret")
     );
     let open_row = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         let record = session.store().unwrap().get("gh").unwrap().unwrap();
         key(OPEN)
             .payload_cipher()
@@ -484,7 +484,7 @@ fn the_pairings_kept_are_the_session_s_for_the_lockboxes_they_were_read_from() {
     );
     let clients = [extension("Chrome", "person")];
     found.remember(&state, &clients);
-    let kept = |beside: &Beside| state.roaming_beside.lock().unwrap().get(beside);
+    let kept = |beside: &Beside| state.roaming_beside.lock().get(beside);
     assert_eq!(kept(&found).unwrap(), clients);
 
     assert_eq!(
@@ -495,7 +495,7 @@ fn the_pairings_kept_are_the_session_s_for_the_lockboxes_they_were_read_from() {
 
     lock(&state);
     let next = {
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.lock();
         session.set(key(OPEN), store_in(open.path(), OPEN), false);
         session.epoch()
     };

@@ -104,7 +104,7 @@ pub(crate) fn persist_tokens(app: &AppHandle, cryptor: &Cryptor, tokens: &Tokens
 /// engine's own refresh.
 pub(crate) fn current_account(app: &AppHandle, cryptor: &Cryptor) -> Option<(Tokens, u64)> {
     let state = app.state::<AppState>();
-    let generation = state.sync_generation.lock().unwrap();
+    let generation = state.sync_generation.lock();
     let tokens = account::read_tokens(app, cryptor).filter(|t| !t.provider.holds_keys())?;
     Some((tokens, *generation))
 }
@@ -166,7 +166,7 @@ pub(crate) fn persist_tokens_if_current(
 /// so [`persist_tokens_if_current`] can reject a result from a disconnected
 /// account.
 pub(crate) fn connection_generation(app: &AppHandle) -> u64 {
-    *app.state::<AppState>().sync_generation.lock().unwrap()
+    *app.state::<AppState>().sync_generation.lock()
 }
 
 /// A store over in-memory `tokens` — consent's result, or an account a caller
@@ -589,7 +589,7 @@ fn sweep_shares(app: &AppHandle) {
     // `run` moved its own cryptor into the store and `Cryptor` is not `Clone`,
     // so take a second from the session — which is also how we notice the vault
     // locked while the sync was in flight.
-    let Ok(cryptor) = app.state::<AppState>().session.lock().unwrap().cryptor() else {
+    let Ok(cryptor) = app.state::<AppState>().session.lock().cryptor() else {
         return;
     };
     if let Err(e) = crate::share::sweep_account(app, cryptor) {

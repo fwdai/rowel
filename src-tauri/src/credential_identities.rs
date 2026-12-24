@@ -204,7 +204,7 @@ mod ios {
         let workspace = crate::workspace::active_id(app);
         let state = app.state::<AppState>();
         let (epoch, cipher, records) = {
-            let session = state.session.lock().unwrap();
+            let session = state.session.lock();
             let records = crate::session::live_records(session.store().ok()?)
                 .map_err(|e| log::warn!("credential identities: could not read the vault: {e}"))
                 .ok()?;

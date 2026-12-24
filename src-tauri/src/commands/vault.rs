@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 // one, so nothing there should hold one.
 #[tauri::command]
 pub fn reveal_entry(id: String, state: State<'_, AppState>) -> Result<Entry> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let mut entry = stored(session.store()?, &session.payload_cipher()?, &id)?;
     // A key saved before this was done on save shows its plate, and a public
     // line that is not its own is not shown as if it were; the next save
@@ -42,7 +42,7 @@ pub fn save_entry(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<EntryMetaDto> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let cipher = session.payload_cipher()?;
     let store = session.store()?;
 
@@ -129,7 +129,7 @@ fn merge_stored(
 // move. `updatedAt` moves, so the change wins the sync race like any edit.
 #[tauri::command]
 pub fn clear_password_history(id: String, state: State<'_, AppState>) -> Result<EntryMetaDto> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let store = session.store()?;
     clear_history_in(store, &session.payload_cipher()?, &id, &now())?;
     meta_dto_of(store, &id)
@@ -159,7 +159,7 @@ pub fn duplicate_entry(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<EntryMetaDto> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let store = session.store()?;
     let copy = duplicate_in(store, &session.payload_cipher()?, &id, title, &now())?;
     credential_identities::publish(&app);
@@ -185,7 +185,7 @@ fn duplicate_in(
 // Tombstone one entry (retained for sync); it drops out of the list.
 #[tauri::command]
 pub fn delete_entry(id: String, app: AppHandle, state: State<'_, AppState>) -> Result<()> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     session.store()?.delete(&id).map_err(store_err)?;
     credential_identities::publish(&app);
     Ok(())
@@ -194,7 +194,7 @@ pub fn delete_entry(id: String, app: AppHandle, state: State<'_, AppState>) -> R
 // The Trash: tombstoned entries' metadata, newest deletion first.
 #[tauri::command]
 pub fn list_deleted(state: State<'_, AppState>) -> Result<Vec<EntryMetaDto>> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     list_deleted_metas(session.store()?)
 }
 
@@ -206,7 +206,7 @@ pub fn restore_entry(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<EntryMetaDto> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let store = session.store()?;
     store.restore(&id).map_err(store_err)?;
     credential_identities::publish(&app);
@@ -217,7 +217,7 @@ pub fn restore_entry(
 // why this empties the row rather than deleting it.
 #[tauri::command]
 pub fn purge_entry(id: String, app: AppHandle, state: State<'_, AppState>) -> Result<()> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     session.store()?.purge(&id).map_err(store_err)?;
     credential_identities::publish(&app);
     Ok(())
@@ -231,7 +231,7 @@ pub fn set_favorite(
     favorite: bool,
     state: State<'_, AppState>,
 ) -> Result<EntryMetaDto> {
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let store = session.store()?;
     store.set_favorite(&id, favorite).map_err(store_err)?;
     meta_dto_of(store, &id)
@@ -275,7 +275,7 @@ pub async fn import_swftx(
     // during the re-seal cannot leave rows sealed under a key the vault no
     // longer has.
     let (cur_cipher, epoch) = {
-        let session = state.session.lock().unwrap();
+        let session = state.session.lock();
         (session.payload_cipher()?, session.epoch())
     };
     let chosen = PathBuf::from(&path);
@@ -298,7 +298,7 @@ pub async fn import_swftx(
     }
 
     // Merge into the open store (upsert by id).
-    let session = state.session.lock().unwrap();
+    let session = state.session.lock();
     let store = session.store_at(epoch)?;
     for record in &records {
         store.upsert(record).map_err(store_err)?;
@@ -411,9 +411,9 @@ pub async fn export_vault(
     // being picked and its password being proved.
     let step = super::setup::begin_step(&state)?;
     let target = {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         let active = workspace::active_id(&app);
-        let ring = state.keyring.lock().unwrap();
+        let ring = state.keyring.lock();
         backup_target(
             &root,
             &Registry::load(&root),
@@ -433,7 +433,7 @@ pub async fn export_vault(
         drop(step);
 
         let pack = {
-            let session = state.session.lock().unwrap();
+            let session = state.session.lock();
             // Guard: the export key must match the unlocked vault.
             prove_password(&session, &candidate)?;
             pack_open(&app, &session, &target)?
@@ -450,9 +450,9 @@ pub async fn export_vault(
         // a lock that landed meanwhile has emptied it, and a password change
         // has put another app key in it than the one just proved.
         let material = {
-            let session = state.session.lock().unwrap();
+            let session = state.session.lock();
             session.key()?;
-            let ring = state.keyring.lock().unwrap();
+            let ring = state.keyring.lock();
             let current = ring
                 .app_key()
                 .is_some_and(|held| bool::from(held.ct_eq(&app_key)));
@@ -477,7 +477,7 @@ pub async fn export_vault(
     )
     .await?;
     let saved = {
-        let _paths = state.workspace_lock.lock().unwrap();
+        let _paths = state.workspace_lock.lock();
         record_saved(&root, &target.sealed_under, dest, &now())
     };
     Ok(saved)

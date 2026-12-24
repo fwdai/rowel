@@ -94,7 +94,7 @@ fn open_source(dir: &Path) -> (AppState, Epoch) {
     attach(&store, SOURCE, "it1", "f1", b"hello");
     let state = AppState::default();
     let epoch = {
-        let mut session = state.session.lock().unwrap();
+        let mut session = state.session.lock();
         session.set(key(SOURCE), store, false);
         session.epoch()
     };
@@ -102,7 +102,7 @@ fn open_source(dir: &Path) -> (AppState, Epoch) {
 }
 
 fn with_source<T>(state: &AppState, read: impl FnOnce(&SqliteStore) -> T) -> T {
-    read(state.session.lock().unwrap().store().unwrap())
+    read(state.session.lock().store().unwrap())
 }
 
 fn run(
@@ -420,7 +420,7 @@ fn a_batch_stops_when_the_session_ends() {
     let (state, epoch) = open_source(source_dir.path());
     let target = store_in(target_dir.path(), TARGET);
     let mut to = Destination::new(&target, &key(TARGET)).unwrap();
-    state.session.lock().unwrap().clear_for_test();
+    state.session.lock().clear_for_test();
 
     let ids = ["it1".to_string()];
     let (report, stopped) = transfer_all(
@@ -457,7 +457,7 @@ fn a_batch_stopped_part_way_reports_what_crossed() {
         Mode::Move,
         |moved| {
             remove_moved(&state, epoch, moved)?;
-            state.session.lock().unwrap().clear_for_test();
+            state.session.lock().clear_for_test();
             Ok(())
         },
     );
