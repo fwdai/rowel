@@ -742,6 +742,52 @@ fn a_site_is_offered_a_login_by_any_of_its_websites_under_its_rule() {
     assert_eq!(listed[0].host, "acme.test");
 }
 
+// A page's URL is held to the scheme and port a login was saved with, in the
+// list and at the fill alike, as on the desktop. A bare domain has neither,
+// so it is matched by host.
+#[test]
+fn a_page_url_is_held_to_the_saved_scheme_and_port() {
+    let (container, root) = container();
+    vault_at(
+        &root,
+        &APP_KEY,
+        &[
+            login("tls", "https://bank.test", "alice", "pw"),
+            login("bare", "bare.test", "alice", "pw"),
+            login("plain", "http://plain.test", "alice", "pw"),
+            login("port", "https://port.test:8443", "alice", "pw"),
+            login("local", "localhost:3000", "alice", "pw"),
+        ],
+    );
+    let vault = open_primary(&container);
+
+    for (site, record, admitted) in [
+        ("https://bank.test/login", "default/tls", true),
+        ("https://bank.test:8443/", "default/tls", true),
+        ("https://online.bank.test/", "default/tls", true),
+        ("http://bank.test/login", "default/tls", false),
+        ("http://online.bank.test/", "default/tls", false),
+        ("bank.test", "default/tls", true),
+        ("https://bare.test/", "default/bare", true),
+        ("http://bare.test/", "default/bare", false),
+        ("http://plain.test/", "default/plain", true),
+        ("https://plain.test/", "default/plain", true),
+        ("https://port.test:8443/", "default/port", true),
+        ("https://port.test/", "default/port", false),
+        ("https://port.test:9443/", "default/port", false),
+        ("port.test", "default/port", true),
+        // As the app publishes that login to QuickType.
+        ("port.test:8443", "default/port", true),
+        ("http://localhost:3000/", "default/local", true),
+        ("http://localhost:4000/", "default/local", false),
+    ] {
+        let expected: &[&str] = if admitted { &[record] } else { &[] };
+        assert_eq!(records(&vault, &[site]), expected, "{site}");
+        let filled = vault.password(record.into(), vec![site.into()]);
+        assert_eq!(filled.is_ok(), admitted, "{site}");
+    }
+}
+
 // The host columns are plaintext the SQLCipher key can rewrite, and carry no
 // rule: a row re-pointed at another site is opened there and refused.
 #[test]

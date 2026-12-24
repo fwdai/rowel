@@ -102,9 +102,10 @@ pub fn login_matches(page_url: &str, login: &Entry) -> bool {
         .any(|website| website_matches(page_url, website))
 }
 
-/// [`login_matches`] for a page known by its host alone (`site`, lowercase):
-/// iOS names the site it fills for by domain, with no scheme or port, so only
-/// the rule's host condition is checked.
+/// [`login_matches`] for a site known by its host alone (`site`, lowercase),
+/// as iOS names an app's associated domain or a QuickType suggestion's: there
+/// is no scheme or port to hold, so only the rule's host condition is checked.
+/// Where iOS gives a page's URL, [`login_matches`] decides.
 pub fn login_matches_host(site: &str, login: &Entry) -> bool {
     login_websites(login)
         .iter()
@@ -143,9 +144,9 @@ pub fn login_hosts(login: &Entry, keep: impl Fn(&Website) -> bool) -> Vec<String
 /// page (the QuickType identities iOS keeps): those of its websites under the
 /// site rule, and no other. iOS offers such a name on the host and on what it
 /// takes to be the same site beneath it, and a tap says which name was
-/// tapped, never which page — the site rule's reach, so nothing is filled
-/// there that the rule would not fill. An `exact` website published this way
-/// would be filled on a subdomain, with nothing left to refuse it by.
+/// tapped, never which page — the site rule's reach over hosts, though not its
+/// scheme and port, which a name does not carry. An `exact` website published
+/// this way would be filled on a subdomain, with nothing left to refuse it by.
 pub fn published_hosts(login: &Entry) -> Vec<String> {
     login_hosts(login, |site| site.rule == MATCH_SITE)
 }

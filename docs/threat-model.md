@@ -3730,11 +3730,14 @@ lockbox, publishes again.
 
 Which pages a suggestion appears on is iOS's decision, made against the
 domain it was published under; a tap then names that domain, not the page.
-That is the site rule's reach and no narrower, so only a website under
-the site rule is published. An `exact` website has no suggestion: one
-would be shown on a page iOS matches to its domain, such as a subdomain,
-and filled there. It is filled from the sheet's own list, where iOS names
-the page and the extension holds `exact` to the host.
+So the extension cannot hold a suggestion to the page's scheme or port: if
+iOS shows one on an `http://` page for a login saved for `https://`, a tap
+fills it there. Over hosts, a domain has the site rule's reach and no
+narrower, so only a website under the site rule is published. An `exact`
+website has no suggestion: one would be shown on a page iOS matches to its
+domain, such as a subdomain, and filled there. It is filled from the
+sheet's own list, where iOS names the page and the extension holds `exact`
+to the host.
 
 ### The shared container
 
@@ -3814,9 +3817,13 @@ and every other's that fills beside it — and the keychain item.
   one row the user picks, and not kept.
 - **Which logins a site gets.** The browser extension's rule
   ([What an extension can reach](#what-an-extension-can-reach)), on the
-  sealed websites, by host alone (`host::login_matches_host`): iOS names a
-  site by domain, so scheme and port are not checked. Under site, the host
-  or a subdomain; under exact, the host itself; under never, nothing.
+  sealed websites. Under site, the host or a subdomain; under exact, the
+  host itself; under never, nothing. Where iOS names a page by its URL,
+  scheme and port count as they do on the desktop (`host::login_matches`):
+  an `http://` page is not offered a login saved for `https://`. Where it
+  gives a bare domain, an app's associated domain or the one a suggestion
+  was published under, there is no scheme or port to check and the host
+  alone decides (`host::login_matches_host`).
 - **A suggestion is not a grant.** Every fill names the sites iOS is filling
   for, and the vault decides by the same rule the list uses, in the lockbox
   the record names. A suggestion iOS still shows for a login since deleted,
