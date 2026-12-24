@@ -107,7 +107,7 @@ quick-xml = "0.42"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # `serde` so a master password can be deserialized straight into a
 # `Zeroizing<String>` at the command boundary and scrubbed when it drops.
-zeroize = { version = "1.8.2", features = ["serde"] }
+zeroize = { version = "1.8.2", features = ["serde", "derive"] }
 tempfile = "3"
 sys-locale = "0.3"
 # OpenSSH key format (RustCrypto). ed25519 only for now: `getrandom` gives the

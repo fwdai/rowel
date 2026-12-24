@@ -278,7 +278,7 @@ pub fn move_env(
         let _ = store.delete_for_good(&entry.id);
         return Err(error);
     }
-    Ok(entry.id)
+    Ok(entry.id.clone())
 }
 
 /// Whether `folder` may be checked, and why not when it may not: any folder

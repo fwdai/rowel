@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fmt;
-use zeroize::Zeroize;
+use std::ops::{Deref, DerefMut};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 // A vault entry. Kept as a single flat struct (rather than an enum) so it
 // round-trips the untyped legacy object shape; `kind` discriminates
@@ -11,7 +12,13 @@ use zeroize::Zeroize;
 //
 // `Debug` is written by hand (below), not derived: the fields are the secrets
 // the vault exists to keep, and a derived impl would print every one of them.
-#[derive(Clone, Default, Serialize, Deserialize)]
+//
+// `ZeroizeOnDrop` overwrites every field, secret or not, when an entry is
+// dropped. The derive asks `Zeroize` of each field's type, so a field added
+// with a type that cannot be scrubbed does not compile. It covers an entry
+// that is dropped, not a value assigned over: whoever replaces a secret field
+// scrubs the old value first. `Drop` also rules out `..base` literals.
+#[derive(Clone, Default, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct Entry {
     pub id: String,
     #[serde(rename = "type")]
@@ -210,13 +217,73 @@ pub struct Entry {
     /// [`Entry::redacted`]), and put back from the stored row by a save that
     /// comes from there (see [`Entry::keep_unknown`]).
     #[serde(flatten)]
-    pub unknown: Map<String, Value>,
+    pub unknown: Unknown,
+}
+
+/// The payload keys this build does not know, with their values: a newer
+/// build's, so any of them may be a secret. `serde_json`'s types cannot be
+/// scrubbed, so this one walks them.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Unknown(Map<String, Value>);
+
+impl Deref for Unknown {
+    type Target = Map<String, Value>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Unknown {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Zeroize for Unknown {
+    fn zeroize(&mut self) {
+        zeroize_map(&mut self.0);
+    }
+}
+
+impl Drop for Unknown {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Unknown {}
+
+// How many there are, and nothing of what they hold.
+impl fmt::Debug for Unknown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Unknown({} keys)", self.0.len())
+    }
+}
+
+/// Scrub every key and string in a JSON object, leaving it empty.
+pub fn zeroize_map(map: &mut Map<String, Value>) {
+    for (mut key, mut value) in std::mem::take(map) {
+        key.zeroize();
+        zeroize_json(&mut value);
+    }
+}
+
+/// Scrub every string in a JSON value, leaving it `null`.
+pub fn zeroize_json(value: &mut Value) {
+    match value {
+        Value::String(s) => s.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(zeroize_json),
+        Value::Object(map) => zeroize_map(map),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+    *value = Value::Null;
 }
 
 /// One website of a login, and the rule a page has to meet to be offered it.
 /// `match` is [`MATCH_SITE`] when absent. Keys this build does not know are
 /// kept in `unknown` and written back.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct Website {
     pub url: String,
     /// One of [`MATCH_SITE`], [`MATCH_EXACT`], [`MATCH_NEVER`]; any other
@@ -224,7 +291,7 @@ pub struct Website {
     #[serde(rename = "match", default = "site_rule")]
     pub rule: String,
     #[serde(flatten)]
-    pub unknown: Map<String, Value>,
+    pub unknown: Unknown,
 }
 
 /// The website's host and its subdomains, as `host::host_matches` has it.
@@ -257,7 +324,7 @@ impl Website {
         Self {
             url: url.into(),
             rule: rule.to_string(),
-            unknown: Map::new(),
+            unknown: Unknown::default(),
         }
     }
 }
@@ -275,20 +342,11 @@ pub const PORTRAIT_PREFIX: &str = "data:image/jpeg;base64,";
 pub const PORTRAIT_MAX_LEN: usize = 128 * 1024;
 
 /// One password a login no longer uses, and when it stopped (RFC3339).
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct PasswordHistoryItem {
     pub password: String,
     #[serde(rename = "replacedAt")]
     pub replaced_at: String,
-}
-
-// A previous password is scrubbed wherever it is dropped — off the end of a
-// capped list, with a cleared history, with a list the webview sent and the
-// save ignored — rather than left on the heap for the allocator.
-impl Drop for PasswordHistoryItem {
-    fn drop(&mut self) {
-        self.password.zeroize();
-    }
 }
 
 // When it was replaced, and never what it was.
@@ -342,12 +400,13 @@ impl Entry {
     /// keys are the same case: nothing in this build's UI can show them, and
     /// [`Entry::keep_unknown`] puts them back.
     ///
-    /// It consumes the entry and scrubs the keys where they lie: a copy that
-    /// was cloned and then cleared would leave the key bytes on the heap for
-    /// whatever reads freed memory next.
+    /// It consumes the entry, so the keys are scrubbed where they lie rather
+    /// than left behind in an original the caller still holds.
     pub fn redacted(mut self) -> Entry {
-        self.zeroize_passkey_keys();
-        self.unknown.clear();
+        for passkey in self.passkeys.iter_mut().flatten() {
+            passkey.private_key.zeroize();
+        }
+        self.unknown.zeroize();
         self
     }
 
@@ -359,10 +418,9 @@ impl Entry {
     /// password history and rotation stamp, which are the original's past and
     /// not the copy's; and its star.
     ///
-    /// It consumes the entry, as [`Entry::redacted`] does, so the passkey keys
-    /// left behind are scrubbed where they lie.
+    /// It consumes the entry, as [`Entry::redacted`] does; what is left behind
+    /// is scrubbed as it drops.
     pub fn duplicate(mut self, id: String, title: String, now: &str) -> Entry {
-        self.zeroize_passkey_keys();
         self.passkeys = None;
         self.password_history = None;
         self.password_updated_at = None;
@@ -483,15 +541,6 @@ impl Entry {
         }
     }
 
-    /// Scrub every passkey private key on this entry, leaving each blank.
-    /// [`Zeroize`] for `String` overwrites the bytes before emptying it, which
-    /// `String::clear` on its own does not.
-    fn zeroize_passkey_keys(&mut self) {
-        for passkey in self.passkeys.iter_mut().flatten() {
-            passkey.private_key.zeroize();
-        }
-    }
-
     /// The name a login signs in with: its username, or its email when the
     /// username is blank — plenty of sites take the address, and an imported
     /// login often carries only that. What the browser extension fills and
@@ -544,11 +593,8 @@ impl Entry {
     ///
     /// Everything this reads off `stored` is *taken* out of it, never copied:
     /// the history and the stamp move to `self`, and the old password either
-    /// goes into the history or — unchanged, or blank — is scrubbed here, so
-    /// the stored row is left holding no password at all. Every save unseals
-    /// the stored row, a title-only edit included, and whoever drops that row
-    /// afterwards scrubs only what they know about; this is the one place that
-    /// knows about the password.
+    /// goes into the history or — unchanged, or blank — is scrubbed here,
+    /// since a string taken out of an entry is no longer covered by its drop.
     pub fn record_password_change(&mut self, stored: Option<&mut Entry>, now: &str) {
         let (history, stamp, mut old) = match stored {
             Some(s) => (
@@ -594,20 +640,12 @@ impl Entry {
     /// missing is the stored credential this one claims to be).
     ///
     /// Every incoming passkey is checked against the stored row before any key
-    /// moves, so a refusal leaves `self` exactly as it arrived: a merge that
-    /// moved as it went would strand the keys it had already moved in an entry
-    /// the caller is about to drop, unscrubbed.
+    /// moves, so a refusal leaves `self` exactly as it arrived.
     ///
     /// The stored entry is consumed: each key is moved across rather than
-    /// copied, and whatever is left of it — the keys of passkeys the edit
-    /// dropped, or all of them if the merge was refused — is scrubbed here, on
-    /// every path out, rather than left on the heap for its drop.
+    /// copied, and whatever is left of it is scrubbed as it drops here.
     pub fn restore_passkey_keys(&mut self, mut stored: Option<Entry>) -> Result<()> {
-        let merged = self.take_passkey_keys(stored.as_mut());
-        if let Some(stored) = stored.as_mut() {
-            stored.zeroize_passkey_keys();
-        }
-        merged
+        self.take_passkey_keys(stored.as_mut())
     }
 
     fn take_passkey_keys(&mut self, stored: Option<&mut Entry>) -> Result<()> {
@@ -653,7 +691,7 @@ impl Entry {
 /// never re-encoded, so a round-trip through import/export is byte-exact.
 /// `private_key` is a secret and only ever lives inside the sealed payload —
 /// which is why `Debug` is hand-written below and leaves it out.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase")]
 pub struct Passkey {
     pub credential_id: String,
@@ -697,7 +735,7 @@ impl fmt::Debug for Passkey {
 /// [`ExtraField::is_secret`] is the one reader of that. Otherwise `type` names
 /// the type, and no `type` is [`FIELD_TEXT`], which is how every field
 /// written before types existed reads. See [`ExtraField::field_type`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct ExtraField {
     pub label: String,
     pub value: String,
@@ -717,7 +755,17 @@ pub struct ExtraField {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     #[serde(flatten)]
-    pub unknown: Map<String, Value>,
+    pub unknown: Unknown,
+}
+
+// What the field is called and what type it is, never its value.
+impl fmt::Debug for ExtraField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtraField")
+            .field("label", &self.label)
+            .field("type", &self.field_type())
+            .finish_non_exhaustive()
+    }
 }
 
 pub const FIELD_TEXT: &str = "text";
@@ -738,7 +786,8 @@ impl ExtraField {
             secret: field_type == FIELD_SECRET,
             field_type: (field_type != FIELD_TEXT && field_type != FIELD_SECRET)
                 .then(|| field_type.to_string()),
-            ..Self::default()
+            key: None,
+            unknown: Unknown::default(),
         }
     }
 
@@ -889,12 +938,21 @@ pub struct GeneratorOptions {
 /// the OpenSSH PEM private block, the single-line public key, and the
 /// `SHA256:…` fingerprint. Keyed like the `ssh` draft, so the generator's
 /// output can be handed straight to a new entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase")]
 pub struct SshKeyPair {
     pub private_key: String,
     pub public_key: String,
     pub fingerprint: String,
+}
+
+// Which key it is, never the private half.
+impl fmt::Debug for SshKeyPair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SshKeyPair")
+            .field("fingerprint", &self.fingerprint)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -956,22 +1014,141 @@ mod tests {
     }
 
     fn login(passkeys: Vec<Passkey>) -> Entry {
-        Entry {
-            id: "l1".into(),
-            kind: "login".into(),
-            title: "Site".into(),
-            passkeys: Some(passkeys),
-            ..Entry::default()
-        }
+        let mut entry = Entry::default();
+        entry.id = "l1".into();
+        entry.kind = "login".into();
+        entry.title = "Site".into();
+        entry.passkeys = Some(passkeys);
+        entry
+    }
+
+    // Fails to build when one of these stops scrubbing itself as it drops.
+    #[test]
+    fn every_type_that_holds_a_secret_scrubs_itself_on_drop() {
+        fn scrubs<T: ZeroizeOnDrop>() {}
+        scrubs::<Entry>();
+        scrubs::<Website>();
+        scrubs::<Passkey>();
+        scrubs::<ExtraField>();
+        scrubs::<PasswordHistoryItem>();
+        scrubs::<Unknown>();
+        scrubs::<SshKeyPair>();
+    }
+
+    // Every member is named, so one added to `Entry` and not here fails to
+    // build. Scrubbed, the entry serializes as an empty one does.
+    #[test]
+    fn scrubbing_an_entry_clears_every_field() {
+        let mut entry = Entry {
+            id: "s".into(),
+            kind: "s".into(),
+            title: "s".into(),
+            username: Some("s".into()),
+            password: Some("s".into()),
+            website: Some("s".into()),
+            websites: Some(vec![Website::new("s", "s")]),
+            email: Some("s".into()),
+            otp: Some("s".into()),
+            note: Some("s".into()),
+            number: Some("s".into()),
+            month: Some("s".into()),
+            year: Some("s".into()),
+            cvc: Some("s".into()),
+            pin: Some("s".into()),
+            name: Some("s".into()),
+            doc_type: Some("s".into()),
+            country: Some("s".into()),
+            nationality: Some("s".into()),
+            birth_date: Some("s".into()),
+            sex: Some("s".into()),
+            issue_date: Some("s".into()),
+            expiry_date: Some("s".into()),
+            authority: Some("s".into()),
+            personal_number: Some("s".into()),
+            categories: Some("s".into()),
+            color: Some("s".into()),
+            portrait: Some("s".into()),
+            private_key: Some("s".into()),
+            public_key: Some("s".into()),
+            fingerprint: Some("s".into()),
+            passphrase: Some("s".into()),
+            body: Some("s".into()),
+            file_name: Some("s".into()),
+            api_key: Some("s".into()),
+            environment: Some("s".into()),
+            base_url: Some("s".into()),
+            scopes: Some("s".into()),
+            token_url: Some("s".into()),
+            client_id: Some("s".into()),
+            client_secret: Some("s".into()),
+            tags: Some(vec!["s".into()]),
+            passkeys: Some(vec![passkey("s", "s")]),
+            extra: Some(vec![ExtraField::typed("s", "s", FIELD_SECRET)]),
+            template: Some("s".into()),
+            favorite: true,
+            created_at: Some("s".into()),
+            updated_at: Some("s".into()),
+            password_updated_at: Some("s".into()),
+            password_history: Some(vec![PasswordHistoryItem {
+                password: "s".into(),
+                replaced_at: "s".into(),
+            }]),
+            unknown: Unknown(Map::from_iter([("s".to_string(), "s".into())])),
+        };
+        entry.zeroize();
+        assert_eq!(
+            serde_json::to_value(&entry).unwrap(),
+            serde_json::to_value(Entry::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn scrubbing_clears_the_nested_types() {
+        let mut key = passkey("c1", "k1");
+        key.zeroize();
+        assert!(key.private_key.is_empty() && key.credential_id.is_empty());
+
+        let mut field = ExtraField::typed("PIN", "1234", FIELD_SECRET);
+        field.unknown.insert("hint".into(), "h".into());
+        field.zeroize();
+        assert!(field.value.is_empty() && field.unknown.is_empty());
+
+        let mut previous = PasswordHistoryItem {
+            password: "old".into(),
+            replaced_at: "then".into(),
+        };
+        previous.zeroize();
+        assert!(previous.password.is_empty());
+    }
+
+    // `serde_json`'s types cannot scrub themselves, so the walk is ours: every
+    // string at every depth.
+    #[test]
+    fn scrubbing_json_reaches_every_depth() {
+        let mut value = serde_json::json!({"a": ["s", {"b": "s"}], "c": 1});
+        zeroize_json(&mut value);
+        assert_eq!(value, Value::Null);
+
+        let mut unknown = Unknown(Map::from_iter([("k".to_string(), "v".into())]));
+        unknown.zeroize();
+        assert!(unknown.is_empty());
+    }
+
+    #[test]
+    fn debug_output_holds_no_value() {
+        let mut field = ExtraField::typed("PIN", "hunter2", FIELD_SECRET);
+        field.unknown.insert("hint".into(), "hunter2".into());
+        assert!(!format!("{field:?} {:?}", field.unknown).contains("hunter2"));
     }
 
     // The username when there is one, the email when the username is blank.
     #[test]
     fn a_login_signs_in_with_its_username_or_else_its_email() {
-        let mut entry = Entry {
-            username: Some("alice".into()),
-            email: Some("alice@acme.test".into()),
-            ..Entry::default()
+        let mut entry = {
+            let mut entry = Entry::default();
+            entry.username = Some("alice".into());
+            entry.email = Some("alice@acme.test".into());
+            entry
         };
         assert_eq!(entry.login_name(), Some("alice"));
         entry.username = Some(String::new());
@@ -1020,9 +1197,10 @@ mod tests {
             "risk": {"score": 3}
         }))
         .unwrap();
-        let source = Entry {
-            passkeys: Some(vec![passkey("c1", "k1")]),
-            ..source
+        let source = {
+            let mut entry = source;
+            entry.passkeys = Some(vec![passkey("c1", "k1")]);
+            entry
         };
         const NOW: &str = "2026-09-26T12:00:00.000Z";
 
@@ -1089,7 +1267,7 @@ mod tests {
 
         incoming.restore_passkey_keys(Some(stored)).unwrap();
 
-        let passkeys = incoming.passkeys.unwrap();
+        let passkeys = incoming.passkeys.take().unwrap();
         assert_eq!(passkeys[0].credential_id, "c2");
         assert_eq!(passkeys[0].private_key, "k2");
         assert_eq!(passkeys[1].private_key, "k1");
@@ -1103,7 +1281,7 @@ mod tests {
 
         incoming.restore_passkey_keys(Some(stored)).unwrap();
 
-        let passkeys = incoming.passkeys.unwrap();
+        let passkeys = incoming.passkeys.take().unwrap();
         assert_eq!(passkeys.len(), 1);
         assert_eq!(passkeys[0].credential_id, "c2");
         assert_eq!(passkeys[0].private_key, "k2");
@@ -1156,6 +1334,7 @@ mod tests {
         ));
         assert!(incoming
             .passkeys
+            .as_ref()
             .unwrap()
             .iter()
             .all(|p| p.private_key.is_empty()));
@@ -1230,9 +1409,10 @@ mod tests {
 
     #[test]
     fn a_portrait_is_a_small_inline_jpeg_or_nothing() {
-        let with = |portrait: Option<String>| Entry {
-            portrait,
-            ..Default::default()
+        let with = |portrait: Option<String>| {
+            let mut entry = Entry::default();
+            entry.portrait = portrait;
+            entry
         };
         assert!(with(None).has_valid_portrait());
         assert!(with(Some(String::new())).has_valid_portrait());
@@ -1495,7 +1675,7 @@ mod tests {
         let urls = |e: &Entry| -> Vec<(String, String)> {
             e.all_websites()
                 .into_iter()
-                .map(|w| (w.url, w.rule))
+                .map(|w| (w.url.clone(), w.rule.clone()))
                 .collect()
         };
         assert_eq!(
@@ -1505,15 +1685,17 @@ mod tests {
                 ("https://b.test".to_string(), "exact".to_string())
             ]
         );
-        let one = Entry {
-            website: Some("https://a.test".into()),
-            ..Entry::default()
+        let one = {
+            let mut entry = Entry::default();
+            entry.website = Some("https://a.test".into());
+            entry
         };
         assert_eq!(urls(&one), [("https://a.test".into(), "site".into())]);
-        let blank = Entry {
-            website: Some("  ".into()),
-            websites: Some(vec![]),
-            ..Entry::default()
+        let blank = {
+            let mut entry = Entry::default();
+            entry.website = Some("  ".into());
+            entry.websites = Some(vec![]);
+            entry
         };
         assert!(urls(&blank).is_empty());
     }
@@ -1524,33 +1706,36 @@ mod tests {
     #[test]
     fn settling_keeps_the_other_websites_and_follows_the_first() {
         let stored = two_sites();
-        let mut renamed = Entry {
-            title: "Renamed".into(),
-            ..two_sites()
+        let mut renamed = {
+            let mut entry = two_sites();
+            entry.title = "Renamed".into();
+            entry
         };
         renamed.settle_websites(Some(&stored));
         assert_eq!(renamed.websites, two_sites().websites);
         assert_eq!(renamed.website.as_deref(), Some("https://a.test/login"));
 
-        let mut moved = Entry {
-            website: Some("https://a2.test".into()),
-            ..two_sites()
+        let mut moved = {
+            let mut entry = two_sites();
+            entry.website = Some("https://a2.test".into());
+            entry
         };
         moved.settle_websites(Some(&stored));
-        let list = moved.websites.unwrap();
+        let list = moved.websites.clone().unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].url, "https://a2.test");
         assert_eq!(list[0].rule, MATCH_SITE);
-        assert_eq!(list[1], two_sites().websites.unwrap()[1]);
+        assert_eq!(list[1], two_sites().websites.as_ref().unwrap()[1]);
     }
 
     // Clearing the website takes the first one off and the next one becomes
     // the login's website; the last one gone, there is no list.
     #[test]
     fn a_cleared_website_gives_way_to_the_next() {
-        let mut cleared = Entry {
-            website: Some(String::new()),
-            ..two_sites()
+        let mut cleared = {
+            let mut entry = two_sites();
+            entry.website = Some(String::new());
+            entry
         };
         cleared.settle_websites(Some(&two_sites()));
         assert_eq!(cleared.website.as_deref(), Some("https://b.test"));
@@ -1564,10 +1749,11 @@ mod tests {
         assert_eq!(cleared.websites, None);
         assert_eq!(cleared.website.as_deref(), Some(""));
 
-        let mut empty = Entry {
-            website: Some("https://a.test".into()),
-            websites: Some(vec![]),
-            ..Entry::default()
+        let mut empty = {
+            let mut entry = Entry::default();
+            entry.website = Some("https://a.test".into());
+            entry.websites = Some(vec![]);
+            entry
         };
         empty.settle_websites(None);
         assert_eq!(empty.websites, None);
@@ -1584,21 +1770,23 @@ mod tests {
         swapped.websites.as_mut().unwrap().reverse();
         swapped.settle_websites(Some(&stored));
         assert_eq!(swapped.website.as_deref(), Some("https://b.test"));
-        let list = swapped.websites.unwrap();
+        let list = swapped.websites.clone().unwrap();
         assert_eq!(list[0].rule, MATCH_EXACT);
         assert_eq!(list[1].url, "https://a.test/login");
 
-        let mut emptied = Entry {
-            websites: Some(vec![]),
-            ..two_sites()
+        let mut emptied = {
+            let mut entry = two_sites();
+            entry.websites = Some(vec![]);
+            entry
         };
         emptied.settle_websites(Some(&stored));
         assert_eq!(emptied.website, None);
         assert_eq!(emptied.websites, None);
 
-        let mut fresh = Entry {
-            website: None,
-            ..two_sites()
+        let mut fresh = {
+            let mut entry = two_sites();
+            entry.website = None;
+            entry
         };
         fresh.settle_websites(None);
         assert_eq!(fresh.website.as_deref(), Some("https://a.test/login"));
@@ -1623,9 +1811,10 @@ mod tests {
             ]
         }))
         .unwrap();
-        let mut renamed = Entry {
-            title: "Renamed".into(),
-            ..stored.clone()
+        let mut renamed = {
+            let mut entry = stored.clone();
+            entry.title = "Renamed".into();
+            entry
         };
         renamed.settle_websites(Some(&stored));
         assert_eq!(renamed.websites, stored.websites);
@@ -1650,9 +1839,10 @@ mod tests {
             ]
         }))
         .unwrap();
-        let mut same = Entry {
-            website: Some("https://b.test".into()),
-            ..plain.clone()
+        let mut same = {
+            let mut entry = plain.clone();
+            entry.website = Some("https://b.test".into());
+            entry
         };
         same.settle_websites(Some(&plain));
         let urls: Vec<&str> = same
@@ -1664,15 +1854,16 @@ mod tests {
         assert_eq!(urls, ["https://b.test", "https://c.test", "https://c.test"]);
         assert_eq!(same.website.as_deref(), Some("https://b.test"));
 
-        let mut differing = Entry {
-            website: Some("https://b.test".into()),
-            ..two_sites()
+        let mut differing = {
+            let mut entry = two_sites();
+            entry.website = Some("https://b.test".into());
+            entry
         };
         differing.settle_websites(Some(&two_sites()));
-        let list = differing.websites.unwrap();
+        let list = differing.websites.clone().unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0], Website::new("https://b.test", MATCH_SITE));
-        assert_eq!(list[1], two_sites().websites.unwrap()[1]);
+        assert_eq!(list[1], two_sites().websites.as_ref().unwrap()[1]);
     }
 
     // A custom item is its title, fields and note, and names its template.
@@ -1740,13 +1931,12 @@ mod tests {
     const NOW: &str = "2026-09-26T12:00:00.000Z";
 
     fn with_password(password: &str) -> Entry {
-        Entry {
-            id: "l1".into(),
-            kind: "login".into(),
-            title: "Site".into(),
-            password: Some(password.into()),
-            ..Entry::default()
-        }
+        let mut entry = Entry::default();
+        entry.id = "l1".into();
+        entry.kind = "login".into();
+        entry.title = "Site".into();
+        entry.password = Some(password.into());
+        entry
     }
 
     fn previous(password: &str, at: &str) -> PasswordHistoryItem {
@@ -1773,14 +1963,16 @@ mod tests {
     // and the stamp stays the stored one.
     #[test]
     fn an_unchanged_password_records_nothing() {
-        let mut stored = Entry {
-            password_updated_at: Some(THEN.into()),
-            password_history: Some(vec![previous("older", THEN)]),
-            ..with_password("same")
+        let mut stored = {
+            let mut entry = with_password("same");
+            entry.password_updated_at = Some(THEN.into());
+            entry.password_history = Some(vec![previous("older", THEN)]);
+            entry
         };
-        let mut incoming = Entry {
-            title: "Renamed".into(),
-            ..with_password("same")
+        let mut incoming = {
+            let mut entry = with_password("same");
+            entry.title = "Renamed".into();
+            entry
         };
 
         incoming.record_password_change(Some(&mut stored), NOW);
@@ -1811,13 +2003,11 @@ mod tests {
     // or missing.
     #[test]
     fn a_cleared_password_is_kept_as_a_previous_one() {
-        for mut cleared in [
-            with_password(""),
-            Entry {
-                password: None,
-                ..with_password("")
-            },
-        ] {
+        for mut cleared in [with_password(""), {
+            let mut entry = with_password("");
+            entry.password = None;
+            entry
+        }] {
             // Fresh each time: the old password is moved out by the first call.
             let mut stored = with_password("old");
             cleared.record_password_change(Some(&mut stored), NOW);
@@ -1838,9 +2028,10 @@ mod tests {
         assert_eq!(stored.password_history, None);
         assert_eq!(stored.password_updated_at, None);
 
-        let mut stored = Entry {
-            password_history: Some(vec![previous("older", THEN)]),
-            ..with_password("same")
+        let mut stored = {
+            let mut entry = with_password("same");
+            entry.password_history = Some(vec![previous("older", THEN)]);
+            entry
         };
         let mut incoming = with_password("same");
         incoming.record_password_change(Some(&mut stored), NOW);
@@ -1862,7 +2053,7 @@ mod tests {
             stored = next;
         }
 
-        let history = stored.password_history.unwrap();
+        let history = stored.password_history.clone().unwrap();
         assert_eq!(history.len(), PASSWORD_HISTORY_CAP);
         assert_eq!(
             history[0].password,
@@ -1879,14 +2070,16 @@ mod tests {
     // so a webview cannot plant a "previous" password or backdate a rotation.
     #[test]
     fn a_supplied_history_and_stamp_are_ignored() {
-        let mut stored = Entry {
-            password_updated_at: Some(THEN.into()),
-            ..with_password("same")
+        let mut stored = {
+            let mut entry = with_password("same");
+            entry.password_updated_at = Some(THEN.into());
+            entry
         };
-        let mut forged = Entry {
-            password_updated_at: Some("1999-01-01T00:00:00Z".into()),
-            password_history: Some(vec![previous("planted", THEN)]),
-            ..with_password("same")
+        let mut forged = {
+            let mut entry = with_password("same");
+            entry.password_updated_at = Some("1999-01-01T00:00:00Z".into());
+            entry.password_history = Some(vec![previous("planted", THEN)]);
+            entry
         };
 
         forged.record_password_change(Some(&mut stored), NOW);
@@ -1901,9 +2094,10 @@ mod tests {
     fn a_cleared_history_stays_cleared_until_the_password_changes() {
         let mut cleared = with_password("current");
 
-        let mut edit = Entry {
-            password_history: Some(vec![previous("stale", THEN)]),
-            ..with_password("current")
+        let mut edit = {
+            let mut entry = with_password("current");
+            entry.password_history = Some(vec![previous("stale", THEN)]);
+            entry
         };
         edit.record_password_change(Some(&mut cleared), NOW);
         assert_eq!(edit.password_history, None);
@@ -1920,9 +2114,10 @@ mod tests {
     // previous password.
     #[test]
     fn the_history_serializes_camel_case_and_debug_hides_it() {
-        let entry = Entry {
-            password_history: Some(vec![previous("hunter2", THEN)]),
-            ..with_password("now")
+        let entry = {
+            let mut entry = with_password("now");
+            entry.password_history = Some(vec![previous("hunter2", THEN)]);
+            entry
         };
         let out = serde_json::to_value(&entry).unwrap();
         assert_eq!(out["passwordHistory"][0]["password"], "hunter2");

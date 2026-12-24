@@ -90,21 +90,6 @@ impl<'a> SessionVault<'a> {
         }
     }
 
-    // Every live login, unsealed. There is no rp_id column, so a lookup costs
-    // one unseal per login entry — fine for a personal vault, and the price of
-    // keeping passkeys entirely inside the sealed payload. A `passkey_rp_id`
-    // column (or an index table) is the fix if it ever shows up in a profile.
-    fn logins(&self) -> Result<Vec<Entry>> {
-        let metas = self.store.list().map_err(store_err)?;
-        let mut entries = Vec::new();
-        for meta in metas.iter().filter(|m| m.kind == "login") {
-            if let Some(record) = self.store.get(&meta.id).map_err(store_err)? {
-                entries.push(self.cipher.unseal(&record.id, &record.payload)?);
-            }
-        }
-        Ok(entries)
-    }
-
     fn save(&self, entry: &Entry) -> Result<()> {
         let payload = self.cipher.seal(entry)?;
         let record = migrate::build_record(entry, payload)?;
@@ -117,24 +102,30 @@ impl<'a> SessionVault<'a> {
 }
 
 impl PasskeyVault for SessionVault<'_> {
+    // There is no rp_id column, so a lookup costs one unseal per login entry —
+    // fine for a personal vault, and the price of keeping passkeys entirely
+    // inside the sealed payload. A `passkey_rp_id` column (or an index table)
+    // is the fix if it ever shows up in a profile. One login is open at a
+    // time, and only the passkeys for `rp_id` outlive it.
     fn find(&self, rp_id: &str) -> Result<Vec<Stored>> {
-        let mut found: Vec<Stored> = self
-            .logins()?
-            .into_iter()
-            .flat_map(|entry| {
-                let id = entry.id.clone();
-                entry
-                    .passkeys
-                    .unwrap_or_default()
+        let metas = self.store.list().map_err(store_err)?;
+        let mut found = Vec::new();
+        for meta in metas.iter().filter(|m| m.kind == "login") {
+            let Some(record) = self.store.get(&meta.id).map_err(store_err)? else {
+                continue;
+            };
+            let mut entry = self.cipher.unseal(&record.id, &record.payload)?;
+            let passkeys = entry.passkeys.take().unwrap_or_default();
+            found.extend(
+                passkeys
                     .into_iter()
                     .filter(|p| p.rp_id == rp_id)
-                    .map(move |passkey| Stored {
-                        entry_id: id.clone(),
+                    .map(|passkey| Stored {
+                        entry_id: record.id.clone(),
                         passkey,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+                    }),
+            );
+        }
         sort_newest_first(&mut found);
         Ok(found)
     }
@@ -196,20 +187,19 @@ impl SessionVault<'_> {
 // a later `insert` all key off the same host.
 fn new_login(passkey: &Passkey) -> Entry {
     let now = chrono::Utc::now().to_rfc3339();
-    Entry {
-        id: migrate::new_entry_id(),
-        kind: "login".into(),
-        title: passkey
-            .rp_name
-            .clone()
-            .unwrap_or_else(|| passkey.rp_id.clone()),
-        username: Some(passkey.user_name.clone()),
-        website: Some(format!("https://{}", passkey.rp_id)),
-        passkeys: Some(vec![passkey.clone()]),
-        created_at: Some(now.clone()),
-        updated_at: Some(now),
-        ..Default::default()
-    }
+    let mut entry = Entry::default();
+    entry.id = migrate::new_entry_id();
+    entry.kind = "login".into();
+    entry.title = passkey
+        .rp_name
+        .clone()
+        .unwrap_or_else(|| passkey.rp_id.clone());
+    entry.username = Some(passkey.user_name.clone());
+    entry.website = Some(format!("https://{}", passkey.rp_id));
+    entry.passkeys = Some(vec![passkey.clone()]);
+    entry.created_at = Some(now.clone());
+    entry.updated_at = Some(now);
+    entry
 }
 
 // Newest first: `get_assertion` takes the first credential it is offered.
@@ -317,7 +307,7 @@ impl<V: PasskeyVault> passkey_authenticator::CredentialStore for VaultCredential
         // an import can leave two records under one id — and not merely the
         // first the vault lists under the id.
         let chosen = self.chosen.lock().unwrap().clone();
-        let stored = self
+        let mut stored = self
             .vault
             .find(&cred.rp_id)
             .map_err(vault_err)?
@@ -328,12 +318,9 @@ impl<V: PasskeyVault> passkey_authenticator::CredentialStore for VaultCredential
 
         // Only the counter can change on an update, and only for an imported
         // credential that already had a non-zero one (see `to_passkey_types`).
-        let updated = Passkey {
-            counter: cred.counter.unwrap_or(0),
-            ..stored.passkey
-        };
+        stored.passkey.counter = cred.counter.unwrap_or(0);
         self.vault
-            .update(&stored.entry_id, &updated)
+            .update(&stored.entry_id, &stored.passkey)
             .map_err(vault_err)
     }
 

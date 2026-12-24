@@ -11,6 +11,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use tauri::State;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::error::{Error, Result};
 use crate::grants::{PathGrants, Purpose};
@@ -23,13 +24,22 @@ use crate::store::migrate;
 // it whole into the webview would only ever be a mistake.
 pub(crate) const MAX_BYTES: u64 = 1024 * 1024;
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, PartialEq, Zeroize, ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvFile {
     pub file_name: String,
     pub body: String,
     /// The title proposed for the item the file becomes ([`propose_title`]).
     pub title: String,
+}
+
+// What the file is called, never what is in it.
+impl std::fmt::Debug for EnvFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnvFile")
+            .field("file_name", &self.file_name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// `.env`, `.env.local`, `production.env` — what the env kind is named like.
@@ -125,16 +135,15 @@ pub fn propose_title(path: &Path) -> String {
 #[cfg_attr(not(desktop), allow(dead_code))]
 pub fn new_entry(path: &Path, body: String) -> Entry {
     let now = super::vault::now();
-    Entry {
-        id: migrate::new_entry_id(),
-        kind: "env".into(),
-        title: propose_title(path),
-        file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()),
-        body: Some(body),
-        created_at: Some(now.clone()),
-        updated_at: Some(now),
-        ..Default::default()
-    }
+    let mut entry = Entry::default();
+    entry.id = migrate::new_entry_id();
+    entry.kind = "env".into();
+    entry.title = propose_title(path);
+    entry.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    entry.body = Some(body);
+    entry.created_at = Some(now.clone());
+    entry.updated_at = Some(now);
+    entry
 }
 
 // The command's body, split out so the refusals can be tested without a Tauri

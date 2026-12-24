@@ -15,6 +15,10 @@ use std::io;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use crypto_box::{aead::Aead, Nonce, PublicKey, SalsaBox, SecretKey};
 use serde_json::{json, Map, Value};
+use zeroize::Zeroizing;
+
+use rowel_core::crypto::scrubbed_json;
+use rowel_core::models::zeroize_map;
 
 use crate::proof::{self, Identity};
 use crate::protocol::{increment, str_of, Code, KEY_PROOFS, NONCE_LEN};
@@ -128,7 +132,9 @@ impl Channel {
         };
         inner.insert("action".into(), action.into());
         let nonce = fresh_nonce();
-        let plain = serde_json::to_vec(&Value::Object(inner)).map_err(|_| ChannelError::Sealing)?;
+        let plain = scrubbed_json(&inner);
+        zeroize_map(&mut inner);
+        let plain = plain.map_err(|_| ChannelError::Sealing)?;
         let cipher = sealed
             .encrypt(Nonce::from_slice(&nonce), plain.as_slice())
             .map_err(|_| ChannelError::Sealing)?;
@@ -166,9 +172,11 @@ impl Channel {
         let cipher = STANDARD
             .decode(str_of(reply, "message"))
             .map_err(|_| ChannelError::BadReply)?;
-        let plain = sealed
-            .decrypt(Nonce::from_slice(&expected), cipher.as_slice())
-            .map_err(|_| ChannelError::BadReply)?;
+        let plain = Zeroizing::new(
+            sealed
+                .decrypt(Nonce::from_slice(&expected), cipher.as_slice())
+                .map_err(|_| ChannelError::BadReply)?,
+        );
         let Ok(Value::Object(message)) = serde_json::from_slice::<Value>(&plain) else {
             return Err(ChannelError::BadReply);
         };

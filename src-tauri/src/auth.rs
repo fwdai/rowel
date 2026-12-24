@@ -1088,10 +1088,11 @@ mod recovery_tests {
 
     // A real (legacy-keyed, so no Argon2id cost) store holding one entry.
     fn store_with_one_entry(db: &Path, key: &VaultKey) -> SqliteStore {
-        let entry = Entry {
-            id: "1".into(),
-            title: "before".into(),
-            ..Default::default()
+        let entry = {
+            let mut entry = Entry::default();
+            entry.id = "1".into();
+            entry.title = "before".into();
+            entry
         };
         let store = SqliteStore::open(db, &*key.sqlcipher_key()).unwrap();
         let payload = key.payload_cipher().seal(&entry).unwrap();
@@ -1108,6 +1109,7 @@ mod recovery_tests {
             .unseal(&record.id, &record.payload)
             .unwrap()
             .title
+            .clone()
     }
 
     #[test]

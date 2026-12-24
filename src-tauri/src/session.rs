@@ -1123,8 +1123,9 @@ pub(crate) mod lock_scope {
         // The helper takes an owned cipher, which is what lets the unseal leave
         // the guard's scope with the records.
         assert!(
-            production(import)
-                .contains("fn to_imported(records: &[Record], cipher: &PayloadCipher)"),
+            production(import).contains(
+                "fn to_imported(\n    records: &[Record],\n    cipher: &PayloadCipher,\n)"
+            ),
             "the export helper must take a cipher, not a session or a guard"
         );
 

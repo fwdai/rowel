@@ -12,6 +12,10 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use crypto_box::{aead::Aead, Nonce, PublicKey, SalsaBox, SecretKey};
 use serde_json::{json, Map, Value};
+use zeroize::Zeroizing;
+
+use rowel_core::crypto::scrubbed_json;
+use rowel_core::models::zeroize_map;
 
 /// The KeePassXC release this host answers as. There is no capability
 /// negotiation in the protocol: the extension turns features on by this
@@ -290,9 +294,11 @@ impl Session {
         let cipher = STANDARD
             .decode(str_of(request, "message"))
             .map_err(|_| Code::CannotDecryptMessage)?;
-        let plain = sealed
-            .decrypt(Nonce::from_slice(&nonce), cipher.as_slice())
-            .map_err(|_| Code::CannotDecryptMessage)?;
+        let plain = Zeroizing::new(
+            sealed
+                .decrypt(Nonce::from_slice(&nonce), cipher.as_slice())
+                .map_err(|_| Code::CannotDecryptMessage)?,
+        );
         match serde_json::from_slice::<Value>(&plain) {
             Ok(Value::Object(message)) => Ok((message, nonce)),
             _ => Err(Code::CannotDecryptMessage),
@@ -301,7 +307,8 @@ impl Session {
 
     /// Seal a reply under the request's nonce plus one. The message carries the
     /// same nonce, `version` and `success`, which is what the extension checks
-    /// before it reads anything else.
+    /// before it reads anything else. The parameters are scrubbed once they
+    /// are sealed.
     pub fn seal(&self, action: &str, nonce: &[u8; NONCE_LEN], params: Map<String, Value>) -> Value {
         let Some((_, sealed)) = self.peer.as_ref() else {
             return error_reply(action, Code::CannotEncryptMessage);
@@ -314,7 +321,9 @@ impl Session {
         message.insert("version".into(), VERSION.into());
         message.insert("success".into(), "true".into());
         message.insert("nonce".into(), next_b64.clone().into());
-        let plain = match serde_json::to_vec(&Value::Object(message)) {
+        let plain = scrubbed_json(&message);
+        zeroize_map(&mut message);
+        let plain = match plain {
             Ok(plain) => plain,
             Err(_) => return error_reply(action, Code::CannotEncryptMessage),
         };

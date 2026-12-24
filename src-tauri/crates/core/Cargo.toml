@@ -57,7 +57,7 @@ totp-rs = { version = "6", default-features = false, features = ["alloc"] }
 # reaching past a registrable domain (`host::is_public_suffix`; MIT OR
 # Apache-2.0, already in the locked graph under passkey-client).
 public-suffix = "0.1"
-zeroize = { version = "1.8.2", features = ["serde"] }
+zeroize = { version = "1.8.2", features = ["serde", "derive"] }
 argon2 = "0.6"
 # WebAuthn authenticator core (1Password's passkey-rs, MIT OR Apache-2.0). Kept
 # in lockstep across passkey-types/-authenticator/-client: the traits pass the

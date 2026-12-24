@@ -29,17 +29,16 @@ fn store_in(dir: &Path, byte: u8) -> SqliteStore {
 }
 
 fn login(id: &str, website: &str, username: &str, password: &str) -> Entry {
-    Entry {
-        id: id.into(),
-        kind: "login".into(),
-        title: id.into(),
-        username: Some(username.into()),
-        password: Some(password.into()),
-        website: Some(website.into()),
-        created_at: Some("2025-06-01T00:00:00.000Z".into()),
-        updated_at: Some("2025-06-01T00:00:00.000Z".into()),
-        ..Entry::default()
-    }
+    let mut entry = Entry::default();
+    entry.id = id.into();
+    entry.kind = "login".into();
+    entry.title = id.into();
+    entry.username = Some(username.into());
+    entry.password = Some(password.into());
+    entry.website = Some(website.into());
+    entry.created_at = Some("2025-06-01T00:00:00.000Z".into());
+    entry.updated_at = Some("2025-06-01T00:00:00.000Z".into());
+    entry
 }
 
 fn save(store: &SqliteStore, byte: u8, entry: &Entry) {
@@ -271,9 +270,10 @@ fn a_lock_while_the_others_are_read_sends_no_login_at_all() {
 fn a_lock_ends_everything_read_beside_the_open_lockbox() {
     let (open, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (state, epoch) = unlocked(open.path(), &[]);
-    let gh = Entry {
-        otp: Some(SEED.into()),
-        ..login("gh", GH, "octocorp", "s3cret")
+    let gh = {
+        let mut entry = login("gh", GH, "octocorp", "s3cret");
+        entry.otp = Some(SEED.into());
+        entry
     };
     let work_lockbox = lockbox("w1", Some("Work"), work.path(), WORK, &[gh]);
     write_clients(&store_in(work.path(), WORK), &[extension("Chrome", "k")]).unwrap();
@@ -316,9 +316,10 @@ fn a_code_and_an_update_land_in_the_lockbox_the_login_is_in_and_nowhere_else() {
         tempfile::tempdir().unwrap(),
     );
     let (state, epoch) = unlocked(open.path(), &[login("gh", GH, "octocat", "hunter2")]);
-    let coded = Entry {
-        otp: Some(SEED.into()),
-        ..login("gh", GH, "octocorp", "s3cret")
+    let coded = {
+        let mut entry = login("gh", GH, "octocorp", "s3cret");
+        entry.otp = Some(SEED.into());
+        entry
     };
     let found = || {
         beside(
@@ -365,7 +366,10 @@ fn a_code_and_an_update_land_in_the_lockbox_the_login_is_in_and_nowhere_else() {
         updated.updated_at.as_deref(),
         Some("2026-12-09T00:00:00.000Z")
     );
-    assert_eq!(updated.password_history.unwrap()[0].password, "old");
+    assert_eq!(
+        updated.password_history.as_ref().unwrap()[0].password,
+        "old"
+    );
     assert_eq!(
         unsealed(work.path(), WORK, "gh").password.as_deref(),
         Some("s3cret")

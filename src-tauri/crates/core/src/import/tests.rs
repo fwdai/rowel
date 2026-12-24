@@ -20,19 +20,17 @@ fn site(url: &str) -> Website {
 }
 
 fn field(label: &str, value: &str) -> ExtraField {
-    ExtraField {
-        label: label.into(),
-        value: value.into(),
-        secret: false,
-        ..Default::default()
-    }
+    let mut field = ExtraField::default();
+    field.label = label.into();
+    field.value = value.into();
+    field.secret = false;
+    field
 }
 
 fn concealed(label: &str, value: &str) -> ExtraField {
-    ExtraField {
-        secret: true,
-        ..field(label, value)
-    }
+    let mut field = field(label, value);
+    field.secret = true;
+    field
 }
 
 // Bitwarden's history is a member of the item, `null` when there is none, and
@@ -161,7 +159,7 @@ fn round_trip_bitwarden_identity() {
 
     let back = parse(Format::Bitwarden, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // Bitwarden's custom fields are the extras: text and hidden are values a person
@@ -244,7 +242,7 @@ fn round_trip_bitwarden_extras() {
 
     let back = parse(Format::Bitwarden, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // An export of a vault with no extras never mentions custom fields.
@@ -875,7 +873,8 @@ fn round_trip_cxf() {
         .collect();
     let actual: Vec<ImportedEntry> = back
         .entries
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|mut e| {
             for p in &mut e.passkeys {
                 assert!(p.created_at.is_some());
@@ -1455,7 +1454,7 @@ fn round_trip_bitwarden_ssh_key() {
     assert!(back.errors.is_empty(), "{:?}", back.errors);
     let mut expected = ssh_entry();
     expected.tags.clear(); // Bitwarden items carry no tags
-    assert_eq!(back.entries, vec![expected]);
+    assert_eq!(*back.entries, vec![expected]);
 }
 
 // CXF's `ssh-key` carries the private key; the public line, fingerprint and
@@ -1476,7 +1475,7 @@ fn round_trip_cxf_ssh_key() {
 
     let back = parse(Format::Cxf, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // A pasted key with no public line still exports: the key type falls back to
@@ -1539,7 +1538,7 @@ fn round_trip_generic_csv_apikey() {
 
     let back = super::csv::GenericCsv.parse(&bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, vec![apikey_entry()]);
+    assert_eq!(*back.entries, vec![apikey_entry()]);
 }
 
 // CXF's `api-key` carries the token, the URL and the expiry; environment and
@@ -1563,7 +1562,7 @@ fn round_trip_cxf_api_key() {
 
     let back = parse(Format::Cxf, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // A token with nothing else known about it is still a key: no URL, no expiry,
@@ -1586,7 +1585,7 @@ fn cxf_api_key_alone() {
     assert!(creds[0].get("expiryDate").is_none());
 
     let back = parse(Format::Cxf, &bytes);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // An environment the switch has no segment for is neither dropped nor hidden:
@@ -1676,7 +1675,7 @@ fn round_trip_generic_csv_env() {
 
     let back = super::csv::GenericCsv.parse(&bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, vec![env_entry()]);
+    assert_eq!(*back.entries, vec![env_entry()]);
     assert_eq!(back.entries[0].env_body.as_deref(), Some(ENV_BODY));
 }
 
@@ -1703,7 +1702,7 @@ fn round_trip_generic_csv_env_with_a_formula_looking_first_line() {
         e.env_body = Some(body.into());
         let bytes = to_generic_csv(&[e.clone()]).unwrap();
         let back = super::csv::GenericCsv.parse(&bytes);
-        assert_eq!(back.entries, vec![e], "{body:?}");
+        assert_eq!(*back.entries, vec![e], "{body:?}");
     }
 }
 
@@ -2015,7 +2014,7 @@ fn round_trip_generic_csv_every_kind() {
     let bytes = to_generic_csv(&entries).unwrap();
     let back = super::csv::GenericCsv.parse(&bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // A row of ours naming a kind we do not have is reported rather than quietly
@@ -2092,7 +2091,7 @@ fn round_trip_bitwarden_favorite_dates_and_a_labelled_field() {
 
     let back = parse(Format::Bitwarden, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
     // The label was ours, so it did not also stay on as a custom field.
     assert!(back.entries[0].extra.is_empty());
 }
@@ -2111,7 +2110,7 @@ fn a_users_own_field_sharing_our_label_survives_a_bitwarden_round_trip() {
 
     let back = parse(Format::Bitwarden, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // The same, when we have nothing of our own to write under the label: with the
@@ -2148,7 +2147,7 @@ fn a_users_own_field_sharing_a_label_we_did_not_write_survives_a_bitwarden_round
 
     let back = parse(Format::Bitwarden, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // A CXF `modifiedAt` written as a float or a string is read like `creationAt`
@@ -2194,7 +2193,7 @@ fn round_trip_bitwarden_whole_identity() {
 
     let back = parse(Format::Bitwarden, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // CXF dates the item itself, in Unix seconds; the star and the email have no
@@ -2220,7 +2219,7 @@ fn round_trip_cxf_favorite_dates_and_a_labelled_field() {
 
     let back = parse(Format::Cxf, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // --- custom fields in CXF ----------------------------------------------------
@@ -2296,7 +2295,7 @@ fn round_trip_cxf_extras() {
 
     let back = parse(Format::Cxf, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, entries);
+    assert_eq!(*back.entries, entries);
 }
 
 // An export of a vault with no extras writes no credential for them.
@@ -2344,7 +2343,7 @@ fn a_users_field_sharing_a_kind_label_survives_a_round_trip() {
     let cxf = vec![bare_key.clone(), locked_key.clone(), api_key];
     let back = parse(Format::Cxf, &to_cxf_json(&cxf).unwrap());
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, cxf);
+    assert_eq!(*back.entries, cxf);
 
     // Bitwarden carries no tags, and an API key goes out one-way as a login.
     let bitwarden: Vec<ImportedEntry> = [bare_key, locked_key]
@@ -2353,7 +2352,7 @@ fn a_users_field_sharing_a_kind_label_survives_a_round_trip() {
         .collect();
     let back = parse(Format::Bitwarden, &to_bitwarden_json(&bitwarden).unwrap());
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, bitwarden);
+    assert_eq!(*back.entries, bitwarden);
 }
 
 // Another exporter's custom fields are the user's whatever they are called: a
@@ -3084,7 +3083,7 @@ fn round_trip_bitwarden_websites_and_field_types() {
         extra: as_text_unless(&login.extra, &[FIELD_TEXT, FIELD_SECRET]),
         ..login
     };
-    assert_eq!(back.entries, vec![expected]);
+    assert_eq!(*back.entries, vec![expected]);
 }
 
 // A rule is a website's own: Bitwarden may list one URI twice, never matched
@@ -3168,7 +3167,7 @@ fn round_trip_cxf_websites_and_field_types() {
         ..login.clone()
     };
     expected.set_websites(login.websites.iter().map(|w| site(&w.url)));
-    assert_eq!(back.entries, vec![expected]);
+    assert_eq!(*back.entries, vec![expected]);
 }
 
 // A login on one website under the `site` rule is written exactly as it always
@@ -3191,7 +3190,7 @@ fn a_login_on_one_website_exports_and_imports_as_before() {
         out["items"][0]["login"]["uris"],
         serde_json::json!([{ "uri": "https://acme.test", "match": 0 }])
     );
-    assert_eq!(parse(Format::Bitwarden, &bytes).entries, entries);
+    assert_eq!(*parse(Format::Bitwarden, &bytes).entries, entries);
 
     let bytes = to_cxf_json(&entries).unwrap();
     let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -3199,10 +3198,10 @@ fn a_login_on_one_website_exports_and_imports_as_before() {
         out["accounts"][0]["items"][0]["scope"],
         serde_json::json!({ "urls": ["https://acme.test"], "androidApps": [] })
     );
-    assert_eq!(parse(Format::Cxf, &bytes).entries, entries);
+    assert_eq!(*parse(Format::Cxf, &bytes).entries, entries);
 
     let bytes = to_generic_csv(&entries).unwrap();
-    assert_eq!(super::csv::GenericCsv.parse(&bytes).entries, entries);
+    assert_eq!(*super::csv::GenericCsv.parse(&bytes).entries, entries);
 }
 
 // Another exporter's login on several sites keeps every one, in order, each
@@ -3337,13 +3336,13 @@ fn a_custom_item_exports_as_a_note_and_not_at_all_to_csv() {
     assert!(!String::from_utf8_lossy(&bytes).contains("bank_account"));
     let back = parse(Format::Bitwarden, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, vec![as_note.clone()]);
+    assert_eq!(*back.entries, vec![as_note.clone()]);
 
     let bytes = to_cxf_json(std::slice::from_ref(&item)).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("bank_account"));
     let back = parse(Format::Cxf, &bytes);
     assert!(back.errors.is_empty(), "{:?}", back.errors);
-    assert_eq!(back.entries, vec![as_note.clone()]);
+    assert_eq!(*back.entries, vec![as_note.clone()]);
 
     let bare = ImportedEntry {
         notes: None,
@@ -3352,7 +3351,7 @@ fn a_custom_item_exports_as_a_note_and_not_at_all_to_csv() {
     let back = parse(Format::Cxf, &to_cxf_json(&[bare]).unwrap());
     assert!(back.errors.is_empty(), "{:?}", back.errors);
     assert_eq!(
-        back.entries,
+        *back.entries,
         vec![ImportedEntry {
             notes: None,
             ..as_note
@@ -3366,5 +3365,5 @@ fn a_custom_item_exports_as_a_note_and_not_at_all_to_csv() {
     };
     let bytes = to_generic_csv(&[item, login.clone()]).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("Bank"));
-    assert_eq!(super::csv::GenericCsv.parse(&bytes).entries, vec![login]);
+    assert_eq!(*super::csv::GenericCsv.parse(&bytes).entries, vec![login]);
 }

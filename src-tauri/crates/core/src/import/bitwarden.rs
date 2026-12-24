@@ -9,7 +9,7 @@ use super::{
     non_empty, take_labelled, EntryKind, ImportResult, ImportedEntry, ImportedPasskey, Importer,
 };
 use crate::models::{
-    ExtraField, PasswordHistoryItem, Website, MATCH_EXACT, MATCH_NEVER, MATCH_SITE,
+    self, ExtraField, PasswordHistoryItem, Website, MATCH_EXACT, MATCH_NEVER, MATCH_SITE,
     PASSWORD_HISTORY_CAP,
 };
 
@@ -123,17 +123,16 @@ fn extras(fields: Vec<Field>) -> Vec<ExtraField> {
     fields
         .into_iter()
         .filter_map(|f| {
-            let secret = match f.kind.unwrap_or(FIELD_TEXT) {
-                FIELD_TEXT => false,
-                FIELD_HIDDEN => true,
+            let field_type = match f.kind.unwrap_or(FIELD_TEXT) {
+                FIELD_TEXT => models::FIELD_TEXT,
+                FIELD_HIDDEN => models::FIELD_SECRET,
                 _ => return None,
             };
-            Some(ExtraField {
-                label: f.name.unwrap_or_default(),
-                value: f.value.unwrap_or_default(),
-                secret,
-                ..Default::default()
-            })
+            Some(ExtraField::typed(
+                f.name.unwrap_or_default(),
+                f.value.unwrap_or_default(),
+                field_type,
+            ))
         })
         .filter(|f| !f.label.is_empty() || !f.value.is_empty())
         .collect()
@@ -390,11 +389,11 @@ impl Importer for Bitwarden {
                                 row,
                                 "a website's regular expression was imported as a custom field",
                             );
-                            extra.push(ExtraField {
-                                label: PATTERN_LABEL.to_owned(),
-                                value: url,
-                                ..Default::default()
-                            });
+                            extra.push(ExtraField::typed(
+                                PATTERN_LABEL.to_owned(),
+                                url,
+                                models::FIELD_TEXT,
+                            ));
                             continue;
                         }
                         let (rule, unsaid) = rule(uri.rule);

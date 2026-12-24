@@ -519,11 +519,12 @@ mod tests {
     fn vault(dir: &tempfile::TempDir, key: &VaultKey, kind: &str) -> (SqliteStore, PathBuf) {
         let path = dir.path().join("vault.db");
         let store = SqliteStore::open(&path, key.sqlcipher_key().as_slice()).unwrap();
-        let entry = Entry {
-            id: "e1".into(),
-            kind: kind.into(),
-            title: "Site".into(),
-            ..Entry::default()
+        let entry = {
+            let mut entry = Entry::default();
+            entry.id = "e1".into();
+            entry.kind = kind.into();
+            entry.title = "Site".into();
+            entry
         };
         store
             .upsert(&migrate::build_record(&entry, b"sealed".to_vec()).unwrap())

@@ -620,12 +620,13 @@ fn used_rows(store: &SqliteStore) -> usize {
 #[test]
 fn a_ceremony_whose_row_will_not_write_leaves_the_vault_as_it_was() {
     let (_dir, store, cipher) = vault();
-    let login = Entry {
-        id: "site".into(),
-        kind: "login".into(),
-        title: "Example".into(),
-        website: Some("https://example.com".into()),
-        ..Default::default()
+    let login = {
+        let mut entry = Entry::default();
+        entry.id = "site".into();
+        entry.kind = "login".into();
+        entry.title = "Example".into();
+        entry.website = Some("https://example.com".into());
+        entry
     };
     seed(&store, &cipher, &login);
     let payload = |store: &SqliteStore| store.get("site").unwrap().unwrap().payload;
@@ -642,7 +643,14 @@ fn a_ceremony_whose_row_will_not_write_leaves_the_vault_as_it_was() {
 
     store.allow_audit_writes().unwrap();
     logged(&store, &cipher, true).unwrap();
-    assert_eq!(stored(&store, &cipher, "site").passkeys.unwrap().len(), 1);
+    assert_eq!(
+        stored(&store, &cipher, "site")
+            .passkeys
+            .as_ref()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(
         used_rows(&store),
         1,
@@ -653,7 +661,8 @@ fn a_ceremony_whose_row_will_not_write_leaves_the_vault_as_it_was() {
     let mut counted = stored(&store, &cipher, "site");
     counted.passkeys.as_mut().unwrap()[0].counter = 5;
     seed(&store, &cipher, &counted);
-    let counter = |store: &SqliteStore| stored(store, &cipher, "site").passkeys.unwrap()[0].counter;
+    let counter =
+        |store: &SqliteStore| stored(store, &cipher, "site").passkeys.as_ref().unwrap()[0].counter;
     store.refuse_audit_writes().unwrap();
     assert_eq!(logged(&store, &cipher, false), Err(Code::AuditUnavailable));
     assert_eq!(counter(&store), 5, "the counter did not move");

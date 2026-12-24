@@ -441,13 +441,11 @@ async fn signs_in_with_an_imported_key() {
 async fn an_allow_list_matches_a_credential_id_stored_with_padding() {
     let vault = MemoryVault::new();
     let raw = random_vec(16);
-    vault.seed(
-        "entry-1",
-        Passkey {
-            credential_id: format!("{}==", encoding::base64url(&raw)),
-            ..imported_passkey(RP_ID)
-        },
-    );
+    vault.seed("entry-1", {
+        let mut passkey = imported_passkey(RP_ID);
+        passkey.credential_id = format!("{}==", encoding::base64url(&raw));
+        passkey
+    });
 
     let mut authenticator = Authenticator::new(&vault, Approve);
     let request = assertion_request(&random_vec(32), Some(vec![raw.into()]));
@@ -465,13 +463,11 @@ async fn an_allow_list_matches_a_credential_id_stored_with_padding() {
 async fn a_guid_credential_id_signs_in_with_and_without_an_allow_list() {
     let vault = MemoryVault::new();
     let guid = "8f2b41d7-6c93-4e1a-a50d-37e8b16429c5";
-    vault.seed(
-        "entry-1",
-        Passkey {
-            credential_id: guid.into(),
-            ..imported_passkey(RP_ID)
-        },
-    );
+    vault.seed("entry-1", {
+        let mut passkey = imported_passkey(RP_ID);
+        passkey.credential_id = guid.into();
+        passkey
+    });
     let raw = hex::decode(guid.replace('-', "")).unwrap();
 
     let mut authenticator = Authenticator::new(&vault, Approve);
@@ -550,16 +546,18 @@ async fn the_user_is_asked_about_the_site_and_account() {
 #[tokio::test]
 async fn a_sign_in_is_as_the_account_the_user_picks() {
     let vault = MemoryVault::new();
-    let older = Passkey {
-        credential_id: encoding::base64url(b"older"),
-        user_name: "alice".into(),
-        created_at: Some("2024-01-01T00:00:00+00:00".into()),
-        ..imported_passkey(RP_ID)
+    let older = {
+        let mut passkey = imported_passkey(RP_ID);
+        passkey.credential_id = encoding::base64url(b"older");
+        passkey.user_name = "alice".into();
+        passkey.created_at = Some("2024-01-01T00:00:00+00:00".into());
+        passkey
     };
-    let newer = Passkey {
-        credential_id: encoding::base64url(b"newer"),
-        user_name: "bob".into(),
-        ..imported_passkey(RP_ID)
+    let newer = {
+        let mut passkey = imported_passkey(RP_ID);
+        passkey.credential_id = encoding::base64url(b"newer");
+        passkey.user_name = "bob".into();
+        passkey
     };
     vault.seed("entry-1", older.clone());
     vault.seed("entry-2", newer.clone());
@@ -600,18 +598,20 @@ async fn a_sign_in_is_as_the_account_the_user_picks() {
 async fn a_pick_is_the_record_itself_not_every_record_under_its_id() {
     let vault = MemoryVault::new();
     let shared = encoding::base64url(b"twice");
-    let alice = Passkey {
-        credential_id: shared.clone(),
-        user_handle: encoding::base64url(b"alice"),
-        user_name: "alice".into(),
-        ..imported_passkey(RP_ID)
+    let alice = {
+        let mut passkey = imported_passkey(RP_ID);
+        passkey.credential_id = shared.clone();
+        passkey.user_handle = encoding::base64url(b"alice");
+        passkey.user_name = "alice".into();
+        passkey
     };
-    let bob = Passkey {
-        credential_id: shared,
-        user_handle: encoding::base64url(b"bob"),
-        user_name: "bob".into(),
-        private_key: generated_key().1,
-        ..imported_passkey(RP_ID)
+    let bob = {
+        let mut passkey = imported_passkey(RP_ID);
+        passkey.credential_id = shared;
+        passkey.user_handle = encoding::base64url(b"bob");
+        passkey.user_name = "bob".into();
+        passkey.private_key = generated_key().1;
+        passkey
     };
     vault.seed("entry-1", alice);
     vault.seed("entry-2", bob);
@@ -635,25 +635,21 @@ async fn a_pick_is_the_record_itself_not_every_record_under_its_id() {
 async fn a_counter_update_lands_on_the_record_picked() {
     let vault = MemoryVault::new();
     let shared = encoding::base64url(b"twice");
-    vault.seed(
-        "entry-1",
-        Passkey {
-            credential_id: shared.clone(),
-            counter: 5,
-            ..imported_passkey(RP_ID)
-        },
-    );
-    vault.seed(
-        "entry-2",
-        Passkey {
-            credential_id: shared,
-            user_handle: encoding::base64url(b"bob"),
-            user_name: "bob".into(),
-            private_key: generated_key().1,
-            counter: 9,
-            ..imported_passkey(RP_ID)
-        },
-    );
+    vault.seed("entry-1", {
+        let mut passkey = imported_passkey(RP_ID);
+        passkey.credential_id = shared.clone();
+        passkey.counter = 5;
+        passkey
+    });
+    vault.seed("entry-2", {
+        let mut passkey = imported_passkey(RP_ID);
+        passkey.credential_id = shared;
+        passkey.user_handle = encoding::base64url(b"bob");
+        passkey.user_name = "bob".into();
+        passkey.private_key = generated_key().1;
+        passkey.counter = 9;
+        passkey
+    });
 
     Authenticator::new(&vault, Pick(1))
         .get_assertion(assertion_request(&random_vec(32), None))
@@ -682,12 +678,9 @@ struct Bump(std::sync::Arc<MemoryVault>);
 
 impl UserConsent for Bump {
     fn approve(&self, _: Ceremony<'_>) -> Option<usize> {
-        let stored = self.0.all().into_iter().next().unwrap();
-        let bumped = Passkey {
-            counter: stored.passkey.counter + 1,
-            ..stored.passkey
-        };
-        self.0.update(&stored.entry_id, &bumped).unwrap();
+        let mut stored = self.0.all().into_iter().next().unwrap();
+        stored.passkey.counter += 1;
+        self.0.update(&stored.entry_id, &stored.passkey).unwrap();
         Some(0)
     }
 }
@@ -697,13 +690,11 @@ impl UserConsent for Bump {
 #[tokio::test]
 async fn a_record_that_changed_while_the_user_decided_still_signs() {
     let vault = std::sync::Arc::new(MemoryVault::new());
-    vault.seed(
-        "entry-1",
-        Passkey {
-            counter: 3,
-            ..imported_passkey(RP_ID)
-        },
-    );
+    vault.seed("entry-1", {
+        let mut passkey = imported_passkey(RP_ID);
+        passkey.counter = 3;
+        passkey
+    });
 
     Authenticator::new(&*vault, Bump(vault.clone()))
         .get_assertion(assertion_request(&random_vec(32), None))
@@ -828,9 +819,10 @@ fn update_replaces_the_passkey_in_place() {
     vault.insert(&passkey).unwrap();
     let entry_id = vault.find(RP_ID).unwrap()[0].entry_id.clone();
 
-    let bumped = Passkey {
-        counter: 7,
-        ..passkey
+    let bumped = {
+        let mut passkey = passkey;
+        passkey.counter = 7;
+        passkey
     };
     vault.update(&entry_id, &bumped).unwrap();
 

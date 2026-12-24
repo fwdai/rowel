@@ -256,16 +256,15 @@ mod tests {
     use super::*;
 
     fn item() -> Entry {
-        Entry {
-            id: "ms".into(),
-            kind: "apikey".into(),
-            title: "Graph".into(),
-            api_key: Some("rt-1".into()),
-            token_url: Some(" https://login.example.com/oauth2/token ".into()),
-            client_id: Some("rowel app".into()),
-            scopes: Some("read, write  offline".into()),
-            ..Default::default()
-        }
+        let mut entry = Entry::default();
+        entry.id = "ms".into();
+        entry.kind = "apikey".into();
+        entry.title = "Graph".into();
+        entry.api_key = Some("rt-1".into());
+        entry.token_url = Some(" https://login.example.com/oauth2/token ".into());
+        entry.client_id = Some("rowel app".into());
+        entry.scopes = Some("read, write  offline".into());
+        entry
     }
 
     // The item says it all, and the form says it as RFC 6749 §6 asks: the
@@ -283,10 +282,11 @@ mod tests {
         assert!(exchange.spends(Some("rt-1")));
         assert!(!exchange.spends(Some("rt-2")));
 
-        let with_secret = Exchange::of(&Entry {
-            client_secret: Some("s3:cr&t".into()),
-            scopes: None,
-            ..item()
+        let with_secret = Exchange::of(&{
+            let mut entry = item();
+            entry.client_secret = Some("s3:cr&t".into());
+            entry.scopes = None;
+            entry
         })
         .unwrap();
         assert_eq!(
@@ -307,29 +307,35 @@ mod tests {
     #[test]
     fn an_item_short_of_any_of_it_is_no_exchange() {
         let short = [
-            Entry {
-                token_url: Some("http://login.example.com/token".into()),
-                ..item()
+            {
+                let mut entry = item();
+                entry.token_url = Some("http://login.example.com/token".into());
+                entry
             },
-            Entry {
-                token_url: Some("login.example.com/token".into()),
-                ..item()
+            {
+                let mut entry = item();
+                entry.token_url = Some("login.example.com/token".into());
+                entry
             },
-            Entry {
-                token_url: None,
-                ..item()
+            {
+                let mut entry = item();
+                entry.token_url = None;
+                entry
             },
-            Entry {
-                client_id: Some("  ".into()),
-                ..item()
+            {
+                let mut entry = item();
+                entry.client_id = Some("  ".into());
+                entry
             },
-            Entry {
-                api_key: None,
-                ..item()
+            {
+                let mut entry = item();
+                entry.api_key = None;
+                entry
             },
-            Entry {
-                kind: "login".into(),
-                ..item()
+            {
+                let mut entry = item();
+                entry.kind = "login".into();
+                entry
             },
         ];
         for entry in short {

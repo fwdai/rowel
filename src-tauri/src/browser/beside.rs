@@ -127,10 +127,10 @@ impl Beside {
                 let name = workspace.name.as_deref().unwrap_or(unnamed);
                 logins_in(store, cipher, page_url, host)
                     .into_iter()
-                    .map(|login| Login {
-                        id: address(&workspace.id, &login.id),
-                        lockbox: Some(name.to_string()),
-                        ..login
+                    .map(|mut login| {
+                        login.id = address(&workspace.id, &login.id);
+                        login.lockbox = Some(name.to_string());
+                        login
                     })
                     .collect::<Vec<_>>()
             },

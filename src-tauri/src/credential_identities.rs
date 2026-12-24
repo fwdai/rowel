@@ -65,15 +65,18 @@ enum Identity {
 /// handle will not decode is skipped rather than published as bytes that
 /// name no credential.
 #[cfg(any(target_os = "ios", test))]
-fn identities(workspace: &str, logins: &[crate::models::Entry]) -> Vec<Identity> {
+fn identities(
+    workspace: &str,
+    logins: impl IntoIterator<Item = crate::models::Entry>,
+) -> Vec<Identity> {
     use rowel_core::passkey::key::{decode_credential_id, decode_user_handle};
 
     let mut out = Vec::new();
-    for login in logins.iter().filter(|login| login.kind == "login") {
+    for login in logins.into_iter().filter(|login| login.kind == "login") {
         let record = format!("{workspace}/{}", login.id);
         let user = login.login_name().map(str::trim).filter(|u| !u.is_empty());
         if let Some(user) = user.filter(|_| login.has_password()) {
-            for host in rowel_core::host::published_hosts(login) {
+            for host in rowel_core::host::published_hosts(&login) {
                 out.push(Identity::Password {
                     record: record.clone(),
                     host,
@@ -104,20 +107,18 @@ fn identities(workspace: &str, logins: &[crate::models::Entry]) -> Vec<Identity>
     out
 }
 
-/// The logins among `records`, unsealed with `cipher`. A row that will not
-/// unseal is left out: it could not be filled either. The passkey private
-/// keys are scrubbed at once: only the credential's name is published.
+/// The logins among `records`, unsealed with `cipher` one at a time as they
+/// are asked for, so [`identities`] drops each before the next is opened. A row
+/// that will not unseal is left out: it could not be filled either.
 #[cfg(any(target_os = "ios", test))]
-fn logins_of(
-    cipher: &crate::crypto::PayloadCipher,
-    records: &[crate::store::Record],
-) -> Vec<crate::models::Entry> {
+fn logins_of<'a>(
+    cipher: &'a crate::crypto::PayloadCipher,
+    records: &'a [crate::store::Record],
+) -> impl Iterator<Item = crate::models::Entry> + 'a {
     records
         .iter()
         .filter(|record| record.kind == "login")
         .filter_map(|record| cipher.unseal(&record.id, &record.payload).ok())
-        .map(crate::models::Entry::redacted)
-        .collect()
 }
 
 /// The identities of `held`, a lockbox beside the open one, read from its
@@ -128,7 +129,7 @@ fn identities_beside(held: &crate::aside::Held) -> crate::error::Result<Vec<Iden
     let records = crate::session::live_records(&store)?;
     Ok(identities(
         &held.id,
-        &logins_of(&key.payload_cipher(), &records),
+        logins_of(&key.payload_cipher(), &records),
     ))
 }
 
@@ -210,7 +211,7 @@ mod ios {
                 .ok()?;
             (session.epoch(), session.payload_cipher().ok()?, records)
         };
-        let mut identities = super::identities(&workspace, &super::logins_of(&cipher, &records));
+        let mut identities = super::identities(&workspace, super::logins_of(&cipher, &records));
         identities.extend(beside(app, epoch)?);
         Some(identities)
     }
@@ -373,15 +374,14 @@ mod tests {
     use crate::models::{Entry, Passkey};
 
     fn login(id: &str, website: &str, username: &str, password: &str) -> Entry {
-        Entry {
-            id: id.into(),
-            kind: "login".into(),
-            title: id.into(),
-            website: Some(website.into()),
-            username: Some(username.into()),
-            password: Some(password.into()),
-            ..Entry::default()
-        }
+        let mut entry = Entry::default();
+        entry.id = id.into();
+        entry.kind = "login".into();
+        entry.title = id.into();
+        entry.website = Some(website.into());
+        entry.username = Some(username.into());
+        entry.password = Some(password.into());
+        entry
     }
 
     fn passkey(credential_id: &str, user_handle: &str) -> Passkey {
@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(
             identities(
                 "default",
-                &[login("e1", "https://acme.test/login", "alice", "pw")]
+                [login("e1", "https://acme.test/login", "alice", "pw")]
             ),
             [password("default/e1", "acme.test", "alice")]
         );
@@ -439,7 +439,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            identities("default", &[entry]),
+            identities("default", [entry]),
             [
                 password("default/e1", "acme.test", "alice"),
                 password("default/e1", "sso.acme.test", "alice"),
@@ -454,26 +454,27 @@ mod tests {
                 "websites": [{"url": "https://partner.test", "match": rule}]
             }))
             .unwrap();
-            assert!(identities("default", &[only]).is_empty(), "{rule}");
+            assert!(identities("default", [only]).is_empty(), "{rule}");
         }
     }
 
     // No site, nothing for iOS to match a page or an app against.
     #[test]
     fn a_login_with_no_host_is_not_published() {
-        assert!(identities("default", &[login("e1", "", "alice", "pw")]).is_empty());
+        assert!(identities("default", [login("e1", "", "alice", "pw")]).is_empty());
     }
 
     // A blank username goes by the email that stands in for it — the same
     // name the browser extension fills.
     #[test]
     fn a_login_with_no_username_goes_by_its_email() {
-        let entry = Entry {
-            email: Some("alice@acme.test".into()),
-            ..login("e1", "acme.test", "", "pw")
+        let entry = {
+            let mut entry = login("e1", "acme.test", "", "pw");
+            entry.email = Some("alice@acme.test".into());
+            entry
         };
         assert_eq!(
-            identities("w2", &[entry]),
+            identities("w2", [entry]),
             [password("w2/e1", "acme.test", "alice@acme.test")]
         );
     }
@@ -482,8 +483,8 @@ mod tests {
     // nothing to fill.
     #[test]
     fn a_login_with_no_name_or_no_password_is_not_published() {
-        assert!(identities("default", &[login("e1", "acme.test", "", "pw")]).is_empty());
-        assert!(identities("default", &[login("e2", "acme.test", "bob", "")]).is_empty());
+        assert!(identities("default", [login("e1", "acme.test", "", "pw")]).is_empty());
+        assert!(identities("default", [login("e2", "acme.test", "bob", "")]).is_empty());
     }
 
     // A Bitwarden passkey carries its credential id as a GUID; what iOS gets
@@ -491,18 +492,19 @@ mod tests {
     // It has no password, so it is published as a passkey alone.
     #[test]
     fn a_passkey_with_a_guid_id_is_published_as_its_raw_bytes() {
-        let entry = Entry {
-            id: "e1".into(),
-            kind: "login".into(),
-            username: Some("alice".into()),
-            passkeys: Some(vec![passkey(
+        let entry = {
+            let mut entry = Entry::default();
+            entry.id = "e1".into();
+            entry.kind = "login".into();
+            entry.username = Some("alice".into());
+            entry.passkeys = Some(vec![passkey(
                 "0f8e2a3b-1c4d-4e5f-8a9b-0c1d2e3f4a5b",
                 "dWgx",
-            )]),
-            ..Entry::default()
+            )]);
+            entry
         };
         assert_eq!(
-            identities("default", &[entry]),
+            identities("default", [entry]),
             [Identity::Passkey {
                 record: "default/e1".into(),
                 rp_id: "acme.test".into(),
@@ -517,11 +519,12 @@ mod tests {
     // when it has no website of its own, and a passkey one.
     #[test]
     fn a_login_with_a_password_and_a_passkey_is_both() {
-        let entry = Entry {
-            passkeys: Some(vec![passkey("Y3JlZA", "dWgx")]),
-            ..login("e1", "", "alice", "pw")
+        let entry = {
+            let mut entry = login("e1", "", "alice", "pw");
+            entry.passkeys = Some(vec![passkey("Y3JlZA", "dWgx")]);
+            entry
         };
-        let out = identities("default", &[entry]);
+        let out = identities("default", [entry]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0], password("default/e1", "acme.test", "alice"));
         assert!(
@@ -532,15 +535,16 @@ mod tests {
     // Bytes that name no credential are not published; the rest of the vault is.
     #[test]
     fn a_passkey_that_will_not_decode_is_skipped() {
-        let broken = Entry {
-            id: "e1".into(),
-            kind: "login".into(),
-            passkeys: Some(vec![passkey("not base64url!", "dWgx")]),
-            ..Entry::default()
+        let broken = {
+            let mut entry = Entry::default();
+            entry.id = "e1".into();
+            entry.kind = "login".into();
+            entry.passkeys = Some(vec![passkey("not base64url!", "dWgx")]);
+            entry
         };
         let fine = login("e2", "other.test", "bob", "pw");
         assert_eq!(
-            identities("default", &[broken, fine]),
+            identities("default", [broken, fine]),
             [password("default/e2", "other.test", "bob")]
         );
     }
@@ -593,10 +597,11 @@ mod tests {
     // Only logins: a card or a note is never an account to sign in to.
     #[test]
     fn only_logins_are_published() {
-        let card = Entry {
-            kind: "card".into(),
-            ..login("c1", "acme.test", "alice", "pw")
+        let card = {
+            let mut entry = login("c1", "acme.test", "alice", "pw");
+            entry.kind = "card".into();
+            entry
         };
-        assert!(identities("default", &[card]).is_empty());
+        assert!(identities("default", [card]).is_empty());
     }
 }

@@ -568,10 +568,11 @@ fn build_record_stamps_every_website_host_of_a_login() {
     }))
     .unwrap();
     assert_eq!(hosts(&both).url_hosts.as_deref(), Some(r#"["d.test"]"#));
-    let bare = Entry {
-        id: "l2".into(),
-        kind: "login".into(),
-        ..Entry::default()
+    let bare = {
+        let mut entry = Entry::default();
+        entry.id = "l2".into();
+        entry.kind = "login".into();
+        entry
     };
     assert_eq!(hosts(&bare).url_hosts.as_deref(), Some("[]"));
     assert_eq!(hosts(&env_entry(None, "A=1\n")).url_hosts, None);
@@ -581,12 +582,13 @@ fn build_record_stamps_every_website_host_of_a_login() {
 // kind leaves the column NULL.
 #[test]
 fn build_record_stamps_a_custom_items_template() {
-    let custom = |template: Option<&str>| Entry {
-        id: "c1".into(),
-        kind: "custom".into(),
-        title: "Wi-Fi".into(),
-        template: template.map(Into::into),
-        ..Entry::default()
+    let custom = |template: Option<&str>| {
+        let mut entry = Entry::default();
+        entry.id = "c1".into();
+        entry.kind = "custom".into();
+        entry.title = "Wi-Fi".into();
+        entry.template = template.map(Into::into);
+        entry
     };
     let stamp = |e: &Entry| migrate::build_record(e, b"s".to_vec()).unwrap().template;
     assert_eq!(stamp(&custom(Some(" wifi "))).as_deref(), Some("wifi"));

@@ -118,16 +118,17 @@ mod tests {
 
     /// An item's exchange, with or without a client secret.
     fn exchange(secret: Option<&str>) -> Exchange {
-        Exchange::of(&Entry {
-            id: "graph".into(),
-            kind: "apikey".into(),
-            title: "Graph".into(),
-            api_key: Some("rt-1".into()),
-            token_url: Some("https://login.example.com/token".into()),
-            client_id: Some("rowel".into()),
-            client_secret: secret.map(str::to_string),
-            scopes: Some("read".into()),
-            ..Default::default()
+        Exchange::of(&{
+            let mut entry = Entry::default();
+            entry.id = "graph".into();
+            entry.kind = "apikey".into();
+            entry.title = "Graph".into();
+            entry.api_key = Some("rt-1".into());
+            entry.token_url = Some("https://login.example.com/token".into());
+            entry.client_id = Some("rowel".into());
+            entry.client_secret = secret.map(str::to_string);
+            entry.scopes = Some("read".into());
+            entry
         })
         .unwrap()
     }
@@ -215,12 +216,13 @@ mod tests {
             "https://nas.local/token",
             "https://auth.internal/token",
         ] {
-            let exchange = Exchange::of(&Entry {
-                kind: "apikey".into(),
-                api_key: Some("rt-1".into()),
-                token_url: Some(url.into()),
-                client_id: Some("rowel".into()),
-                ..Default::default()
+            let exchange = Exchange::of(&{
+                let mut entry = Entry::default();
+                entry.kind = "apikey".into();
+                entry.api_key = Some("rt-1".into());
+                entry.token_url = Some(url.into());
+                entry.client_id = Some("rowel".into());
+                entry
             })
             .unwrap();
             assert_eq!(

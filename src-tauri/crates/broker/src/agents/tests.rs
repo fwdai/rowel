@@ -807,19 +807,16 @@ fn run_setup() -> (tempfile::TempDir, SqliteStore, AgentState) {
 /// [`run_setup`], with the cipher its payloads are sealed with.
 fn sealed_setup() -> (tempfile::TempDir, SqliteStore, PayloadCipher, AgentState) {
     let (dir, store, cipher) = crate::testing::vault();
-    crate::testing::seed(
-        &store,
-        &cipher,
-        &rowel_core::models::Entry {
-            id: "gh".into(),
-            kind: "login".into(),
-            title: "GitHub".into(),
-            website: Some("https://github.com".into()),
-            username: Some("octocat".into()),
-            password: Some("hunter2".into()),
-            ..Default::default()
-        },
-    );
+    crate::testing::seed(&store, &cipher, &{
+        let mut entry = rowel_core::models::Entry::default();
+        entry.id = "gh".into();
+        entry.kind = "login".into();
+        entry.title = "GitHub".into();
+        entry.website = Some("https://github.com".into());
+        entry.username = Some("octocat".into());
+        entry.password = Some("hunter2".into());
+        entry
+    });
     store
         .meta_set(
             CLIENTS_META,
@@ -2255,15 +2252,14 @@ fn a_yes_from_a_session_that_moved_on_issues_nothing() {
 
 /// The Graph key: a refresh token, and where and as whom it is exchanged.
 fn graph_key() -> rowel_core::models::Entry {
-    rowel_core::models::Entry {
-        id: "graph".into(),
-        kind: "apikey".into(),
-        title: "Graph".into(),
-        api_key: Some("rt-1".into()),
-        token_url: Some("https://login.example.com/oauth/token".into()),
-        client_id: Some("rowel".into()),
-        ..Default::default()
-    }
+    let mut entry = rowel_core::models::Entry::default();
+    entry.id = "graph".into();
+    entry.kind = "apikey".into();
+    entry.title = "Graph".into();
+    entry.api_key = Some("rt-1".into());
+    entry.token_url = Some("https://login.example.com/oauth/token".into());
+    entry.client_id = Some("rowel".into());
+    entry
 }
 
 /// What a token endpoint issues: `access`, lasting `expires_in_s`, with the
@@ -2327,7 +2323,9 @@ impl Scripted {
 
     fn stored_key(&self) -> Option<String> {
         let session = self.session.lock().unwrap();
-        crate::testing::stored(&session.1, &self.cipher, "graph").api_key
+        crate::testing::stored(&session.1, &self.cipher, "graph")
+            .api_key
+            .clone()
     }
 
     fn uses(&self) -> u32 {
@@ -2489,9 +2487,10 @@ fn an_item_edited_while_its_token_was_minted_is_served_nothing() {
     let (_dir, scripted) =
         Scripted::minting(graph_key(), vec![Ok(issued("at-1", None, Some("rt-2")))]);
     *scripted.during_mint.lock().unwrap() = Some(Box::new(|scripted| {
-        let edited = rowel_core::models::Entry {
-            api_key: Some("rt-pasted".into()),
-            ..graph_key()
+        let edited = {
+            let mut entry = graph_key();
+            entry.api_key = Some("rt-pasted".into());
+            entry
         };
         let session = scripted.session.lock().unwrap();
         crate::testing::seed(&session.1, &scripted.cipher, &edited);
@@ -2524,17 +2523,19 @@ fn a_held_token_is_not_handed_out_once_its_item_is_edited() {
     };
     assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-1");
 
-    edit(rowel_core::models::Entry {
-        api_key: Some("rt-pasted".into()),
-        ..graph_key()
+    edit({
+        let mut entry = graph_key();
+        entry.api_key = Some("rt-pasted".into());
+        entry
     });
     assert_eq!(scripted.resolve_graph(false).unwrap().as_str(), "at-2");
     assert!(scripted.exchanges.lock().unwrap()[1].contains("refresh_token=rt-pasted"));
 
-    edit(rowel_core::models::Entry {
-        api_key: Some("rt-pasted".into()),
-        token_url: None,
-        ..graph_key()
+    edit({
+        let mut entry = graph_key();
+        entry.api_key = Some("rt-pasted".into());
+        entry.token_url = None;
+        entry
     });
     assert_eq!(
         scripted.resolve_graph(false).err(),
@@ -2555,9 +2556,10 @@ fn a_token_grant_serves_no_body_and_an_item_that_cannot_mint_says_so() {
     );
     assert!(scripted.exchanges.lock().unwrap().is_empty());
 
-    let no_endpoint = rowel_core::models::Entry {
-        token_url: None,
-        ..graph_key()
+    let no_endpoint = {
+        let mut entry = graph_key();
+        entry.token_url = None;
+        entry
     };
     let (_dir, scripted) = Scripted::minting(no_endpoint, Vec::new());
     assert_eq!(
@@ -2593,9 +2595,10 @@ fn a_token_ask_for_an_item_that_cannot_mint_is_refused_before_it_goes_up() {
         (dir, scripted, reply)
     };
 
-    let (_dir, scripted, reply) = ask(rowel_core::models::Entry {
-        client_id: None,
-        ..graph_key()
+    let (_dir, scripted, reply) = ask({
+        let mut entry = graph_key();
+        entry.client_id = None;
+        entry
     });
     assert_eq!(reply.err(), Some(crate::protocol::Code::TokenNotSetUp));
     assert_eq!(scripted.rows(), [r#"denied {"reason":"token"}"#]);
@@ -2622,17 +2625,14 @@ struct Commands {
 impl Commands {
     fn new() -> Self {
         let (dir, store, cipher, held) = sealed_setup();
-        crate::testing::seed(
-            &store,
-            &cipher,
-            &rowel_core::models::Entry {
-                id: "ci".into(),
-                kind: "env".into(),
-                title: "CI".into(),
-                body: Some("A=one\nB=two\n".into()),
-                ..Default::default()
-            },
-        );
+        crate::testing::seed(&store, &cipher, &{
+            let mut entry = rowel_core::models::Entry::default();
+            entry.id = "ci".into();
+            entry.kind = "env".into();
+            entry.title = "CI".into();
+            entry.body = Some("A=one\nB=two\n".into());
+            entry
+        });
         Self {
             _dir: dir,
             store,

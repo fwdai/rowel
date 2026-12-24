@@ -16,6 +16,7 @@ use passkey_crypto::rust_crypto::RustCryptoPublicKey;
 use passkey_crypto::PublicKeyT;
 use passkey_types::ctap2::make_credential::PublicKeyCredentialUserEntity;
 use passkey_types::encoding;
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::models;
@@ -23,7 +24,7 @@ use crate::models;
 /// Decode a base64url PKCS#8 DER private key into the COSE key `passkey-rs`
 /// stores on a credential.
 pub fn pkcs8_to_cose(private_key_b64url: &str) -> Result<CoseKey> {
-    let der = decode(private_key_b64url, "private key")?;
+    let der = Zeroizing::new(decode(private_key_b64url, "private key")?);
     let secret = SecretKey::from_pkcs8_der(&der)
         .map_err(|e| Error::Crypto(format!("passkey private key is not P-256 PKCS#8: {e}")))?;
     Ok(cose_from_secret(&secret))

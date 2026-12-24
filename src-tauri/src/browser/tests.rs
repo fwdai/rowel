@@ -301,15 +301,14 @@ fn an_ask_that_was_answered_leaves_the_next_ask_its_slot() {
 const PAGE: &str = "https://github.com/login";
 
 fn github_login(id: &str) -> Entry {
-    Entry {
-        id: id.into(),
-        kind: "login".into(),
-        title: "GitHub".into(),
-        website: Some("https://github.com".into()),
-        username: Some("octocat".into()),
-        password: Some("hunter2".into()),
-        ..Entry::default()
-    }
+    let mut entry = Entry::default();
+    entry.id = id.into();
+    entry.kind = "login".into();
+    entry.title = "GitHub".into();
+    entry.website = Some("https://github.com".into());
+    entry.username = Some("octocat".into());
+    entry.password = Some("hunter2".into());
+    entry
 }
 
 fn fill_request(ids: &[&str]) -> GrantRequest {
@@ -1751,34 +1750,31 @@ fn sidecar() -> Client {
 }
 
 fn api_key(id: &str, title: &str, key: Option<&str>) -> Entry {
-    Entry {
-        id: id.into(),
-        kind: "apikey".into(),
-        title: title.into(),
-        api_key: key.map(String::from),
-        ..Entry::default()
-    }
+    let mut entry = Entry::default();
+    entry.id = id.into();
+    entry.kind = "apikey".into();
+    entry.title = title.into();
+    entry.api_key = key.map(String::from);
+    entry
 }
 
 fn env_file(id: &str, body: &str) -> Entry {
-    Entry {
-        id: id.into(),
-        kind: "env".into(),
-        title: "CI".into(),
-        body: Some(body.into()),
-        ..Entry::default()
-    }
+    let mut entry = Entry::default();
+    entry.id = id.into();
+    entry.kind = "env".into();
+    entry.title = "CI".into();
+    entry.body = Some(body.into());
+    entry
 }
 
 fn card(id: &str) -> Entry {
-    Entry {
-        id: id.into(),
-        kind: "card".into(),
-        title: "Visa".into(),
-        number: Some("4242424242424242".into()),
-        cvc: Some("123".into()),
-        ..Entry::default()
-    }
+    let mut entry = Entry::default();
+    entry.id = id.into();
+    entry.kind = "card".into();
+    entry.title = "Visa".into();
+    entry.number = Some("4242424242424242".into());
+    entry.cvc = Some("123".into());
+    entry
 }
 
 const DEPLOY: &str = "node deploy.js --prod";
@@ -2866,16 +2862,13 @@ fn a_held_grant_for_one_item_is_not_reused_for_a_request_naming_two() {
 fn a_secret_request_naming_an_item_that_is_not_there_is_denied_no_candidates() {
     let (_dir, store, cipher) = vault();
     seed(&store, &cipher, &env_file("ci", "A=1\n"));
-    seed(
-        &store,
-        &cipher,
-        &Entry {
-            id: "memo".into(),
-            kind: "note".into(),
-            title: "Memo".into(),
-            ..Entry::default()
-        },
-    );
+    seed(&store, &cipher, &{
+        let mut entry = Entry::default();
+        entry.id = "memo".into();
+        entry.kind = "note".into();
+        entry.title = "Memo".into();
+        entry
+    });
     let_in(&store, &[sidecar()]);
     let now = 1_000;
     let mut held = ready();
@@ -3024,22 +3017,21 @@ fn a_request_whose_targets_do_not_fit_its_modes_is_denied_no_target() {
 // --- which logins a page gets, against a store ---------------------------------
 
 fn bank_login(id: &str, website: &str) -> Entry {
-    Entry {
-        id: id.into(),
-        kind: "login".into(),
-        title: "Bank".into(),
-        website: Some(website.into()),
-        username: Some("alice".into()),
-        password: Some("s3cret".into()),
-        ..Entry::default()
-    }
+    let mut entry = Entry::default();
+    entry.id = id.into();
+    entry.kind = "login".into();
+    entry.title = "Bank".into();
+    entry.website = Some(website.into());
+    entry.username = Some("alice".into());
+    entry.password = Some("s3cret".into());
+    entry
 }
 
 fn served(store: &SqliteStore, cipher: &PayloadCipher, page_url: &str) -> Vec<String> {
     let host = super::actions::site_host(page_url).unwrap();
     let mut ids: Vec<String> = super::logins_in(store, cipher, page_url, &host)
-        .into_iter()
-        .map(|login| login.id)
+        .iter()
+        .map(|login| login.id.clone())
         .collect();
     ids.sort();
     ids

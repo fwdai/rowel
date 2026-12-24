@@ -1150,28 +1150,25 @@ fn a_passkey_whose_row_will_not_write_is_not_kept() {
 fn has_passkey_reads_the_lockbox_and_leaves_no_row() {
     let data = seeded();
     let opened = data.open();
-    rowel_broker::testing::seed(
-        &opened.store,
-        &opened.cipher,
-        &rowel_core::models::Entry {
-            id: "site".into(),
-            kind: "login".into(),
-            title: "Example".into(),
-            website: Some("https://example.com".into()),
-            passkeys: Some(vec![rowel_core::models::Passkey {
-                credential_id: "Y3JlZC0x".into(),
-                rp_id: "example.com".into(),
-                rp_name: None,
-                user_handle: "YWxpY2U".into(),
-                user_name: "alice".into(),
-                user_display_name: String::new(),
-                private_key: String::new(),
-                counter: 0,
-                created_at: None,
-            }]),
-            ..Default::default()
-        },
-    );
+    rowel_broker::testing::seed(&opened.store, &opened.cipher, &{
+        let mut entry = rowel_core::models::Entry::default();
+        entry.id = "site".into();
+        entry.kind = "login".into();
+        entry.title = "Example".into();
+        entry.website = Some("https://example.com".into());
+        entry.passkeys = Some(vec![rowel_core::models::Passkey {
+            credential_id: "Y3JlZC0x".into(),
+            rp_id: "example.com".into(),
+            rp_name: None,
+            user_handle: "YWxpY2U".into(),
+            user_name: "alice".into(),
+            user_display_name: String::new(),
+            private_key: String::new(),
+            counter: 0,
+            created_at: None,
+        }]);
+        entry
+    });
     testing::let_in(
         &opened,
         &[testing::client(

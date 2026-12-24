@@ -194,10 +194,11 @@ impl Device {
     }
 
     pub(crate) fn write(&self, id: &str, title: &str) {
-        let entry = Entry {
-            id: id.into(),
-            title: title.into(),
-            ..Default::default()
+        let entry = {
+            let mut entry = Entry::default();
+            entry.id = id.into();
+            entry.title = title.into();
+            entry
         };
         let payload = self.key.payload_cipher().seal(&entry).unwrap();
         self.store()
@@ -212,7 +213,8 @@ impl Device {
                 .payload_cipher()
                 .unseal(id, &record.payload)
                 .unwrap()
-                .title,
+                .title
+                .clone(),
         )
     }
 
@@ -540,9 +542,10 @@ fn forged(revision: &[u8], password: &str) -> Vec<u8> {
     old.put(&layout::vault_file_name("v1"), revision);
     let forger = Device::restore("f", "v1", &old, password).unwrap();
     let later = NOW + 365 * 24 * 60 * 60 * 1000;
-    let entry = Entry {
-        id: "1".into(),
-        ..Default::default()
+    let entry = {
+        let mut entry = Entry::default();
+        entry.id = "1".into();
+        entry
     };
     let shell = Record {
         updated_at: later,

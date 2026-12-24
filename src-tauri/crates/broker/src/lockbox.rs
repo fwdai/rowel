@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use rowel_core::crypto::PayloadCipher;
 use rowel_core::error::{store_err, Error, Result};
@@ -65,13 +65,13 @@ pub fn save_login_in(
     // The stored row becomes the saved one by move, never by copy: what this
     // save replaces — the password, and the bookkeeping that follows it — is
     // taken out first for `record_password_change` to weigh, and the rest (the
-    // OTP seed, the passkeys and their keys) crosses once, so no second copy of
-    // any secret is left behind for a drop that would not scrub it.
-    let mut previous = stored.as_mut().map(|s| Entry {
-        password: s.password.take(),
-        password_history: s.password_history.take(),
-        password_updated_at: s.password_updated_at.take(),
-        ..Default::default()
+    // OTP seed, the passkeys and their keys) crosses once.
+    let mut previous = stored.as_mut().map(|s| {
+        let mut entry = Entry::default();
+        entry.password = s.password.take();
+        entry.password_history = s.password_history.take();
+        entry.password_updated_at = s.password_updated_at.take();
+        entry
     });
     let mut entry = match stored {
         Some(mut entry) => {
@@ -91,17 +91,18 @@ pub fn save_login_in(
             entry.updated_at = Some(now.to_string());
             entry
         }
-        None => Entry {
-            id: migrate::new_entry_id(),
-            kind: "login".into(),
-            title: host.to_string(),
-            website: Some(url.to_string()),
-            username: Some(username.to_string()),
-            password: Some(password.to_string()),
-            created_at: Some(now.to_string()),
-            updated_at: Some(now.to_string()),
-            ..Default::default()
-        },
+        None => {
+            let mut entry = Entry::default();
+            entry.id = migrate::new_entry_id();
+            entry.kind = "login".into();
+            entry.title = host.to_string();
+            entry.website = Some(url.to_string());
+            entry.username = Some(username.to_string());
+            entry.password = Some(password.to_string());
+            entry.created_at = Some(now.to_string());
+            entry.updated_at = Some(now.to_string());
+            entry
+        }
     };
     // Takes the old password with it, into the history or scrubbed, so
     // `previous` drops holding nothing.
@@ -121,6 +122,7 @@ pub fn rotated_record(
     refresh_token: &str,
     now: &str,
 ) -> Result<rowel_core::store::Record> {
+    entry.api_key.zeroize();
     entry.api_key = Some(refresh_token.to_string());
     entry.updated_at = Some(now.to_string());
     let payload = cipher.seal(&entry)?;

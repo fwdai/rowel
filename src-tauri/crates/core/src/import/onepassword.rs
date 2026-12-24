@@ -277,12 +277,11 @@ impl Field {
             return None;
         }
         let provider = non_empty(payload.get("provider")?.as_str().map(str::to_owned))?;
-        Some(ExtraField {
-            label: format!("{} provider", self.label()),
-            value: provider,
-            secret: false,
-            ..Default::default()
-        })
+        Some(ExtraField::typed(
+            format!("{} provider", self.label()),
+            provider,
+            FIELD_TEXT,
+        ))
     }
 }
 
@@ -621,12 +620,11 @@ fn websites(primary: Option<&str>, urls: Vec<Url>) -> Vec<ExtraField> {
         if out.iter().any(|site| site.value == value) {
             continue;
         }
-        out.push(ExtraField {
-            label: label.unwrap_or_else(|| "website".to_owned()),
+        out.push(ExtraField::typed(
+            label.unwrap_or_else(|| "website".to_owned()),
             value,
-            secret: false,
-            ..Default::default()
-        });
+            FIELD_TEXT,
+        ));
     }
     out
 }
@@ -672,24 +670,30 @@ fn login(mut entry: ImportedEntry, fields: Vec<Field>, site: Site) -> ImportedEn
             Some("username") => &mut entry.username,
             Some("password") => &mut entry.password,
             _ => {
-                entry.extra.push(ExtraField {
-                    secret: form.field_type.as_deref() == Some("P"),
-                    label: form.name.unwrap_or_default(),
+                entry.extra.push(ExtraField::typed(
+                    form.name.unwrap_or_default(),
                     value,
-                    ..Default::default()
-                });
+                    if form.field_type.as_deref() == Some("P") {
+                        FIELD_SECRET
+                    } else {
+                        FIELD_TEXT
+                    },
+                ));
                 continue;
             }
         };
         if slot.is_none() {
             *slot = Some(value);
         } else {
-            entry.extra.push(ExtraField {
-                secret: form.designation.as_deref() == Some("password"),
-                label: form.name.unwrap_or_default(),
+            entry.extra.push(ExtraField::typed(
+                form.name.unwrap_or_default(),
                 value,
-                ..Default::default()
-            });
+                if form.designation.as_deref() == Some("password") {
+                    FIELD_SECRET
+                } else {
+                    FIELD_TEXT
+                },
+            ));
         }
     }
     if entry.password.is_none() {
@@ -849,12 +853,11 @@ fn ssh(mut entry: ImportedEntry, fields: Vec<Field>) -> ImportedEntry {
             entry.ssh_public_key = text("publicKey");
             entry.ssh_fingerprint = text("fingerprint");
             if let Some(key_type) = text("keyType") {
-                entry.extra.push(ExtraField {
-                    label: "Key type".to_owned(),
-                    value: key_type,
-                    secret: false,
-                    ..Default::default()
-                });
+                entry.extra.push(ExtraField::typed(
+                    "Key type".to_owned(),
+                    key_type,
+                    FIELD_TEXT,
+                ));
             }
             continue;
         }
