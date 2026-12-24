@@ -299,23 +299,54 @@ fn ready(dir: &Path) -> Result<(), AutofillError> {
     Ok(())
 }
 
-/// The sites iOS is filling for, as hosts. `None` is no site to go by — iOS
-/// named none — and every login is admitted; otherwise a login is admitted
-/// when one of its websites admits one of the sites by its rule, as the
-/// browser extension fills by it, on the host alone since iOS names a site by
-/// domain (`host::login_matches_host`): `site` the host or a parent of it,
-/// never across a public suffix; `exact` the host itself; `never` none. The
+/// The sites iOS is filling for. `None` is no site to go by — iOS named none —
+/// and every login is admitted; otherwise a login is admitted when one of its
+/// websites admits one of the sites by its rule: `site` the host or a parent
+/// of it, never across a public suffix; `exact` the host itself; `never` none.
+/// A page's URL is held to the scheme and port as well, as the browser
+/// extension holds it; a bare domain has neither ([`Site`]). The
 /// list and the fill both go through here, so a record iOS still holds for a
 /// site its login has since been moved off is refused the same way it would
 /// be left off the list.
-struct Sites(Option<Vec<String>>);
+struct Sites(Option<Vec<Site>>);
+
+/// One site, as an `ASCredentialServiceIdentifier` names it.
+struct Site {
+    /// Lowercase.
+    host: String,
+    /// The whole URL, for a web page (type `.URL`). `None` for a bare domain
+    /// (type `.domain`): an app's associated domain, or the one a tapped
+    /// QuickType suggestion was published under.
+    url: Option<String>,
+}
+
+impl Site {
+    fn named(identifier: &str) -> Option<Self> {
+        let identifier = identifier.trim();
+        if let Some(host) = site_host(identifier) {
+            let url = Some(identifier.to_string());
+            return Some(Self { host, url });
+        }
+        // Read through the URL parser too, so a domain is normalised as a
+        // page's host is.
+        let host = site_host(&format!("https://{identifier}"))?;
+        Some(Self { host, url: None })
+    }
+
+    fn admits(&self, login: &Entry) -> bool {
+        match &self.url {
+            Some(url) => host::login_matches(url, login),
+            None => host::login_matches_host(&self.host, login),
+        }
+    }
+}
 
 impl Sites {
     fn named(identifiers: &[String]) -> Self {
         Self((!identifiers.is_empty()).then(|| {
             identifiers
                 .iter()
-                .filter_map(|id| service_host(id))
+                .filter_map(|id| Site::named(id))
                 .collect()
         }))
     }
@@ -330,17 +361,15 @@ impl Sites {
         self.0.as_ref().is_none_or(|sites| {
             sites
                 .iter()
-                .any(|site| host::row_may_match(site, url_hosts, url_host))
+                .any(|site| host::row_may_match(&site.host, url_hosts, url_host))
         })
     }
 
     /// Whether the sealed `login` is for one of the sites.
     fn admit(&self, login: &Entry) -> bool {
-        self.0.as_ref().is_none_or(|sites| {
-            sites
-                .iter()
-                .any(|site| host::login_matches_host(site, login))
-        })
+        self.0
+            .as_ref()
+            .is_none_or(|sites| sites.iter().any(|site| site.admits(login)))
     }
 }
 
@@ -810,17 +839,6 @@ fn descriptors(ids: &[Vec<u8>]) -> Vec<PublicKeyCredentialDescriptor> {
             transports: None,
         })
         .collect()
-}
-
-// The host a service identifier names: iOS passes a URL for a web page and a
-// bare domain for an app's associated domain, and both read here the way a
-// browser's page does for the browser host.
-fn service_host(identifier: &str) -> Option<String> {
-    let identifier = identifier.trim();
-    if identifier.is_empty() {
-        return None;
-    }
-    site_host(identifier).or_else(|| site_host(&format!("https://{identifier}")))
 }
 
 #[cfg(test)]
