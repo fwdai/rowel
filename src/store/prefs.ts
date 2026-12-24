@@ -148,15 +148,29 @@ export const hydratePrefs = (settings: Settings): void => {
 // answer to the latest write may replace the store: an older one would put back
 // a value the user has already moved past.
 let latestWrite = 0
-// Per key, the newest write still waiting for its answer and the value it
-// carries: the overlay every answer is read through. `held` is what Rust has
-// for the key meanwhile, never an optimistic value: what a failure goes back to.
+// Per key with a write still waiting for its answer: the newest write and the
+// value it carries, which is the overlay every answer is read through. `held`
+// is what Rust has for the key meanwhile, never an optimistic value, and `kept`
+// the write that put it there: what a failure goes back to. The entry stays
+// until every write to the key is answered (`open`), because the answer to an
+// earlier one can land after the newest was refused (`failed`), and is then
+// what Rust holds.
 type Value = Settings[keyof Settings]
-const inFlight = new Map<keyof Settings, { write: number; value: Value; held: Value }>()
+type Pending = {
+  write: number
+  value: Value
+  held: Value
+  kept: number
+  open: number
+  failed: boolean
+}
+const inFlight = new Map<keyof Settings, Pending>()
 
 const pendingOverlay = (except: number): Partial<Settings> =>
   Object.fromEntries(
-    [...inFlight].filter(([, w]) => w.write !== except).map(([key, w]) => [key, w.value])
+    [...inFlight]
+      .filter(([, w]) => w.write !== except)
+      .map(([key, w]) => [key, w.failed ? w.held : w.value])
   )
 
 export const setPref = <K extends keyof Settings>(key: K, value: Settings[K]): void => {
@@ -173,13 +187,25 @@ export const writePref = <K extends keyof Settings>(
   value: Settings[K]
 ): Promise<boolean> => {
   const write = ++latestWrite
-  const pending = inFlight.get(key)
-  inFlight.set(key, { write, value, held: pending ? pending.held : usePrefs.getState()[key] })
+  const pending: Pending = inFlight.get(key) ?? {
+    write,
+    value,
+    held: usePrefs.getState()[key],
+    kept: 0,
+    open: 0,
+    failed: false
+  }
+  inFlight.set(key, Object.assign(pending, { write, value, failed: false, open: pending.open + 1 }))
   usePrefs.setState({ [key]: value } as Pick<Settings, K>)
   return setSettings({ [key]: value } as Partial<Settings>)
     .then(merged => {
-      const newest = inFlight.get(key)
-      if (newest) newest.held = value
+      // Rust takes writes in the order they were sent, so the answer to an
+      // older one than `kept` says nothing new about what it holds.
+      if (write > pending.kept) {
+        pending.kept = write
+        pending.held = value
+        if (pending.failed) usePrefs.setState({ [key]: value } as Pick<Settings, K>)
+      }
       if (write === latestWrite)
         usePrefs.setState(
           sanitize({ ...usePrefs.getState(), ...merged, ...pendingOverlay(write) }),
@@ -189,17 +215,16 @@ export const writePref = <K extends keyof Settings>(
     })
     .catch(() => {
       // A newer write to the same key decides what it ends on.
-      const newest = inFlight.get(key)
-      if (newest?.write === write) {
-        usePrefs.setState({ [key]: newest.held } as Pick<Settings, K>)
+      if (pending.write === write) {
+        pending.failed = true
+        usePrefs.setState({ [key]: pending.held } as Pick<Settings, K>)
         showNotice(t('Could not save. Please try again.'))
       }
       return false
     })
     .finally(() => {
-      // Only this write's own entry: a newer write to the same key has
-      // replaced it and is still owed an answer.
-      if (inFlight.get(key)?.write === write) inFlight.delete(key)
+      pending.open -= 1
+      if (pending.open === 0) inFlight.delete(key)
     })
 }
 

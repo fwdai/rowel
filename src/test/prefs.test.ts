@@ -212,6 +212,26 @@ describe('prefs', () => {
     expect(usePrefs.getState().autolockSecs).toBe(ends)
   })
 
+  // The refusal of the newer write can land first. The earlier one's answer is
+  // then the last word on what Rust holds, and the row has to end on it.
+  it('ends on an earlier write Rust kept, answered after the newer one failed', async () => {
+    const first = deferred<Settings>()
+    const second = deferred<Settings>()
+    mockCommandOnce('set_settings', () => first.promise)
+    mockCommandOnce('set_settings', () => second.promise)
+
+    setPref('autolockSecs', 300)
+    setPref('autolockSecs', 900)
+    second.reject({ kind: 'io', message: 'read-only' })
+    await settled()
+    // Nothing says yet that Rust took the first write.
+    expect(usePrefs.getState().autolockSecs).toBe(60)
+
+    first.resolve({ ...DEFAULT_PREFS, autolockSecs: 300 })
+    await settled()
+    expect(usePrefs.getState().autolockSecs).toBe(300)
+  })
+
   // Answers can land out of order, and each carries the whole file: the answer
   // to an older write must not put back a value the user has moved past.
   it('ignores the answer to a write that is no longer the latest', async () => {
