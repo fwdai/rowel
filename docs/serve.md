@@ -5,10 +5,10 @@ sealed channel, grant engine, policy and audit chain (`rowel-broker`), run
 from the command line over a lockbox on a box with no desktop — a developer's
 VM, a CI runner, a Linux server. Agents and sidecars connect to it the way
 they connect to the app, over the data directory's socket or over a
-WebSocket, and get exactly what they get from the app: a grant id and an
-outcome, never a value. What the app's dialog does, a terminal does here:
-standing rules in a config file serve agents without a person, and an ask
-waits for `rowel approve` or times out. The crate is `src-tauri/crates/serve`
+WebSocket, and get exactly what they get from the app: an agent a grant id
+and an outcome, a sidecar the value a grant covers. What the app's dialog
+does, a terminal does here: standing rules in a config file serve agents
+without a person, and an ask waits for `rowel approve` or times out. The crate is `src-tauri/crates/serve`
 (`rowel-serve`); the CLI links it.
 
 ## Trust model, in two paragraphs

@@ -42,9 +42,11 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   launch. The app does not relaunch itself. With "Install updates
   automatically" off in Settings › General, a new version is only announced
   and nothing is downloaded until the user asks for it.
-- **Agents.** An AI agent never receives a secret value. Each use needs a
-  grant that a person approved or a standing rule covers, limited to one item,
-  one place and one mode, and is written to a hash-chained log. The SSH agent
+- **Agents.** Rowel never hands an AI agent a secret value, though an agent
+  can test guesses at one it holds a grant on
+  ([residual risks](#residual-risks-with-agents)). Each use needs a grant
+  that a person approved or a standing rule covers, limited to one item, one
+  place and one mode, and is written to a hash-chained log. The SSH agent
   releases a signature under the same terms, never the key.
 - **No backend for the lockboxes a user makes.** They need no account, and
   no server holds them or their keys. Org lockboxes are the exception, listed
@@ -3493,11 +3495,14 @@ live socket, and no two brokers write one lockbox under one install id.
 - **Same-user local processes.** A process running as the same OS user can
   read the extension's association key from the browser profile, or the
   command line's keys from where they are stored, and use them. Only the
-  macOS keychain prompts on a foreign read. Grants, approval modes, the
-  floors, full-command-line targets and the rate limits bound what a stolen
-  key gets; they do not remove it. A stolen *agent* key gets the right to
-  ask. A stolen *sidecar* key plus a live grant id gets what that grant
-  covers, for its lifetime. Stolen is the only way to one: no dialog makes a
+  macOS keychain prompts on a foreign read. None of what follows bounds the
+  stolen key of an extension that is not marked as an agent's: it gets logins
+  by URL with no grant and no dialog
+  ([The browser extension](#what-it-does-not-defend-against)). For the other
+  keys, grants, approval modes, the floors, full-command-line targets and the
+  rate limits bound what a stolen key gets; they do not remove it. A stolen
+  *agent* key gets the right to ask. A stolen *sidecar* key plus a live grant
+  id gets what that grant covers, for its lifetime. Stolen is the only way to one: no dialog makes a
   sidecar, and the app enrols only a key its own tool minted, so on macOS
   an agent gets the raw value of a grant only past the keychain's prompt.
   On Windows and Linux the store hands the tool's private key to any program
@@ -3541,6 +3546,25 @@ live socket, and no two brokers write one lockbox under one install id.
   above. A value transformed any other way passes. Values shorter than six
   bytes are never matched, since a needle that short would redact ordinary
   text.
+- **Guesses at a granted value.** The redactor says whether a text holds the
+  value, and `rowel redact` runs it over text the agent wrote. One invocation
+  tests a whole wordlist, so a value of six bytes or more that can be
+  enumerated is recovered: a numeric PIN, a dictionary password in an env
+  item, a six-digit one-time code while it is current. A generated API key is
+  out of reach of guessing. The lag also shows the length of the value's
+  longest encoded form. It takes an active `env`, `header` or `token` grant
+  (under `token` what is tested is the minted access token, never the refresh
+  token), named with the place it was given for. An `env` grant good for one
+  run allows one invocation, if no run has claimed it; the others allow any
+  number until they end, unless their rule caps the uses. `--http` resolves
+  for a header, so a `body` grant releases nothing to it, and `fill`,
+  `passkey` and `sign` grants release nothing to any sidecar. Each reference
+  resolved is a `used` row naming the field and the place, the same row a
+  `rowel run` or a proxied request leaves; the guesses are not in it.
+  Counting uses would not help, since one is enough, and neither would
+  removing the command alone: `rowel hook post` tells the agent whether an
+  output it is given holds the value of a grant for the agent's run, and the
+  proxy redacts whatever an approved host echoes.
 - **The endpoint in `body` mode.** A value sent as data is the endpoint's.
   The person approves one endpoint, each time, having been told it may keep
   or pass the value on. That is the whole defence.
