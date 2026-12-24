@@ -41,8 +41,10 @@ use crate::session::list_metas;
 use crate::state::AuthPurpose;
 use crate::state::{AppState, SyncFailure, SyncRun, SyncStatus};
 use crate::sync;
+use crate::sync::engine::SyncOutcome;
 use crate::sync::providers::webdav::Login;
 use crate::sync::setup::PackInfo;
+use crate::sync::SeenPack;
 
 /// Connect a sync provider (OAuth) to the vault that is open.
 ///
@@ -308,7 +310,7 @@ pub fn sync_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<()>
         run.pending = false;
         run.error = None;
         run.last_synced_at = None;
-        run.seen_revision = None;
+        run.seen = None;
     });
     Ok(())
 }
@@ -330,7 +332,7 @@ pub fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
 ///
 /// The look is the provider's revision of this lockbox's pack, one `stat` and
 /// nothing downloaded, against the one the last run here left it at
-/// ([`SyncRun::seen_revision`]). A whole run follows when the two differ, when
+/// ([`SyncRun::seen`]). A whole run follows when the two differ, when
 /// the look itself fails (so the failure is reported as a run's), and without
 /// a look at all when a run is owed anyway: the last one failed, or a write
 /// asked for one that has not started. Like [`sync_now`], nothing on a locked
@@ -390,7 +392,8 @@ fn look_for(run: &SyncRun, owed: bool, vault_id: Option<String>) -> Option<(Stri
     if run.error.is_some() || owed {
         return None;
     }
-    run.seen_revision.clone().zip(vault_id)
+    let seen = run.seen.as_ref()?.revision().to_string();
+    Some((seen, vault_id?))
 }
 
 /// Keep syncing a vault the account says was deleted on another device: take
@@ -808,6 +811,7 @@ fn connected(app: &AppHandle) {
     update(app, |run| {
         run.pending = false;
         run.error = None;
+        run.seen = None;
     });
 }
 
@@ -948,8 +952,9 @@ fn run_following_rotation(
     app: &AppHandle,
     cryptor: Cryptor,
     marker_key: sync::MarkerKey,
-) -> Result<sync::engine::SyncOutcome> {
-    let outcome = sync::run(app, cryptor, marker_key);
+) -> Result<(SyncOutcome, Option<SeenPack>)> {
+    let seen = app.state::<AppState>().sync_run(|run| run.seen.clone());
+    let outcome = sync::run(app, cryptor, marker_key, seen);
     if !matches!(outcome, Err(Error::PasswordChangedRemotely))
         || sync::sealed_provider(app) != sync::Provider::RowelServer
     {
@@ -960,7 +965,7 @@ fn run_following_rotation(
     let Some((cryptor, marker_key)) = session_keys(&state) else {
         return Err(Error::Locked);
     };
-    sync::run(app, cryptor, marker_key)
+    sync::run(app, cryptor, marker_key, None)
 }
 
 fn spawn_run(app: &AppHandle, claim: RunClaim, cryptor: Cryptor, marker_key: sync::MarkerKey) {
@@ -1017,9 +1022,9 @@ fn session_keys(state: &State<'_, AppState>) -> Option<(Cryptor, sync::MarkerKey
 // Announce the result, and — when the entry list may have changed — hand the
 // frontend the refreshed list. Emitting the metas rather than a bare "reload"
 // signal keeps the store's update in one round trip and one render.
-fn report(app: &AppHandle, result: Result<sync::engine::SyncOutcome>) {
+fn report(app: &AppHandle, result: Result<(SyncOutcome, Option<SeenPack>)>) {
     match result {
-        Ok(outcome) => {
+        Ok((outcome, seen)) => {
             if outcome.merged > 0 {
                 announce_merged(app);
             }
@@ -1030,10 +1035,9 @@ fn report(app: &AppHandle, result: Result<sync::engine::SyncOutcome>) {
             if outcome.merged > 0 || outcome.renamed || outcome.recovered {
                 crate::nearby::request_run(app);
             }
-            let seen = Some(outcome.revision).filter(|revision| !revision.is_empty());
             update(app, |run| {
                 run.finish(None);
-                run.seen_revision = seen;
+                run.seen = seen;
             });
         }
         Err(e) => finished(app, Some(&e)),
@@ -1237,7 +1241,7 @@ mod tests {
         assert_eq!(look_for(&run, false, id()), None, "never synced");
 
         run.finish(None);
-        run.seen_revision = Some("r1".into());
+        run.seen = Some(SeenPack::at("r1"));
         assert_eq!(
             look_for(&run, false, id()),
             Some(("r1".to_string(), "a1b2".to_string()))
@@ -1247,6 +1251,8 @@ mod tests {
 
         run.finish(Some(SyncFailure::from(&Error::Other("offline".into()))));
         assert_eq!(look_for(&run, false, id()), None, "the last run failed");
+        // Starting the next run clears the error, and that run has to pull.
+        assert!(run.seen.is_none(), "nothing is left to skip a pull on");
     }
 
     // An import and an ordinary sync are not two flows with two flags: they

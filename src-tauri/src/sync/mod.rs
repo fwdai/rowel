@@ -50,6 +50,7 @@ use tauri::{async_runtime::block_on, AppHandle, Manager};
 
 use crate::crypto::Cryptor;
 use crate::error::{Error, Result};
+use crate::session::Epoch;
 use crate::state::AppState;
 pub(crate) use account::{sealed_provider, Auth};
 // The PKCE pair every OAuth sign-in here makes, and on desktop the loopback
@@ -309,14 +310,64 @@ pub fn reseal_tokens(app: &AppHandle, old: &Cryptor, new: &Cryptor) -> Result<()
     account::reseal_tokens(app, old, new)
 }
 
-/// One full sync against the workspace's account. Blocking: call it on a
-/// dedicated thread. `marker_key` is the open vault's
+/// The account's pack as a run left it, with everything that has to still hold
+/// for the next run to start from there: the lockbox, the session (which ends
+/// with every lock, switch, restore and password change) and the account
+/// connection.
+#[derive(Clone)]
+pub struct SeenPack {
+    level: engine::Level,
+    of: SeenBy,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SeenBy {
+    vault_id: String,
+    session: Epoch,
+    connection: u64,
+}
+
+impl SeenPack {
+    /// The pack's revision, for a check to compare the account's against.
+    pub fn revision(&self) -> &str {
+        self.level.revision()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at(revision: &str) -> Self {
+        Self {
+            level: engine::Level::for_test(revision),
+            of: SeenBy {
+                vault_id: "a1b2".into(),
+                session: crate::session::Session::default().epoch(),
+                connection: 0,
+            },
+        }
+    }
+
+    fn level_for(self, by: &SeenBy) -> Option<engine::Level> {
+        (self.of == *by).then_some(self.level)
+    }
+}
+
+/// One full sync against the workspace's account, starting from where the last
+/// one left the account's pack (`seen`) when that still stands; what this one
+/// leaves comes back with its outcome. Blocking: call it on a dedicated
+/// thread. `marker_key` is the open vault's
 /// [`VaultKey::delete_marker_key`](crate::crypto::VaultKey::delete_marker_key),
 /// which a deletion marker has to open under for the run to honour it.
-pub fn run(app: &AppHandle, cryptor: Cryptor, marker_key: MarkerKey) -> Result<SyncOutcome> {
+pub fn run(
+    app: &AppHandle,
+    cryptor: Cryptor,
+    marker_key: MarkerKey,
+    seen: Option<SeenPack>,
+) -> Result<(SyncOutcome, Option<SeenPack>)> {
     if !is_configured(app, &cryptor) {
         return Err(Error::SyncNotConfigured);
     }
+    // Read before the account is, so a disconnect landing mid-run leaves what
+    // this run saw under a connection that is over.
+    let connection = connection_generation(app);
     // One store for the whole run: the resolution below and every pull and push
     // after it share its folder lookups.
     let store = store_for(Auth::Sealed {
@@ -332,6 +383,12 @@ pub fn run(app: &AppHandle, cryptor: Cryptor, marker_key: MarkerKey) -> Result<S
     let mut marker_keys = vec![marker_key];
     marker_keys.extend(local.retired_marker_keys());
     let remote = PackRemote::new(store, resolved.id.clone(), marker_keys);
+    let by = SeenBy {
+        vault_id: resolved.id.clone(),
+        session: local.epoch(),
+        connection,
+    };
+    let mut level = seen.and_then(|seen| seen.level_for(&by));
 
     // The id is written from inside the run, at the one moment that satisfies
     // both of the things this ordering has to guarantee (see [`engine::sync`],
@@ -353,7 +410,7 @@ pub fn run(app: &AppHandle, cryptor: Cryptor, marker_key: MarkerKey) -> Result<S
     // it too, which is what addresses it on Drive, and a restore still takes
     // the id from there (`restore::adopt_vault_id_from_name`) — belt and braces
     // for packs written before this ordering existed.
-    let outcome = engine::sync(&remote, &local, now_ms(), || {
+    let outcome = engine::sync_from(&remote, &local, now_ms(), &mut level, || {
         if resolved.persist {
             local.adopt_vault_id(&resolved.id)?;
         }
@@ -377,7 +434,7 @@ pub fn run(app: &AppHandle, cryptor: Cryptor, marker_key: MarkerKey) -> Result<S
         publish_remote_vaults(app, &resolved.id, resolved.packs);
     }
     sweep_shares(app);
-    Ok(outcome)
+    Ok((outcome, level.map(|level| SeenPack { level, of: by })))
 }
 
 /// One full sync of a lockbox the session does not have open: the one in `dir`,
@@ -789,7 +846,49 @@ mod tests {
         account_has_vaults_error, clear_delete_marker, delete_pack, layout, plan_vault_id,
         remote_only, setup::PackInfo, store::fake::FakeStore, Provider, VaultIdPlan,
     };
+    use super::{SeenBy, SeenPack};
+    use crate::session::Session;
     use std::collections::HashSet;
+
+    // What a run saw is the next run's to start from only for the same lockbox,
+    // in the same session, over the same connection. A lock ends the session,
+    // and so does the lease a password change takes the key out on.
+    #[test]
+    fn what_a_run_saw_is_dropped_with_its_lockbox_session_or_connection() {
+        let mut session = Session::default();
+        let by = |vault_id: &str, session: &Session, connection| SeenBy {
+            vault_id: vault_id.into(),
+            session: session.epoch(),
+            connection,
+        };
+        let seen = SeenPack::at("r1");
+        let stands = |by: &SeenBy| seen.clone().level_for(by).is_some();
+
+        assert!(stands(&by("a1b2", &session, 0)));
+        assert!(!stands(&by("c3d4", &session, 0)), "another lockbox");
+        assert!(!stands(&by("a1b2", &session, 1)), "a disconnect");
+        session.clear_for_test();
+        assert!(!stands(&by("a1b2", &session, 0)), "a lock");
+
+        let dir = tempfile::tempdir().unwrap();
+        let key = || crate::crypto::VaultKey::Argon2 {
+            master: zeroize::Zeroizing::new(vec![7; 32]),
+        };
+        let store =
+            crate::store::SqliteStore::open(&dir.path().join("vault.db"), &*key().sqlcipher_key())
+                .unwrap();
+        session.set(key(), store, true);
+        let seen = SeenPack {
+            of: by("a1b2", &session, 0),
+            ..SeenPack::at("r1")
+        };
+        let (_, store, configured, claim) = session.take_out().unwrap().split();
+        assert!(session.adopt(claim, key(), store, configured));
+        assert!(
+            seen.level_for(&by("a1b2", &session, 0)).is_none(),
+            "a password change"
+        );
+    }
 
     // An Android build trusts nothing else: a bundle that came out short, or
     // one rustls will not take, is a client that reaches no server.

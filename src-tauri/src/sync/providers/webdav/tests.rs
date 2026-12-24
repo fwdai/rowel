@@ -267,6 +267,16 @@ fn a_check_downloads_nothing() {
     );
 }
 
+// An entity-tag is no promise about the bytes, so a run here always pulls.
+#[test]
+fn an_unmoved_tag_never_stands_in_for_a_pull() {
+    let (_server, tokens) = connected();
+    let remote = remote(&tokens);
+    let pushed = remote.upload(b"pack", None).unwrap();
+    assert_eq!(remote.head_revision().unwrap().unwrap(), pushed);
+    assert!(!remote.still_at(&pushed).unwrap());
+}
+
 // The stale write Dropbox refuses, refused here by the server's `412`: the
 // pack another device rewrote since the pull stays as it wrote it.
 #[test]

@@ -93,11 +93,13 @@ pub struct SyncRun {
     /// RFC 3339 time of the last run of *this workspace* that succeeded in this
     /// process.
     pub last_synced_at: Option<String>,
-    /// The account pack's revision as that run left it, for a check to compare
-    /// the account's against before it asks for a whole run
-    /// (`commands::sync::sync_check`); `None` when the provider gave none.
-    /// Never sent to the frontend.
-    pub seen_revision: Option<String>,
+    /// The account's pack as that run left it: its revision, for a check to
+    /// compare the account's against before it asks for a whole run
+    /// (`commands::sync::sync_check`), and what the next run needs to skip the
+    /// pull while the pack is still there (`sync::run`). `None` after a run
+    /// that failed, or when the provider gave no revision. Never sent to the
+    /// frontend.
+    pub seen: Option<crate::sync::SeenPack>,
     /// Where this workspace's last transition fell in the process-wide order
     /// ([`SYNC_SEQ`]). Every snapshot carries it, so two of them can be put in
     /// order by whoever holds them.
@@ -121,6 +123,8 @@ impl SyncRun {
         self.in_progress = false;
         if error.is_none() {
             self.last_synced_at = Some(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
+        } else {
+            self.seen = None;
         }
         self.error = error;
     }

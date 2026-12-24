@@ -119,6 +119,22 @@ impl Provider {
         }
     }
 
+    /// Whether the pack's revision is sure to change whenever its bytes do, so
+    /// that an unmoved one stands in for a download
+    /// (`engine::Remote::still_at`). WebDAV's is whatever entity-tag the
+    /// server makes: a weak one promises nothing, and a strong one is often
+    /// the file's time and size, which two quick writes of one size share.
+    pub fn revision_tracks_bytes(self) -> bool {
+        match self {
+            Provider::WebDav => false,
+            Provider::GoogleDrive
+            | Provider::Dropbox
+            | Provider::ICloud
+            | Provider::RowelServer
+            | Provider::Folder => true,
+        }
+    }
+
     /// Whether connecting means an OAuth consent in the browser. iCloud is the
     /// one that does not: its account is the device's, and a connect only
     /// checks that there is one.

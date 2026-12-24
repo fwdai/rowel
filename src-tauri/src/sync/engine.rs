@@ -28,7 +28,7 @@ use crate::crypto::recovery::RecoverySlot;
 use crate::crypto::{same_descriptor, KdfParams, Succession, VaultKey};
 use crate::error::{Error, Result};
 use crate::retired::RetiredKey;
-use crate::session::{store_err, Session};
+use crate::session::{store_err, Epoch, Session};
 use crate::state::AppState;
 use crate::storage;
 use crate::store::{
@@ -123,6 +123,11 @@ pub trait Remote {
     fn fetch(&self) -> Result<Option<RemoteFile>>;
     /// The current revision id without downloading the body.
     fn head_revision(&self) -> Result<Option<String>>;
+    /// Whether [`Self::fetch`] would hand back exactly the pack that was at
+    /// `revision`, answered without the body. `false` whenever that is not
+    /// certain: the pack moved or is gone, a fetch would refuse it, or the
+    /// backend's revision does not promise to change with the bytes.
+    fn still_at(&self, revision: &str) -> Result<bool>;
     /// Replace the contents, returning the resulting revision id.
     ///
     /// `base_revision` is the revision this run pulled (`None`: it pulled
@@ -261,6 +266,66 @@ pub struct SyncOutcome {
     pub revision: String,
 }
 
+/// What a pack carries, as this vault holds it: the entries, attachments and
+/// audit rows by their digest, and the name and recovery slot beside them.
+#[derive(Clone, PartialEq, Eq)]
+struct Held {
+    digest: [u8; 32],
+    name: (Option<String>, i64),
+    recovery: Option<RecoverySlot>,
+}
+
+impl Held {
+    fn read<L: LocalVault>(local: &L) -> Result<Self> {
+        Ok(Self {
+            name: local.name()?,
+            digest: local.digest()?,
+            recovery: local.recovery()?,
+        })
+    }
+}
+
+/// Where a run left the two sides level: the account pack's revision, and what
+/// this vault held then. While the account is still at that revision its pack
+/// has nothing this vault has not merged, so the next run need not pull it
+/// ([`sync_from`]).
+///
+/// Only ever made for a pack under the vault's current key epoch, and true
+/// only of the vault, key and account it was made with; the caller keeps it no
+/// longer than those (`sync::SeenPack`).
+#[derive(Clone)]
+pub struct Level {
+    revision: String,
+    held: Held,
+}
+
+impl Level {
+    // `None` for a backend that gave no revision: there is nothing to
+    // recognise the pack by.
+    fn at(revision: &str, held: Held) -> Option<Self> {
+        (!revision.is_empty()).then(|| Self {
+            revision: revision.to_string(),
+            held,
+        })
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(revision: &str) -> Self {
+        Self {
+            revision: revision.into(),
+            held: Held {
+                digest: [0; 32],
+                name: (None, 0),
+                recovery: None,
+            },
+        }
+    }
+}
+
 /// A pulled pack, taken in by [`merge_pack`].
 pub(crate) struct MergedPack {
     /// What the pack held, for the push decision that follows a pull.
@@ -330,8 +395,58 @@ pub fn sync<R: Remote, L: LocalVault>(
     now_ms: i64,
     settle: impl FnOnce() -> Result<()>,
 ) -> Result<SyncOutcome> {
+    sync_from(remote, local, now_ms, &mut None, settle)
+}
+
+/// [`sync`], from where the last run left the two sides level. With the
+/// account still at that revision the pull is skipped: its pack was merged
+/// then, and this vault has only gained writes since. Anything else is a run
+/// from the pull. `level` comes back as this run left it, `None` if it failed.
+///
+/// `settle` keeps its place on the near side of every push. What it waits for,
+/// a validated pull, is the one that made the level: the same pack, under the
+/// same id.
+pub fn sync_from<R: Remote, L: LocalVault>(
+    remote: &R,
+    local: &L,
+    now_ms: i64,
+    level: &mut Option<Level>,
+    settle: impl FnOnce() -> Result<()>,
+) -> Result<SyncOutcome> {
     let mut outcome = SyncOutcome::default();
     let mut settle = Some(settle);
+
+    if let Some(last) = level.take() {
+        if remote.still_at(&last.revision)? {
+            if let Some(settle) = settle.take() {
+                settle()?;
+            }
+            let held = Held::read(local)?;
+            if held == last.held {
+                outcome.revision = last.revision.clone();
+                *level = Some(last);
+                return Ok(outcome);
+            }
+            let bytes = pack_for_upload(local, now_ms)?;
+            match remote.upload(&bytes, Some(&last.revision)) {
+                Ok(revision) => {
+                    local.note_push(&revision, now_ms)?;
+                    *level = Level::at(&revision, held);
+                    outcome.pushed = true;
+                    outcome.revision = revision;
+                    return Ok(outcome);
+                }
+                // A lost compare-and-swap has no error of its own, so the
+                // account is asked: moved, and the run starts over from the
+                // pull; not moved, or no answer, and the upload's error stands.
+                Err(e) => {
+                    if remote.still_at(&last.revision).unwrap_or(true) {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+    }
 
     for _ in 0..MAX_ATTEMPTS {
         // 1-3. Pull, open the snapshot, merge it in. A remote that cannot be
@@ -359,6 +474,9 @@ pub fn sync<R: Remote, L: LocalVault>(
             settle()?;
         }
 
+        // Read before the pack is made, so a write landing after this is not
+        // in the level the run leaves, and the next run pushes it.
+        let held = Held::read(local)?;
         if let Some(snapshot) = incoming.as_ref().filter(|_| !rekeys_remote) {
             // 5. The push decision is that the two sides differ — in their
             // entries, or in the name that travels beside them.
@@ -384,20 +502,20 @@ pub fn sync<R: Remote, L: LocalVault>(
             // The recovery slot the same way: after the merge this vault
             // holds the winner, so a header that carries anything else — an
             // older slot, none, or one that does not verify — is behind it.
-            let held = local.name()?;
             let theirs = vault_digest(
                 &snapshot.records,
                 snapshot.attachments.iter().map(|a| (&a.meta, a.blob.len())),
                 &snapshot.audit,
             );
-            if local.digest()? == theirs
+            if held.digest == theirs
                 && !identity::name_wins(
-                    (held.0.as_deref(), held.1),
+                    (held.name.0.as_deref(), held.name.1),
                     (snapshot.name.as_deref(), snapshot.name_ms),
                 )
-                && local.recovery()? == snapshot.recovery
+                && held.recovery == snapshot.recovery
             {
                 outcome.revision = pulled.map(|file| file.revision).unwrap_or_default();
+                *level = Level::at(&outcome.revision, held);
                 return Ok(outcome);
             }
         }
@@ -410,28 +528,13 @@ pub fn sync<R: Remote, L: LocalVault>(
             continue;
         }
 
-        // Purge *before* packing, not after. The artifact we upload then
-        // already excludes the reclaimed tombstones, so the digest we push is
-        // the digest we hold; purging afterwards would re-dirty local state the
-        // instant the push completed and earn a second, pointless push. It is
-        // also safe by age alone: a tombstone this old was pushed many syncs
-        // ago, so the "never purge before it has been pushed once" rule holds
-        // without any extra bookkeeping. The audit prune rides the same step
-        // for the same reasons, and its `pruned_through` row goes up in this
-        // very pack.
-        let bytes = local.pack(Reclaim::at(now_ms))?;
-        // Every pull refuses a pack past this, so one uploaded anyway could
-        // never be read again by any device, this one included. The vault
-        // budget (`commands::attachments`) keeps a vault well short of it;
-        // this is the net for one that got there some other way.
-        if bytes.len() > pack::MAX_PACK_BYTES {
-            return Err(Error::Other(too_large_to_sync_error()));
-        }
+        let bytes = pack_for_upload(local, now_ms)?;
         // The pre-flight above narrows the race; the revision passed here
         // closes it wherever the backend can compare-and-swap, so a push that
         // lands between the head check and this write is not overwritten.
         let revision = remote.upload(&bytes, base_revision.as_deref())?;
         local.note_push(&revision, now_ms)?;
+        *level = Level::at(&revision, held);
         outcome.pushed = true;
         outcome.rekeyed_remote = rekeys_remote;
         outcome.revision = revision;
@@ -443,6 +546,28 @@ pub fn sync<R: Remote, L: LocalVault>(
     ))
 }
 
+// The pack a push uploads.
+fn pack_for_upload<L: LocalVault>(local: &L, now_ms: i64) -> Result<Vec<u8>> {
+    // Purge *before* packing, not after. The artifact we upload then
+    // already excludes the reclaimed tombstones, so the digest we push is
+    // the digest we hold; purging afterwards would re-dirty local state the
+    // instant the push completed and earn a second, pointless push. It is
+    // also safe by age alone: a tombstone this old was pushed many syncs
+    // ago, so the "never purge before it has been pushed once" rule holds
+    // without any extra bookkeeping. The audit prune rides the same step
+    // for the same reasons, and its `pruned_through` row goes up in this
+    // very pack.
+    let bytes = local.pack(Reclaim::at(now_ms))?;
+    // Every pull refuses a pack past this, so one uploaded anyway could
+    // never be read again by any device, this one included. The vault
+    // budget (`commands::attachments`) keeps a vault well short of it;
+    // this is the net for one that got there some other way.
+    if bytes.len() > pack::MAX_PACK_BYTES {
+        return Err(Error::Other(too_large_to_sync_error()));
+    }
+    Ok(bytes)
+}
+
 /// Overwrite the remote with this vault's pack without pulling it: the
 /// explicit replace a user confirms when the account holds a pack this device
 /// cannot open. The write is conditional on the head revision read here, so a
@@ -451,10 +576,7 @@ pub fn sync<R: Remote, L: LocalVault>(
 /// confirmed.
 pub fn replace<R: Remote, L: LocalVault>(remote: &R, local: &L, now_ms: i64) -> Result<()> {
     let base_revision = remote.head_revision()?;
-    let bytes = local.pack(Reclaim::at(now_ms))?;
-    if bytes.len() > pack::MAX_PACK_BYTES {
-        return Err(Error::Other(too_large_to_sync_error()));
-    }
+    let bytes = pack_for_upload(local, now_ms)?;
     let revision = remote.upload(&bytes, base_revision.as_deref())?;
     local.note_push(&revision, now_ms)
 }
@@ -472,6 +594,7 @@ pub fn replace<R: Remote, L: LocalVault>(remote: &R, local: &L, now_ms: i64) -> 
 /// no-op once the digests agree.
 pub struct SessionVault {
     app: AppHandle,
+    epoch: Epoch,
     key: Zeroizing<Vec<u8>>,
     keys: PackKeys,
     /// The audit writer whose chain this device may prune (see [`reclaim`]).
@@ -489,10 +612,11 @@ impl SessionVault {
     pub fn capture(app: &AppHandle, provider: Provider, writer_id: Option<String>) -> Result<Self> {
         let kdf_params_json = storage::read_kdf_sidecar(app)?.ok_or_else(no_descriptor)?;
         let state = app.state::<AppState>();
-        let (key, material) = {
+        let (epoch, key, material) = {
             let session = state.session.lock();
             let key = session.key()?;
             (
+                session.epoch(),
                 Zeroizing::new(key.sqlcipher_key().to_vec()),
                 Zeroizing::new(key.biometric_material().to_vec()),
             )
@@ -504,6 +628,7 @@ impl SessionVault {
         let retired = crate::retired::load(&dir, &vault_key, &crate::workspace::active_id(app));
         Ok(Self {
             app: app.clone(),
+            epoch,
             key,
             keys: PackKeys {
                 vault_key,
@@ -515,6 +640,11 @@ impl SessionVault {
             },
             writer_id,
         })
+    }
+
+    /// The session the key was captured from.
+    pub fn epoch(&self) -> Epoch {
+        self.epoch
     }
 
     /// The deletion-marker keys of the retired epochs: a "delete everywhere"
@@ -1242,6 +1372,9 @@ mod tests {
         // Packs come out one byte past what a pull will download, as a vault
         // stuffed past the budget by an older build or by hand would.
         oversized: AtomicBool,
+        // Written the moment the next pack has been made: an edit landing
+        // between a run's snapshot and its upload.
+        edit_after_pack: Mutex<Option<Record>>,
         // The key epoch this device is on, and the ones it has retired.
         key: VaultKey,
         kdf: String,
@@ -1265,6 +1398,7 @@ mod tests {
                 scratch: dir.join("scratch"),
                 id_when_packed: Mutex::default(),
                 oversized: AtomicBool::new(false),
+                edit_after_pack: Mutex::default(),
                 key,
                 kdf,
                 retired: Vec::new(),
@@ -1356,13 +1490,17 @@ mod tests {
                 return Ok(vec![0; pack::MAX_PACK_BYTES + 1]);
             }
             super::reclaim(&self.store, reclaim, self.writer.as_deref())?;
-            Ok(pack::pack_store(
+            let bytes = pack::pack_store(
                 &self.store,
                 &*self.key.sqlcipher_key(),
                 &self.kdf,
                 self.recovery()?.as_ref(),
                 &self.scratch,
-            )?)
+            )?;
+            if let Some(edit) = self.edit_after_pack.lock().unwrap().take() {
+                self.store.import(&[edit]).unwrap();
+            }
+            Ok(bytes)
         }
         fn pack_empty(&self) -> Result<Vec<u8>> {
             let key = self.key.sqlcipher_key();
@@ -1396,6 +1534,7 @@ mod tests {
         content: Option<Vec<u8>>,
         revision: u64,
         uploads: usize,
+        fetches: usize,
         // Bumped by the test between a pull and the push that follows it, to
         // stand in for another device landing a snapshot mid-run.
         interlopers: Vec<Vec<u8>>,
@@ -1443,6 +1582,10 @@ mod tests {
             self.state.lock().unwrap().uploads
         }
 
+        fn fetches(&self) -> usize {
+            self.state.lock().unwrap().fetches
+        }
+
         // Turn the push side off, and back on for the retry that follows.
         fn refuse_uploads(&self, refuse: bool) {
             self.state.lock().unwrap().refuse_uploads = refuse;
@@ -1455,7 +1598,8 @@ mod tests {
 
     impl Remote for FakeRemote {
         fn fetch(&self) -> Result<Option<RemoteFile>> {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            state.fetches += 1;
             Ok(state.content.clone().map(|bytes| RemoteFile {
                 bytes,
                 revision: state.revision.to_string(),
@@ -1469,6 +1613,10 @@ mod tests {
                 state.content = Some(bytes);
             }
             Ok(state.content.is_some().then(|| state.revision.to_string()))
+        }
+
+        fn still_at(&self, revision: &str) -> Result<bool> {
+            Ok(self.head_revision()?.as_deref() == Some(revision))
         }
 
         // A compare-and-swap on the revision the run pulled, as `PackRemote`
@@ -1717,6 +1865,193 @@ mod tests {
         assert!(sync(&remote, &a, NOW).unwrap().pushed);
         let published: Vec<String> = remote_records(&remote).into_iter().map(|r| r.id).collect();
         assert_eq!(published, vec!["1", "2", "3"]);
+    }
+
+    // --- from where the last run left the two sides level -------------------
+
+    // One run of a session: from the level the last one left, leaving its own.
+    fn sync_on(
+        remote: &FakeRemote,
+        local: &Device,
+        level: &mut Option<Level>,
+    ) -> Result<SyncOutcome> {
+        super::sync_from(remote, local, NOW, level, || Ok(()))
+    }
+
+    fn remote_ids(remote: &FakeRemote) -> Vec<String> {
+        remote_records(remote).into_iter().map(|r| r.id).collect()
+    }
+
+    #[test]
+    fn an_edit_over_an_unmoved_account_is_pushed_without_a_pull() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let remote = FakeRemote::default();
+        let mut level = None;
+        sync_on(&remote, &a, &mut level).unwrap();
+        assert_eq!((remote.fetches(), remote.uploads()), (1, 1));
+
+        a.store.import(&[record("2", 300, b"two")]).unwrap();
+        let outcome = sync_on(&remote, &a, &mut level).unwrap();
+        assert!(outcome.pushed);
+        assert_eq!(outcome.revision, "2");
+        assert_eq!((remote.fetches(), remote.uploads()), (1, 2));
+        assert_eq!(remote_records(&remote), a.store.export_for_sync().unwrap());
+
+        // Level now, so a run with nothing written since moves nothing.
+        let outcome = sync_on(&remote, &a, &mut level).unwrap();
+        assert!(!outcome.pushed);
+        assert_eq!(outcome.revision, "2");
+        assert_eq!((remote.fetches(), remote.uploads()), (1, 2));
+    }
+
+    // A run that only pulled leaves the two sides level as well.
+    #[test]
+    fn a_run_that_only_pulled_leaves_a_level_to_push_from() {
+        let theirs = Device::seeded(&[record("1", 200, b"one")]);
+        let remote = FakeRemote::with(theirs.pack_bytes());
+        let a = Device::new();
+        let mut level = None;
+        assert!(!sync_on(&remote, &a, &mut level).unwrap().pushed);
+
+        a.store.import(&[record("2", 300, b"two")]).unwrap();
+        assert!(sync_on(&remote, &a, &mut level).unwrap().pushed);
+        assert_eq!(remote.fetches(), 1);
+        assert_eq!(remote_ids(&remote), vec!["1", "2"]);
+    }
+
+    #[test]
+    fn a_run_without_a_level_pulls() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let remote = FakeRemote::default();
+        sync_on(&remote, &a, &mut None).unwrap();
+        sync_on(&remote, &a, &mut None).unwrap();
+        assert_eq!((remote.fetches(), remote.uploads()), (2, 1));
+    }
+
+    #[test]
+    fn an_account_that_moved_since_the_level_is_pulled_and_merged() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let remote = FakeRemote::default();
+        let mut level = None;
+        sync_on(&remote, &a, &mut level).unwrap();
+
+        let c = Device::seeded(&[record("1", 200, b"one"), record("3", 500, b"three")]);
+        remote.put(c.pack_bytes());
+        a.store.import(&[record("2", 400, b"two")]).unwrap();
+
+        let outcome = sync_on(&remote, &a, &mut level).unwrap();
+        assert!(outcome.pushed);
+        assert_eq!((outcome.merged, remote.fetches()), (1, 2));
+        assert_eq!(remote_ids(&remote), vec!["1", "2", "3"]);
+        assert_eq!(a.ids(), vec!["1", "2", "3"]);
+    }
+
+    // The push lands after the look and before the upload, which refuses it.
+    // The same run goes on to pull it, and settles its id once all the same.
+    #[test]
+    fn a_push_landing_after_the_look_is_merged_within_the_run() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let remote = FakeRemote::default();
+        let mut level = None;
+        sync_on(&remote, &a, &mut level).unwrap();
+
+        a.store.import(&[record("2", 400, b"two")]).unwrap();
+        let c = Device::seeded(&[record("1", 200, b"one"), record("3", 500, b"three")]);
+        remote.interlope_at_upload(c.pack_bytes());
+
+        let settles = AtomicU64::new(0);
+        let outcome = super::sync_from(&remote, &a, NOW, &mut level, || {
+            settles.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+        assert!(outcome.pushed);
+        assert_eq!((outcome.merged, remote.fetches()), (1, 2));
+        assert_eq!(settles.load(Ordering::SeqCst), 1);
+        assert_eq!(remote_ids(&remote), vec!["1", "2", "3"]);
+        assert_eq!(
+            state_digest(&remote_records(&remote)),
+            a.store.state_digest().unwrap()
+        );
+
+        assert!(!sync_on(&remote, &a, &mut level).unwrap().pushed);
+        assert_eq!(remote.fetches(), 2, "and it left a level of its own");
+    }
+
+    // An upload that failed for any other reason is the run's error, and the
+    // run after it starts from a pull.
+    #[test]
+    fn an_upload_that_fails_over_an_unmoved_account_fails_the_run() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let remote = FakeRemote::default();
+        let mut level = None;
+        sync_on(&remote, &a, &mut level).unwrap();
+        a.store.import(&[record("2", 400, b"two")]).unwrap();
+
+        remote.refuse_uploads(true);
+        let error = sync_on(&remote, &a, &mut level).unwrap_err();
+        assert_eq!(error.to_string(), "the upload failed");
+        assert_eq!(remote.fetches(), 1);
+        assert!(level.is_none());
+
+        remote.refuse_uploads(false);
+        assert!(sync_on(&remote, &a, &mut level).unwrap().pushed);
+        assert_eq!(remote.fetches(), 2);
+    }
+
+    #[test]
+    fn a_settle_that_fails_stops_a_push_that_skipped_the_pull() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let remote = FakeRemote::default();
+        let mut level = None;
+        sync_on(&remote, &a, &mut level).unwrap();
+        a.store.import(&[record("2", 400, b"two")]).unwrap();
+
+        let result = super::sync_from(&remote, &a, NOW, &mut level, || {
+            Err(Error::Other("the vault locked during sync".into()))
+        });
+        assert!(result.is_err());
+        assert_eq!(remote.uploads(), 1, "the first push alone");
+    }
+
+    // An edit between the snapshot and the end of the run is in neither the
+    // pack nor the level, whichever way the run went: the next one pushes it.
+    #[test]
+    fn an_edit_landing_after_the_pack_was_made_is_pushed_by_the_next_run() {
+        let a = Device::seeded(&[record("1", 200, b"one")]);
+        let remote = FakeRemote::default();
+        let mut level = None;
+        *a.edit_after_pack.lock().unwrap() = Some(record("2", 300, b"two"));
+        sync_on(&remote, &a, &mut level).unwrap();
+        assert_eq!(remote_ids(&remote), vec!["1"]);
+
+        *a.edit_after_pack.lock().unwrap() = Some(record("3", 400, b"three"));
+        assert!(sync_on(&remote, &a, &mut level).unwrap().pushed);
+        assert_eq!(remote_ids(&remote), vec!["1", "2"]);
+
+        assert!(sync_on(&remote, &a, &mut level).unwrap().pushed);
+        assert_eq!(remote_ids(&remote), vec!["1", "2", "3"]);
+        assert_eq!(remote.fetches(), 1);
+    }
+
+    #[test]
+    fn a_name_or_a_slot_alone_is_pushed_without_a_pull() {
+        let a = bound(&[record("1", 200, b"one")]);
+        let remote = FakeRemote::default();
+        let mut level = None;
+        sync_on(&remote, &a, &mut level).unwrap();
+
+        a.rename("Family", 2_000);
+        assert!(sync_on(&remote, &a, &mut level).unwrap().pushed);
+        assert_eq!(remote_name(&remote), (Some("Family".into()), 2_000));
+
+        a.make_kit(3_000);
+        assert!(sync_on(&remote, &a, &mut level).unwrap().pushed);
+        assert!(a.slot().is_some());
+        assert_eq!(remote_slot(&remote), a.slot());
+
+        assert!(!sync_on(&remote, &a, &mut level).unwrap().pushed);
+        assert_eq!((remote.fetches(), remote.uploads()), (1, 3));
     }
 
     #[test]
@@ -2527,6 +2862,25 @@ mod tests {
 
     // The forced push is about the epoch, not the contents: a retired pack
     // whose rows this device already holds byte for byte still goes back up.
+    // A pack under a retired epoch is only ever seen by pulling it, and the
+    // level that run leaves is of the pack it re-sealed.
+    #[test]
+    fn a_reseal_of_a_retired_pack_leaves_a_level_on_the_current_epoch() {
+        let (old_key, old_kdf) = epoch(0x11, 1);
+        let (new_key, new_kdf) = epoch(0x22, 2);
+        let old = Device::keyed(old_key, old_kdf.clone());
+        let remote = FakeRemote::with(old.pack_bytes());
+        let mut a = Device::keyed(new_key, new_kdf.clone());
+        a.retired = vec![retired_epoch(&old_kdf, 0x11)];
+
+        let mut level = None;
+        assert!(sync_on(&remote, &a, &mut level).unwrap().rekeyed_remote);
+        assert!(!sync_on(&remote, &a, &mut level).unwrap().pushed);
+        assert_eq!((remote.fetches(), remote.uploads()), (1, 1));
+        let sealed = pack::unpack(&remote.content().unwrap()).unwrap();
+        assert!(same_descriptor(&sealed.kdf_params_json, &new_kdf));
+    }
+
     #[test]
     fn a_retired_pack_with_nothing_new_is_still_resealed() {
         let (old_key, old_kdf) = epoch(1, 0);
