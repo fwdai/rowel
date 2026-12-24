@@ -637,6 +637,10 @@ pub fn open_snapshot_source(app: &AppHandle, key: &[u8]) -> Result<SqliteStore> 
 // a peer's included, arrives with its hosts NULL. The flag is therefore written
 // first, and the hosts are left NULL when that write fails.
 //
+// A build before that order wrote the two independently, so a row it stamped
+// can have its hosts and not its flag. Until `META_PASSKEY_FLAGS` is set, every
+// login without the flag is read once more whatever its hosts say.
+//
 // An env row's `file_name` and `var_count` follow the `card_brand` shape: the
 // count is `Some` for every stamped env entry, so a NULL count is the marker,
 // and a file that simply has no name stays NULL there without re-running.
@@ -669,12 +673,19 @@ impl Unstamped {
     }
 }
 
+/// Set once a pass has found every login's passkey flag in step with its
+/// payload: from then on a stamped `url_hosts` says the flag was derived too.
+const META_PASSKEY_FLAGS: &str = "passkey_flags_derived";
+
 pub(crate) fn backfill_derived_columns(store: &SqliteStore, key: &VaultKey) {
     let Ok(metas) = store.list() else { return };
     let cipher = key.payload_cipher();
+    let recheck_flags = !matches!(store.meta_get(META_PASSKEY_FLAGS), Ok(Some(_)));
+    let mut flags_in_step = true;
     for meta in metas {
         let unstamped = Unstamped::of(&meta);
-        if !unstamped.any() {
+        let recheck = recheck_flags && meta.kind == "login" && !meta.has_passkey;
+        if !unstamped.any() && !recheck {
             continue;
         }
         let Unstamped {
@@ -697,10 +708,11 @@ pub(crate) fn backfill_derived_columns(store: &SqliteStore, key: &VaultKey) {
         }
         // Only ever raised here: a stale `true` cannot survive, since every
         // `upsert` recomputes the flag from the payload it is writing.
-        let flagged = !hosts_unstamped
+        let flagged = !(hosts_unstamped || recheck)
             || meta.has_passkey
             || !crate::store::migrate::derived_has_passkey(&entry)
             || store.set_has_passkey(&meta.id, true).is_ok();
+        flags_in_step &= flagged;
         if env_unstamped {
             if let Some(count) = crate::store::migrate::derived_var_count(&entry) {
                 let name = crate::store::migrate::derived_file_name(&entry);
@@ -723,6 +735,9 @@ pub(crate) fn backfill_derived_columns(store: &SqliteStore, key: &VaultKey) {
                 let _ = store.set_doc_meta(&meta.id, &doc_type, country.as_deref());
             }
         }
+    }
+    if recheck_flags && flags_in_step {
+        let _ = store.meta_set(META_PASSKEY_FLAGS, "1");
     }
 }
 
@@ -1517,8 +1532,10 @@ mod backfill_tests {
     }
 
     // A login whose payload holds a passkey its row does not say it has, with
-    // the hosts column as given.
-    fn unflagged_passkey_login(url_hosts: Option<&str>) -> (tempfile::TempDir, SqliteStore) {
+    // the hosts column as given, in a vault no unlock has backfilled yet.
+    fn unflagged_passkey_login(
+        url_hosts: Option<&str>,
+    ) -> (tempfile::TempDir, SqliteStore, VaultKey, Record) {
         let dir = tempfile::tempdir().unwrap();
         let key = VaultKey::legacy_from_password("pw");
         let store = SqliteStore::open(&dir.path().join("vault.db"), &*key.sqlcipher_key()).unwrap();
@@ -1538,14 +1555,14 @@ mod backfill_tests {
             url_hosts: url_hosts.map(Into::into),
             ..migrate::build_record(&entry, payload).unwrap()
         };
-        store.import(&[record]).unwrap();
-        backfill_derived_columns(&store, &key);
-        (dir, store)
+        store.import(std::slice::from_ref(&record)).unwrap();
+        (dir, store, key, record)
     }
 
     #[test]
     fn an_unstamped_login_with_a_passkey_is_flagged_on_unlock() {
-        let (_dir, store) = unflagged_passkey_login(None);
+        let (_dir, store, key, _) = unflagged_passkey_login(None);
+        backfill_derived_columns(&store, &key);
         let row = store.get("l1").unwrap().unwrap();
         assert!(row.has_passkey);
         assert_eq!(row.url_hosts.as_deref(), Some(r#"["a.test"]"#));
@@ -1556,7 +1573,7 @@ mod backfill_tests {
     // which is every such login, the row is not a candidate.
     #[test]
     fn a_stamped_login_is_not_unsealed_on_unlock() {
-        let (_dir, store) = unflagged_passkey_login(Some(r#"["a.test"]"#));
+        let (_dir, store, _, _) = unflagged_passkey_login(Some(r#"["a.test"]"#));
         let row = store.list().unwrap().remove(0);
         assert!(!row.has_passkey);
         assert!(!Unstamped::of(&row).any());
@@ -1564,11 +1581,26 @@ mod backfill_tests {
 
     #[test]
     fn an_unstamped_login_is_unsealed_on_unlock() {
-        let (_dir, store) = unflagged_passkey_login(Some(r#"["a.test"]"#));
+        let (_dir, store, _, _) = unflagged_passkey_login(Some(r#"["a.test"]"#));
         let row = EntryMeta {
             url_hosts: None,
             ..store.list().unwrap().remove(0)
         };
         assert!(Unstamped::of(&row).any());
+    }
+
+    // A build that wrote the flag and the hosts independently could stamp the
+    // hosts and fail the flag. The first unlock on this one reads such a row
+    // once more; after it, stamped hosts are taken at their word, so the same
+    // row planted again is left as it is.
+    #[test]
+    fn a_login_stamped_without_its_flag_is_repaired_once() {
+        let (_dir, store, key, stale) = unflagged_passkey_login(Some(r#"["a.test"]"#));
+        backfill_derived_columns(&store, &key);
+        assert!(store.get("l1").unwrap().unwrap().has_passkey);
+
+        store.import(&[stale]).unwrap();
+        backfill_derived_columns(&store, &key);
+        assert!(!store.get("l1").unwrap().unwrap().has_passkey);
     }
 }
