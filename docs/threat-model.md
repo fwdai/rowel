@@ -868,7 +868,10 @@ is in the Rust process's memory during these operations, among others:
 - **Unlock.** The open reads the metadata columns. It unseals only a row
   whose derived columns were never filled in, one written by an older build,
   and fills them (`backfill_derived_columns` in `session.rs`); a row that
-  cannot be unsealed or written is tried again at the next unlock.
+  cannot be unsealed or written is tried again at the next unlock. Once per
+  lockbox, the first unlock on a build with this check also unseals every
+  login whose row shows no passkey, to set a passkey flag an older build could
+  have left unset.
 - **The audit.** The webview asks for it when the list first loads after an
   unlock and again when items change. It unseals every item outside the Trash
   one at a time, each scrubbed before the next is opened
