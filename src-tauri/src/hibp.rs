@@ -13,6 +13,7 @@ use futures_util::stream::{self, StreamExt};
 use reqwest::Client;
 use ring::digest;
 use tauri::async_runtime::block_on;
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 
@@ -33,11 +34,11 @@ const MAX_RANGE_BYTES: usize = 1024 * 1024;
 
 // SHA-1 hex (uppercase, 40 chars) of the password. SHA-1 is required by the
 // HIBP range API and is not used here for any security property.
-fn sha1_hex(password: &str) -> String {
-    hex::encode_upper(digest::digest(
+pub fn sha1_hex(password: &str) -> Zeroizing<String> {
+    Zeroizing::new(hex::encode_upper(digest::digest(
         &digest::SHA1_FOR_LEGACY_USE_ONLY,
         password.as_bytes(),
-    ))
+    )))
 }
 
 // k-anonymity split: the 5-char prefix is all that is ever sent.
@@ -96,14 +97,13 @@ async fn fetch_range(client: &Client, prefix: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-async fn times_pwned(client: &Client, password: &str) -> Result<u64> {
-    let hash = sha1_hex(password);
-    let (prefix, suffix) = split(&hash);
+async fn times_pwned(client: &Client, hash: &str) -> Result<u64> {
+    let (prefix, suffix) = split(hash);
     let body = fetch_range(client, prefix).await?;
     breach_count(suffix, &body)
 }
 
-// Check each unique password once, `MAX_IN_FLIGHT` at a time, for how many
+// Check each unique password, given by its `sha1_hex`, once, `MAX_IN_FLIGHT` at a time, for how many
 // times it has been seen. A network/API failure, or a range whose line for the
 // password is malformed, maps to `None` (no answer), never to a clean 0, and
 // the rest of the audit still works offline — which is also why the results
@@ -113,14 +113,14 @@ async fn times_pwned(client: &Client, password: &str) -> Result<u64> {
 // Runs inside `block_on` on a blocking thread (see `commands::audit`), so the
 // concurrency here is all on this one thread: nothing is spawned, the futures
 // are simply polled together.
-pub fn check_all(passwords: &[&str]) -> HashMap<String, Option<u64>> {
+pub fn check_all<'a>(hashes: impl Iterator<Item = &'a str>) -> HashMap<&'a str, Option<u64>> {
     let client = crate::sync::http_client();
-    let unique: HashSet<&str> = passwords.iter().copied().collect();
+    let unique: HashSet<&str> = hashes.collect();
     block_on(
         stream::iter(unique)
-            .map(|pw| {
+            .map(|hash| {
                 let client = &client;
-                async move { (pw.to_string(), times_pwned(client, pw).await.ok()) }
+                async move { (hash, times_pwned(client, hash).await.ok()) }
             })
             .buffer_unordered(MAX_IN_FLIGHT)
             .collect(),
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn hashes_uppercase_sha1() {
-        assert_eq!(sha1_hex("password"), PW_HASH);
+        assert_eq!(sha1_hex("password").as_str(), PW_HASH);
     }
 
     #[test]

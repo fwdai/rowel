@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::hibp;
 use crate::models::{Audit, AuditItem, Entry};
 use crate::session::live_records;
 use crate::state::AppState;
+use ring::hmac;
+use ring::rand::SystemRandom;
 use tauri::State;
 use url::{Host, Url};
+use zeroize::Zeroizing;
 use zxcvbn::zxcvbn;
 
 // zxcvbn scores 0-4; below 3 ("safely unguessable") is treated as weak. This
@@ -32,32 +35,55 @@ pub async fn get_audit(state: State<'_, AppState>, check_breaches: bool) -> Resu
         (s.payload_cipher()?, payloads)
     };
     super::blocking(move || {
-        let entries: Vec<Entry> = payloads
-            .iter()
-            .map(|(id, p)| cipher.unseal(id, p))
-            .collect::<Result<_>>()?;
-        audit(&entries, check_breaches)
+        let entries = payloads.iter().map(|(id, p)| cipher.unseal(id, p));
+        audit(entries, check_breaches)
     })
     .await
 }
 
-// Flag each non-empty password as weak / reused / breached. Entries arrive
-// already decrypted (the payload cipher unseals to plaintext). Only the
-// password in use counts: the password history is never read here.
-fn audit(entries: &[Entry], check_breaches: bool) -> Result<Audit> {
-    let creds: Vec<(&Entry, &str)> = entries
-        .iter()
-        .filter_map(|e| {
-            e.password
-                .as_deref()
-                .filter(|p| !p.is_empty())
-                .map(|p| (e, p))
-        })
-        .collect();
+// What is kept of an entry once its password has been looked at. The password
+// is not among it: two are compared by `digest`, an HMAC under a key made for
+// this one audit and gone with it, and looked up by `sha1`, which is what the
+// breach service indexes by and is taken only when the check is on.
+struct Examined {
+    id: String,
+    score: u8,
+    unsecured: bool,
+    digest: [u8; 32],
+    sha1: Option<Zeroizing<String>>,
+}
 
-    let passwords: Vec<&str> = creds.iter().map(|(_, p)| *p).collect();
-    let breaches: HashMap<String, Option<u64>> = if check_breaches {
-        hibp::check_all(&passwords)
+// Only the password in use counts: the password history is never read here.
+fn examine(entry: &Entry, key: &hmac::Key, check_breaches: bool) -> Option<Examined> {
+    let password = entry.password.as_deref().filter(|p| !p.is_empty())?;
+    let mut digest = [0; 32];
+    digest.copy_from_slice(hmac::sign(key, password.as_bytes()).as_ref());
+    Some(Examined {
+        id: entry.id.clone(),
+        score: u8::from(zxcvbn(password, &[]).score()),
+        unsecured: entry.all_websites().iter().any(|w| sent_in_clear(&w.url)),
+        digest,
+        sha1: check_breaches.then(|| hibp::sha1_hex(password)),
+    })
+}
+
+// Flag each non-empty password as weak / reused / breached. `entries` unseals
+// as it is walked, and each entry is dropped, which scrubs it, before the next
+// is opened: the vault's passwords are never in memory together.
+fn audit(entries: impl Iterator<Item = Result<Entry>>, check_breaches: bool) -> Result<Audit> {
+    let key = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
+        .map_err(|_| Error::Crypto("no randomness for the audit".into()))?;
+    let mut examined = Vec::new();
+    for entry in entries {
+        examined.extend(examine(&entry?, &key, check_breaches));
+    }
+
+    let breaches = if check_breaches {
+        hibp::check_all(
+            examined
+                .iter()
+                .filter_map(|e| Some(e.sha1.as_ref()?.as_str())),
+        )
     } else {
         HashMap::new()
     };
@@ -66,34 +92,36 @@ fn audit(entries: &[Entry], check_breaches: bool) -> Result<Audit> {
     // in order of first appearance so the same entries always number the same
     // way. Only the number leaves this function: nothing derived from the
     // password is used as the group's id.
-    let mut holders: HashMap<&str, usize> = HashMap::new();
-    for &p in &passwords {
-        *holders.entry(p).or_default() += 1;
+    let mut holders: HashMap<[u8; 32], usize> = HashMap::new();
+    for e in &examined {
+        *holders.entry(e.digest).or_default() += 1;
     }
-    let mut groups: HashMap<&str, u32> = HashMap::new();
-    for &p in &passwords {
-        if holders[p] > 1 {
+    let mut groups: HashMap<[u8; 32], u32> = HashMap::new();
+    for e in &examined {
+        if holders[&e.digest] > 1 {
             let next = groups.len() as u32 + 1;
-            groups.entry(p).or_insert(next);
+            groups.entry(e.digest).or_insert(next);
         }
     }
 
-    Ok(creds
+    Ok(examined
         .iter()
-        .map(|(e, p)| {
-            let score = u8::from(zxcvbn(p, &[]).score());
-            let reuse_group = groups.get(p).copied();
-            let breach_count = breaches.get(*p).copied().flatten();
+        .map(|e| {
+            let reuse_group = groups.get(&e.digest).copied();
+            let breach_count = e
+                .sha1
+                .as_ref()
+                .and_then(|hash| breaches.get(hash.as_str()).copied().flatten());
             (
                 e.id.clone(),
                 AuditItem {
-                    score,
-                    is_weak: score < WEAK_SCORE,
+                    score: e.score,
+                    is_weak: e.score < WEAK_SCORE,
                     is_repeating: reuse_group.is_some(),
                     breached: breach_count.is_some_and(|n| n > 0),
                     reuse_group,
                     breach_count,
-                    unsecured: e.all_websites().iter().any(|w| sent_in_clear(&w.url)),
+                    unsecured: e.unsecured,
                 },
             )
         })
@@ -156,6 +184,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn audit(entries: &[Entry], check_breaches: bool) -> Result<Audit> {
+        super::audit(entries.iter().cloned().map(Ok), check_breaches)
+    }
+
     fn entry(v: serde_json::Value) -> Entry {
         serde_json::from_value(v).unwrap()
     }
@@ -204,6 +236,38 @@ mod tests {
         assert!(a["1"].is_repeating);
         assert!(a["2"].is_repeating);
         assert!(!a["3"].is_repeating);
+    }
+
+    // What outlives an entry holds nothing of its password: equal passwords
+    // meet only within one audit, under its key, and the breach service's hash
+    // is not taken unless it is to be looked up.
+    #[test]
+    fn keeps_a_keyed_digest_and_not_the_password() {
+        let key = |byte| hmac::Key::new(hmac::HMAC_SHA256, &[byte; 32]);
+        let kept = |id, byte, check| examine(&login(id, "Repeated1!"), &key(byte), check).unwrap();
+
+        let Examined {
+            id,
+            score: _,
+            unsecured: _,
+            digest,
+            sha1,
+        } = kept("1", 1, false);
+        assert_eq!(id, "1");
+        assert!(sha1.is_none());
+        assert_eq!(digest, kept("2", 1, false).digest);
+        assert_ne!(digest, kept("1", 2, false).digest);
+        assert_eq!(
+            kept("1", 1, true).sha1.unwrap().as_str(),
+            hibp::sha1_hex("Repeated1!").as_str()
+        );
+    }
+
+    // A row that does not open fails the audit rather than going uncounted.
+    #[test]
+    fn a_row_that_does_not_unseal_fails_the_audit() {
+        let rows = [Ok(login("1", "abc")), Err(Error::Locked)];
+        assert!(super::audit(rows.into_iter(), false).is_err());
     }
 
     // Each shared password is its own group, numbered by where it first
