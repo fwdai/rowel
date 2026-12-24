@@ -680,7 +680,9 @@ grant names (`--command` for an env grant, `--http GET api.stripe.com/v1/balance
 for a header grant; `--http` resolves for a request header, so a body grant
 releases nothing to it). It is a run of its own, so it is refused an env grant
 a `rowel run` has used, and uses up one that none has. With no `--ref` it
-copies.
+copies. Whoever writes the input can test guesses at the value: a guess that
+is the whole value comes back as the placeholder
+([threat model](./threat-model.md#residual-risks-with-agents)).
 
 The redactor replaces every occurrence of a released value with its
 placeholder, in the value's exact bytes and in the forms a program commonly
