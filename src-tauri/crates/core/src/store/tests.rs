@@ -1968,6 +1968,102 @@ fn merge_is_idempotent() {
     assert_eq!(target.state_digest().unwrap(), digest);
 }
 
+// A stamp no clock here reaches: a row last written by a device running ahead.
+const AHEAD: i64 = 9_000_000_000_000;
+
+// `write` on a store that took `planted` from a peer: the write's stamp beats
+// the planted one, the peer's copy coming back does not undo it, and the peer
+// takes it. Returns the row as the write left it.
+fn outlives_a_row_stamped_ahead(planted: Record, write: impl Fn(&SqliteStore)) -> Record {
+    let store = seeded(&[]);
+    store.merge_records(std::slice::from_ref(&planted)).unwrap();
+    write(&store);
+    let written = row(&store, "1");
+    assert!(written.updated_at > planted.updated_at);
+
+    let peer = seeded(std::slice::from_ref(&planted));
+    assert_eq!(store.merge_records(&[planted]).unwrap(), 0);
+    assert_eq!(row(&store, "1"), written);
+
+    let export = store.export_for_sync().unwrap();
+    assert_eq!(peer.merge_records(&export).unwrap(), 1);
+    assert_eq!(peer.merge_records(&export).unwrap(), 0);
+    assert_eq!(peer.state_digest().unwrap(), store.state_digest().unwrap());
+    written
+}
+
+#[test]
+fn a_save_over_a_row_stamped_ahead_survives_the_merge() {
+    let written = outlives_a_row_stamped_ahead(stamped("1", b"theirs", AHEAD), |s| {
+        s.upsert(&rec("1", b"mine")).unwrap();
+    });
+    assert_eq!(written.payload, b"mine");
+    assert_eq!(written.updated_at, AHEAD + 1);
+}
+
+// The tombstone outranks the row, while `deleted_at` stays the time it was
+// deleted, so the sweep reclaims it when it would any other.
+#[test]
+fn a_delete_of_a_row_stamped_ahead_survives_the_merge() {
+    let written = outlives_a_row_stamped_ahead(stamped("1", b"x", AHEAD), |s| {
+        s.delete("1").unwrap();
+    });
+    assert!(written.deleted_at.unwrap() < AHEAD);
+}
+
+#[test]
+fn a_restore_of_a_row_deleted_ahead_survives_the_merge() {
+    let written = outlives_a_row_stamped_ahead(tombstone("1", AHEAD), |s| {
+        s.restore("1").unwrap();
+    });
+    assert_eq!(written.deleted_at, None);
+}
+
+#[test]
+fn a_star_on_a_row_stamped_ahead_survives_the_merge() {
+    let written = outlives_a_row_stamped_ahead(stamped("1", b"x", AHEAD), |s| {
+        s.set_favorite("1", true).unwrap();
+    });
+    assert!(written.favorite);
+}
+
+// A purge takes no stamp past the held one and needs none: the shell absorbs.
+#[test]
+fn a_purge_of_a_row_stamped_ahead_survives_the_merge() {
+    let planted = stamped("1", b"x", AHEAD);
+    let store = seeded(std::slice::from_ref(&planted));
+    store.delete_for_good("1").unwrap();
+    let digest = store.state_digest().unwrap();
+
+    assert_eq!(store.merge_records(&[planted]).unwrap(), 0);
+    assert_eq!(store.state_digest().unwrap(), digest);
+}
+
+// Nothing outranks the last stamp there is, so a write over it ties and the
+// content decides. What matters is that the stamp stays an integer: a REAL
+// would fail every later read of the row.
+#[test]
+fn a_write_over_the_last_stamp_saturates() {
+    let store = seeded(&[stamped("1", b"x", i64::MAX)]);
+    store.upsert(&rec("1", b"mine")).unwrap();
+    assert_eq!(row(&store, "1").updated_at, i64::MAX);
+    store.set_favorite("1", true).unwrap();
+    assert_eq!(row(&store, "1").updated_at, i64::MAX);
+    store.delete("1").unwrap();
+    assert_eq!(row(&store, "1").updated_at, i64::MAX);
+    store.restore("1").unwrap();
+    assert_eq!(row(&store, "1").updated_at, i64::MAX);
+}
+
+#[test]
+fn a_write_over_an_older_stamp_takes_the_wall_clock() {
+    let store = seeded(&[stamped("1", b"x", 1000)]);
+    let before = super::now_ms();
+    store.upsert(&rec("1", b"mine")).unwrap();
+    let after = super::now_ms();
+    assert!((before..=after).contains(&row(&store, "1").updated_at));
+}
+
 #[test]
 fn merge_is_commutative_across_divergent_stores() {
     let a = seeded(&[
@@ -2466,6 +2562,47 @@ fn a_peer_file_for_an_entry_archived_here_is_archived_and_restored_with_it() {
 
     store.restore("1").unwrap();
     assert_eq!(listed(&store, "1"), vec!["a1"]);
+}
+
+// A file's state is its entry's, so the entry's stamp is what carries a delete
+// or a restore, even for a file whose own stamp is ahead of both.
+#[test]
+fn a_file_stamped_ahead_follows_its_entry_through_a_delete_and_a_restore() {
+    let entry = stamped("1", b"x", AHEAD);
+    let file = att_at("a1", b"file", AHEAD + 1000);
+    let (store, peer) = (seeded(&[]), seeded(&[]));
+    for s in [&store, &peer] {
+        s.merge_records(std::slice::from_ref(&entry)).unwrap();
+        s.merge_attachments(std::slice::from_ref(&file)).unwrap();
+    }
+    let exchange = || {
+        for (from, to) in [(&peer, &store), (&store, &peer)] {
+            let recs = from.export_for_sync().unwrap();
+            let atts = from.export_attachments_for_sync().unwrap();
+            to.merge(&recs, &atts, &[]).unwrap();
+            let digest = to.state_digest().unwrap();
+            to.merge(&recs, &atts, &[]).unwrap();
+            assert_eq!(to.state_digest().unwrap(), digest);
+        }
+        assert_eq!(store.state_digest().unwrap(), peer.state_digest().unwrap());
+    };
+
+    store.delete("1").unwrap();
+    exchange();
+    for s in [&store, &peer] {
+        assert!(s.list().unwrap().is_empty());
+        assert!(att_row(s, "a1").meta.deleted_at.is_some());
+    }
+
+    store.restore("1").unwrap();
+    exchange();
+    for s in [&store, &peer] {
+        assert_eq!(listed(s, "1"), vec!["a1"]);
+    }
+
+    store.remove_attachment("a1").unwrap();
+    exchange();
+    assert!(is_shell(&att_row(&peer, "a1")));
 }
 
 // Belt and braces: even a live row under an archived entry is never listed or

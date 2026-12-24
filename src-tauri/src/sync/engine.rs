@@ -2022,6 +2022,44 @@ mod tests {
         );
     }
 
+    // A's clock runs ahead of B's. What B does to the item A stamped still
+    // reaches A, and then neither has anything left to push.
+    #[test]
+    fn a_change_to_an_item_stamped_ahead_reaches_the_device_that_stamped_it() {
+        const AHEAD: i64 = 9_000_000_000_000;
+        let a = Device::seeded(&[record("1", AHEAD, b"old"), record("2", AHEAD, b"two")]);
+        a.store
+            .import_attachments(&[Attachment {
+                meta: AttachmentMeta {
+                    updated_at: AHEAD + 1000,
+                    ..attachment("f1", "2", b"sealed").meta
+                },
+                blob: b"sealed".to_vec(),
+            }])
+            .unwrap();
+        let b = Device::new();
+        let remote = FakeRemote::default();
+        sync(&remote, &a, NOW).unwrap();
+        sync(&remote, &b, NOW).unwrap();
+
+        b.store.upsert(&record("1", 0, b"new")).unwrap();
+        b.store.delete("2").unwrap();
+        assert!(sync(&remote, &b, NOW).unwrap().pushed);
+        assert!(!sync(&remote, &a, NOW).unwrap().pushed);
+
+        for device in [&a, &b] {
+            assert_eq!(device.ids(), vec!["1"]);
+            assert_eq!(device.store.get("1").unwrap().unwrap().payload, b"new");
+            assert!(files(device, "2").is_empty());
+            let outcome = sync(&remote, device, NOW).unwrap();
+            assert_eq!((outcome.merged, outcome.pushed), (0, false));
+        }
+        assert_eq!(
+            a.store.state_digest().unwrap(),
+            b.store.state_digest().unwrap()
+        );
+    }
+
     // A pack past the download cap would be one no device could pull again,
     // this one included, so it never goes up.
     #[test]

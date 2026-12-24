@@ -217,7 +217,10 @@ pub trait VaultStore: Send {
     fn list_deleted(&self) -> Result<Vec<EntryMeta>>;
     /// Fetch one live record with its payload (`None` if missing or tombstoned).
     fn get(&self, id: &str) -> Result<Option<Record>>;
-    /// Insert or update a record, stamping `updated_at` to now.
+    /// Insert or update a record, stamping `updated_at` to now, or past the
+    /// stamp the row already holds if that one is ahead. So do the other writes
+    /// to a held record below that stamp it, `purge` aside: its shell wins the
+    /// merge whatever its stamp.
     fn upsert(&self, rec: &Record) -> Result<()>;
     /// Tombstone a record (`deleted_at = now`); the row is kept for sync.
     fn delete(&self, id: &str) -> Result<()>;
