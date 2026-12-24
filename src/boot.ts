@@ -1,6 +1,7 @@
 import { createElement, StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import App from '@/App'
+import ErrorBoundary from '@/components/elements/ErrorBoundary'
 import { appReady, appStatus, type AppStatus } from '@/api/app'
 import { flowSetup, hydratePrefs, runStartupUpdateCheck, setApp, usePrefs } from '@/store'
 import { applyAccent, applyTheme } from '@/theme'
@@ -110,7 +111,7 @@ export const boot = async (): Promise<void> => {
   if (status?.initialized === false) flowSetup()
 
   ReactDOM.createRoot(document.getElementById('root')!).render(
-    createElement(StrictMode, null, createElement(App))
+    createElement(StrictMode, null, createElement(ErrorBoundary, null, createElement(App)))
   )
 
   if (status) void adoptLegacyPrefs(status).catch(() => {})

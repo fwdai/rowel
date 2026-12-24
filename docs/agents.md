@@ -341,9 +341,18 @@ than a year are pruned.
 The full account is in the threat model's [Agents](./threat-model.md#agents)
 section. In short:
 
-- The agent never receives a secret value, in any mode. What it holds is a
-  grant id, which is good only for the item, place and mode you approved, and
-  only until the grant ends.
+- Rowel never hands an agent a secret value. What the agent holds is a grant
+  id, which is good only for the item, place and mode you approved, and only
+  until the grant ends.
+- **An agent can test guesses at a value it holds a grant on.** The redactor
+  replaces the value wherever it stands in its input, and with
+  [`rowel redact`](./cli.md#rowel-redact) the agent writes that input: it can
+  pass a whole list of guesses through at once and see which one is replaced.
+  A value it can list is one it can learn: a PIN of six digits or more, a
+  dictionary password, a current one-time code. A long random value, such as
+  a generated API key, is not practically at risk. This needs a live grant
+  for a command or for a request header; a grant to fill a login does not
+  allow it. The log shows a use of the item, not the guesses.
 - **`env` mode is the weakest.** The command you approve receives the real
   value and can print, store or send it. Approve only command lines you would
   type yourself, and read a "for N days" rule as "this exact command, in this
@@ -385,11 +394,18 @@ section. In short:
   the site when the grant ends. While the grant is live, an agent that controls
   the browser can use the session like any logged-in user.
 - **Same-user processes.** Another program running as you can lift the
-  extension's or the command line tool's keys and ask in their name; the
-  dialog and the rules still decide what it gets. On macOS the command line
-  tool's keys are keychain items, and another program reading them makes
-  macOS prompt you; Windows's Credential Manager hands them to any program
-  running as you without asking, and on Linux they are files readable by you
+  extension's or the command line tool's keys and use them in their name.
+  What that gets it depends on the key. With the key of an extension you did
+  not mark **Used by an AI agent**, it can ask for any login by its site's
+  address while Rowel is unlocked and **Fill logins in your browser** is on,
+  and gets the password and the one-time code with no dialog and no grant,
+  from every lockbox that extension fills from. With the key of an extension
+  you did mark, or the key `rowel mcp` uses, it can only ask, and the dialog
+  and the rules decide. With the key `rowel run` and `rowel proxy` use, it
+  gets the value a live grant covers, if it has that grant's id. An agent with a shell is such a program too.
+  On macOS the command line tool's keys are keychain items, and another
+  program reading them makes macOS prompt you; Windows's Credential Manager
+  hands them to any program running as you without asking, and on Linux they are files readable by you
   ([details](./cli.md#the-keys)).
 
 On a machine with no desktop, the same broker runs from the command line as

@@ -13,8 +13,8 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
 
 - **Data at rest.** Each lockbox is a SQLCipher database: AES-256 over the
   whole file with per-page authentication. Inside it, every item is sealed
-  again with AES-256-GCM, and each secret field once more. A stolen device,
-  disk image, file backup or cloud copy is ciphertext.
+  again, whole, with AES-256-GCM under a second key. A stolen device, disk
+  image, file backup or cloud copy is ciphertext.
 - **The key.** One Argon2id derivation (64 MiB, 3 passes, 4 lanes, 32-byte
   random salt) turns the master password into the master key. The key is
   held in the Rust process while the vault is unlocked and zeroized on lock.
@@ -25,8 +25,9 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   recovery kit keeps it sealed under a random 128-bit code the user writes
   down ([The recovery slot](#the-recovery-slot)).
 - **The interface.** The UI is a webview that never holds the key. It gets
-  non-secret metadata for the list and one decrypted item when the user opens
-  it. Its CSP allows no remote origin, so it makes no network request.
+  metadata columns for the list, and one decrypted item when the user opens
+  it or copies a value from it in the list. Its CSP allows no remote origin,
+  so it makes no network request.
 - **The session.** The vault locks after 60 seconds of inactivity by default,
   and on desktop whenever the OS locks, sleeps or switches user. On desktop a
   lock also clears a secret Rowel put on the clipboard. On iOS it does not:
@@ -42,9 +43,11 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   launch. The app does not relaunch itself. With "Install updates
   automatically" off in Settings › General, a new version is only announced
   and nothing is downloaded until the user asks for it.
-- **Agents.** An AI agent never receives a secret value. Each use needs a
-  grant that a person approved or a standing rule covers, limited to one item,
-  one place and one mode, and is written to a hash-chained log. The SSH agent
+- **Agents.** Rowel never hands an AI agent a secret value, though an agent
+  can test guesses at one it holds a grant on
+  ([residual risks](#residual-risks-with-agents)). Each use needs a grant
+  that a person approved or a standing rule covers, limited to one item, one
+  place and one mode, and is written to a hash-chained log. The SSH agent
   releases a signature under the same terms, never the key.
 - **No backend for the lockboxes a user makes.** They need no account, and
   no server holds them or their keys. Org lockboxes are the exception, listed
@@ -103,6 +106,11 @@ Each of these is described in the section named.
   login and a custom item's template are plaintext columns inside the
   SQLCipher database. Whoever holds the database key reads them without the
   second layer. ([What sits on disk](#what-sits-on-disk))
+- **Unsealed items are left in memory.** Unsealing an item puts all of its
+  fields in the Rust process's memory in plaintext, and the audit after an
+  unlock does that to every item. Most of those buffers are freed without
+  being overwritten, so a secret can stay in memory after its use, and after
+  a lock. ([In memory](#in-memory))
 - **The unlock throttle is local.** The failed-attempt counter is a plaintext
   file beside the database. It limits guessing through the app only, and each
   lockbox has its own counter. ([Unlock throttling](#unlock-throttling))
@@ -482,17 +490,20 @@ Inside the decrypted database:
   payload.
 - **The payload.** Each row carries a `payload` BLOB that the storage layer
   never inspects (`store/sqlite.rs`). The application seals it: the whole
-  item is serialized to JSON and sealed with AES-256-GCM, and each sensitive
-  field (login password, OTP secret, secure-note body, card PIN) is sealed as
-  its own AES-256-GCM value nested inside. A secret stays ciphertext inside
-  the decrypted database and is unsealed only when the user reveals or copies
-  it (`reveal_entry` in `commands/vault.rs`). Custom fields (`extra`) are in
-  the whole-item seal only. One the user marks concealed is masked on screen
-  and exported as a hidden field, but is not sealed again on its own; a
-  field's type (date, URL, phone…) changes nothing about how it is sealed.
-  A custom item is a title, custom fields and a note: its fields, the ones a
-  template laid out included, sit in the whole-item seal like any other
-  item's custom fields, and only its template id is a plaintext column.
+  item is serialized to JSON and sealed as one AES-256-GCM value
+  (`PayloadCipher::seal` in `crypto/vault.rs`). No field is sealed again on
+  its own, a password, an OTP secret, a card PIN or a custom field marked
+  concealed included; concealed is how a field is masked on screen and
+  exported. The payload is ciphertext inside the decrypted database, and
+  unsealing it yields every field at once. What unseals items, and when, is
+  in [In memory](#in-memory). A custom item's fields, the ones a template
+  laid out included, are in its payload, and only its template id is a
+  plaintext column.
+- **The legacy payload.** A database with no KDF sidecar, from before
+  Argon2id, keeps its older format: the secret fields named in `secret_slots`
+  (`crypto/mod.rs`) are each encrypted, then the whole item, all under keys
+  derived from the one legacy secret. Unsealing undoes both steps together,
+  so there too it yields every field at once.
 - **Fields a newer build wrote are carried through edits.** A payload key
   this build does not know is read into the item and written back by every
   edit made in Rust (`Entry::unknown` in `models.rs`). A reveal does not send
@@ -533,8 +544,8 @@ Inside the decrypted database:
   removed at startup.
 
 Metadata confidentiality rests on SQLCipher alone. The second layer keeps
-secret fields sealed until reveal. It does not hide metadata from someone who
-already has the database key.
+each item's payload sealed until the Rust core unseals that item. It does not
+hide metadata from someone who already has the database key.
 
 **Writes.** Writes are per row and atomic (WAL mode): saving one item reseals
 only that row's payload. A delete is a tombstone (`deleted_at` is stamped and
@@ -589,8 +600,7 @@ distinct labels derives independent subkeys (`crypto/vault.rs`):
   this raw key. A wrong password derives a wrong key, the open fails
   verification, and the app reports an invalid password.
 - **The payload key.** Used directly as an AES-256-GCM key with a fresh
-  random nonce per value. It seals each item payload and each nested secret
-  field.
+  random nonce per seal. It seals each item's payload, whole.
 - **The attachment key** (`attachment-aead-key`). See
   [Attachments](#attachments).
 
@@ -848,10 +858,51 @@ task ends.
 ### In memory
 
 The key is in the Rust session (`Session::key` in `session.rs`, a `VaultKey`
-that zeroizes on drop), beside the open encrypted store handle. A decrypted
-copy of the vault is never held. The key does not cross to the webview.
-What keeps other processes out of that memory is in
-[Process hardening](#process-hardening).
+that zeroizes on drop), beside the open encrypted store handle. The key
+does not cross to the webview. The session caches no unsealed item: each
+operation unseals what it needs and drops it when done. What keeps other
+processes out of that memory is in [Process hardening](#process-hardening).
+
+**What is unsealed, and when.** While the vault is unlocked, item plaintext
+is in the Rust process's memory during these operations, among others:
+
+- **Unlock.** The open reads the metadata columns. It unseals only a row
+  whose derived columns were never filled in, one written by an older build,
+  and fills them (`backfill_derived_columns` in `session.rs`); a row that
+  cannot be unsealed or written is tried again at the next unlock. Once per
+  lockbox, the first unlock on a build with this check also unseals every
+  login whose row shows no passkey, to set a passkey flag an older build could
+  have left unset.
+- **The audit.** The webview asks for it when the list first loads after an
+  unlock and again when items change. It unseals every item outside the Trash
+  and holds them all until it is done (`commands/audit.rs`). The webview gets
+  scores, flags, breach counts and reuse group numbers, by item id, and no
+  password.
+- **The list and search.** Neither unseals anything. The webview holds the
+  metadata columns (`EntryMetaDto` in `models.rs`) and searches those.
+- **Opening an item, or copying a value from it in the list.** `reveal_entry`
+  (`commands/vault.rs`) unseals that one item and sends it to the webview
+  with every field this build knows, except the passkeys' private keys. This
+  happens when the item is opened: the eye on a field only unmasks a value
+  the webview already has.
+- **Saving an item** unseals the row it replaces.
+- **Work over many items.** An export, an import's duplicate check, a
+  master-password change, a browser fill, an agent's or the SSH agent's
+  request and iOS's suggestions each unseal the items they cover, up to all
+  of them. A passkey lookup unseals every login, since no column holds the
+  site a passkey is for (`passkey/store.rs`).
+
+**What is scrubbed.** `Entry` as a whole is not zeroized on drop. Overwritten
+before they are freed are the previous passwords in an item's history
+(`PasswordHistoryItem`), the passkeys' private keys on a reveal, a
+duplicate, a move, a copy or an iOS publish, and on a save what the replaced
+row still holds of its password and passkey keys. Freed without being
+overwritten are every other field of an unsealed item, the passkeys' private
+keys on the other paths (the audit, a browser fill and the item a save has just
+sealed among them), the plaintext JSON that
+`PayloadCipher::seal` and `unseal` build, and the copy serialized for the
+webview. Those bytes stay in the process's memory until something reuses it,
+and a lock does not clear them.
 
 Another lockbox's database is opened beside the session, with its key from
 the ring (`aside.rs`), for a search across lockboxes and for moving or copying
@@ -870,8 +921,7 @@ unseals nothing. A move or a copy unseals one item at a time with the open
 lockbox's key and seals it with the other's. A fill unseals the logins whose
 plaintext hosts may be the page's, as it does in the open lockbox, and hands
 the extension only those its rules admit. The unsealed file bytes are
-`Zeroizing`. Of the unsealed `Entry`, as on a reveal, only the passkeys'
-private keys are scrubbed; the rest is freed without being overwritten.
+`Zeroizing`. The unsealed `Entry` is scrubbed only in part, as set out above.
 
 The person's extensions let in by the lockboxes beside the open one whose
 pairings roam (see [Association](#association)), their identification keys
@@ -3495,11 +3545,14 @@ live socket, and no two brokers write one lockbox under one install id.
 - **Same-user local processes.** A process running as the same OS user can
   read the extension's association key from the browser profile, or the
   command line's keys from where they are stored, and use them. Only the
-  macOS keychain prompts on a foreign read. Grants, approval modes, the
-  floors, full-command-line targets and the rate limits bound what a stolen
-  key gets; they do not remove it. A stolen *agent* key gets the right to
-  ask. A stolen *sidecar* key plus a live grant id gets what that grant
-  covers, for its lifetime. Stolen is the only way to one: no dialog makes a
+  macOS keychain prompts on a foreign read. None of what follows bounds the
+  stolen key of an extension that is not marked as an agent's: it gets logins
+  by URL with no grant and no dialog
+  ([The browser extension](#what-it-does-not-defend-against)). For the other
+  keys, grants, approval modes, the floors, full-command-line targets and the
+  rate limits bound what a stolen key gets; they do not remove it. A stolen
+  *agent* key gets the right to ask. A stolen *sidecar* key plus a live grant
+  id gets what that grant covers, for its lifetime. Stolen is the only way to one: no dialog makes a
   sidecar, and the app enrols only a key its own tool minted, so on macOS
   an agent gets the raw value of a grant only past the keychain's prompt.
   On Windows and Linux the store hands the tool's private key to any program
@@ -3543,6 +3596,25 @@ live socket, and no two brokers write one lockbox under one install id.
   above. A value transformed any other way passes. Values shorter than six
   bytes are never matched, since a needle that short would redact ordinary
   text.
+- **Guesses at a granted value.** The redactor says whether a text holds the
+  value, and `rowel redact` runs it over text the agent wrote. One invocation
+  tests a whole wordlist, so a value of six bytes or more that can be
+  enumerated is recovered: a numeric PIN, a dictionary password in an env
+  item, a six-digit one-time code while it is current. A generated API key is
+  out of reach of guessing. The lag also shows the length of the value's
+  longest encoded form. It takes an active `env`, `header` or `token` grant
+  (under `token` what is tested is the minted access token, never the refresh
+  token), named with the place it was given for. An `env` grant good for one
+  run allows one invocation, if no run has claimed it; the others allow any
+  number until they end, unless their rule caps the uses. `--http` resolves
+  for a header, so a `body` grant releases nothing to it, and `fill`,
+  `passkey` and `sign` grants release nothing to any sidecar. Each reference
+  resolved is a `used` row naming the field and the place, the same row a
+  `rowel run` or a proxied request leaves; the guesses are not in it.
+  Counting uses would not help, since one is enough, and neither would
+  removing the command alone: `rowel hook post` tells the agent whether an
+  output it is given holds the value of a grant for the agent's run, and the
+  proxy redacts whatever an approved host echoes.
 - **The endpoint in `body` mode.** A value sent as data is the endpoint's.
   The person approves one endpoint, each time, having been told it may keep
   or pass the value on. That is the whole defence.
@@ -3732,11 +3804,14 @@ lockbox, publishes again.
 
 Which pages a suggestion appears on is iOS's decision, made against the
 domain it was published under; a tap then names that domain, not the page.
-That is the site rule's reach and no narrower, so only a website under
-the site rule is published. An `exact` website has no suggestion: one
-would be shown on a page iOS matches to its domain, such as a subdomain,
-and filled there. It is filled from the sheet's own list, where iOS names
-the page and the extension holds `exact` to the host.
+So the extension cannot hold a suggestion to the page's scheme or port: if
+iOS shows one on an `http://` page for a login saved for `https://`, a tap
+fills it there. Over hosts, a domain has the site rule's reach and no
+narrower, so only a website under the site rule is published. An `exact`
+website has no suggestion: one would be shown on a page iOS matches to its
+domain, such as a subdomain, and filled there. It is filled from the
+sheet's own list, where iOS names the page and the extension holds `exact`
+to the host.
 
 ### The shared container
 
@@ -3816,9 +3891,13 @@ and every other's that fills beside it — and the keychain item.
   one row the user picks, and not kept.
 - **Which logins a site gets.** The browser extension's rule
   ([What an extension can reach](#what-an-extension-can-reach)), on the
-  sealed websites, by host alone (`host::login_matches_host`): iOS names a
-  site by domain, so scheme and port are not checked. Under site, the host
-  or a subdomain; under exact, the host itself; under never, nothing.
+  sealed websites. Under site, the host or a subdomain; under exact, the
+  host itself; under never, nothing. Where iOS names a page by its URL,
+  scheme and port count as they do on the desktop (`host::login_matches`):
+  an `http://` page is not offered a login saved for `https://`. Where it
+  gives a bare domain, an app's associated domain or the one a suggestion
+  was published under, there is no scheme or port to check and the host
+  alone decides (`host::login_matches_host`).
 - **A suggestion is not a grant.** Every fill names the sites iOS is filling
   for, and the vault decides by the same rule the list uses, in the lockbox
   the record names. A suggestion iOS still shows for a login since deleted,

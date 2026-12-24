@@ -12,8 +12,11 @@ export interface Revealed {
   retry: () => void
 }
 
-// Decrypt one entry's secret fields on demand, mirroring the original app: the
-// whole vault is never decrypted at once, only the entry currently in view/edit.
+// Decrypt one entry's secret fields on demand. The interface is sent one item's
+// fields, when that item is opened or copied from; the core unseals more than
+// that, for Health among others, and sends none of it here. The value is let go
+// when the entry changes or the surface unmounts, which a lock makes it do, but
+// not overwritten: a JavaScript string cannot be.
 // Takes anything carrying an id (list metadata or a full entry).
 //
 // Keyed on `updatedAt` as well as `id`: the id survives an in-place save, and a

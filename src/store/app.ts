@@ -13,8 +13,7 @@ import { refreshFavicons, resetFavicons } from '@/hooks/useFavicon'
 import { setEntries, resetVault } from './vault'
 import { dropOtherLockboxes } from './across'
 import { isMobile } from '@/lib/platform'
-import { t } from '@/i18n'
-import { focusSearch, openPasswordConfirm, openSettings, resetUi, showNotice } from './ui'
+import { focusSearch, openPasswordConfirm, openSettings, resetUi } from './ui'
 import { hydratePrefs, hydrateFromProbe, prefsMark, usePrefs, writePref } from './prefs'
 import { resetPlaintext } from './plaintext'
 
@@ -402,7 +401,6 @@ const saveFetchIcons = async (held: boolean) => {
     const want = iconsWanted
     if (!(await writePref('fetchIcons', want))) {
       iconsWanted = held
-      showNotice(t('Could not save. Please try again.'))
       break
     }
     held = want

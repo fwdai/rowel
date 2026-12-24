@@ -10,6 +10,7 @@ import {
   toggleTheme,
   usePrefs
 } from '@/store/prefs'
+import { useUi } from '@/store'
 import { appStatusDefault, calls, clearCalls, mockCommand, mockCommandOnce } from './ipc'
 import { deferred } from './utils'
 
@@ -175,14 +176,60 @@ describe('prefs', () => {
     expect(usePrefs.getState().autolockSecs).toBe(3600)
   })
 
-  // The preference still applies for this session; it just won't survive a
-  // restart, which is better than snapping the control back under the user.
-  it('keeps the optimistic value when the write fails', async () => {
+  // Rust enforces the auto-lock, so the row must not show a value it never took.
+  it('puts the previous value back, and says so, when the write fails', async () => {
+    hydratePrefs({ ...DEFAULT_PREFS, autolockSecs: 300 })
     mockCommand('set_settings', () => Promise.reject({ kind: 'io', message: 'read-only' }))
-    setPref('breachCheck', true)
+    setPref('autolockSecs', 900)
+    expect(usePrefs.getState().autolockSecs).toBe(900)
     await settled()
 
-    expect(usePrefs.getState().breachCheck).toBe(true)
+    expect(usePrefs.getState().autolockSecs).toBe(300)
+    expect(useUi.getState().notice).toBe('Could not save. Please try again.')
+  })
+
+  // A slider drag: the value before the last write is itself only optimistic,
+  // so a failure goes back to the last one Rust kept.
+  it.each([
+    { first: 'fails', keep: false, ends: 60 },
+    { first: 'is kept', keep: true, ends: 300 }
+  ])('goes back to what Rust holds when the write before it $first', async ({ keep, ends }) => {
+    const first = deferred<Settings>()
+    const second = deferred<Settings>()
+    mockCommandOnce('set_settings', () => first.promise)
+    mockCommandOnce('set_settings', () => second.promise)
+
+    setPref('autolockSecs', 300)
+    setPref('autolockSecs', 900)
+    if (keep) first.resolve({ ...DEFAULT_PREFS, autolockSecs: 300 })
+    else first.reject({ kind: 'io', message: 'read-only' })
+    await settled()
+    // The newer write is still out, and its value is the one on screen.
+    expect(usePrefs.getState().autolockSecs).toBe(900)
+
+    second.reject({ kind: 'io', message: 'read-only' })
+    await settled()
+    expect(usePrefs.getState().autolockSecs).toBe(ends)
+  })
+
+  // The refusal of the newer write can land first. The earlier one's answer is
+  // then the last word on what Rust holds, and the row has to end on it.
+  it('ends on an earlier write Rust kept, answered after the newer one failed', async () => {
+    const first = deferred<Settings>()
+    const second = deferred<Settings>()
+    mockCommandOnce('set_settings', () => first.promise)
+    mockCommandOnce('set_settings', () => second.promise)
+
+    setPref('autolockSecs', 300)
+    setPref('autolockSecs', 900)
+    second.reject({ kind: 'io', message: 'read-only' })
+    await settled()
+    // Nothing says yet that Rust took the first write.
+    expect(usePrefs.getState().autolockSecs).toBe(60)
+
+    first.resolve({ ...DEFAULT_PREFS, autolockSecs: 300 })
+    await settled()
+    expect(usePrefs.getState().autolockSecs).toBe(300)
   })
 
   // Answers can land out of order, and each carries the whole file: the answer
