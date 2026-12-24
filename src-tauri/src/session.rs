@@ -74,7 +74,8 @@ impl Lease {
 // receives non-secret entry metadata for the list and one decrypted entry at a
 // time (reveal). The open, encrypted store handle lives here, not a decrypted
 // vault: the session keeps no unsealed item, and each operation unseals what it
-// needs for as long as it runs, which for the Health audit is every item.
+// needs for as long as it runs, which for the Health audit is every item, one
+// at a time.
 //
 // The key and store are private on purpose: the only way to take them out of a
 // live session is a [`Lease`], which is what lets a lock that lands while they
