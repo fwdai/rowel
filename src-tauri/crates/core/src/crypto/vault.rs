@@ -17,7 +17,10 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use zeroize::Zeroizing;
 
-use super::{hash_secret, hkdf_subkey, seal_aead, sqlcipher_key, unseal_aead, Cryptor, KEY_LEN};
+use super::{
+    hash_secret, hkdf_subkey, scrubbed_json, seal_aead, sqlcipher_key, unseal_aead, Cryptor,
+    KEY_LEN,
+};
 use crate::error::{Error, Result};
 use crate::models::Entry;
 
@@ -209,7 +212,7 @@ impl PayloadCipher {
     /// (which `migrate::build_record` makes the row's id).
     pub fn seal(&self, entry: &Entry) -> Result<Vec<u8>> {
         match self {
-            Self::Aead(key) => seal_aead(&**key, entry.id.as_bytes(), &serde_json::to_vec(entry)?),
+            Self::Aead(key) => seal_aead(&**key, entry.id.as_bytes(), &scrubbed_json(entry)?),
             Self::Legacy(c) => Ok(c.encrypt_data(&c.obscure(entry)?)?.into_bytes()),
         }
     }
@@ -219,12 +222,12 @@ impl PayloadCipher {
     pub fn unseal(&self, id: &str, payload: &[u8]) -> Result<Entry> {
         let entry: Entry = match self {
             Self::Aead(key) => {
-                let plain = match unseal_aead(&**key, id.as_bytes(), payload) {
+                let plain = Zeroizing::new(match unseal_aead(&**key, id.as_bytes(), payload) {
                     Ok(plain) => plain,
                     // Sealed before payloads carried their row id. The id check
                     // below is what this fallback rests on.
                     Err(_) => unseal_aead(&**key, &[], payload)?,
-                };
+                });
                 serde_json::from_slice(&plain)?
             }
             Self::Legacy(c) => {
@@ -452,6 +455,48 @@ mod tests {
         assert!(other.payload_cipher().unseal("1", &sealed).is_err());
     }
 
+    // The buffer an item is sealed from holds the bytes `serde_json::to_vec`
+    // writes, at its full length from the start.
+    #[test]
+    fn an_item_is_serialized_once_at_its_full_length() {
+        let entry = entry_with_passkey();
+        let json = scrubbed_json(&entry).unwrap();
+        assert_eq!(*json, serde_json::to_vec(&entry).unwrap());
+        assert_eq!(json.capacity(), json.len());
+    }
+
+    // Sealed by the build before items scrubbed themselves, under the key of
+    // `argon2_key`: it still opens, and serializes to the bytes it held.
+    #[test]
+    fn a_payload_an_earlier_build_sealed_still_opens_and_round_trips() {
+        const SEALED: &str =
+            "7a362168581afdc9f4674c27df432d4ef8289310d2a5301ebc0c476d9c052a810ce3b4303f266c13\
+             520c927ccd793e2082da44774a59d0dcf41c1695c207b74c4fece27938cdeb29b607da6c7efbc9b0\
+             f8a00911862aba6dfcc4772614b12ef3cc00e76499975e7c6e5d9ce9988593afe6d39faa18aa40be\
+             a9273d1439ff0750f953dde828782b9ded48a0264a7812213a1b1f0ec153c47d6c6162adb3b87ea2\
+             857c4f353cf6a440fde0a879d65facd9923adc70abf3248e59471e79fd97c77485983ee31a70081e\
+             8fe731b726a21070436686a369d3234f5696998cd220796cf932cb03359dc4bd779e555708293370\
+             c667dd9b011f132e176f303caba6d4b8ef1aaa72e4828cd348751eb6b119cb0325dc8e886baf8d2c\
+             d62d84c30737e50d6b339477196234f0e13f882651f422ae8993a80b3b02959aeea547918a9b6ee9\
+             fa9d9bdd5603b27cea667a17515c4d627174ae047d6a8198ad166076fa2be45c71fb241a85277aad\
+             cf9148ea43ed04a96a8aefea2a6a4c6d847275e651f039ab653eeb1dba288838678ea7f18fc55893\
+             409947bf576db0c02362e518695229b3341206d81eacd896212d5aa1242ed62ccc5286758c05b8bb\
+             b7a34c272323ea1ca22679783c40c9145668ab17d2a8706b10c139832708488d4b768c545939d06d\
+             e1a4d650a87483b2c3061da09951dea7df113f4b9240d5be403c36cd79ac38cc0a697af82b233604\
+             f6ba40707768baa788a68e27bb47f84c966963188df574c1bc576e991610b3c2abcb2efc5f0db4eb\
+             b6bc230c1a5d65aded7b25be9a3cc5f496eac8eba69ba7da6a45f0eddf93a388e7c123e64269a982\
+             3b4489e7626147049713b3b54ac1a6879c08f9319bd4ec8c86c3403d575391178f26144c1490fa97\
+             ffb1b3291d0c37c3211f686d4dbd0017bab98ec91f6c86d119cd2923664ff9bd261062a7a70402f3\
+             1914cbb8bfa462f7324e5c95fb";
+        const JSON: &str = r#"{"id":"1","type":"login","title":"Site","username":"alice","password":"s3\"cret\u0007é","website":"https://a.test","websites":[{"url":"https://a.test","match":"site","since":1},{"url":"https://b.test","match":"exact"}],"otp":"SEED","note":"line\nline","tags":["work"],"passkeys":[{"credentialId":"Y3JlZDE","rpId":"a.test","userHandle":"dWgx","userName":"alice","userDisplayName":"Alice","privateKey":"cHJpdmF0ZUtleQ","counter":3}],"extra":[{"label":"PIN","value":"1234","secret":true,"hint":"h"},{"label":"L","value":"v"}],"createdAt":"2026-01-01T00:00:00.000Z","passwordHistory":[{"password":"old","replacedAt":"2026-02-01T00:00:00.000Z"}],"risk":{"score":3}}"#;
+        let cipher = argon2_key().payload_cipher();
+
+        let entry = cipher.unseal("1", &hex::decode(SEALED).unwrap()).unwrap();
+        assert_eq!(serde_json::to_string(&entry).unwrap(), JSON);
+        let again = cipher.unseal("1", &cipher.seal(&entry).unwrap()).unwrap();
+        assert_eq!(serde_json::to_string(&again).unwrap(), JSON);
+    }
+
     // What a newer build wrote into a payload is kept by every edit made in
     // Rust alone — unseal, change a field, seal, under this key or another
     // lockbox's — at the top level and inside a field and a website alike.
@@ -492,20 +537,19 @@ mod tests {
     }
 
     fn entry_with_passkey() -> Entry {
-        Entry {
-            passkeys: Some(vec![crate::models::Passkey {
-                credential_id: "Y3JlZDE".into(),
-                rp_id: "ex.com".into(),
-                rp_name: Some("Example".into()),
-                user_handle: "dWgx".into(),
-                user_name: "alice".into(),
-                user_display_name: "Alice".into(),
-                private_key: "cHJpdmF0ZUtleQ".into(),
-                counter: 3,
-                created_at: Some("2024-01-01T00:00:00Z".into()),
-            }]),
-            ..entry()
-        }
+        let mut entry = entry();
+        entry.passkeys = Some(vec![crate::models::Passkey {
+            credential_id: "Y3JlZDE".into(),
+            rp_id: "ex.com".into(),
+            rp_name: Some("Example".into()),
+            user_handle: "dWgx".into(),
+            user_name: "alice".into(),
+            user_display_name: "Alice".into(),
+            private_key: "cHJpdmF0ZUtleQ".into(),
+            counter: 3,
+            created_at: Some("2024-01-01T00:00:00Z".into()),
+        }]);
+        entry
     }
 
     // Both payload ciphers carry passkeys through untouched — the legacy one
