@@ -13,8 +13,8 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
 
 - **Data at rest.** Each lockbox is a SQLCipher database: AES-256 over the
   whole file with per-page authentication. Inside it, every item is sealed
-  again with AES-256-GCM, and each secret field once more. A stolen device,
-  disk image, file backup or cloud copy is ciphertext.
+  again, whole, with AES-256-GCM under a second key. A stolen device, disk
+  image, file backup or cloud copy is ciphertext.
 - **The key.** One Argon2id derivation (64 MiB, 3 passes, 4 lanes, 32-byte
   random salt) turns the master password into the master key. The key is
   held in the Rust process while the vault is unlocked and zeroized on lock.
@@ -25,8 +25,9 @@ Source paths without a prefix are relative to `src-tauri/src/` (the app) or
   recovery kit keeps it sealed under a random 128-bit code the user writes
   down ([The recovery slot](#the-recovery-slot)).
 - **The interface.** The UI is a webview that never holds the key. It gets
-  non-secret metadata for the list and one decrypted item when the user opens
-  it. Its CSP allows no remote origin, so it makes no network request.
+  metadata columns for the list, and one decrypted item when the user opens
+  it or copies a value from it in the list. Its CSP allows no remote origin,
+  so it makes no network request.
 - **The session.** The vault locks after 60 seconds of inactivity by default,
   and on desktop whenever the OS locks, sleeps or switches user. On desktop a
   lock also clears a secret Rowel put on the clipboard. On iOS it does not:
@@ -103,6 +104,11 @@ Each of these is described in the section named.
   login and a custom item's template are plaintext columns inside the
   SQLCipher database. Whoever holds the database key reads them without the
   second layer. ([What sits on disk](#what-sits-on-disk))
+- **Unsealed items are left in memory.** Unsealing an item puts all of its
+  fields in the Rust process's memory in plaintext, and the audit after an
+  unlock does that to every item. Most of those buffers are freed without
+  being overwritten, so a secret can stay in memory after its use, and after
+  a lock. ([In memory](#in-memory))
 - **The unlock throttle is local.** The failed-attempt counter is a plaintext
   file beside the database. It limits guessing through the app only, and each
   lockbox has its own counter. ([Unlock throttling](#unlock-throttling))
@@ -482,17 +488,20 @@ Inside the decrypted database:
   payload.
 - **The payload.** Each row carries a `payload` BLOB that the storage layer
   never inspects (`store/sqlite.rs`). The application seals it: the whole
-  item is serialized to JSON and sealed with AES-256-GCM, and each sensitive
-  field (login password, OTP secret, secure-note body, card PIN) is sealed as
-  its own AES-256-GCM value nested inside. A secret stays ciphertext inside
-  the decrypted database and is unsealed only when the user reveals or copies
-  it (`reveal_entry` in `commands/vault.rs`). Custom fields (`extra`) are in
-  the whole-item seal only. One the user marks concealed is masked on screen
-  and exported as a hidden field, but is not sealed again on its own; a
-  field's type (date, URL, phone…) changes nothing about how it is sealed.
-  A custom item is a title, custom fields and a note: its fields, the ones a
-  template laid out included, sit in the whole-item seal like any other
-  item's custom fields, and only its template id is a plaintext column.
+  item is serialized to JSON and sealed as one AES-256-GCM value
+  (`PayloadCipher::seal` in `crypto/vault.rs`). No field is sealed again on
+  its own, a password, an OTP secret, a card PIN or a custom field marked
+  concealed included; concealed is how a field is masked on screen and
+  exported. The payload is ciphertext inside the decrypted database, and
+  unsealing it yields every field at once. What unseals items, and when, is
+  in [In memory](#in-memory). A custom item's fields, the ones a template
+  laid out included, are in its payload, and only its template id is a
+  plaintext column.
+- **The legacy payload.** A database with no KDF sidecar, from before
+  Argon2id, keeps its older format: the secret fields named in `secret_slots`
+  (`crypto/mod.rs`) are each encrypted, then the whole item, all under keys
+  derived from the one legacy secret. Unsealing undoes both steps together,
+  so there too it yields every field at once.
 - **Fields a newer build wrote are carried through edits.** A payload key
   this build does not know is read into the item and written back by every
   edit made in Rust (`Entry::unknown` in `models.rs`). A reveal does not send
@@ -533,8 +542,8 @@ Inside the decrypted database:
   removed at startup.
 
 Metadata confidentiality rests on SQLCipher alone. The second layer keeps
-secret fields sealed until reveal. It does not hide metadata from someone who
-already has the database key.
+each item's payload sealed until the Rust core unseals that item. It does not
+hide metadata from someone who already has the database key.
 
 **Writes.** Writes are per row and atomic (WAL mode): saving one item reseals
 only that row's payload. A delete is a tombstone (`deleted_at` is stamped and
@@ -589,8 +598,7 @@ distinct labels derives independent subkeys (`crypto/vault.rs`):
   this raw key. A wrong password derives a wrong key, the open fails
   verification, and the app reports an invalid password.
 - **The payload key.** Used directly as an AES-256-GCM key with a fresh
-  random nonce per value. It seals each item payload and each nested secret
-  field.
+  random nonce per seal. It seals each item's payload, whole.
 - **The attachment key** (`attachment-aead-key`). See
   [Attachments](#attachments).
 
@@ -848,10 +856,48 @@ task ends.
 ### In memory
 
 The key is in the Rust session (`Session::key` in `session.rs`, a `VaultKey`
-that zeroizes on drop), beside the open encrypted store handle. A decrypted
-copy of the vault is never held. The key does not cross to the webview.
-What keeps other processes out of that memory is in
-[Process hardening](#process-hardening).
+that zeroizes on drop), beside the open encrypted store handle. The key
+does not cross to the webview. The session caches no unsealed item: each
+operation unseals what it needs and drops it when done. What keeps other
+processes out of that memory is in [Process hardening](#process-hardening).
+
+**What is unsealed, and when.** While the vault is unlocked, item plaintext
+is in the Rust process's memory during these operations, among others:
+
+- **Unlock.** The open reads the metadata columns. It unseals only a row
+  whose derived columns were never filled in, one written by an older build,
+  and fills them (`backfill_derived_columns` in `session.rs`); a row that
+  cannot be unsealed or written is tried again at the next unlock.
+- **The audit.** The webview asks for it when the list first loads after an
+  unlock and again when items change. It unseals every item outside the Trash
+  and holds them all until it is done (`commands/audit.rs`). The webview gets
+  scores, flags, breach counts and reuse group numbers, by item id, and no
+  password.
+- **The list and search.** Neither unseals anything. The webview holds the
+  metadata columns (`EntryMetaDto` in `models.rs`) and searches those.
+- **Opening an item, or copying a value from it in the list.** `reveal_entry`
+  (`commands/vault.rs`) unseals that one item and sends it to the webview
+  with every field this build knows, except the passkeys' private keys. This
+  happens when the item is opened: the eye on a field only unmasks a value
+  the webview already has.
+- **Saving an item** unseals the row it replaces.
+- **Work over many items.** An export, an import's duplicate check, a
+  master-password change, a browser fill, an agent's or the SSH agent's
+  request and iOS's suggestions each unseal the items they cover, up to all
+  of them. A passkey lookup unseals every login, since no column holds the
+  site a passkey is for (`passkey/store.rs`).
+
+**What is scrubbed.** `Entry` as a whole is not zeroized on drop. Overwritten
+before they are freed are the previous passwords in an item's history
+(`PasswordHistoryItem`), the passkeys' private keys on a reveal, a
+duplicate, a move, a copy or an iOS publish, and on a save what the replaced
+row still holds of its password and passkey keys. Freed without being
+overwritten are every other field of an unsealed item, the passkeys' private
+keys on the other paths (the audit, a browser fill and the item a save has just
+sealed among them), the plaintext JSON that
+`PayloadCipher::seal` and `unseal` build, and the copy serialized for the
+webview. Those bytes stay in the process's memory until something reuses it,
+and a lock does not clear them.
 
 Another lockbox's database is opened beside the session, with its key from
 the ring (`aside.rs`), for a search across lockboxes and for moving or copying
@@ -870,8 +916,7 @@ unseals nothing. A move or a copy unseals one item at a time with the open
 lockbox's key and seals it with the other's. A fill unseals the logins whose
 plaintext hosts may be the page's, as it does in the open lockbox, and hands
 the extension only those its rules admit. The unsealed file bytes are
-`Zeroizing`. Of the unsealed `Entry`, as on a reveal, only the passkeys'
-private keys are scrubbed; the rest is freed without being overwritten.
+`Zeroizing`. The unsealed `Entry` is scrubbed only in part, as set out above.
 
 The person's extensions let in by the lockboxes beside the open one whose
 pairings roam (see [Association](#association)), their identification keys
