@@ -600,6 +600,25 @@ describe('the audit', () => {
     expect(usePrefs.getState().breachCheck).toBe(true)
     expect(calls('get_audit')).toEqual([{ checkBreaches: false }, { checkBreaches: true }])
   })
+
+  // On, then off, and the off is refused before the on is answered: the on is
+  // what was saved, and nothing has been looked up for it since.
+  it('audits again when an earlier switch is saved after a later one was refused', async () => {
+    const on = deferred<unknown>()
+    const off = deferred<unknown>()
+    mockCommandOnce('set_settings', () => on.promise)
+    mockCommandOnce('set_settings', () => off.promise)
+
+    setBreachCheck(true)
+    setBreachCheck(false)
+    off.reject({ kind: 'io', message: 'read-only' })
+    await vi.waitFor(() => expect(useUi.getState().notice).not.toBeNull())
+    on.resolve({ ...usePrefs.getState(), breachCheck: true })
+    await vi.waitFor(() => expect(usePrefs.getState().breachCheck).toBe(true))
+    await settled()
+
+    expect(calls('get_audit').slice(-1)).toEqual([{ checkBreaches: true }])
+  })
 })
 
 describe('enterMain', () => {

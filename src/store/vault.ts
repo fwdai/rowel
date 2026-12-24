@@ -366,11 +366,15 @@ export const auditDone = (audit: Audit) => {
   useVault.setState({ audit, auditedAt: new Date().toISOString(), auditing: false })
 }
 
+// Whether the newest audit run was asked to look for breaches.
+let auditedBreaches: boolean | null = null
+
 /** Audit the rows as they are now. */
 export const runAudit = () => {
   const run = ++auditRun
+  auditedBreaches = usePrefs.getState().breachCheck
   useVault.setState({ auditing: true })
-  return getAudit(usePrefs.getState().breachCheck).then(
+  return getAudit(auditedBreaches).then(
     audit => {
       if (run === auditRun) auditDone(audit)
     },
@@ -392,11 +396,13 @@ const withoutBreaches = (audit: Audit): Audit =>
 // Breach monitoring decides what the audit reports, so flipping it re-runs the
 // audit at once. Switched off, the last run's lookups are withdrawn on the
 // spot rather than when the new run lands: nothing is being looked up, so
-// nothing on screen may say what a lookup found. A flip that could not be saved
-// goes back, and the audit is run again for the setting that stands.
+// nothing on screen may say what a lookup found. The answer to a save can
+// leave the setting on something other than this flip — one that could not be
+// saved goes back, and an earlier one's late answer can turn it over again —
+// so the audit is run again whenever it stands differently from the last run.
 export const setBreachCheck = (on: boolean) => {
-  void writePref('breachCheck', on).then(kept => {
-    if (!kept) void runAudit()
+  void writePref('breachCheck', on).then(() => {
+    if (usePrefs.getState().breachCheck !== auditedBreaches) void runAudit()
   })
   if (!on) useVault.setState(state => ({ audit: state.audit && withoutBreaches(state.audit) }))
   void runAudit()
