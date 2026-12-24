@@ -1269,9 +1269,25 @@ fn checkpoint_truncate(conn: &Connection) -> Result<()> {
 // caller already holds: the store's methods run them on their own hold of
 // it, `commit_with_audit` on its transaction's.
 
+/// The `updated_at` of a write the user makes here to an entry already held,
+/// as SQL for the `SET` of an update of `entries`: `now` (an SQL expression),
+/// or one past the held stamp when that is not behind it.
+///
+/// The entries' [`rename_stamp`](super::identity::rename_stamp): under `now`
+/// alone, a change to a row stamped by a clock running ahead reads as older
+/// than the version it was made on, and the next sync quietly takes that
+/// version back. Only for the user's own writes. A merge or a reconcile that
+/// moved a stamp past what it was handed would never agree with its peers.
+///
+/// The held stamp is capped before the addition because SQLite turns an
+/// integer overflow into a REAL.
+fn outranking_held(now: &str) -> String {
+    format!("MAX({now}, MIN(entries.updated_at, {}) + 1)", i64::MAX - 1)
+}
+
 fn upsert_on(conn: &Connection, rec: &Record) -> Result<()> {
     let now = now_ms();
-    // created_at is set only on insert; updated_at is always stamped to now.
+    // created_at is set only on insert; updated_at is stamped on every write.
     // `favorite` is deliberately absent from the update set: the star is not
     // part of the entry the editor round-trips, so an ordinary save must
     // leave whatever `set_favorite` last wrote alone. `has_passkey` is the
@@ -1282,13 +1298,14 @@ fn upsert_on(conn: &Connection, rec: &Record) -> Result<()> {
             "INSERT INTO entries ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
              ON CONFLICT(id) DO UPDATE SET
                kind=excluded.kind, title=excluded.title, tags=excluded.tags,
-               url_host=excluded.url_host, updated_at=excluded.updated_at,
+               url_host=excluded.url_host, updated_at={},
                deleted_at=excluded.deleted_at, payload=excluded.payload,
                card_brand=excluded.card_brand, has_passkey=excluded.has_passkey,
                file_name=excluded.file_name, var_count=excluded.var_count,
                username=excluded.username, doc_type=excluded.doc_type,
                doc_country=excluded.doc_country, url_hosts=excluded.url_hosts,
-               template=excluded.template"
+               template=excluded.template",
+            outranking_held("excluded.updated_at")
         ),
         params![
             rec.id,
@@ -1427,7 +1444,10 @@ impl VaultStore for SqliteStore {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
         tx.execute(
-            "UPDATE entries SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2",
+            &format!(
+                "UPDATE entries SET deleted_at = NULL, updated_at = {} WHERE id = ?2",
+                outranking_held("?1")
+            ),
             params![now, id],
         )?;
         reconcile_attachments(&tx)?;
@@ -1478,8 +1498,11 @@ impl VaultStore for SqliteStore {
         // no star to set, and the `updated_at` bump would hand a deleted row a
         // fresh stamp for the sync merge to carry around.
         self.lock()?.execute(
-            "UPDATE entries SET favorite = ?1, updated_at = ?2
-             WHERE id = ?3 AND deleted_at IS NULL",
+            &format!(
+                "UPDATE entries SET favorite = ?1, updated_at = {}
+                 WHERE id = ?3 AND deleted_at IS NULL",
+                outranking_held("?2")
+            ),
             params![favorite, now, id],
         )?;
         Ok(())
@@ -1669,10 +1692,17 @@ fn reconcile_attachments(conn: &Connection) -> rusqlite::Result<usize> {
     Ok(back + gone + archived)
 }
 
-// Archive the row `id`: the tombstone a delete leaves, stamped `now`.
+// Archive the row `id`: the tombstone a delete leaves. `deleted_at` is `now`
+// whatever stamp the row held: it is the time the Archive shows and the tombstone
+// sweep counts from, and the merge does not order by it. The entry's files are
+// archived at it too, and need no more: one that a merge brings back live is
+// archived again by the reconcile, for as long as the entry is.
 fn archive_row(tx: &Connection, id: &str, now: i64) -> rusqlite::Result<usize> {
     tx.execute(
-        "UPDATE entries SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+        &format!(
+            "UPDATE entries SET deleted_at = ?1, updated_at = {} WHERE id = ?2",
+            outranking_held("?1")
+        ),
         params![now, id],
     )
 }

@@ -1978,7 +1978,9 @@ the result (`sync/engine.rs`).
 - **Every push is the whole state**, and the merge is idempotent,
   commutative and associative. Devices converge on the same state whatever
   order runs happen in. When two devices changed the same item, the newer
-  edit wins.
+  edit wins, by the clocks of the devices that made them; a change made to a
+  version a device already holds is always stamped newer than that version,
+  whichever clock wrote it.
 - **Deletions are tombstones**, reclaimed after 90 days.
 - **Reads are not cached.** The pack is located again on every call, and
   listings follow pagination to the last page (`sync/store.rs`).

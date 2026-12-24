@@ -24,7 +24,7 @@ use crate::scan::{self, qr, Image};
 use crate::session::{list_metas, live_records, store_err};
 use crate::state::AppState;
 use crate::storage;
-use crate::store::{migrate, Record, SqliteStore, VaultStore};
+use crate::store::{identity, migrate, Record, SqliteStore, VaultStore};
 
 // Bound the input: a foreign export should never be gigabytes or millions of rows.
 pub(crate) const MAX_BYTES: u64 = 25 * 1024 * 1024;
@@ -368,8 +368,9 @@ struct Plan {
 // rows as sealed, one for each of `entries`; `import` writes each record's own
 // timestamps verbatim, which is what we want — `build_record` already stamped
 // every row when it was sealed. A code that goes onto a login already there
-// reseals that login with it, stamped now so the change wins the sync race
-// like any edit. How many rows were written new, and how many attached.
+// reseals that login with it, stamped now or past the stamp it holds so the
+// change wins the sync race like any edit. How many rows were written new, and
+// how many attached.
 fn write(
     store: &SqliteStore,
     cipher: &PayloadCipher,
@@ -390,7 +391,11 @@ fn write(
             let login = &mut logins[at];
             login.otp = entry.otp.clone();
             login.updated_at = Some(now.clone());
-            writes.push(migrate::build_record(login, cipher.seal(login)?)?);
+            let mut record = migrate::build_record(login, cipher.seal(login)?)?;
+            if let Some(held) = store.row_meta(&login.id).map_err(store_err)? {
+                record.updated_at = identity::rename_stamp(held.updated_at, record.updated_at);
+            }
+            writes.push(record);
         }
     }
     store.import(&writes).map_err(store_err)?;
@@ -1402,6 +1407,39 @@ mod tests {
             .unwrap(),
             serde_json::json!({ "path": "/tmp/rowel-export.csv", "skipped": 0 })
         );
+    }
+
+    // The login a code goes onto may hold a stamp from a clock running ahead;
+    // the code must still beat the copy of it a peer hands back.
+    #[test]
+    fn an_authenticator_code_outranks_a_login_stamped_ahead() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, store) = argon2_vault(&dir.path().join("vault.db"));
+        let cipher = key.payload_cipher();
+        let existing: Entry = serde_json::from_value(serde_json::json!({
+            "id": "gh", "type": "login", "title": "GitHub",
+            "website": "https://github.com", "username": "octocat",
+            "updatedAt": "2099-01-01T00:00:00.000Z"
+        }))
+        .unwrap();
+        let planted = migrate::build_record(&existing, cipher.seal(&existing).unwrap()).unwrap();
+        store.import(std::slice::from_ref(&planted)).unwrap();
+
+        let file = br#"{"header":{"slots":null},"db":{"entries":[
+          {"type":"totp","name":"octocat","issuer":"github.com",
+           "info":{"secret":"JBSWY3DPEHPK3PXP","algo":"SHA1","digits":6,"period":30}}
+        ]}}"#;
+        let entries = Format::Aegis.importer().parse(file).entries;
+        let sealed = imported_to_entry(&entries[0]);
+        let sealed = migrate::build_record(&sealed, cipher.seal(&sealed).unwrap()).unwrap();
+        let onto = plan(&store, &cipher, &entries, true).unwrap();
+        assert_eq!(onto.places, [Place::Onto(0)]);
+        write(&store, &cipher, vec![sealed], &entries, onto).unwrap();
+
+        store.merge_records(&[planted]).unwrap();
+        let record = store.get("gh").unwrap().unwrap();
+        let kept = cipher.unseal("gh", &record.payload).unwrap();
+        assert_eq!(kept.otp.as_deref(), Some("JBSWY3DPEHPK3PXP"));
     }
 
     // An authenticator's account goes onto the one login it fits that has no
