@@ -72,8 +72,9 @@ impl Lease {
 
 // In-memory session. The vault key never leaves Rust; the frontend only ever
 // receives non-secret entry metadata for the list and one decrypted entry at a
-// time (reveal). The open, encrypted store handle lives here — not a decrypted
-// vault — so plaintext secrets are never all held in memory.
+// time (reveal). The open, encrypted store handle lives here, not a decrypted
+// vault: the session keeps no unsealed item, and each operation unseals what it
+// needs for as long as it runs, which for the Health audit is every item.
 //
 // The key and store are private on purpose: the only way to take them out of a
 // live session is a [`Lease`], which is what lets a lock that lands while they
@@ -642,23 +643,47 @@ pub fn open_snapshot_source(app: &AppHandle, key: &[u8]) -> Result<SqliteStore> 
 // A login's `username` and `url_hosts` follow the same shape, and so does an
 // identity's `doc_type` and `doc_country`, with the type as the marker. A
 // custom item's `template` needs none: no row of that kind predates the column.
+// The derived columns a row's marker says are still to be stamped. A row with
+// none is not unsealed at unlock.
+struct Unstamped {
+    brand: bool,
+    env: bool,
+    username: bool,
+    hosts: bool,
+    doc: bool,
+}
+
+impl Unstamped {
+    fn of(meta: &EntryMeta) -> Self {
+        Self {
+            brand: meta.kind == "card" && meta.card_brand.is_none(),
+            env: meta.kind == "env" && meta.var_count.is_none(),
+            username: meta.kind == "login" && meta.username.is_none(),
+            hosts: meta.kind == "login" && meta.url_hosts.is_none(),
+            doc: meta.kind == "identity" && meta.doc_type.is_none(),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.brand || self.env || self.username || self.hosts || self.doc
+    }
+}
+
 pub(crate) fn backfill_derived_columns(store: &SqliteStore, key: &VaultKey) {
     let Ok(metas) = store.list() else { return };
     let cipher = key.payload_cipher();
     for meta in metas {
-        let brand_missing = meta.kind == "card" && meta.card_brand.is_none();
-        let env_unstamped = meta.kind == "env" && meta.var_count.is_none();
-        let username_unstamped = meta.kind == "login" && meta.username.is_none();
-        let hosts_unstamped = meta.kind == "login" && meta.url_hosts.is_none();
-        let doc_unstamped = meta.kind == "identity" && meta.doc_type.is_none();
-        if !brand_missing
-            && !env_unstamped
-            && !username_unstamped
-            && !hosts_unstamped
-            && !doc_unstamped
-        {
+        let unstamped = Unstamped::of(&meta);
+        if !unstamped.any() {
             continue;
         }
+        let Unstamped {
+            brand: brand_missing,
+            env: env_unstamped,
+            username: username_unstamped,
+            hosts: hosts_unstamped,
+            doc: doc_unstamped,
+        } = unstamped;
         let Ok(Some(record)) = store.get(&meta.id) else {
             continue;
         };
@@ -1527,12 +1552,23 @@ mod backfill_tests {
     }
 
     // A stamped login is not unsealed again, or no unlock would ever be done
-    // with the logins that have no passkey. Seen here by a flag that disagrees
-    // with its payload, which no build writes: reading the payload would have
-    // corrected it.
+    // with the logins that have no passkey: with its hosts stamped and no flag,
+    // which is every such login, the row is not a candidate.
     #[test]
     fn a_stamped_login_is_not_unsealed_on_unlock() {
         let (_dir, store) = unflagged_passkey_login(Some(r#"["a.test"]"#));
-        assert!(!store.get("l1").unwrap().unwrap().has_passkey);
+        let row = store.list().unwrap().remove(0);
+        assert!(!row.has_passkey);
+        assert!(!Unstamped::of(&row).any());
+    }
+
+    #[test]
+    fn an_unstamped_login_is_unsealed_on_unlock() {
+        let (_dir, store) = unflagged_passkey_login(Some(r#"["a.test"]"#));
+        let row = EntryMeta {
+            url_hosts: None,
+            ..store.list().unwrap().remove(0)
+        };
+        assert!(Unstamped::of(&row).any());
     }
 }
