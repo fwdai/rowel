@@ -1056,6 +1056,7 @@
   "Add": "Dodaj",
   "Disconnect from {{tenant}}?": "Rozłączyć z {{tenant}}?",
   "The org lockboxes already on this device stay, but stop syncing. This device will need approving again if you reconnect.": "Skrytki organizacji, które już są na tym urządzeniu, zostają, ale przestają się synchronizować. Po ponownym połączeniu to urządzenie trzeba będzie znów zatwierdzić.",
+  "This lockbox's key file, vault.kdf.json, is missing, so no password can open it. Put the file back next to vault.db, or restore the lockbox on another device from a backup file or your cloud account.": "Brakuje pliku klucza tej skrytki, vault.kdf.json, więc żadne hasło jej nie otworzy. Umieść plik z powrotem obok vault.db albo przywróć skrytkę na innym urządzeniu z pliku kopii zapasowej lub z konta w chmurze.",
   "This lockbox's key was sealed under a different key, so this device cannot open it.": "Klucz tej skrytki został zapieczętowany innym kluczem, więc to urządzenie nie może jej otworzyć.",
   "{{count}} selected_one": "Zaznaczono: {{count}}",
   "{{count}} selected_few": "Zaznaczono: {{count}}",

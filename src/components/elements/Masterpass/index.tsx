@@ -17,8 +17,8 @@ import Biometric from './Biometric'
 import Submit from './Submit'
 
 interface Props {
-  // Rendered under the card, in the field's own red. The lock screen says its
-  // piece in the eyebrow instead and passes `invalid`.
+  // Rendered under the card, in the field's own red. The lock screen says what
+  // fits in the eyebrow instead and passes `invalid`.
   error?: string | null
   /** Draw the biometric end segment: a key is enrolled and usable right now. */
   biometric?: boolean

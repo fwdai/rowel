@@ -7,6 +7,12 @@ pub enum Error {
     #[error("invalid master password")]
     InvalidPassword,
 
+    /// A database with no KDF sidecar beside it. The salt is gone, so no
+    /// password can be checked against it: never a wrong password, and never
+    /// counted as one.
+    #[error("the lockbox's key file, vault.kdf.json, is missing")]
+    KeyFileMissing,
+
     // The vault was written by a newer build (schema ahead of this binary).
     // Distinct from InvalidPassword so the UI never blames the user's memory
     // for a version mismatch.
@@ -271,6 +277,7 @@ impl Error {
     pub fn kind(&self) -> &'static str {
         match self {
             Error::InvalidPassword => "invalidPassword",
+            Error::KeyFileMissing => "keyFileMissing",
             Error::VaultTooNew => "vaultTooNew",
             Error::TooManyAttempts { .. } => "tooManyAttempts",
             Error::Locked => "locked",

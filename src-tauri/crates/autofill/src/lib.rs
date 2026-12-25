@@ -661,9 +661,14 @@ impl Lockbox {
             crypto::open_workspace_key(app_key, workspace, &sealed)
                 .map_err(|_| AutofillError::WrongKey)?
         };
-        // As the app reads the same bytes: an Argon2id master where there is
-        // a KDF sidecar, the legacy secret where there is none.
-        let key = VaultKey::from_material(material, dir.join(KDF_SIDECAR_FILE).exists());
+        // The app refuses such a lockbox too, whatever the key, and says what
+        // to do about it. Not `WrongKey`: the Face ID key is not at fault.
+        if !dir.join(KDF_SIDECAR_FILE).exists() {
+            return Err(AutofillError::Io {
+                message: "This lockbox's key file is missing. Open Rowel to see what to do.".into(),
+            });
+        }
+        let key = VaultKey::from_material(material, true);
         let store = SqliteStore::open(&dir.join(DB_FILE), key.sqlcipher_key().as_slice())?;
         Ok(Self {
             workspace: workspace.to_string(),

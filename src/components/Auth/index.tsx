@@ -52,6 +52,7 @@ export function Auth({ biometric, biometry = 'touch' }: Props) {
           testid="unlock-password-input"
           refocus
           placeholder={field.placeholder}
+          error={field.error}
           invalid={field.invalid}
           success={field.success}
           pending={field.pending}

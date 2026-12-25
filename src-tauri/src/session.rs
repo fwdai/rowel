@@ -567,33 +567,25 @@ impl Ended {
 // reach it here.
 pub use crate::error::store_err;
 
-// Resolve the vault key for `password`: Argon2id when the KDF sidecar is present
-// (the current scheme), or the legacy deterministic key when a DB exists without
-// a sidecar (interim/dev vaults created before this wiring). Feeds the password
-// **directly** to Argon2id — no `hash_secret` pre-hash on this path.
+// The key `password` derives to for the active workspace.
 pub fn derive_key(app: &AppHandle, password: &str) -> Result<VaultKey> {
-    match storage::read_kdf_sidecar(app)? {
-        Some(json) => {
-            let params = KdfParams::from_json(&json)?;
-            Ok(VaultKey::Argon2 {
-                master: crypto::derive(password.as_bytes(), &params)?,
-            })
-        }
-        None => Ok(VaultKey::legacy_from_password(password)),
-    }
+    crate::commands::workspace::derive_in(&storage::workspace_dir(app)?, password)
 }
 
 // Open the existing store with `key` and return its handle + entry metadata.
 // Only the store's own key-verification failure is reported as a wrong
-// password.
+// password, and only with the KDF sidecar there: without it a stored key is
+// read as the wrong kind (`VaultKey::from_material`).
 pub fn open_with_key(app: &AppHandle, key: &VaultKey) -> Result<(SqliteStore, Vec<EntryMetaDto>)> {
     // An open fails for reasons that have nothing to do with the key — an I/O
     // error, a truncated file, a lock that outlasts `busy_timeout`, a
     // permissions problem — and `unlock` throttles on `InvalidPassword`. Saying
     // "wrong password" to someone whose disk is failing both misdiagnoses it
     // and locks them out for guessing right, so each cause keeps its own name.
+    let sidecar = storage::kdf_sidecar_path(app)?;
     let store =
         SqliteStore::open(&storage::db_path(app)?, &*key.sqlcipher_key()).map_err(|e| match e {
+            StoreError::WrongKey if !sidecar.exists() => Error::KeyFileMissing,
             StoreError::WrongKey => Error::InvalidPassword,
             StoreError::SchemaNewer => Error::VaultTooNew,
             e => Error::Other(format!("could not open the vault: {e}")),

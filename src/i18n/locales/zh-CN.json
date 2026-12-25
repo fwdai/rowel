@@ -1002,6 +1002,7 @@
   "Add": "添加",
   "Disconnect from {{tenant}}?": "断开与 {{tenant}} 的连接？",
   "The org lockboxes already on this device stay, but stop syncing. This device will need approving again if you reconnect.": "此设备上已有的组织保管箱会保留，但不再同步。若重新连接，此设备需要再次获得批准。",
+  "This lockbox's key file, vault.kdf.json, is missing, so no password can open it. Put the file back next to vault.db, or restore the lockbox on another device from a backup file or your cloud account.": "此保管箱的密钥文件 vault.kdf.json 缺失，因此任何密码都无法打开它。请将该文件放回 vault.db 旁边，或在另一台设备上从备份文件或您的云账户恢复此保管箱。",
   "This lockbox's key was sealed under a different key, so this device cannot open it.": "此保管箱的密钥是用另一把密钥封存的，因此此设备无法打开它。",
   "{{count}} selected_other": "已选择 {{count}} 个",
   "{{count}} items selected_other": "已选择 {{count}} 个条目",

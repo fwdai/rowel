@@ -487,6 +487,19 @@ fn a_password_change_in_flight_keeps_the_vault_closed() {
 }
 
 #[test]
+fn a_missing_kdf_sidecar_does_not_blame_the_key() {
+    let (container, root) = container();
+    vault_at(&root, &APP_KEY, &[]);
+    let location = vault_location(container_path(&container)).unwrap();
+    fs::remove_file(root.join(KDF_SIDECAR_FILE)).unwrap();
+
+    assert!(matches!(
+        open_vault(location, APP_KEY.to_vec()),
+        Err(AutofillError::Io { .. })
+    ));
+}
+
+#[test]
 fn a_key_that_does_not_open_the_vault_is_the_wrong_key() {
     let (container, root) = container();
     vault_at(&root, &APP_KEY, &[]);

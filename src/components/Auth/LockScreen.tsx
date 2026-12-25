@@ -56,7 +56,8 @@ export default function LockScreen({ biometric, biometry = 'touch' }: Props) {
   // for the master password instead.
   const [revealed, setRevealed] = useState(false)
   const offered = biometric && !reentry
-  const password = revealed || !offered
+  // A long error is said under the card, so it brings the card with it.
+  const password = revealed || !offered || !!field.error
 
   // ...but that probe can also land *between* two keystrokes, and swapping the
   // card for the tile then would throw away a passphrase already being typed.
@@ -104,6 +105,7 @@ export default function LockScreen({ biometric, biometry = 'touch' }: Props) {
                 biometry={biometry}
                 testid="unlock-password-input"
                 placeholder={field.placeholder}
+                error={field.error}
                 invalid={field.invalid}
                 success={field.success}
                 pending={field.pending}

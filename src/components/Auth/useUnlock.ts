@@ -7,6 +7,7 @@ import { browserUnlockFinished, type BrowserUnlockOutcome } from '@/api/browser'
 import { on, EVENTS } from '@/api/events'
 import { workspaceAdoptVaultPassword } from '@/api/workspace'
 import {
+  describeError,
   errorKind,
   isTooManyAttempts,
   reentryDueDays,
@@ -45,10 +46,12 @@ const unlockError = (t: TFunction, error: unknown): string =>
 // are a cancelled/failed prompt, a missing enrollment, or a keychain issue.
 // Claiming "Incorrect Master Password" for any of them would send the user
 // retyping a password that was never checked.
-const biometricError = (t: TFunction, error: unknown): string =>
-  errorKind(error) === 'vaultTooNew'
-    ? t('Vault needs a newer version of the app')
+const biometricError = (t: TFunction, error: unknown): string => {
+  const kind = errorKind(error)
+  return kind === 'vaultTooNew' || kind === 'keyFileMissing'
+    ? describeError(error)
     : t('Biometric unlock failed')
+}
 
 const lockedMessage = (t: TFunction, seconds: number) =>
   t('Too many failed attempts. Try again in {{seconds}}s', { seconds })
@@ -86,6 +89,8 @@ export interface Unlock {
   }
   /** How the passphrase card presents the attempt. */
   field: {
+    /** An error that names files and steps, too long for the status line. */
+    error: string | null
     invalid: boolean
     success: boolean
     pending: boolean
@@ -126,6 +131,7 @@ export interface Unlock {
 export function useUnlock(): Unlock {
   const { t } = useTranslation()
   const [error, setError] = useState<string | null>(null)
+  const [keyFileMissing, setKeyFileMissing] = useState(false)
   const [retryAfter, setRetryAfter] = useState(0)
   const [count, setCount] = useState(0)
   const [phase, setPhase] = useState<Phase>('idle')
@@ -229,6 +235,7 @@ export function useUnlock(): Unlock {
       })
       .catch((err: unknown) => {
         setPhase('idle')
+        setKeyFileMissing(errorKind(err) === 'keyFileMissing')
         // Locked while the key was derived: not a password failure.
         if (errorKind(err) === 'locked') return
         const workspaceId = vaultPasswordRequiredFor(err)
@@ -264,6 +271,7 @@ export function useUnlock(): Unlock {
         // report in red: the screen goes back to waiting, passphrase at hand.
         // Nor is the master password falling due, which is the app asking.
         const kind = errorKind(err)
+        setKeyFileMissing(kind === 'keyFileMissing')
         const days = reentryDueDays(err)
         if (days !== null) setRefusedDays(days)
         else if (kind !== 'cancelled' && kind !== 'locked') setError(biometricError(t, err))
@@ -304,11 +312,13 @@ export function useUnlock(): Unlock {
           ? 'typing'
           : 'idle'
 
+  const statusError = keyFileMissing ? null : error
+
   return {
     mascot: { state, gaze },
     eyebrow: {
       text:
-        error ??
+        statusError ??
         (phase === 'success'
           ? t('Unsealing')
           : phase === 'verifying'
@@ -320,14 +330,15 @@ export function useUnlock(): Unlock {
               : dueDays !== null
                 ? reentryReason(dueDays, org)
                 : t('Vault sealed')),
-      tone: error ? 'bad' : 'muted',
+      tone: statusError ? 'bad' : 'muted',
       busy: phase === 'verifying',
       // The testid names which of the three states is showing rather than
       // forcing specs to parse the message.
       testid:
-        retryAfter > 0 ? 'unlock-lockout' : error ? 'unlock-error' : 'unlock-status'
+        retryAfter > 0 ? 'unlock-lockout' : statusError ? 'unlock-error' : 'unlock-status'
     },
     field: {
+      error: keyFileMissing ? error : null,
       invalid: !!error,
       success: phase === 'success',
       pending: phase === 'verifying',

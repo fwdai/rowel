@@ -536,7 +536,7 @@ impl HeadlessHost {
             "this ask needs the master password: rowel approve prompts for it".to_string()
         })?;
         let kdf = unlock::kdf_params(&self.0.lockbox_dir).map_err(|e| e.to_string())?;
-        let candidate = unlock::derive(password, kdf.as_ref()).map_err(|e| e.to_string())?;
+        let candidate = unlock::derive(password, &kdf).map_err(|e| e.to_string())?;
         let session = self.session();
         let opened = session
             .opened
