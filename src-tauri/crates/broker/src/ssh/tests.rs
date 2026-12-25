@@ -84,18 +84,15 @@ impl TestHost {
 
     /// Write the `ssh` item `id`, over the one already there if there is one.
     fn put(&self, id: &str, private_key: &str, passphrase: Option<&str>) {
-        seed(
-            &self.store,
-            &self.cipher,
-            &Entry {
-                id: id.into(),
-                kind: "ssh".into(),
-                title: format!("{id} key"),
-                private_key: Some(private_key.into()),
-                passphrase: passphrase.map(str::to_string),
-                ..Default::default()
-            },
-        );
+        seed(&self.store, &self.cipher, &{
+            let mut entry = Entry::default();
+            entry.id = id.into();
+            entry.kind = "ssh".into();
+            entry.title = format!("{id} key");
+            entry.private_key = Some(private_key.into());
+            entry.passphrase = passphrase.map(str::to_string);
+            entry
+        });
     }
 
     /// Turn the SSH agent's switch as the session holds it, the way a host's

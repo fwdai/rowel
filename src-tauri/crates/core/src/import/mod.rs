@@ -25,8 +25,9 @@ pub use onepassword::{is_zip, unpack as unpack_1pux};
 mod tests;
 
 use serde::{Deserialize, Deserializer};
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::models::{websites_or, ExtraField, Website, MATCH_SITE};
+use crate::models::{websites_or, ExtraField, Website, FIELD_TEXT, MATCH_SITE};
 
 /// Read a number a foreign exporter may have written as anything: an integer, a
 /// string holding one, a float, or a member it simply left out. Never an error.
@@ -108,7 +109,7 @@ pub(crate) fn rfc3339(secs: u64) -> Option<String> {
 }
 
 /// The kind of a normalized entry; maps 1:1 onto `models::Entry.kind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Zeroize)]
 pub enum EntryKind {
     #[default]
     Login,
@@ -157,7 +158,11 @@ impl EntryKind {
 /// A normalized, plaintext entry — the shared intermediate for both import and
 /// export. Maps cleanly onto `models::Entry` (the mapping lives at the command
 /// boundary so this stays crypto/store-free).
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// Scrubbed by its holder rather than by a `Drop`, which would rule out the
+/// `..base` literals every parser builds one with: whoever keeps a list of
+/// these keeps it in a `Zeroizing`. The nested types scrub themselves.
+#[derive(Clone, Default, PartialEq, Zeroize)]
 pub struct ImportedEntry {
     pub kind: EntryKind,
     pub title: String,
@@ -251,6 +256,16 @@ pub struct ImportedEntry {
     pub password_updated_at: Option<String>,
 }
 
+// As `models::Entry` prints itself: only what the list already shows.
+impl std::fmt::Debug for ImportedEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportedEntry")
+            .field("kind", &self.kind)
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The two environments the app's switch has; anything else has no segment.
 pub const ENVIRONMENTS: [&str; 2] = ["test", "production"];
 
@@ -285,12 +300,11 @@ impl ImportedEntry {
         if ENVIRONMENTS.contains(&known.as_str()) {
             self.api_environment = Some(known);
         } else {
-            self.extra.push(ExtraField {
-                label: export::ENVIRONMENT_LABEL.to_owned(),
+            self.extra.push(ExtraField::typed(
+                export::ENVIRONMENT_LABEL.to_owned(),
                 value,
-                secret: false,
-                ..Default::default()
-            });
+                FIELD_TEXT,
+            ));
         }
     }
 }
@@ -302,7 +316,7 @@ pub(crate) fn take_labelled(extra: &mut Vec<ExtraField>, label: &str) -> Option<
     let at = extra
         .iter()
         .position(|f| f.label.eq_ignore_ascii_case(label))?;
-    non_empty(Some(extra.remove(at).value))
+    non_empty(Some(std::mem::take(&mut extra.remove(at).value)))
 }
 
 /// A passkey as an import parses it. It is the app's own [`crate::models::Passkey`]:
@@ -333,7 +347,7 @@ pub struct RowError {
 /// which nothing here opens: there is nothing else in the result.
 #[derive(Debug, Default, PartialEq)]
 pub struct ImportResult {
-    pub entries: Vec<ImportedEntry>,
+    pub entries: Zeroizing<Vec<ImportedEntry>>,
     pub errors: Vec<RowError>,
     pub warnings: Vec<RowError>,
     pub encrypted: bool,

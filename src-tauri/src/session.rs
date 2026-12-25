@@ -74,7 +74,8 @@ impl Lease {
 // receives non-secret entry metadata for the list and one decrypted entry at a
 // time (reveal). The open, encrypted store handle lives here, not a decrypted
 // vault: the session keeps no unsealed item, and each operation unseals what it
-// needs for as long as it runs, which for the Health audit is every item.
+// needs for as long as it runs, which for the Health audit is every item, one
+// at a time.
 //
 // The key and store are private on purpose: the only way to take them out of a
 // live session is a [`Lease`], which is what lets a lock that lands while they
@@ -1155,8 +1156,9 @@ pub(crate) mod lock_scope {
         // The helper takes an owned cipher, which is what lets the unseal leave
         // the guard's scope with the records.
         assert!(
-            production(import)
-                .contains("fn to_imported(records: &[Record], cipher: &PayloadCipher)"),
+            production(import).contains(
+                "fn to_imported(\n    records: &[Record],\n    cipher: &PayloadCipher,\n)"
+            ),
             "the export helper must take a cipher, not a session or a guard"
         );
 

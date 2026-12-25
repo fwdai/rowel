@@ -463,13 +463,12 @@ aiGjwDJjUN3e9Qfq9Tc2jG6tDOv/lbxy5G75DbuI3ho=
         use crate::models::Entry;
 
         fn ssh(private_key: &str, public: Option<&str>, print: Option<&str>) -> Entry {
-            Entry {
-                kind: "ssh".into(),
-                private_key: Some(private_key.into()),
-                public_key: public.map(Into::into),
-                fingerprint: print.map(Into::into),
-                ..Default::default()
-            }
+            let mut entry = Entry::default();
+            entry.kind = "ssh".into();
+            entry.private_key = Some(private_key.into());
+            entry.public_key = public.map(Into::into);
+            entry.fingerprint = print.map(Into::into);
+            entry
         }
 
         #[test]
@@ -552,9 +551,10 @@ aiGjwDJjUN3e9Qfq9Tc2jG6tDOv/lbxy5G75DbuI3ho=
 
         #[test]
         fn another_kind_is_not_touched() {
-            let mut note = Entry {
-                kind: "note".into(),
-                ..ssh(OPENSSH_ED25519, None, None)
+            let mut note = {
+                let mut entry = ssh(OPENSSH_ED25519, None, None);
+                entry.kind = "note".into();
+                entry
             };
             note.reconcile_ssh_public(None);
             assert!(note.public_key.is_none() && note.fingerprint.is_none());

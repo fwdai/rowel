@@ -17,9 +17,12 @@
 //! since a dialog cannot tell the command line tool from a program that
 //! says it is one.
 
+use std::fmt;
+
+use rowel_core::models::zeroize_map;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::grant::{
     hides_text, GrantReply, GrantRequest, ItemSelector, Mode, Pin, ResolveContext, State, Target,
@@ -33,7 +36,7 @@ use super::signal::Signal;
 /// A login the extension may fill: the one secret it needs and the identity
 /// it shows in its picker. `totp` is the current code, when the entry has a
 /// seed, so the extension can fill the second step without another ask.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct Login {
     /// What the extension names the login by when it asks for its code or
     /// saves over it: the item's id, or for a login in a lockbox that is not
@@ -46,6 +49,18 @@ pub struct Login {
     /// The name of the lockbox the login is in, when that is not the open
     /// one: sent as the entry's `group`, which the extension shows beside it.
     pub lockbox: Option<String>,
+}
+
+// What the extension's picker shows, never the password or the code.
+impl fmt::Debug for Login {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Login")
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .field("username", &self.username)
+            .field("lockbox", &self.lockbox)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Which lockboxes a request for a login is answered from.
@@ -663,19 +678,25 @@ impl<H: Host> Connection<H> {
             }
             return protocol::error_reply(&action, Code::DatabaseNotOpened);
         };
-        let (message, nonce) = match self.session.open(&request) {
+        let (mut message, nonce) = match self.session.open(&request) {
             Ok(opened) => opened,
             Err(code) => return protocol::error_reply(&action, code),
         };
         if str_of(&message, "action") != action {
+            // Refused, but unsealed already, with whatever the page typed in it.
+            zeroize_map(&mut message);
             return protocol::error_reply(&action, Code::IncorrectAction);
         }
-        match self.dispatch(&action, &message, &hash) {
+        let outcome = self.dispatch(&action, &message, &hash);
+        // A save's message holds the password typed into the page.
+        zeroize_map(&mut message);
+        match outcome {
             // The vault the client was let into gave way to another, or to
             // none, while the request was answered: what was read may be the
             // next one's, which never let the client in, so none of it is
             // sent. A lock the client asked for ends the session itself.
-            Ok(_) if action != "lock-database" && self.host.session() != session => {
+            Ok(mut params) if action != "lock-database" && self.host.session() != session => {
+                zeroize_map(&mut params);
                 protocol::error_reply(&action, Code::DatabaseNotOpened)
             }
             Ok(params) => self.session.seal(&action, &nonce, params),
@@ -1095,11 +1116,9 @@ impl<H: Host> Connection<H> {
                 let value =
                     self.host
                         .resolve(&client, run_id_of(message), grant_id, &reference, &ctx)?;
-                // From here the value lives in a `serde_json::Value`: the
-                // sealed reply is built in memory and leaves through the
-                // connection's buffers, the same ones that carry a fill's
-                // password. The `Zeroizing` wrapper covers the host's copy;
-                // the reply's copy lives exactly as long as a fill's does.
+                // The `Zeroizing` wrapper covers the host's copy; the reply's
+                // is scrubbed as a fill's password is, once `Session::seal`
+                // has sealed it.
                 Ok(params(json!({ "value": value.as_str() })))
             }
             // The extension asks for groups before saving a new login; a vault

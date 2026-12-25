@@ -2831,10 +2831,11 @@ mod tests {
 
     // A real entry, sealed under `key` for the row it is stored in.
     fn sealed(id: &str, updated_at: i64, title: &str, key: &VaultKey) -> Record {
-        let entry = crate::models::Entry {
-            id: id.into(),
-            title: title.into(),
-            ..Default::default()
+        let entry = {
+            let mut entry = crate::models::Entry::default();
+            entry.id = id.into();
+            entry.title = title.into();
+            entry
         };
         Record {
             updated_at,
@@ -2854,6 +2855,7 @@ mod tests {
             .unseal(id, &record.payload)
             .unwrap()
             .title
+            .clone()
     }
 
     // The account's pack is under the epoch this device just left. It opens

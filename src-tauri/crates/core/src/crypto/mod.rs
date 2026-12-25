@@ -142,6 +142,35 @@ fn hkdf(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; KEY_LEN] {
     key
 }
 
+/// What `write` serializes, in a buffer that is scrubbed when dropped and
+/// never grew: `write` runs twice, once only counted, so the buffer is
+/// allocated at its full length. A `Vec` that grew as it was written to would
+/// have left each outgrown allocation, plaintext and all, to the allocator.
+pub fn json_to_scrub(
+    write: impl Fn(&mut dyn std::io::Write) -> serde_json::Result<()>,
+) -> serde_json::Result<Zeroizing<Vec<u8>>> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    write(&mut count)?;
+    let mut out = Zeroizing::new(Vec::with_capacity(count.0));
+    write(&mut *out)?;
+    Ok(out)
+}
+
+/// `serde_json::to_vec`, scrubbed when dropped (see [`json_to_scrub`]).
+pub fn scrubbed_json<T: Serialize>(value: &T) -> serde_json::Result<Zeroizing<Vec<u8>>> {
+    json_to_scrub(|w| serde_json::to_writer(w, value))
+}
+
 /// Seal `plaintext` with AES-256-GCM under `key` and a fresh random 16-byte
 /// nonce, returning `nonce ‖ ciphertext ‖ tag`. This is the per-payload AEAD for
 /// Argon2id-keyed vaults — no per-payload KDF; the caller derives `key` once.
@@ -248,6 +277,10 @@ impl Cryptor {
 
     /// Encrypt to `hex( salt ‖ iv ‖ tag ‖ ciphertext )`.
     pub fn encrypt(&self, plaintext: &str) -> Result<String> {
+        self.encrypt_bytes(plaintext.as_bytes())
+    }
+
+    fn encrypt_bytes(&self, plaintext: &[u8]) -> Result<String> {
         let mut rng = rand::thread_rng();
         let mut salt = [0u8; SALT_LEN];
         let mut iv = [0u8; IV_LEN];
@@ -256,7 +289,7 @@ impl Cryptor {
 
         let cipher = self.cipher(&salt)?;
         let payload = Payload {
-            msg: plaintext.as_bytes(),
+            msg: plaintext,
             aad: &[],
         };
         // aes-gcm returns `ciphertext ‖ tag`; the vault format wants the tag before it.
@@ -300,8 +333,7 @@ impl Cryptor {
 
     /// `base64( encrypt( JSON.stringify(data) ) )` — the on-disk blob (double-encoded).
     pub fn encrypt_data<T: Serialize>(&self, data: &T) -> Result<String> {
-        let json = serde_json::to_string(data)?;
-        Ok(STANDARD.encode(self.encrypt(&json)?))
+        Ok(STANDARD.encode(self.encrypt_bytes(&scrubbed_json(data)?)?))
     }
 
     /// Reverse of [`encrypt_data`](Self::encrypt_data).
@@ -325,7 +357,7 @@ impl Cryptor {
     fn decrypt_hex_bytes<T: DeserializeOwned>(&self, hexstr: Vec<u8>) -> Result<T> {
         let bytes = hex::decode(&hexstr).map_err(err)?;
         drop(hexstr);
-        let json = self.decrypt_bytes(bytes)?;
+        let json = Zeroizing::new(self.decrypt_bytes(bytes)?);
         Ok(serde_json::from_str(&json)?)
     }
 
@@ -353,11 +385,11 @@ impl Cryptor {
             .unwrap_or_default();
         let mut e = new.clone();
         for (i, slot) in secret_slots(&mut e).into_iter().enumerate() {
-            let value = slot.take().unwrap_or_default();
+            let mut value = Zeroizing::new(slot.take().unwrap_or_default());
             *slot = Some(if value.is_empty() {
                 String::new()
             } else if old_vals.get(i).and_then(|o| o.as_deref()) == Some(value.as_str()) {
-                value
+                std::mem::take(&mut *value)
             } else {
                 self.encrypt(&value)?
             });
@@ -368,7 +400,7 @@ impl Cryptor {
     fn transform(&self, entry: &Entry, f: impl Fn(&str) -> Result<String>) -> Result<Entry> {
         let mut e = entry.clone();
         for slot in secret_slots(&mut e) {
-            let value = slot.take().unwrap_or_default();
+            let value = Zeroizing::new(slot.take().unwrap_or_default());
             // Empty/absent fields stay "".
             *slot = Some(if value.is_empty() {
                 String::new()

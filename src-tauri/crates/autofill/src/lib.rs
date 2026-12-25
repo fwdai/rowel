@@ -469,13 +469,13 @@ impl Vault {
                 Err(e) if at == 0 => return Err(e),
                 Err(_) => continue,
             };
-            accounts.extend(found.into_iter().filter_map(|stored| {
+            accounts.extend(found.iter().filter_map(|stored| {
                 Some(PasskeyAccount {
                     credential_id: key::decode_credential_id(&stored.passkey.credential_id).ok()?,
                     record: lockbox.record(&stored.entry_id),
-                    user_name: stored.passkey.user_name,
-                    user_display_name: stored.passkey.user_display_name,
-                    created_at: stored.passkey.created_at,
+                    user_name: stored.passkey.user_name.clone(),
+                    user_display_name: stored.passkey.user_display_name.clone(),
+                    created_at: stored.passkey.created_at.clone(),
                     lockbox: lockbox.name.clone(),
                 })
             }));

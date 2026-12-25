@@ -785,10 +785,11 @@ mod tests {
     // as it always was; one with none is held to its passkey's rpId.
     #[test]
     fn a_login_without_a_list_is_its_website_or_its_passkey() {
-        let one = Entry {
-            kind: "login".into(),
-            website: Some("https://bank.com".into()),
-            ..Entry::default()
+        let one = {
+            let mut entry = Entry::default();
+            entry.kind = "login".into();
+            entry.website = Some("https://bank.com".into());
+            entry
         };
         assert!(login_matches("https://online.bank.com/", &one));
         assert!(!login_matches("http://bank.com/", &one));

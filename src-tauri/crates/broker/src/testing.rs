@@ -359,11 +359,10 @@ impl Mock {
     /// With a second lockbox, "Work", filling beside the open one: one
     /// login for GitHub, with a code, and the hash `work-hash`.
     pub fn with_work(self) -> Self {
+        let mut github = login("w1:gh", "GitHub", "octocorp", "s3cret", Some("777777"));
+        github.lockbox = Some("Work".into());
         Self {
-            beside: vec![Login {
-                lockbox: Some("Work".into()),
-                ..login("w1:gh", "GitHub", "octocorp", "s3cret", Some("777777"))
-            }],
+            beside: vec![github],
             beside_hashes: vec!["work-hash".into()],
             ..self
         }

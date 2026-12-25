@@ -3358,19 +3358,16 @@ fn a_save_without_an_id_creates_a_login_for_the_site() {
 #[test]
 fn a_save_over_an_email_login_writes_back_to_its_email() {
     let (_dir, store, cipher) = vault();
-    seed(
-        &store,
-        &cipher,
-        &Entry {
-            id: "gh".into(),
-            kind: "login".into(),
-            title: "GitHub".into(),
-            website: Some("https://github.com".into()),
-            email: Some("octocat@example.com".into()),
-            password: Some("old".into()),
-            ..Entry::default()
-        },
-    );
+    seed(&store, &cipher, &{
+        let mut entry = Entry::default();
+        entry.id = "gh".into();
+        entry.kind = "login".into();
+        entry.title = "GitHub".into();
+        entry.website = Some("https://github.com".into());
+        entry.email = Some("octocat@example.com".into());
+        entry.password = Some("old".into());
+        entry
+    });
 
     save_login_in(
         &store,
@@ -3408,20 +3405,17 @@ fn a_save_over_an_email_login_writes_back_to_its_email() {
 
     // With a username of its own, that is the field — the email stays what
     // it was, whatever the page called the user.
-    seed(
-        &store,
-        &cipher,
-        &Entry {
-            id: "both".into(),
-            kind: "login".into(),
-            title: "GitHub".into(),
-            website: Some("https://github.com".into()),
-            username: Some("octocat".into()),
-            email: Some("octocat@example.com".into()),
-            password: Some("old".into()),
-            ..Entry::default()
-        },
-    );
+    seed(&store, &cipher, &{
+        let mut entry = Entry::default();
+        entry.id = "both".into();
+        entry.kind = "login".into();
+        entry.title = "GitHub".into();
+        entry.website = Some("https://github.com".into());
+        entry.username = Some("octocat".into());
+        entry.email = Some("octocat@example.com".into());
+        entry.password = Some("old".into());
+        entry
+    });
     save_login_in(
         &store,
         &cipher,
@@ -3441,24 +3435,21 @@ fn a_save_over_an_email_login_writes_back_to_its_email() {
 #[test]
 fn a_save_over_a_login_changes_only_what_the_page_sent() {
     let (_dir, store, cipher) = vault();
-    seed(
-        &store,
-        &cipher,
-        &Entry {
-            id: "gh".into(),
-            kind: "login".into(),
-            title: "GitHub (work)".into(),
-            website: Some("https://github.com".into()),
-            username: Some("octocat".into()),
-            password: Some("old".into()),
-            otp: Some("JBSWY3DPEHPK3PXP".into()),
-            tags: Some(vec!["work".into()]),
-            created_at: Some(THEN.into()),
-            updated_at: Some(THEN.into()),
-            password_updated_at: Some(THEN.into()),
-            ..Entry::default()
-        },
-    );
+    seed(&store, &cipher, &{
+        let mut entry = Entry::default();
+        entry.id = "gh".into();
+        entry.kind = "login".into();
+        entry.title = "GitHub (work)".into();
+        entry.website = Some("https://github.com".into());
+        entry.username = Some("octocat".into());
+        entry.password = Some("old".into());
+        entry.otp = Some("JBSWY3DPEHPK3PXP".into());
+        entry.tags = Some(vec!["work".into()]);
+        entry.created_at = Some(THEN.into());
+        entry.updated_at = Some(THEN.into());
+        entry.password_updated_at = Some(THEN.into());
+        entry
+    });
 
     save_login_in(
         &store,
@@ -3492,19 +3483,16 @@ fn a_save_over_a_login_changes_only_what_the_page_sent() {
 #[test]
 fn a_save_with_the_same_password_does_not_count_as_a_rotation() {
     let (_dir, store, cipher) = vault();
-    seed(
-        &store,
-        &cipher,
-        &Entry {
-            id: "gh".into(),
-            kind: "login".into(),
-            title: "GitHub".into(),
-            username: Some("old-name".into()),
-            password: Some("same".into()),
-            password_updated_at: Some(THEN.into()),
-            ..Entry::default()
-        },
-    );
+    seed(&store, &cipher, &{
+        let mut entry = Entry::default();
+        entry.id = "gh".into();
+        entry.kind = "login".into();
+        entry.title = "GitHub".into();
+        entry.username = Some("old-name".into());
+        entry.password = Some("same".into());
+        entry.password_updated_at = Some(THEN.into());
+        entry
+    });
     save_login_in(
         &store,
         &cipher,
@@ -3528,22 +3516,19 @@ fn a_save_with_the_same_password_does_not_count_as_a_rotation() {
 #[test]
 fn a_save_that_rotates_the_password_keeps_the_old_one_in_history() {
     let (_dir, store, cipher) = vault();
-    seed(
-        &store,
-        &cipher,
-        &Entry {
-            id: "gh".into(),
-            kind: "login".into(),
-            title: "GitHub".into(),
-            username: Some("octocat".into()),
-            password: Some("old".into()),
-            password_history: Some(vec![PasswordHistoryItem {
-                password: "older".into(),
-                replaced_at: THEN.into(),
-            }]),
-            ..Entry::default()
-        },
-    );
+    seed(&store, &cipher, &{
+        let mut entry = Entry::default();
+        entry.id = "gh".into();
+        entry.kind = "login".into();
+        entry.title = "GitHub".into();
+        entry.username = Some("octocat".into());
+        entry.password = Some("old".into());
+        entry.password_history = Some(vec![PasswordHistoryItem {
+            password: "older".into(),
+            replaced_at: THEN.into(),
+        }]);
+        entry
+    });
     save_login_in(
         &store,
         &cipher,
@@ -3570,17 +3555,14 @@ fn a_save_that_rotates_the_password_keeps_the_old_one_in_history() {
 #[test]
 fn a_save_over_something_that_is_not_a_login_is_refused() {
     let (_dir, store, cipher) = vault();
-    seed(
-        &store,
-        &cipher,
-        &Entry {
-            id: "note".into(),
-            kind: "note".into(),
-            title: "Not a login".into(),
-            note: Some("keep".into()),
-            ..Entry::default()
-        },
-    );
+    seed(&store, &cipher, &{
+        let mut entry = Entry::default();
+        entry.id = "note".into();
+        entry.kind = "note".into();
+        entry.title = "Not a login".into();
+        entry.note = Some("keep".into());
+        entry
+    });
     let missing = save_login_in(
         &store,
         &cipher,
@@ -3659,8 +3641,8 @@ fn a_save_over_a_login_keeps_every_one_of_its_websites() {
 fn served(store: &SqliteStore, cipher: &PayloadCipher, page_url: &str) -> Vec<String> {
     let host = crate::actions::site_host(page_url).unwrap();
     let mut ids: Vec<String> = logins_in(store, cipher, page_url, &host)
-        .into_iter()
-        .map(|login| login.id)
+        .iter()
+        .map(|login| login.id.clone())
         .collect();
     ids.sort();
     ids
@@ -3673,18 +3655,15 @@ fn served(store: &SqliteStore, cipher: &PayloadCipher, page_url: &str) -> Vec<St
 fn a_login_is_served_on_any_of_its_websites_by_its_rule() {
     let (_dir, store, cipher) = vault();
     seed(&store, &cipher, &several_websites("acme"));
-    seed(
-        &store,
-        &cipher,
-        &Entry {
-            id: "other".into(),
-            kind: "login".into(),
-            title: "Example".into(),
-            website: Some("https://example.test".into()),
-            password: Some("pw".into()),
-            ..Entry::default()
-        },
-    );
+    seed(&store, &cipher, &{
+        let mut entry = Entry::default();
+        entry.id = "other".into();
+        entry.kind = "login".into();
+        entry.title = "Example".into();
+        entry.website = Some("https://example.test".into());
+        entry.password = Some("pw".into());
+        entry
+    });
 
     for page in [
         "https://acme.test/",

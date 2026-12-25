@@ -50,7 +50,7 @@ coset = "0.4"
 tokio = { version = "1", features = ["rt"] }
 # A resolved value is handed to the connection wiped-on-drop (`Host::resolve`),
 # as the core hands out keys. Already in the locked graph.
-zeroize = "1"
+zeroize = { version = "1", features = ["derive"] }
 # The vault the `test-support` fixtures open (`testing::vault`).
 tempfile = { version = "3", optional = true }
 # The `updatedAt` stamp an item takes when its token endpoint rotates its

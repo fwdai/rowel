@@ -97,16 +97,15 @@ pub fn check_shareable(entry: &Entry) -> Result<()> {
 /// because the plaintext is whatever the link's author sealed, and a crafted
 /// envelope must not be able to name an existing row's id and replace it.
 pub fn sanitize(entry: &Entry) -> Entry {
-    Entry {
-        id: String::new(),
-        created_at: None,
-        updated_at: None,
-        password_updated_at: None,
-        password_history: None,
-        favorite: false,
-        passkeys: None,
-        ..entry.clone()
-    }
+    let mut entry = entry.clone();
+    entry.id = String::new();
+    entry.created_at = None;
+    entry.updated_at = None;
+    entry.password_updated_at = None;
+    entry.password_history = None;
+    entry.favorite = false;
+    entry.passkeys = None;
+    entry
 }
 
 /// The sealed plaintext. `entry` is generic so the reader can check the version
@@ -124,7 +123,7 @@ struct Envelope<E> {
 }
 
 pub fn seal(key: &ShareKey, entry: &Entry, expires_ms: i64) -> Result<Vec<u8>> {
-    let plaintext = serde_json::to_vec(&Envelope {
+    let plaintext = crate::crypto::scrubbed_json(&Envelope {
         v: VERSION,
         expires_at: expires_ms,
         entry: &sanitize(entry),
@@ -146,10 +145,13 @@ pub fn unseal(key: &ShareKey, blob: &[u8], now_ms: i64) -> Result<Entry> {
     // A wrong key and a tampered file are the same event to the user: the link
     // they have does not open this share. The AEAD error underneath says
     // nothing they can act on.
-    let plaintext =
-        crate::crypto::unseal_aead(key.as_ref(), &[], blob).map_err(|_| Error::ShareLinkInvalid)?;
+    let plaintext = Zeroizing::new(
+        crate::crypto::unseal_aead(key.as_ref(), &[], blob).map_err(|_| Error::ShareLinkInvalid)?,
+    );
 
-    let envelope: Envelope<serde_json::Value> = serde_json::from_slice(&plaintext)?;
+    // Read twice rather than through a `serde_json::Value`, which would hold
+    // the item in strings nothing scrubs.
+    let envelope: Envelope<serde::de::IgnoredAny> = serde_json::from_slice(&plaintext)?;
     if envelope.v != VERSION {
         return Err(Error::ShareTooNew);
     }
@@ -157,7 +159,7 @@ pub fn unseal(key: &ShareKey, blob: &[u8], now_ms: i64) -> Result<Entry> {
         return Err(Error::ShareExpired);
     }
 
-    let entry: Entry = serde_json::from_value(envelope.entry)?;
+    let entry = serde_json::from_slice::<Envelope<Entry>>(&plaintext)?.entry;
     // A kind this build has no view for can only have come from one that does,
     // so it reads as the same "made by a newer version" the envelope tag does.
     if !KINDS.contains(&entry.kind.as_str()) {
@@ -299,7 +301,7 @@ mod tests {
             back.tags.as_deref(),
             Some(&["work".into(), "eu".into()][..])
         );
-        assert_eq!(back.extra.unwrap()[0].value, "1234");
+        assert_eq!(back.extra.as_ref().unwrap()[0].value, "1234");
 
         assert_eq!(back.id, "");
         assert!(back.created_at.is_none());

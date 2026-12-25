@@ -7,11 +7,13 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Serialize;
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use super::bitwarden::{match_code, FIELD_HIDDEN, FIELD_TEXT, KEY_ALGORITHM, KEY_CURVE, KEY_TYPE};
 use super::{EntryKind, ImportedEntry, ImportedPasskey};
 use crate::app::APP_NAME;
-use crate::models::{ExtraField, FIELD_DATE, FIELD_EMAIL, FIELD_SECRET};
+use crate::crypto::json_to_scrub;
+use crate::models::{zeroize_json, ExtraField, FIELD_DATE, FIELD_EMAIL, FIELD_SECRET};
 use crate::otp::{self, OtpParams};
 
 /// The exporter's relying-party id in a CXF document: the project's domain.
@@ -196,7 +198,8 @@ fn bw_uris(e: &ImportedEntry) -> Vec<Value> {
         .collect()
 }
 
-/// Serialize to Bitwarden's unencrypted JSON export shape.
+/// Serialize to Bitwarden's unencrypted JSON export shape. The bytes are the
+/// caller's to scrub, as they are from each exporter here.
 pub fn to_bitwarden_json(entries: &[ImportedEntry]) -> serde_json::Result<Vec<u8>> {
     let claimed = claimed_labels();
     let items: Vec<_> = entries
@@ -364,11 +367,14 @@ pub fn to_bitwarden_json(entries: &[ImportedEntry]) -> serde_json::Result<Vec<u8
         folders: Vec<()>,
         items: Vec<serde_json::Value>,
     }
-    serde_json::to_vec_pretty(&Export {
+    let mut export = Export {
         encrypted: false,
         folders: vec![],
         items,
-    })
+    };
+    let json = json_to_scrub(|w| serde_json::to_writer_pretty(w, &export));
+    export.items.iter_mut().for_each(zeroize_json);
+    json.map(|mut json| std::mem::take(&mut *json))
 }
 
 /// Append one custom field to a Bitwarden item, starting the list if the extras
@@ -434,7 +440,7 @@ fn fido2_credential(p: &ImportedPasskey) -> serde_json::Value {
 /// Spec: <https://fidoalliance.org/specs/cx/cxf-v1.0-ps-20250814.html>
 pub fn to_cxf_json(entries: &[ImportedEntry]) -> serde_json::Result<Vec<u8>> {
     let items: Vec<Value> = entries.iter().map(cxf_item).collect();
-    serde_json::to_vec_pretty(&json!({
+    let mut document = json!({
         "version": { "major": 1, "minor": 0 },
         // An RP id is a domain, so the exporter is identified by the project's
         // site rather than by the app name.
@@ -448,7 +454,10 @@ pub fn to_cxf_json(entries: &[ImportedEntry]) -> serde_json::Result<Vec<u8>> {
             "collections": [],
             "items": items,
         }],
-    }))
+    });
+    let json = json_to_scrub(|w| serde_json::to_writer_pretty(w, &document));
+    zeroize_json(&mut document);
+    json.map(|mut json| std::mem::take(&mut *json))
 }
 
 /// One CXF `Item`. An entry maps to a single item carrying every credential it
@@ -664,7 +673,7 @@ fn cxf_item(e: &ImportedEntry) -> Value {
         unix_secs(&e.updated_at).map(Value::from),
     );
     // Every website's URL; CXF has no member for the rule a page is matched by.
-    let urls: Vec<String> = e.all_websites().into_iter().map(|w| w.url).collect();
+    let urls: Vec<String> = e.all_websites().iter().map(|w| w.url.clone()).collect();
     put(
         &mut item,
         "scope",
@@ -821,7 +830,7 @@ pub fn to_generic_csv(entries: &[ImportedEntry]) -> csv::Result<Vec<u8>> {
     let mut wtr = csv::Writer::from_writer(vec![]);
     wtr.write_record(COLUMNS)?;
     for e in entries.iter().filter(|e| csv_carries(e.kind)) {
-        let row = [
+        let row = Zeroizing::new([
             e.kind.as_str().to_string(),
             e.title.clone(),
             e.username.clone().unwrap_or_default(),
@@ -865,8 +874,8 @@ pub fn to_generic_csv(entries: &[ImportedEntry]) -> csv::Result<Vec<u8>> {
             e.updated_at.clone().unwrap_or_default(),
             e.password_updated_at.clone().unwrap_or_default(),
             CSV_VERSION.to_string(),
-        ];
-        wtr.write_record(row.iter().map(|c| sanitize_cell(c)))?;
+        ]);
+        wtr.write_record(row.iter().map(|c| Zeroizing::new(sanitize_cell(c))))?;
     }
     wtr.flush()?;
     wtr.into_inner()

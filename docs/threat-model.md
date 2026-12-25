@@ -106,11 +106,12 @@ Each of these is described in the section named.
   login and a custom item's template are plaintext columns inside the
   SQLCipher database. Whoever holds the database key reads them without the
   second layer. ([What sits on disk](#what-sits-on-disk))
-- **Unsealed items are left in memory.** Unsealing an item puts all of its
-  fields in the Rust process's memory in plaintext, and the audit after an
-  unlock does that to every item. Most of those buffers are freed without
-  being overwritten, so a secret can stay in memory after its use, and after
-  a lock. ([In memory](#in-memory))
+- **Some copies of an unsealed item are not overwritten.** Unsealing an item
+  puts all of its fields in the Rust process's memory in plaintext. The core
+  overwrites the item and the JSON it was read from when it is done with
+  them, but not the copies the JSON parser, the webview, the IPC layer and
+  the operating system make. Those can stay in memory after the item's use,
+  and after a lock. ([In memory](#in-memory))
 - **The unlock throttle is local.** The failed-attempt counter is a plaintext
   file beside the database. It limits guessing through the app only, and each
   lockbox has its own counter. ([Unlock throttling](#unlock-throttling))
@@ -879,7 +880,13 @@ is in the Rust process's memory during these operations, among others:
   have left unset.
 - **The audit.** The webview asks for it when the list first loads after an
   unlock and again when items change. It unseals every item outside the Trash
-  and holds them all until it is done (`commands/audit.rs`). The webview gets
+  one at a time, each scrubbed before the next is opened
+  (`commands/audit.rs`). What it keeps of each until it is done is the id, a
+  strength score, whether a website is plain `http://`, and an HMAC-SHA-256 of
+  the password under a random key made for that one audit, by which reused
+  passwords are found. With Breach monitoring on it also keeps the password's
+  SHA-1, which the lookup is made by, until the lookups finish; that hash is
+  not keyed, so a weak password could be guessed from it. The webview gets
   scores, flags, breach counts and reuse group numbers, by item id, and no
   password.
 - **The list and search.** Neither unseals anything. The webview holds the
@@ -893,20 +900,49 @@ is in the Rust process's memory during these operations, among others:
 - **Work over many items.** An export, an import's duplicate check, a
   master-password change, a browser fill, an agent's or the SSH agent's
   request and iOS's suggestions each unseal the items they cover, up to all
-  of them. A passkey lookup unseals every login, since no column holds the
-  site a passkey is for (`passkey/store.rs`).
+  of them. A master-password change, iOS's suggestions and a passkey lookup
+  hold one item at a time; an export holds every item it writes until the
+  file is built, and an import every item it read. A passkey lookup unseals
+  every login, since no column holds the site a passkey is for
+  (`passkey/store.rs`).
 
-**What is scrubbed.** `Entry` as a whole is not zeroized on drop. Overwritten
-before they are freed are the previous passwords in an item's history
-(`PasswordHistoryItem`), the passkeys' private keys on a reveal, a
-duplicate, a move, a copy or an iOS publish, and on a save what the replaced
-row still holds of its password and passkey keys. Freed without being
-overwritten are every other field of an unsealed item, the passkeys' private
-keys on the other paths (the audit, a browser fill and the item a save has just
-sealed among them), the plaintext JSON that
-`PayloadCipher::seal` and `unseal` build, and the copy serialized for the
-webview. Those bytes stay in the process's memory until something reuses it,
-and a lock does not clear them.
+**What is scrubbed.** Scrubbed means overwritten with zeros before the memory
+is freed.
+
+- **The item.** `Entry`, and the websites, passkeys, custom fields, previous
+  passwords and unknown keys in it, overwrite every string they hold when they
+  are dropped (`ZeroizeOnDrop` in `models.rs`), on every path that unseals or
+  receives one: the audit, a reveal, a save, a fill, a move, a share.
+- **The item's JSON.** The buffers `PayloadCipher::seal` and `unseal` build are
+  `Zeroizing`. The one an item is sealed from is allocated at its full length
+  (`json_to_scrub` in `crypto/mod.rs`), so it leaves no outgrown copy behind.
+- **What is taken out of an item to be sent.** A browser fill's logins, the
+  sealed channel's messages in both directions and the JSON they are sealed
+  from, the rows an export is written from and its JSON tree, and the text of
+  a `.env` file read for the editor.
+
+**What is not scrubbed.** These copies are freed as they are, or are not ours
+to free, and a lock does not clear them:
+
+- The buffer `serde_json` decodes a string with an escape in it (a quote, a
+  backslash, a line break) through, and any string that was reallocated as it
+  grew.
+- What the webview was sent: the serialized reply and the request body of a
+  save, which Tauri owns, and the JavaScript strings made from them, which are
+  immutable and garbage-collected. The interface drops its references when the
+  item is closed and on a lock; nothing can overwrite them.
+- What a library computes with: the strength estimate's copies of a password,
+  a passkey's key while it signs, the CSV writer's buffers, and the structures
+  an import file is parsed into before it becomes items.
+- The strings handed to Swift by the iOS AutoFill extension, and those held by
+  the browser extension, `rowel` commands and other programs an item's value
+  was given to.
+- The OS clipboard. Clearing it replaces what it holds; it does not overwrite
+  the copies the system or a clipboard manager made.
+- Pages the operating system wrote to swap or a hibernation file. Items are
+  not kept in locked memory.
+- SQLCipher's page cache, which while the vault is unlocked holds the metadata
+  columns in the clear. The item payloads in it are ciphertext.
 
 Another lockbox's database is opened beside the session, with its key from
 the ring (`aside.rs`), for a search across lockboxes and for moving or copying
@@ -925,7 +961,7 @@ unseals nothing. A move or a copy unseals one item at a time with the open
 lockbox's key and seals it with the other's. A fill unseals the logins whose
 plaintext hosts may be the page's, as it does in the open lockbox, and hands
 the extension only those its rules admit. The unsealed file bytes are
-`Zeroizing`. The unsealed `Entry` is scrubbed only in part, as set out above.
+`Zeroizing`, and the unsealed `Entry` is scrubbed as set out above.
 
 The person's extensions let in by the lockboxes beside the open one whose
 pairings roam (see [Association](#association)), their identification keys

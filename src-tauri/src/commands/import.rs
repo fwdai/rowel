@@ -86,7 +86,7 @@ struct Parsed {
     total: usize,
     errors: Vec<RowErrorDto>,
     warnings: Vec<RowErrorDto>,
-    entries: Vec<ImportedEntry>,
+    entries: Zeroizing<Vec<ImportedEntry>>,
     records: Vec<Record>,
     // The rows are an authenticator's codes, which may go onto logins the
     // vault already holds (`Format::attaches_codes`).
@@ -551,7 +551,7 @@ fn duplicate_flags(
 ) -> Result<Vec<bool>> {
     let metas = store.list().map_err(store_err)?;
     let wanted: HashSet<(&str, &str)> = entries.iter().map(dedupe_key).collect();
-    let mut candidates: HashMap<(&str, &str), Vec<ImportedEntry>> = HashMap::new();
+    let mut candidates: HashMap<(&str, &str), Zeroizing<Vec<ImportedEntry>>> = HashMap::new();
     for meta in &metas {
         let key = (meta.kind.as_str(), meta.title.as_str());
         if !wanted.contains(&key) {
@@ -568,9 +568,9 @@ fn duplicate_flags(
     Ok(entries
         .iter()
         .map(|imported| {
-            candidates
-                .get(&dedupe_key(imported))
-                .is_some_and(|rows| rows.contains(&without_bookkeeping(imported.clone())))
+            candidates.get(&dedupe_key(imported)).is_some_and(|rows| {
+                rows.contains(&*Zeroizing::new(without_bookkeeping(imported.clone())))
+            })
         })
         .collect())
 }
@@ -706,19 +706,23 @@ fn exported(records: Vec<Record>, format: &str) -> (Vec<Record>, usize) {
 // Stored records -> the plaintext rows an export is written from. Split out of
 // the command so the unseal path can be tested without a Tauri app around it.
 // A payload of a kind this build does not know has no row (see `exported`).
-fn to_imported(records: &[Record], cipher: &PayloadCipher) -> Result<Vec<ImportedEntry>> {
-    records
-        .iter()
-        .map(|r| {
-            // The star lives in a column, not in the sealed payload, so it is
-            // re-attached here — the same move `migrate::export_entry` makes
-            // for a `.swftx` backup.
-            let mut entry = cipher.unseal(&r.id, &r.payload)?;
-            entry.favorite = r.favorite;
-            Ok(entry_to_imported(&entry))
-        })
-        .filter_map(Result::transpose)
-        .collect()
+fn to_imported(
+    records: &[Record],
+    cipher: &PayloadCipher,
+) -> Result<Zeroizing<Vec<ImportedEntry>>> {
+    // In the scrubbing list from the first row, at its full size: a row that
+    // fails to unseal then takes the ones before it with it scrubbed, and the
+    // list never outgrows a buffer it would leave behind as it was.
+    let mut rows = Zeroizing::new(Vec::with_capacity(records.len()));
+    for r in records {
+        // The star lives in a column, not in the sealed payload, so it is
+        // re-attached here — the same move `migrate::export_entry` makes
+        // for a `.swftx` backup.
+        let mut entry = cipher.unseal(&r.id, &r.payload)?;
+        entry.favorite = r.favorite;
+        rows.extend(entry_to_imported(&entry));
+    }
+    Ok(rows)
 }
 
 // ImportedEntry -> a plaintext models::Entry, ready to be obscured + sealed.
@@ -726,26 +730,24 @@ fn imported_to_entry(imp: &ImportedEntry) -> Entry {
     let now = chrono::Utc::now();
     // The kind's own fields are set in the match below; everything else stays
     // at its default (None, so a field the kind does not own never serializes).
-    let mut e = Entry {
-        id: migrate::new_entry_id(),
-        kind: imp.kind.as_str().to_string(),
-        title: imp.title.clone(),
-        note: imp.notes.clone(),
-        tags: (!imp.tags.is_empty()).then(|| imp.tags.clone()),
-        // Extras belong to no kind, so they are mapped here rather than in the
-        // match below. None when there are none, for the same reason.
-        extra: (!imp.extra.is_empty()).then(|| imp.extra.clone()),
-        // The star and the stamps the source carried, not this moment: an entry
-        // stamped "now" on the way in is a newer copy of itself and wins every
-        // last-writer-wins sync race against the vault it came from. Only a
-        // source that has no dates of its own — or dates it cannot have — falls
-        // back to now; see `no_later_than`.
-        favorite: imp.favorite,
-        created_at: Some(no_later_than(imp.created_at.as_deref(), now)),
-        updated_at: Some(no_later_than(imp.updated_at.as_deref(), now)),
-        password_updated_at: imp.password_updated_at.clone(),
-        ..Default::default()
-    };
+    let mut e = Entry::default();
+    e.id = migrate::new_entry_id();
+    e.kind = imp.kind.as_str().to_string();
+    e.title = imp.title.clone();
+    e.note = imp.notes.clone();
+    e.tags = (!imp.tags.is_empty()).then(|| imp.tags.clone());
+    // Extras belong to no kind, so they are mapped here rather than in the
+    // match below. None when there are none, for the same reason.
+    e.extra = (!imp.extra.is_empty()).then(|| imp.extra.clone());
+    // The star and the stamps the source carried, not this moment: an entry
+    // stamped "now" on the way in is a newer copy of itself and wins every
+    // last-writer-wins sync race against the vault it came from. Only a
+    // source that has no dates of its own — or dates it cannot have — falls
+    // back to now; see `no_later_than`.
+    e.favorite = imp.favorite;
+    e.created_at = Some(no_later_than(imp.created_at.as_deref(), now));
+    e.updated_at = Some(no_later_than(imp.updated_at.as_deref(), now));
+    e.password_updated_at = imp.password_updated_at.clone();
     match imp.kind {
         EntryKind::Login => {
             e.username = imp.username.clone();
@@ -1072,13 +1074,14 @@ mod tests {
             password: format!("old-{i}"),
             replaced_at: format!("2026-01-{:02}T00:00:00.000Z", 20 - i),
         };
-        let entry = Entry {
-            id: "1".into(),
-            kind: "login".into(),
-            title: "Site".into(),
-            password: Some("current".into()),
-            password_history: Some((0..PASSWORD_HISTORY_CAP + 2).map(previous).collect()),
-            ..Entry::default()
+        let entry = {
+            let mut entry = Entry::default();
+            entry.id = "1".into();
+            entry.kind = "login".into();
+            entry.title = "Site".into();
+            entry.password = Some("current".into());
+            entry.password_history = Some((0..PASSWORD_HISTORY_CAP + 2).map(previous).collect());
+            entry
         };
 
         let json =
@@ -1104,9 +1107,10 @@ mod tests {
         );
 
         // A login without any writes no member and reads back as none.
-        let bare = Entry {
-            password_history: None,
-            ..entry
+        let bare = {
+            let mut entry = entry;
+            entry.password_history = None;
+            entry
         };
         let json = import::export::to_bitwarden_json(&[entry_to_imported(&bare).unwrap()]).unwrap();
         assert!(!String::from_utf8_lossy(&json).contains("passwordHistory"));

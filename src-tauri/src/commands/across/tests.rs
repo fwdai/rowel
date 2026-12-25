@@ -20,39 +20,39 @@ fn store_in(dir: &Path, byte: u8) -> SqliteStore {
 // A login with everything an item can hold beside its fields: a custom field,
 // a password it had before, a passkey with its private key, a tag.
 fn login(id: &str) -> Entry {
-    Entry {
-        id: id.into(),
-        kind: "login".into(),
-        title: "Bank".into(),
-        username: Some("alice".into()),
-        password: Some("now".into()),
-        website: Some("https://bank.example/login".into()),
-        tags: Some(vec!["money".into()]),
-        extra: Some(vec![ExtraField {
-            label: "PIN".into(),
-            value: "1234".into(),
-            secret: true,
-            ..ExtraField::default()
-        }]),
-        password_history: Some(vec![PasswordHistoryItem {
-            password: "before".into(),
-            replaced_at: "2026-01-01T00:00:00.000Z".into(),
-        }]),
-        passkeys: Some(vec![Passkey {
-            credential_id: "cred".into(),
-            rp_id: "bank.example".into(),
-            rp_name: None,
-            user_handle: "dWgx".into(),
-            user_name: "alice".into(),
-            user_display_name: "Alice".into(),
-            private_key: "the-private-key".into(),
-            counter: 3,
-            created_at: None,
-        }]),
-        created_at: Some("2025-06-01T00:00:00.000Z".into()),
-        updated_at: Some("2025-06-02T00:00:00.000Z".into()),
-        ..Entry::default()
-    }
+    let mut entry = Entry::default();
+    entry.id = id.into();
+    entry.kind = "login".into();
+    entry.title = "Bank".into();
+    entry.username = Some("alice".into());
+    entry.password = Some("now".into());
+    entry.website = Some("https://bank.example/login".into());
+    entry.tags = Some(vec!["money".into()]);
+    entry.extra = Some(vec![{
+        let mut field = ExtraField::default();
+        field.label = "PIN".into();
+        field.value = "1234".into();
+        field.secret = true;
+        field
+    }]);
+    entry.password_history = Some(vec![PasswordHistoryItem {
+        password: "before".into(),
+        replaced_at: "2026-01-01T00:00:00.000Z".into(),
+    }]);
+    entry.passkeys = Some(vec![Passkey {
+        credential_id: "cred".into(),
+        rp_id: "bank.example".into(),
+        rp_name: None,
+        user_handle: "dWgx".into(),
+        user_name: "alice".into(),
+        user_display_name: "Alice".into(),
+        private_key: "the-private-key".into(),
+        counter: 3,
+        created_at: None,
+    }]);
+    entry.created_at = Some("2025-06-01T00:00:00.000Z".into());
+    entry.updated_at = Some("2025-06-02T00:00:00.000Z".into());
+    entry
 }
 
 fn save(store: &SqliteStore, byte: u8, entry: &Entry) {

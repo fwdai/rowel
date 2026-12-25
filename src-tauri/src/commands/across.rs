@@ -385,9 +385,6 @@ fn resealed(
         .items
         .seal(&entry)
         .and_then(|payload| migrate::build_record(&entry, payload));
-    // The passkeys' private keys are the part of an `Entry` that can be
-    // scrubbed, and are, as a reveal scrubs them.
-    drop(entry.redacted());
     let mut record = built?;
     record.favorite = stored.record.favorite;
     if mode == Mode::Move {

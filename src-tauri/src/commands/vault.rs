@@ -179,7 +179,7 @@ fn duplicate_in(
     }
     let copy = stored(store, cipher, id)?.duplicate(migrate::new_entry_id(), title, now);
     write(store, cipher, &copy)?;
-    Ok(copy.id)
+    Ok(copy.id.clone())
 }
 
 // Tombstone one entry (retained for sync); it drops out of the list.
@@ -735,13 +735,12 @@ mod tests {
     }
 
     fn login(passkeys: Vec<Passkey>) -> Entry {
-        Entry {
-            id: "l1".into(),
-            kind: "login".into(),
-            title: "Site".into(),
-            passkeys: Some(passkeys),
-            ..Entry::default()
-        }
+        let mut entry = Entry::default();
+        entry.id = "l1".into();
+        entry.kind = "login".into();
+        entry.title = "Site".into();
+        entry.passkeys = Some(passkeys);
+        entry
     }
 
     fn open(dir: &tempfile::TempDir) -> (SqliteStore, PayloadCipher) {
@@ -827,7 +826,7 @@ mod tests {
         let record = store.get("l1").unwrap().unwrap();
         let stored: Entry = cipher.unseal(&record.id, &record.payload).unwrap();
         assert_eq!(stored.title, "Renamed");
-        assert_eq!(stored.passkeys.unwrap()[0].private_key, "k1");
+        assert_eq!(stored.passkeys.as_ref().unwrap()[0].private_key, "k1");
     }
 
     // The round trip `reveal_entry` and `save_entry` make with the webview,
@@ -989,7 +988,7 @@ mod tests {
 
         let mut entry = login(vec![]);
         merge_stored(&mut entry, &store, &cipher, NOW).unwrap();
-        assert!(entry.passkeys.unwrap().is_empty());
+        assert!(entry.passkeys.as_ref().unwrap().is_empty());
     }
 
     // The webview's round trip for a rotation: the revealed entry comes back
@@ -1001,28 +1000,26 @@ mod tests {
     fn a_save_records_the_replaced_password_and_a_clear_forgets_it() {
         let dir = tempfile::tempdir().unwrap();
         let (store, cipher) = open(&dir);
-        save(
-            &store,
-            &cipher,
-            &Entry {
-                password: Some("old".into()),
-                ..login(vec![])
-            },
-        );
+        save(&store, &cipher, &{
+            let mut entry = login(vec![]);
+            entry.password = Some("old".into());
+            entry
+        });
 
-        let mut incoming = Entry {
-            password: Some("new".into()),
-            password_history: Some(vec![PasswordHistoryItem {
+        let mut incoming = {
+            let mut entry = login(vec![]);
+            entry.password = Some("new".into());
+            entry.password_history = Some(vec![PasswordHistoryItem {
                 password: "planted".into(),
                 replaced_at: THEN.into(),
-            }]),
-            ..login(vec![])
+            }]);
+            entry
         };
         merge_stored(&mut incoming, &store, &cipher, NOW).unwrap();
         save(&store, &cipher, &incoming);
 
         let stored = unsealed(&store, &cipher);
-        let history = stored.password_history.unwrap();
+        let history = stored.password_history.as_ref().unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].password, "old");
         assert_eq!(history[0].replaced_at, NOW);
@@ -1050,7 +1047,7 @@ mod tests {
 
         clear_history_in(&store, &cipher, "l1", NOW).unwrap();
         assert_eq!(
-            unsealed(&store, &cipher).passkeys.unwrap()[0].private_key,
+            unsealed(&store, &cipher).passkeys.as_ref().unwrap()[0].private_key,
             "k1"
         );
         assert!(matches!(
@@ -1077,7 +1074,7 @@ mod tests {
         // The stored key is untouched.
         let record = store.get("l1").unwrap().unwrap();
         let stored: Entry = cipher.unseal(&record.id, &record.payload).unwrap();
-        assert_eq!(stored.passkeys.unwrap()[0].private_key, "k1");
+        assert_eq!(stored.passkeys.as_ref().unwrap()[0].private_key, "k1");
     }
 
     // One unknown credential refuses the whole save, and the passkey listed
@@ -1099,21 +1096,21 @@ mod tests {
         ));
         assert!(incoming
             .passkeys
+            .as_ref()
             .unwrap()
             .iter()
             .all(|p| p.private_key.is_empty()));
     }
 
     fn ssh_entry(pair: &crate::models::SshKeyPair) -> Entry {
-        Entry {
-            id: "l1".into(),
-            kind: "ssh".into(),
-            title: "Server".into(),
-            private_key: Some(pair.private_key.clone()),
-            public_key: Some(pair.public_key.clone()),
-            fingerprint: Some(pair.fingerprint.clone()),
-            ..Entry::default()
-        }
+        let mut entry = Entry::default();
+        entry.id = "l1".into();
+        entry.kind = "ssh".into();
+        entry.title = "Server".into();
+        entry.private_key = Some(pair.private_key.clone());
+        entry.public_key = Some(pair.public_key.clone());
+        entry.fingerprint = Some(pair.fingerprint.clone());
+        entry
     }
 
     // The edit the editor makes when one key is pasted over another: the
@@ -1220,22 +1217,19 @@ mod tests {
     fn a_duplicate_leaves_the_passkeys_history_and_star_behind() {
         let dir = tempfile::tempdir().unwrap();
         let (store, cipher) = open(&dir);
-        save(
-            &store,
-            &cipher,
-            &Entry {
-                password: Some("new".into()),
-                password_updated_at: Some(THEN.into()),
-                password_history: Some(vec![PasswordHistoryItem {
-                    password: "old".into(),
-                    replaced_at: THEN.into(),
-                }]),
-                // As a `.swftx` import brings it in: the star in the payload,
-                // and so in the row it inserts.
-                favorite: true,
-                ..login(vec![passkey("c1", "k1")])
-            },
-        );
+        save(&store, &cipher, &{
+            let mut entry = login(vec![passkey("c1", "k1")]);
+            entry.password = Some("new".into());
+            entry.password_updated_at = Some(THEN.into());
+            entry.password_history = Some(vec![PasswordHistoryItem {
+                password: "old".into(),
+                replaced_at: THEN.into(),
+            }]);
+            // As a `.swftx` import brings it in: the star in the payload,
+            // and so in the row it inserts.
+            entry.favorite = true;
+            entry
+        });
 
         let id = duplicate_in(&store, &cipher, "l1", "Site copy".into(), NOW).unwrap();
         let copy = stored(&store, &cipher, &id).unwrap();
@@ -1249,8 +1243,11 @@ mod tests {
         assert!(!meta.has_passkey);
 
         let original = unsealed(&store, &cipher);
-        assert_eq!(original.passkeys.unwrap()[0].private_key, "k1");
-        assert_eq!(original.password_history.unwrap()[0].password, "old");
+        assert_eq!(original.passkeys.as_ref().unwrap()[0].private_key, "k1");
+        assert_eq!(
+            original.password_history.as_ref().unwrap()[0].password,
+            "old"
+        );
         assert_eq!(original.password_updated_at.as_deref(), Some(THEN));
         assert!(meta_dto_of(&store, "l1").unwrap().favorite);
     }
@@ -1300,11 +1297,12 @@ mod tests {
         };
         let store = SqliteStore::open(&dir.join(storage::DB_FILE), &*key.sqlcipher_key()).unwrap();
         for (i, title) in titles.iter().enumerate() {
-            let entry = Entry {
-                id: format!("e{i}"),
-                kind: "login".into(),
-                title: (*title).into(),
-                ..Entry::default()
+            let entry = {
+                let mut entry = Entry::default();
+                entry.id = format!("e{i}");
+                entry.kind = "login".into();
+                entry.title = (*title).into();
+                entry
             };
             save(&store, &key.payload_cipher(), &entry);
         }

@@ -152,17 +152,14 @@ pub fn set_agents(root: &Path, lockbox_id: &str, on: bool) {
 
 /// An API key item sealed into `opened`'s store.
 pub fn seed_api_key(opened: &Opened, id: &str, title: &str, key: &str) {
-    seed(
-        &opened.store,
-        &opened.cipher,
-        &Entry {
-            id: id.into(),
-            kind: "apikey".into(),
-            title: title.into(),
-            api_key: Some(key.into()),
-            ..Default::default()
-        },
-    );
+    seed(&opened.store, &opened.cipher, &{
+        let mut entry = Entry::default();
+        entry.id = id.into();
+        entry.kind = "apikey".into();
+        entry.title = title.into();
+        entry.api_key = Some(key.into());
+        entry
+    });
 }
 
 /// A login sealed into `opened`'s store.
@@ -174,35 +171,29 @@ pub fn seed_login(
     username: &str,
     password: &str,
 ) {
-    seed(
-        &opened.store,
-        &opened.cipher,
-        &Entry {
-            id: id.into(),
-            kind: "login".into(),
-            title: title.into(),
-            website: Some(website.into()),
-            username: Some(username.into()),
-            password: Some(password.into()),
-            ..Default::default()
-        },
-    );
+    seed(&opened.store, &opened.cipher, &{
+        let mut entry = Entry::default();
+        entry.id = id.into();
+        entry.kind = "login".into();
+        entry.title = title.into();
+        entry.website = Some(website.into());
+        entry.username = Some(username.into());
+        entry.password = Some(password.into());
+        entry
+    });
 }
 
 /// A card sealed into `opened`'s store: the kind the step-up floor is for.
 pub fn seed_card(opened: &Opened, id: &str, title: &str, number: &str) {
-    seed(
-        &opened.store,
-        &opened.cipher,
-        &Entry {
-            id: id.into(),
-            kind: "card".into(),
-            title: title.into(),
-            number: Some(number.into()),
-            cvc: Some("123".into()),
-            ..Default::default()
-        },
-    );
+    seed(&opened.store, &opened.cipher, &{
+        let mut entry = Entry::default();
+        entry.id = id.into();
+        entry.kind = "card".into();
+        entry.title = title.into();
+        entry.number = Some(number.into());
+        entry.cvc = Some("123".into());
+        entry
+    });
 }
 
 /// A fresh entry id, as the store mints them.
