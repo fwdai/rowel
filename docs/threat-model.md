@@ -1977,7 +1977,9 @@ confidential. PKCE is what protects the code exchange.
 ### A run
 
 A run pulls the account's pack, merges it into the local lockbox and pushes
-the result (`sync/engine.rs`).
+the result (`sync/engine.rs`). It skips the pull when the pack's revision is
+still the one the last run of this session left, since that pack was merged
+then; on WebDAV, whose revision does not promise as much, it always pulls.
 
 - **Every push is the whole state**, and the merge is idempotent,
   commutative and associative. Devices converge on the same state whatever

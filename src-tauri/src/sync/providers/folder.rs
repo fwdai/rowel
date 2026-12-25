@@ -830,7 +830,16 @@ mod tests {
             let before = picked();
             carry(dir.path(), before.path());
             a.write("2", "from a");
-            let left = sync(&a, dir.path()).unwrap().revision;
+            let mut level = None;
+            engine::sync_from(
+                &a.remote(Store::at(dir.path())),
+                &a,
+                NOW,
+                &mut level,
+                || Ok(()),
+            )
+            .unwrap();
+            let left = level.unwrap().revision().to_string();
             b.write("3", "from b");
             assert!(sync(&b, before.path()).unwrap().pushed);
             // …and lands over it.

@@ -365,8 +365,9 @@ fn pack_missing(marker: bool) -> Result<Option<RemoteFile>> {
 /// vault, so nothing earlier in it has any reason to stop. The marker is the
 /// one thing that outlives the pack, so the create path asks for it.
 ///
-/// Only the create path. The run's fetch already stopped on a marker beside
-/// a pack, so an update is a push over a pack that was live when the run
+/// Only the create path. The run's first look (its fetch, or the
+/// [`Remote::still_at`] that stood in for one) already stopped on a marker
+/// beside a pack, so an update is a push over a pack that was live when the run
 /// began; a delete landing mid-run removes it after the update, or makes the
 /// update fail (the handle is gone), and either way nothing is re-created.
 ///
@@ -422,6 +423,15 @@ impl<S: VaultStore> Remote for PackRemote<S> {
             // which would burn every retry and fail the run.
             Ok(Some(entry.revision.unwrap_or_default()))
         })
+    }
+
+    // The marker is asked for as `fetch` asks for it: a run that skipped the
+    // pull on the revision alone would push on over another device's delete.
+    fn still_at(&self, revision: &str) -> Result<bool> {
+        if !self.store.provider().revision_tracks_bytes() {
+            return Ok(false);
+        }
+        Ok(self.head_revision()?.as_deref() == Some(revision) && !block_on(self.marker())?)
     }
 
     // The `stat` here only finds the handle and decides update-or-create. The
@@ -896,6 +906,25 @@ mod tests {
         let remote = remote();
         remote.store.put(&marker_name(), &sealed_marker());
         assert!(matches!(remote.fetch(), Err(Error::VaultDeletedRemotely)));
+    }
+
+    // What lets a run skip its pull: the pack unmoved, and nothing beside it
+    // that a fetch would have stopped on.
+    #[test]
+    fn a_pack_is_still_there_until_it_moves_goes_or_is_marked_deleted() {
+        let remote = remote();
+        let pushed = remote.upload(b"pack", None).unwrap();
+        assert!(remote.still_at(&pushed).unwrap());
+
+        remote.store.put(&marker_name(), &sealed_marker());
+        assert!(!remote.still_at(&pushed).unwrap(), "deleted elsewhere");
+        block_on(remove_all(&remote.store, &marker_name())).unwrap();
+        assert!(remote.still_at(&pushed).unwrap());
+
+        remote.store.put(&pack_name(), b"theirs");
+        assert!(!remote.still_at(&pushed).unwrap(), "rewritten");
+        block_on(remove_all(&remote.store, &pack_name())).unwrap();
+        assert!(!remote.still_at(&pushed).unwrap(), "gone");
     }
 
     // A delete written by a device still on the key epoch this one retired is
