@@ -619,7 +619,12 @@ mod two_devices {
         let (_server, tokens) = connected();
         let (a, b) = (device("a"), device("b"));
         a.write("1", "first");
-        let left = sync(&a, &tokens).unwrap().revision;
+        let mut level = None;
+        engine::sync_from(&a.remote(Store::over(&tokens)), &a, NOW, &mut level, || {
+            Ok(())
+        })
+        .unwrap();
+        let left = level.unwrap().revision().to_string();
         assert_eq!(
             a.remote(Store::over(&tokens)).head_revision().unwrap(),
             Some(left.clone())

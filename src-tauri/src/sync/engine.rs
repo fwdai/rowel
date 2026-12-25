@@ -260,10 +260,6 @@ pub struct SyncOutcome {
     /// Whether the pull carried a recovery slot newer than this vault's, and
     /// it was taken in: the caller tells the frontend the kit changed.
     pub recovered: bool,
-    /// The account pack's revision as the run left the two sides level: the
-    /// one it pushed, or the one it pulled when it had nothing to push. Empty
-    /// when the provider gave none.
-    pub revision: String,
 }
 
 /// What a pack carries, as this vault holds it: the entries, attachments and
@@ -423,7 +419,6 @@ pub fn sync_from<R: Remote, L: LocalVault>(
             }
             let held = Held::read(local)?;
             if held == last.held {
-                outcome.revision = last.revision.clone();
                 *level = Some(last);
                 return Ok(outcome);
             }
@@ -433,7 +428,6 @@ pub fn sync_from<R: Remote, L: LocalVault>(
                     local.note_push(&revision, now_ms)?;
                     *level = Level::at(&revision, held);
                     outcome.pushed = true;
-                    outcome.revision = revision;
                     return Ok(outcome);
                 }
                 // A lost compare-and-swap has no error of its own, so the
@@ -443,6 +437,9 @@ pub fn sync_from<R: Remote, L: LocalVault>(
                     if remote.still_at(&last.revision).unwrap_or(true) {
                         return Err(e);
                     }
+                    log::warn!(
+                        "a push over an unmoved pack failed, and the account has moved since: {e}"
+                    );
                 }
             }
         }
@@ -514,8 +511,10 @@ pub fn sync_from<R: Remote, L: LocalVault>(
                 )
                 && held.recovery == snapshot.recovery
             {
-                outcome.revision = pulled.map(|file| file.revision).unwrap_or_default();
-                *level = Level::at(&outcome.revision, held);
+                // The pack it pulled, when it had nothing to push; none of a
+                // provider that gave no revision.
+                let revision = pulled.map(|file| file.revision).unwrap_or_default();
+                *level = Level::at(&revision, held);
                 return Ok(outcome);
             }
         }
@@ -537,7 +536,6 @@ pub fn sync_from<R: Remote, L: LocalVault>(
         *level = Level::at(&revision, held);
         outcome.pushed = true;
         outcome.rekeyed_remote = rekeys_remote;
-        outcome.revision = revision;
         return Ok(outcome);
     }
 
@@ -1672,10 +1670,9 @@ mod tests {
                 renamed: false,
                 rekeyed_remote: false,
                 recovered: false,
-                revision: "1".into(),
             }
         );
-        assert_eq!(remote.head_revision().unwrap().unwrap(), outcome.revision);
+        assert_eq!(remote.head_revision().unwrap().as_deref(), Some("1"));
         assert_eq!(remote_records(&remote), a.store.export_for_sync().unwrap());
     }
 
@@ -1725,8 +1722,6 @@ mod tests {
                 renamed: false,
                 rekeyed_remote: false,
                 recovered: false,
-                // The revision it pulled, which is still the account's head.
-                revision: "1".into(),
             }
         );
         assert_eq!(remote.uploads(), 1);
@@ -1893,14 +1888,14 @@ mod tests {
         a.store.import(&[record("2", 300, b"two")]).unwrap();
         let outcome = sync_on(&remote, &a, &mut level).unwrap();
         assert!(outcome.pushed);
-        assert_eq!(outcome.revision, "2");
+        assert_eq!(level.as_ref().map(Level::revision), Some("2"));
         assert_eq!((remote.fetches(), remote.uploads()), (1, 2));
         assert_eq!(remote_records(&remote), a.store.export_for_sync().unwrap());
 
         // Level now, so a run with nothing written since moves nothing.
         let outcome = sync_on(&remote, &a, &mut level).unwrap();
         assert!(!outcome.pushed);
-        assert_eq!(outcome.revision, "2");
+        assert_eq!(level.as_ref().map(Level::revision), Some("2"));
         assert_eq!((remote.fetches(), remote.uploads()), (1, 2));
     }
 
