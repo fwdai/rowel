@@ -683,6 +683,8 @@ impl<H: Host> Connection<H> {
             Err(code) => return protocol::error_reply(&action, code),
         };
         if str_of(&message, "action") != action {
+            // Refused, but unsealed already, with whatever the page typed in it.
+            zeroize_map(&mut message);
             return protocol::error_reply(&action, Code::IncorrectAction);
         }
         let outcome = self.dispatch(&action, &message, &hash);

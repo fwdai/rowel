@@ -705,19 +705,19 @@ fn to_imported(
     records: &[Record],
     cipher: &PayloadCipher,
 ) -> Result<Zeroizing<Vec<ImportedEntry>>> {
-    records
-        .iter()
-        .map(|r| {
-            // The star lives in a column, not in the sealed payload, so it is
-            // re-attached here — the same move `migrate::export_entry` makes
-            // for a `.swftx` backup.
-            let mut entry = cipher.unseal(&r.id, &r.payload)?;
-            entry.favorite = r.favorite;
-            Ok(entry_to_imported(&entry))
-        })
-        .filter_map(Result::transpose)
-        .collect::<Result<_>>()
-        .map(Zeroizing::new)
+    // In the scrubbing list from the first row, at its full size: a row that
+    // fails to unseal then takes the ones before it with it scrubbed, and the
+    // list never outgrows a buffer it would leave behind as it was.
+    let mut rows = Zeroizing::new(Vec::with_capacity(records.len()));
+    for r in records {
+        // The star lives in a column, not in the sealed payload, so it is
+        // re-attached here — the same move `migrate::export_entry` makes
+        // for a `.swftx` backup.
+        let mut entry = cipher.unseal(&r.id, &r.payload)?;
+        entry.favorite = r.favorite;
+        rows.extend(entry_to_imported(&entry));
+    }
+    Ok(rows)
 }
 
 // ImportedEntry -> a plaintext models::Entry, ready to be obscured + sealed.

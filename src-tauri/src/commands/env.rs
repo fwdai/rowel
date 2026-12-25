@@ -150,7 +150,11 @@ pub fn new_entry(path: &Path, body: String) -> Entry {
 // runtime around them.
 pub fn read_env_text(path: &Path) -> Result<EnvFile> {
     let bytes = read_regular_file_capped(path, MAX_BYTES)?;
-    let body = String::from_utf8(bytes).map_err(|_| Error::FileNotText)?;
+    // A file that is refused has still been read, and is scrubbed on its way out.
+    let mut body = String::from_utf8(bytes).map_err(|refused| {
+        refused.into_bytes().zeroize();
+        Error::FileNotText
+    })?;
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -160,6 +164,7 @@ pub fn read_env_text(path: &Path) -> Result<EnvFile> {
     // claims a file that merely reads like one — written like one. A key, a
     // password database, a shell history is neither, and stays on disk.
     if !is_env_file_name(&file_name) && !looks_like_env(&body) {
+        body.zeroize();
         return Err(Error::Unsupported(format!(
             "{file_name} is not a .env file"
         )));
