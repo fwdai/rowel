@@ -4343,7 +4343,7 @@ dependencies = [
  "passkey-authenticator",
  "passkey-crypto",
  "passkey-types",
- "public-suffix 0.2.0",
+ "public-suffix",
  "serde",
  "serde_json",
  "url",
@@ -4743,12 +4743,6 @@ checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
-
-[[package]]
-name = "public-suffix"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51315bca45305dd8aa64b831b33e71abac528ca8058c0651346a39b8d3009498"
 
 [[package]]
 name = "public-suffix"
@@ -5233,7 +5227,7 @@ dependencies = [
  "passkey-crypto",
  "passkey-types",
  "percent-encoding",
- "public-suffix 0.1.3",
+ "public-suffix",
  "rand 0.8.8",
  "ring",
  "rusqlite",
