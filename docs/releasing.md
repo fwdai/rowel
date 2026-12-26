@@ -23,6 +23,7 @@ What the draft holds:
 | --- | --- |
 | `Rowel_<version>_universal.dmg`, `Rowel_<version>_x64-setup.exe`, `Rowel_<version>_amd64.deb`, `Rowel-<version>-1.x86_64.rpm`, `Rowel_<version>_amd64.AppImage`, and their version-free copies | the app, each with the command line tool inside as a sidecar (`rowel-cli`), which Settings › General › Command line tool installs as `rowel` ([cli.md](cli.md#installing)) |
 | `*.app.tar.gz`, `*.sig`, `latest.json` | the updater |
+| `Rowel_amd64.deb.asc`, `Rowel_x86_64.rpm.asc`, `Rowel_amd64.AppImage.asc` | the OpenPGP signature of each Linux package |
 | `rowel-<version>-universal-apple-darwin.zip` | the command line tool on its own: the sidecar out of the signed app, notarized |
 | `rowel-<version>-x86_64-pc-windows-msvc.zip` | the same, the exe the installer carries |
 | `Rowel_x64-portable.zip` | the Windows app as a portable copy: the exe the installer carries beside a `data` folder, which is what makes it keep everything there (`rowel_core::layout::portable_root`). No sidecar, and under a version-free name only |
@@ -49,7 +50,10 @@ What the draft holds:
   policy named, the build ships unsigned. The MSI bundler is skipped while
   versions carry a pre-release suffix such as `1.0.0-alpha.1`; WiX only
   accepts numeric pre-release identifiers.
-- **Linux:** `.deb`, `.rpm` and `.AppImage`, unsigned.
+- **Linux:** `.deb`, `.rpm` and `.AppImage`, signed with the project's OpenPGP
+  key (one-time setup, step 5): a detached `<package>.asc` beside each
+  version-free copy, and a signature inside the `.rpm`, which `rpm`, `dnf` and
+  `zypper` check.
 - **Version-free copies:** every bundler filename carries the version
   (`Rowel_1.0.2_universal.dmg`), so each job also uploads a copy of its own
   installers under a fixed name — `Rowel_universal.dmg`, `Rowel_x64-setup.exe`,
@@ -101,6 +105,8 @@ onto the env names the Tauri bundler expects.
 | `APPLE_TEAM_ID` | `UFBL3F444A`. |
 | `TAURI_SIGNING_PRIVATE_KEY` | Contents of `~/.tauri/rowel.key`. |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password for that key (empty if generated without one). |
+| `LINUX_SIGNING_KEY` | The armored private half of the OpenPGP release key (step 5). |
+| `LINUX_SIGNING_KEY_PASSPHRASE` | Its passphrase. |
 | `GOOGLE_OAUTH_CLIENT_ID` | Desktop-app OAuth client id from Google Cloud Console, baked in at compile time for Google Drive sync (`src-tauri/src/sync/auth.rs`). Unset → Drive sync reports "not configured". |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | The matching client secret. |
 | `DROPBOX_APP_KEY` | App key of the Dropbox **App folder** app (App Console → your app → Settings), baked in at compile time for Dropbox sync (`src-tauri/src/sync/providers/dropbox/oauth.rs`). Public client with PKCE: there is no secret to set. Register `http://127.0.0.1:53682/auth/callback`, `…:53683/…` and `…:53684/…` as redirect URIs. Unset → Dropbox sync reports "not configured". |
@@ -135,7 +141,8 @@ environment** → `release`, if no run has created it yet):
    repository secrets of the same names:
    - desktop: `CERTIFICATES_P12`, `CERTIFICATES_P12_PASSWORD`, `APPLE_ID`,
      `APPLE_ID_PASSWORD`, `APPLE_TEAM_ID`, `TAURI_SIGNING_PRIVATE_KEY`,
-     `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`;
+     `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `LINUX_SIGNING_KEY`,
+     `LINUX_SIGNING_KEY_PASSPHRASE`;
    - iOS: `APPLE_API_KEY_P8`, `APPLE_API_KEY`, `APPLE_API_ISSUER`.
 
    GitHub cannot move a secret or show its value, so enter each one again from
@@ -208,7 +215,30 @@ The signed installer replaces the unsigned one `tauri-action` had already put
 on the draft, with a new updater signature, since Authenticode changes the
 file. The `checksums` job then points `latest.json` at it.
 
-### 5. Update endpoint
+### 5. Linux package signing key
+
+Linux has no signing authority: packages are signed with the project's own
+OpenPGP key. Its public half is committed as `docs/rowel-release-key.asc`,
+which README.md tells users to import.
+
+```sh
+gpg --quick-generate-key "Rowel Releases <security@rowel.app>" rsa4096 sign never
+FPR=$(gpg --list-keys --with-colons "Rowel Releases" | awk -F: '$1 == "fpr" { print $10; exit }')
+gpg --armor --export "$FPR" > docs/rowel-release-key.asc       # commit this
+gpg --armor --export-secret-keys "$FPR" | pbcopy               # the secret LINUX_SIGNING_KEY
+```
+
+- Give the key a passphrase and save it as `LINUX_SIGNING_KEY_PASSPHRASE`.
+  The workflow refuses a key without one.
+- RSA with no subkeys, because every `rpm` still in use can verify it.
+- Back up the private key and its revocation certificate
+  (`~/.gnupg/openpgp-revocs.d/`). **A replacement key is one no user has
+  imported.**
+
+The Linux job stops before the build if the secret is missing or is not the
+committed key (`scripts/sign-linux-packages.sh`).
+
+### 6. Update endpoint
 
 The repo is public, so the updater reads straight from GitHub Releases:
 
@@ -490,6 +520,9 @@ startup. Required capabilities live in `src-tauri/capabilities/desktop.json`
 
 ## Known limitations
 
+- The `.deb` and the AppImage have a detached signature only: `apt` verifies
+  a signed repository, not a package, and nothing checks a signature inside an
+  AppImage. The Linux command line archives are not OpenPGP-signed.
 - A Windows build made with no signing policy, or under `test-signing`, shows
   an unknown publisher, and SmartScreen warns on first launch. A newly issued
   certificate can still draw that warning until it has built reputation.

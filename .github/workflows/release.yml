@@ -36,13 +36,16 @@
 #   SIGNPATH_API_TOKEN                                  API token of the SignPath CI user, a Submitter on the
 #                                                       signing policies of the SignPath project `rowel`
 #                                                       (Windows Authenticode)
+#   LINUX_SIGNING_KEY / LINUX_SIGNING_KEY_PASSPHRASE    private half of docs/rowel-release-key.asc + its
+#                                                       passphrase (Linux package signatures)
 # and one variable, on the `release` environment like the secrets:
 #   SIGNPATH_SIGNING_POLICY_SLUG                        the SignPath policy the Windows leg signs under:
 #                                                       `release-signing`, or `test-signing` to try the
 #                                                       pipeline with the self-signed test certificate.
 #                                                       Unset, the Windows build ships unsigned.
 # macOS is signed and notarized. Windows is Authenticode-signed by SignPath, which
-# holds the certificate (docs/releasing.md). Linux packages are not signed.
+# holds the certificate (docs/releasing.md). Linux packages are signed with the
+# project's OpenPGP key.
 #
 # Before the build starts, the Tauri CLI checks that every @tauri-apps/* npm
 # package and its Rust crate share a major.minor; a mismatch fails all three
@@ -108,9 +111,18 @@ jobs:
         with:
           persist-credentials: false
 
+      # Fail before the build if the key cannot sign or is not the published one.
+      - name: Check the Linux signing key
+        if: matrix.platform == 'ubuntu-latest'
+        env:
+          LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}
+          LINUX_SIGNING_KEY_PASSPHRASE: ${{ secrets.LINUX_SIGNING_KEY_PASSPHRASE }}
+        run: bash scripts/sign-linux-packages.sh
+
+      # `rpm` only checks the signed .rpm after the build.
       - name: Install Linux system dependencies
         if: matrix.platform == 'ubuntu-latest'
-        run: scripts/ci-apt-install.sh libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+        run: scripts/ci-apt-install.sh libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev rpm
 
       # Same pinned toolchain as ci.yml and local dev (rust-toolchain.toml is
       # the single source of truth). The two Apple targets are release-only:
@@ -210,6 +222,9 @@ jobs:
           APPLE_ID: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_ID || '' }}
           APPLE_PASSWORD: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_ID_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_TEAM_ID || '' }}
+          # The bundler signs the .rpm with this key, and fails on an empty one.
+          TAURI_SIGNING_RPM_KEY: ${{ matrix.platform == 'ubuntu-latest' && secrets.LINUX_SIGNING_KEY || '' }}
+          TAURI_SIGNING_RPM_KEY_PASSPHRASE: ${{ matrix.platform == 'ubuntu-latest' && secrets.LINUX_SIGNING_KEY_PASSPHRASE || '' }}
           # Google Drive sync OAuth client, read via option_env! at compile time.
           GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
           GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
@@ -569,6 +584,15 @@ jobs:
             cp "$built" "latest-assets/$dest"
             echo "$built -> latest-assets/$dest"
           done
+
+      # A detached signature (`<package>.asc`) beside each version-free copy,
+      # which changes no package. Also checks the signature inside the .rpm.
+      - name: Sign the Linux packages
+        if: matrix.platform == 'ubuntu-latest'
+        env:
+          LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}
+          LINUX_SIGNING_KEY_PASSPHRASE: ${{ secrets.LINUX_SIGNING_KEY_PASSPHRASE }}
+        run: bash scripts/sign-linux-packages.sh latest-assets/*
 
       # --- SLSA build provenance (T-CI-4) ---------------------------------
       # Attest the installers this platform produced. Each pattern that matches
