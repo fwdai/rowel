@@ -11,8 +11,7 @@
 # Beside the installers the release carries the command line tool on its own
 # (`rowel-<version>-<target>.tar.gz|.zip`, for a box without the app; see
 # docs/serve.md), the Chromium and Firefox extension packages, and a
-# SHA256SUMS over both. Safari's extension ships inside the macOS app. Each
-# Linux package has its OpenPGP signature beside it (`<package>.asc`).
+# SHA256SUMS over both. Safari's extension ships inside the macOS app.
 #
 # One-time secret setup and the per-release procedure: docs/releasing.md.
 # The same build can be run locally with scripts/release-local.sh (macOS only).
@@ -37,10 +36,8 @@
 #   SIGNPATH_API_TOKEN                                  API token of the SignPath CI user, a Submitter on the
 #                                                       signing policies of the SignPath project `rowel`
 #                                                       (Windows Authenticode)
-#   LINUX_SIGNING_KEY / LINUX_SIGNING_KEY_PASSPHRASE    armored private half of the OpenPGP release key in
-#                                                       docs/rowel-release-key.asc + its passphrase (Linux
-#                                                       package signatures). The Linux leg stops before
-#                                                       the build without them.
+#   LINUX_SIGNING_KEY / LINUX_SIGNING_KEY_PASSPHRASE    private half of docs/rowel-release-key.asc + its
+#                                                       passphrase (Linux package signatures)
 # and one variable, on the `release` environment like the secrets:
 #   SIGNPATH_SIGNING_POLICY_SLUG                        the SignPath policy the Windows leg signs under:
 #                                                       `release-signing`, or `test-signing` to try the
@@ -48,8 +45,7 @@
 #                                                       Unset, the Windows build ships unsigned.
 # macOS is signed and notarized. Windows is Authenticode-signed by SignPath, which
 # holds the certificate (docs/releasing.md). Linux packages are signed with the
-# project's OpenPGP release key: a detached signature for each, and one inside
-# the .rpm as well.
+# project's OpenPGP key.
 #
 # Before the build starts, the Tauri CLI checks that every @tauri-apps/* npm
 # package and its Rust crate share a major.minor; a mismatch fails all three
@@ -115,9 +111,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Fail before the build if the Linux packages could not be signed: no
-      # key, a wrong passphrase, or a key other than the one users import
-      # from docs/rowel-release-key.asc.
+      # Fail before the build if the key cannot sign or is not the published one.
       - name: Check the Linux signing key
         if: matrix.platform == 'ubuntu-latest'
         env:
@@ -125,8 +119,7 @@ jobs:
           LINUX_SIGNING_KEY_PASSPHRASE: ${{ secrets.LINUX_SIGNING_KEY_PASSPHRASE }}
         run: bash scripts/sign-linux-packages.sh
 
-      # `rpm` is not for the build, which writes the .rpm itself: it checks
-      # the signature inside it afterwards.
+      # `rpm` only checks the signed .rpm after the build.
       - name: Install Linux system dependencies
         if: matrix.platform == 'ubuntu-latest'
         run: scripts/ci-apt-install.sh libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev rpm
@@ -229,10 +222,7 @@ jobs:
           APPLE_ID: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_ID || '' }}
           APPLE_PASSWORD: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_ID_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_TEAM_ID || '' }}
-          # The OpenPGP release key, with which the bundler signs the .rpm
-          # while it writes it, so the updater signature covers the signed
-          # file. The bundler fails on an empty key, which the check above
-          # has ruled out on the Linux leg; the other legs never read it.
+          # The bundler signs the .rpm with this key, and fails on an empty one.
           TAURI_SIGNING_RPM_KEY: ${{ matrix.platform == 'ubuntu-latest' && secrets.LINUX_SIGNING_KEY || '' }}
           TAURI_SIGNING_RPM_KEY_PASSPHRASE: ${{ matrix.platform == 'ubuntu-latest' && secrets.LINUX_SIGNING_KEY_PASSPHRASE || '' }}
           # Google Drive sync OAuth client, read via option_env! at compile time.
@@ -595,29 +585,14 @@ jobs:
             echo "$built -> latest-assets/$dest"
           done
 
-      # --- OpenPGP signatures (Linux) -------------------------------------
-      # Linux has no signing authority to ask: a package is signed with the
-      # project's own key, and whoever checks it has imported that key. Each
-      # package gets a detached signature under both of its names, which
-      # changes no package, so the updater signatures and latest.json stand.
-      # The script also checks the signature the bundler put inside the .rpm.
-      # Nothing reads a signature inside a .deb or an AppImage when it is
-      # installed or run, so those two have the detached one only.
+      # A detached signature (`<package>.asc`) beside each version-free copy,
+      # which changes no package. Also checks the signature inside the .rpm.
       - name: Sign the Linux packages
         if: matrix.platform == 'ubuntu-latest'
         env:
           LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}
           LINUX_SIGNING_KEY_PASSPHRASE: ${{ secrets.LINUX_SIGNING_KEY_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          bash scripts/sign-linux-packages.sh \
-            "${{ matrix.bundlePath }}"/deb/*.deb \
-            "${{ matrix.bundlePath }}"/rpm/*.rpm \
-            "${{ matrix.bundlePath }}"/appimage/*.AppImage \
-            latest-assets/*
-          mkdir -p extra-assets
-          mv "${{ matrix.bundlePath }}"/*/*.asc extra-assets/
-          ls -l extra-assets latest-assets
+        run: bash scripts/sign-linux-packages.sh latest-assets/*
 
       # --- SLSA build provenance (T-CI-4) ---------------------------------
       # Attest the installers this platform produced. Each pattern that matches
@@ -646,8 +621,8 @@ jobs:
       # its provenance. `--clobber` keeps a re-run against an existing draft
       # idempotent; the names are disjoint per platform, so the three jobs do
       # not race each other. The extra assets are the command line tool's
-      # archive (macOS, Windows), the portable copy (Windows), and the
-      # extension packages and the packages' signatures (Linux).
+      # archive (macOS, Windows), the portable copy (Windows) and the
+      # extension packages (Linux).
       - name: Upload the version-free copies and extra assets to the release
         shell: bash
         env:

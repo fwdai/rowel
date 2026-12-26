@@ -23,7 +23,7 @@ What the draft holds:
 | --- | --- |
 | `Rowel_<version>_universal.dmg`, `Rowel_<version>_x64-setup.exe`, `Rowel_<version>_amd64.deb`, `Rowel-<version>-1.x86_64.rpm`, `Rowel_<version>_amd64.AppImage`, and their version-free copies | the app, each with the command line tool inside as a sidecar (`rowel-cli`), which Settings › General › Command line tool installs as `rowel` ([cli.md](cli.md#installing)) |
 | `*.app.tar.gz`, `*.sig`, `latest.json` | the updater |
-| `*.deb.asc`, `*.rpm.asc`, `*.AppImage.asc` | the OpenPGP signature of each Linux package, under its versioned and its version-free name |
+| `Rowel_amd64.deb.asc`, `Rowel_x86_64.rpm.asc`, `Rowel_amd64.AppImage.asc` | the OpenPGP signature of each Linux package |
 | `rowel-<version>-universal-apple-darwin.zip` | the command line tool on its own: the sidecar out of the signed app, notarized |
 | `rowel-<version>-x86_64-pc-windows-msvc.zip` | the same, the exe the installer carries |
 | `Rowel_x64-portable.zip` | the Windows app as a portable copy: the exe the installer carries beside a `data` folder, which is what makes it keep everything there (`rowel_core::layout::portable_root`). No sidecar, and under a version-free name only |
@@ -51,11 +51,9 @@ What the draft holds:
   versions carry a pre-release suffix such as `1.0.0-alpha.1`; WiX only
   accepts numeric pre-release identifiers.
 - **Linux:** `.deb`, `.rpm` and `.AppImage`, signed with the project's OpenPGP
-  release key (one-time setup, step 5). Each has a detached signature beside
-  it (`<package>.asc`). The `.rpm` carries one inside as well, which the
-  bundler writes and `rpm`, `dnf` and `zypper` check; nothing reads one inside
-  a `.deb` or an AppImage, so those have the detached signature only. The job
-  stops before the build when the key is missing or is not the committed one.
+  key (one-time setup, step 5): a detached `<package>.asc` beside each
+  version-free copy, and a signature inside the `.rpm`, which `rpm`, `dnf` and
+  `zypper` check.
 - **Version-free copies:** every bundler filename carries the version
   (`Rowel_1.0.2_universal.dmg`), so each job also uploads a copy of its own
   installers under a fixed name — `Rowel_universal.dmg`, `Rowel_x64-setup.exe`,
@@ -219,11 +217,9 @@ file. The `checksums` job then points `latest.json` at it.
 
 ### 5. Linux package signing key
 
-Linux has no signing authority to apply to: packages are signed with an
-OpenPGP key of the project's own, and a user who wants to check one imports
-its public half. That half is committed as `docs/rowel-release-key.asc`, which
-README.md tells users to import; the private half is a secret of the `release`
-environment.
+Linux has no signing authority: packages are signed with the project's own
+OpenPGP key. Its public half is committed as `docs/rowel-release-key.asc`,
+which README.md tells users to import.
 
 ```sh
 gpg --quick-generate-key "Rowel Releases <security@rowel.app>" rsa4096 sign never
@@ -232,21 +228,15 @@ gpg --armor --export "$FPR" > docs/rowel-release-key.asc       # commit this
 gpg --armor --export-secret-keys "$FPR" | pbcopy               # the secret LINUX_SIGNING_KEY
 ```
 
-- Give the key a passphrase when `gpg` asks, and save it as
-  `LINUX_SIGNING_KEY_PASSPHRASE`. The workflow refuses a key without one.
-- `rsa4096 sign` is one RSA key that signs, with no subkeys, so there is no
-  question of which key signed a package, and RSA is what every `rpm` still
-  in use can verify.
-- Keep the private key and the revocation certificate `gpg` wrote
-  (`~/.gnupg/openpgp-revocs.d/<fingerprint>.rev`) somewhere safe and offline.
-  **A lost key cannot sign the next release**, and a replacement is a key no
-  user has imported: every `rpm --import` and `gpg --import` has to be done
-  again, from a README that says why.
+- Give the key a passphrase and save it as `LINUX_SIGNING_KEY_PASSPHRASE`.
+  The workflow refuses a key without one.
+- RSA with no subkeys, because every `rpm` still in use can verify it.
+- Back up the private key and its revocation certificate
+  (`~/.gnupg/openpgp-revocs.d/`). **A replacement key is one no user has
+  imported.**
 
-`scripts/sign-linux-packages.sh` does the signing and checks every signature
-against the committed public key alone. The Linux leg runs it once before the
-build, with no package, to prove the secret is that key's other half and that
-its passphrase opens it.
+The Linux job stops before the build if the secret is missing or is not the
+committed key (`scripts/sign-linux-packages.sh`).
 
 ### 6. Update endpoint
 
@@ -448,9 +438,7 @@ how the current profile was made.
    `cli` jobs and `attach-sbom`, then `checksums`. The Windows job stops
    twice for a SignPath signing request; when the policy has an approval
    process, approve each on app.signpath.io within the hour (one-time setup,
-   step 4). The Linux job stops in its first minute if the OpenPGP release
-   key is not set up (one-time setup, step 5). Do not publish before
-   `checksums` is green: until it has run,
+   step 4). Do not publish before `checksums` is green: until it has run,
    `latest.json` still describes the unsigned installer the signed one
    replaced, and Windows installs cannot update.
    Together the jobs fill one **draft** release
@@ -459,8 +447,7 @@ how the current profile was made.
 5. **Smoke-test the draft's assets** on at least one machine per platform:
    install the app, then Settings › General › Command line tool › Install,
    and `rowel status` in a new terminal; unpack a command line archive and run
-   `rowel --help`; check one archive against `SHA256SUMS`, and one Linux
-   package against its `.asc` as README.md describes.
+   `rowel --help`; check one archive against `SHA256SUMS`.
 6. **Write the release notes.** The generated list is per pull request; put a
    short summary for users above it. While the agent features are new, say:
    - what they are and that they are off by default (Settings › Browser &
@@ -533,12 +520,9 @@ startup. Required capabilities live in `src-tauri/capabilities/desktop.json`
 
 ## Known limitations
 
-- The `.deb` and the AppImage carry no signature inside, only the detached
-  `.asc` beside them: `apt` and `dpkg` verify a signed repository, not a
-  package, and nothing checks an AppImage's embedded signature when it runs.
-  The standalone Linux command line archives are not OpenPGP-signed either:
-  the `cli` job is outside the `release` environment and never sees the key.
-  They have their attestation and `SHA256SUMS`.
+- The `.deb` and the AppImage have a detached signature only: `apt` verifies
+  a signed repository, not a package, and nothing checks a signature inside an
+  AppImage. The Linux command line archives are not OpenPGP-signed.
 - A Windows build made with no signing policy, or under `test-signing`, shows
   an unknown publisher, and SmartScreen warns on first launch. A newly issued
   certificate can still draw that warning until it has built reputation.

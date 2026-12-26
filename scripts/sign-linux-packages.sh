@@ -1,21 +1,14 @@
 #!/usr/bin/env bash
-# Sign Linux release packages with the project's OpenPGP release key:
+# Sign Linux release packages with the project's OpenPGP key:
 #   scripts/sign-linux-packages.sh [<package>...]
 #
-# Writes a detached, armored signature beside each package (`<package>.asc`),
-# then checks it with nothing but the public key users are told to import,
-# docs/rowel-release-key.asc. An .rpm also carries a signature inside, which
-# the Tauri bundler puts there from the same key (TAURI_SIGNING_RPM_KEY); that
-# one is checked here too, the way rpm, dnf and zypper will.
+# Writes `<package>.asc` beside each package and verifies it against
+# docs/rowel-release-key.asc. For an .rpm it also verifies the signature the
+# Tauri bundler put inside. With no package it only checks that the key signs
+# and is the published one.
 #
-# With no package it only proves the key: that the private key and its
-# passphrase can sign, and that it is the committed public key's other half.
-# The release runs it that way before the build.
-#
-# LINUX_SIGNING_KEY             the armored private key
-# LINUX_SIGNING_KEY_PASSPHRASE  its passphrase
-#
-# The private key is imported into a keyring that lives for this run only.
+# Reads LINUX_SIGNING_KEY (armored private key) and
+# LINUX_SIGNING_KEY_PASSPHRASE.
 set -euo pipefail
 
 PUBLIC_KEY="$(dirname "$0")/../docs/rowel-release-key.asc"
@@ -25,9 +18,9 @@ fail() {
   exit 1
 }
 
-[[ -f "$PUBLIC_KEY" ]] || fail "no public key at docs/rowel-release-key.asc (docs/releasing.md, one-time setup)"
-[[ -n "${LINUX_SIGNING_KEY:-}" ]] || fail "LINUX_SIGNING_KEY is not set (docs/releasing.md, one-time setup)"
-[[ -n "${LINUX_SIGNING_KEY_PASSPHRASE:-}" ]] || fail "LINUX_SIGNING_KEY_PASSPHRASE is not set (docs/releasing.md, one-time setup)"
+[[ -f "$PUBLIC_KEY" ]] || fail "no public key at docs/rowel-release-key.asc"
+[[ -n "${LINUX_SIGNING_KEY:-}" ]] || fail "LINUX_SIGNING_KEY is not set"
+[[ -n "${LINUX_SIGNING_KEY_PASSPHRASE:-}" ]] || fail "LINUX_SIGNING_KEY_PASSPHRASE is not set"
 
 WORK=$(mktemp -d)
 export GNUPGHOME="$WORK/gnupg"
@@ -46,7 +39,7 @@ PUBLISHED=$(gpg --batch --with-colons --show-keys "$PUBLIC_KEY" | fingerprint)
   || fail "LINUX_SIGNING_KEY is key $SIGNER, but docs/rowel-release-key.asc is $PUBLISHED"
 echo "Signing with $SIGNER"
 
-# gpgv trusts exactly the keys in the keyring it is given.
+# gpgv trusts only the keys in the keyring it is given.
 gpg --batch --dearmor < "$PUBLIC_KEY" > "$WORK/release-key.gpg"
 
 sign() {
@@ -71,8 +64,7 @@ for file in "$@"; do
       rpm --dbpath "$WORK/rpmdb" --initdb
       rpmkeys --dbpath "$WORK/rpmdb" --import "$PUBLIC_KEY"
     fi
-    # `digests signatures OK` when signed by an imported key; an unsigned
-    # package says `digests OK` and still exits 0.
+    # An unsigned package says `digests OK` and still exits 0.
     CHECK=$(rpmkeys --dbpath "$WORK/rpmdb" --checksig "$file") || fail "rpm rejects the signature in $file: $CHECK"
     echo "$CHECK"
     grep -q 'signatures OK' <<< "$CHECK" || fail "$file carries no signature inside"
