@@ -82,7 +82,7 @@ Down the road there may be a paid option for professional teams that need extra 
 6. **Lockboxes.** One vault, one master password, divided into lockboxes such as Personal, Work or Clients. Each lockbox is kept in its own encrypted file and can sync to its own cloud account. Search reaches the other lockboxes too, and an item moves or copies to another lockbox whole, with its files, password history and passkeys. Autofill in the browser and on iOS fills from all your lockboxes, whichever one is open, unless you turn a lockbox's fill switch off.
 7. **Private sharing by link.** Share one item through an encrypted link that expires in 24 hours and can be revoked. The key lives only in the link. Sharing works from a lockbox synced to Google Drive, and the recipient opens the link in Rowel.
 8. **Scan to fill.** Take a photo of a card or passport and Rowel reads it on your device to fill in the fields. Nothing gets uploaded. Available on macOS, Windows and iOS.
-9. **Releases you can verify.** Every installer comes with proof of how it was built, the macOS app is signed and notarized, and updates install only if their signature checks out. Windows and Linux installers aren't code-signed yet, so check those with their build provenance. See [Verifying a release](#verifying-a-release).
+9. **Releases you can verify.** Every installer comes with proof of how it was built, the macOS app is signed and notarized, the Linux packages are signed with the project's OpenPGP key, and updates install only if their signature checks out. The Windows installer isn't code-signed yet, so check that one with its build provenance. See [Verifying a release](#verifying-a-release).
 
 <img width="1012" alt="Rowel credit card view — card list and masked card details" src="docs/screenshots/card-view.png">
 
@@ -133,6 +133,26 @@ Every release is built in GitHub Actions and ships with supply-chain evidence:
   assets — point it at whichever you downloaded, versioned name or not: the
   version-free copies are the same bytes and are attested as well — and for
   the standalone command line tool archives and the browser extension zips).
+
+- **Linux package signatures** — the `.deb`, `.rpm` and `.AppImage` each have
+  a detached OpenPGP signature beside them on the release (`<package>.asc`),
+  made with the project's release key,
+  [`docs/rowel-release-key.asc`](docs/rowel-release-key.asc) (fingerprint
+  `BC58 FA7A 2B7C 5983 A966  411C 0180 435A B164 75B9`):
+
+  ```bash
+  curl -fsSLO https://raw.githubusercontent.com/fwdai/rowel/main/docs/rowel-release-key.asc
+  gpg --import rowel-release-key.asc
+  gpg --verify Rowel_amd64.deb.asc Rowel_amd64.deb   # "Good signature"
+  ```
+
+  The `.rpm` carries the signature inside as well. Import the key once and
+  `rpm`, `dnf` and `zypper` check it themselves:
+
+  ```bash
+  sudo rpm --import rowel-release-key.asc
+  rpm --checksig Rowel_x86_64.rpm                    # "digests signatures OK"
+  ```
 
 - **Checksums** — `SHA256SUMS` lists the command line tool archives and the
   extension zips, for checking a download where `gh` is not at hand
