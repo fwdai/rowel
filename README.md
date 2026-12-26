@@ -135,8 +135,9 @@ Every release is built in GitHub Actions and ships with supply-chain evidence:
   the standalone command line tool archives and the browser extension zips).
 
 - **Linux package signatures** — the `.deb`, `.rpm` and `.AppImage` each have
-  a detached OpenPGP signature beside them on the release (`<package>.asc`),
-  made with the project's release key,
+  a detached OpenPGP signature on the release, named after the version-free
+  file (`Rowel_amd64.deb.asc`) and valid for the versioned one too, which is
+  the same bytes. It is made with the project's release key,
   [`docs/rowel-release-key.asc`](docs/rowel-release-key.asc) (fingerprint
   `BC58 FA7A 2B7C 5983 A966  411C 0180 435A B164 75B9`):
 
