@@ -5,10 +5,10 @@
   "main": "rowel-build.js",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@playwright/test": "^1.65.2",
-    "@types/node": "^26.6.11",
-    "eslint": "^10.16.0",
-    "globals": "^17.15.0"
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
   },
   "dependencies": {
     "@npmcli/fs": "^6.0.0"
